@@ -1,4 +1,4 @@
-/** What is made of an app in Lean (`Ui.App`): a module for the page's Worker, and the reducer of its topic. */
+/** What is made of an app in Lean (`Ui.App`) and its rules (`Ui.Rules`): a module for the page's Worker, and the reducer of its topic. */
 import { translate, type Form, type Forms, type Lean, type Term } from './translate.js'
 
 /** The parts of one component on the screen, as a tab gets them. `inside`: the places of what lies in it, in order. */
@@ -20,7 +20,7 @@ export function makeApp(text: string, app: string, rules: string): AppMade {
   const forms: Record<string, Term> = { state: ['Ui.Rules.State', rules], command: ['Ui.Rules.Command', rules] }
   const { code, forms: all, parts } = translate(text, {
     roots: [app], types: ['Ui.App', 'Ui.Rules', 'Ui.Known', 'Ui.View', 'Ui.Component', 'Option', 'Prod'],
-    forms: { ...forms, happens: ['Ui.App.Happens', app] }, parts: PARTS,
+    forms: { ...forms, happens: ['Ui.App.Happens', rules, app] }, parts: PARTS,
   })
   const own = parts.filter(p => !p.startsWith(CATALOGUE))
   if (own.length > 0) throw new Error(`An app is made of the catalogue's components. ${own.join(', ')} isn't one`)

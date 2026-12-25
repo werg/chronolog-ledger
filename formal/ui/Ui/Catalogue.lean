@@ -12,7 +12,7 @@ namespace Ui
 /-- Nothing comes of it. -/
 inductive Never
 private def never {P : Type} : P → Never → Option (List String) := fun _ e => nomatch e
-private def saying (words : Option String) : List String := words.toList
+abbrev saying (words : Option String) : List String := words.toList
 def on (ok : Bool) (words : List String) : Option (List String) := if ok then some words else none
 
 theorem on_some {ok : Bool} {words out : List String} (h : on ok words = some out) : ok = true ∧ out = words := by
@@ -153,7 +153,7 @@ structure FieldProps where
 inductive FieldEvent | typed (value : String) | entered
 abbrev field : Component where
   name := "field"; Props := FieldProps; Event := FieldEvent
-  shows p := p.label :: saying p.error; acts p _ := on p.enabled [p.label]
+  shows p := p.label :: saying p.error ++ (match p.kind with | .secret => [] | _ => [p.value]); acts p _ := on p.enabled [p.label]
 
 inductive ToggleLook | checkbox | switch
 structure ToggleProps where
@@ -218,7 +218,7 @@ inductive EditorEvent | typed (value : String)
 /-- A longer text or a program, with colours and numbered lines. -/
 abbrev editor : Component where
   name := "editor"; Props := EditorProps; Event := EditorEvent
-  shows p := [p.label]; acts p _ := some [p.label]
+  shows p := [p.label, p.value]; acts p _ := some [p.label]
 
 -- ---- Many things
 

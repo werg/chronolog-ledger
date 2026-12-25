@@ -38,7 +38,7 @@ export class LiveApp {
   #seen = new Map<number, Value>()
   #count = 0
   constructor(private readonly lean: AppModule, known: Known) {
-    const { read, roots, now } = lean, [, , , , start, next, answered, view] = read('Ui.App', roots[lean.app]), parts = Object.keys(roots).filter(name => name !== lean.app)
+    const { read, roots, now } = lean, [, , , start, next, answered, view] = read('Ui.App', roots[lean.app]), parts = Object.keys(roots).filter(name => name !== lean.app)
     this.#app = { next, answered, view }
     this.#parts = new Map(parts.map(name => [now(roots[name]), name]))
     this.#acts = new Map(parts.map(name => [name, read('Ui.Component', roots[name])[5]]))

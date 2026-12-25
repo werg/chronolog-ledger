@@ -89,6 +89,50 @@ theorem View.did_when_iff {b : Bool} {v : View E} {words e} : (View.when b v).Di
   | true => simp [View.when]
   | false => simp [View.when, did_nothing_iff]
 
+-- And what it says is what its parts say
+theorem View.says_nothing_iff {s} : (View.nothing : View E).Says s ↔ False := by
+  constructor
+  · rintro ⟨_, _, _, h, _⟩; cases h
+  · exact False.elim
+theorem View.says_both_iff {a b : View E} {s} : (View.both a b).Says s ↔ a.Says s ∨ b.Says s := by
+  constructor
+  · rintro ⟨c, p, o, h, x⟩
+    cases h with
+    | left h => exact .inl ⟨c, p, o, h, x⟩
+    | right h => exact .inr ⟨c, p, o, h, x⟩
+  · rintro (⟨c, p, o, h, x⟩ | ⟨c, p, o, h, x⟩)
+    · exact ⟨c, p, o, h.left, x⟩
+    · exact ⟨c, p, o, h.right, x⟩
+theorem View.says_named_iff {k} {a : View E} {s} : (View.named k a).Says s ↔ a.Says s := by
+  constructor
+  · rintro ⟨c, p, o, h, x⟩; cases h with | named h => exact ⟨c, p, o, h, x⟩
+  · rintro ⟨c, p, o, h, x⟩; exact ⟨c, p, o, h.named, x⟩
+theorem View.says_use_iff {c : Component} {p o i} {s} : (View.use c p o i : View E).Says s ↔ s ∈ c.shows p ∨ i.Says s := by
+  constructor
+  · rintro ⟨d, q, o', h, x⟩
+    cases h with
+    | here => exact .inl x
+    | inside h => exact .inr ⟨d, q, o', h, x⟩
+  · rintro (x | ⟨d, q, o', h, x⟩)
+    · exact ⟨c, p, o, .here, x⟩
+    · exact ⟨d, q, o', h.inside, x⟩
+theorem View.says_all_iff {xs : List (View E)} {s} : (View.all xs).Says s ↔ ∃ v ∈ xs, v.Says s := by
+  induction xs with
+  | nil =>
+    constructor
+    · exact fun h => (says_nothing_iff.mp h).elim
+    · rintro ⟨_, h, _⟩; cases h
+  | cons x xs ih =>
+    show (View.both x (View.all xs)).Says s ↔ _
+    rw [says_both_iff, ih]; simp
+
+/-- `shown [view, …]`: that words are somewhere on a screen. It is left to show which component says them, if that isn't plain. -/
+syntax "shown" "[" ident,* "]" : tactic
+macro_rules
+  | `(tactic| shown []) => `(tactic| simp [Ui.View.says_use_iff, Ui.View.says_all_iff, Ui.View.says_both_iff, Ui.View.says_named_iff, Ui.View.says_nothing_iff])
+  | `(tactic| shown [$d]) => `(tactic| (unfold $d; shown []))
+  | `(tactic| shown [$d, $ds,*]) => `(tactic| (unfold $d; shown [$ds,*]))
+
 /-- `parts [view, …] at h`: what somebody can have done with a screen, one case for each component on it. -/
 syntax "parts" "[" ident,* "]" "at" ident : tactic
 macro_rules

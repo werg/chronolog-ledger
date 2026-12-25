@@ -43,6 +43,7 @@ part('button', { label: 'Pay', look: 'main', enabled: false }, { name: 'a press 
 part('menu', { label: 'Actions', items: three }, { name: 'a choice', says: [['chose', 'b']], did: async p => { const b = p.getByRole('button', { name: 'Actions' }), words = await look(b); await b.click(); const i = p.getByRole('menuitem', { name: 'Second' }), its = await look(i); await i.click(); return [words, its] } })
 for (const kind of ['line', 'area', 'search', 'secret'] as const) part('field', { label: 'Title', kind, value: '', hint: null, error: null, enabled: true },
   { name: 'typing', says: [['typed', 'a'], ['typed', 'ab'], ...(kind === 'area' ? [] : [['entered'] as const])], did: async p => { await p.getByLabel('Title').pressSequentially('ab', { delay: 0 }); if (kind !== 'area') await p.keyboard.press('Enter'); return [p.locator('.ui-field')] } })
+part('field', { label: 'Title', kind: 'area', value: 'What stands\nthere', hint: null, error: null, enabled: true })
 part('field', { label: 'Title', kind: 'line', value: 'x', hint: null, error: 'It needs a title', enabled: false }, { name: 'typing while it is not enabled', says: [], did: async p => { await p.locator('input').click({ force: true }); await p.keyboard.type('a') } })
 for (const looks of ['checkbox', 'switch'] as const) {
   part('toggle', { label: 'Tell me', look: looks, isOn: false, enabled: true }, { name: 'a press', says: [['set', true]], did: async p => { const t = p.locator('#app label'); await t.click(); return [t] } })
@@ -102,7 +103,8 @@ try {
     untried.delete(is)
     const draw = () => page.evaluate(n => { (window as unknown as { draw(n: unknown): void }).draw(n) }, node)
     await draw()
-    for (const w of words(lean.call(shows, p))) say(`${is} shows ${JSON.stringify(w)}`, await page.getByText(w, { exact: true }).or(page.getByText(w)).locator('visible=true').first().waitFor({ timeout: 2000 }).then(() => null, () => 'nobody can see it'))
+    const held = await page.locator('input:visible, textarea:visible').evaluateAll(all => all.map(i => (i as HTMLInputElement).value))
+    for (const w of words(lean.call(shows, p))) if (w !== '' && !held.includes(w)) say(`${is} shows ${JSON.stringify(w)}`, await page.getByText(w, { exact: true }).or(page.getByText(w)).locator('visible=true').first().waitFor({ timeout: 2000 }).then(() => null, () => 'nobody can see it'))
     if (shots) await page.screenshot({ path: join(shots, `${engine}-${String(nth).padStart(2, '0')}-${is}.png`) })
     for (const t of tries) {
       await draw()

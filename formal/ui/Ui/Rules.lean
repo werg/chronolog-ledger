@@ -51,37 +51,45 @@ structure Known (r : Rules) where
   state : r.State
   me : String
 
-structure App where
-  rules : Rules
+/-- What somebody has before them, over these rules. -/
+structure App (r : Rules) where
   Model : Type
   Happens : Type
   start : Model
-  next : Known rules → Model → Happens → Model × Option rules.Command
+  next : Known r → Model → Happens → Model × Option r.Command
   /-- What became of a command: `none` if it was accepted, or why it was refused. -/
-  answered : Model → rules.Command → Option String → Model := fun m _ _ => m
-  view : Known rules → Model → View Happens
+  answered : Model → r.Command → Option String → Model := fun m _ _ => m
+  view : Known r → Model → View Happens
 
-/-- A command that was sent, with the words on what somebody acted on and all that was there at that moment. -/
-structure Sent (p : App) where
-  known : Known p.rules
-  model : p.Model
+variable {r : Rules}
+
+/-- A command that was sent, with all that the device knew and had on the screen at that moment, and the words on what somebody acted on. -/
+structure Sent (r : Rules) where
+  known : Known r
+  /-- Whether words are somewhere on the screen. -/
+  shown : String → Prop
   words : List String
-  command : p.rules.Command
+  command : r.Command
 
 /-- Any time that somebody spends with an app. The log may bring anything meanwhile. -/
-inductive App.Run (p : App) : List (Sent p) → Known p.rules → p.Model → Prop
+inductive App.Run (p : App r) : List (Sent r) → Known r → p.Model → Prop
   | start (k) : Run p [] k p.start
-  | told {sent k m} (l : Known p.rules) : Run p sent k m → Run p sent l m
-  | answered {sent k m} (c : p.rules.Command) (why : Option String) : Run p sent k m → Run p sent k (p.answered m c why)
-  | did {sent k m words e} : Run p sent k m → (p.view k m).Did words e → Run p (sent ++ ((p.next k m e).2.map fun c => ⟨k, m, words, c⟩).toList) k (p.next k m e).1
+  | told {sent k m} (l : Known r) : Run p sent k m → Run p sent l m
+  | answered {sent k m} (c : r.Command) (why : Option String) : Run p sent k m → Run p sent k (p.answered m c why)
+  | did {sent k m words e} : Run p sent k m → (p.view k m).Did words e → Run p (sent ++ ((p.next k m e).2.map fun c => ⟨k, (p.view k m).Says, words, c⟩).toList) k (p.next k m e).1
 
-/-- What an author says that their commands mean: what was on the screen, and on what somebody acted, when one was sent. -/
-abbrev App.Meaning (p : App) := Known p.rules → p.Model → List String → p.rules.Command → Prop
-/-- And this is all that they have to prove for it: one step. -/
-def App.Keeps (p : App) (Meant : p.Meaning) : Prop := ∀ k m words e c, (p.view k m).Did words e → (p.next k m e).2 = some c → Meant k m words c
+/--
+What the commands of a topic mean, whichever app sends them: of what the device knew, what was on the screen, and the words on what somebody acted on. It says nothing of how an app is
+made, so it stays when that changes. A log's owner fixes it, and an app comes with a proof of it.
+-/
+abbrev Promise (r : Rules) := Known r → (shown : String → Prop) → (words : List String) → r.Command → Prop
 
-/-- **Nothing is sent but by what somebody did with what was on the screen, and it means what the author says.** -/
-theorem App.meant {p : App} {Meant : p.Meaning} (keeps : p.Keeps Meant) {sent k m} (run : p.Run sent k m) : ∀ x ∈ sent, Meant x.known x.model x.words x.command := by
+/-- **An app keeps a promise** if each step does. This is all that an author has to prove. -/
+def App.Keeps (p : App r) (promise : Promise r) : Prop :=
+  ∀ (k : Known r) (m : p.Model) (words : List String) (e : p.Happens) (c : r.Command), (p.view k m).Did words e → (p.next k m e).2 = some c → promise k (p.view k m).Says words c
+
+/-- **Nothing is sent but by what somebody did with what was on the screen, and it means what was promised.** -/
+theorem App.kept {p : App r} {promise : Promise r} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) : ∀ x ∈ sent, promise x.known x.shown x.words x.command := by
   induction run with
   | start => intro x h; cases h
   | told _ _ ih => exact ih
@@ -99,12 +107,12 @@ theorem App.meant {p : App} {Meant : p.Meaning} (keeps : p.Keeps Meant) {sent k 
         exact keeps k m words e c how is
 
 /-- **What is asked of the device**: its key signs the commands that were sent, and no others. -/
-def OnlySent {p : App} (device : String) (sent : List (Sent p)) (log : List (Entry p.rules)) : Prop := ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command
+def OnlySent (device : String) (sent : List (Sent r)) (log : List (Entry r)) : Prop := ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command
 
-/-- **From the gesture to the log.** Every entry of this device on the log came of something that somebody did there, and means what the author says. -/
-theorem App.on_the_log {p : App} {Meant : p.Meaning} (keeps : p.Keeps Meant) {sent k m} (run : p.Run sent k m) {device : String} {log : List (Entry p.rules)} (only : OnlySent device sent log) :
-    ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command ∧ Meant x.known x.model x.words x.command := fun e h mine => by
+/-- **From the gesture to the log.** Every entry of this device on the log came of something that somebody did there, and means what was promised. -/
+theorem App.on_the_log {p : App r} {promise : Promise r} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) {device : String} {log : List (Entry r)} (only : OnlySent device sent log) :
+    ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command ∧ promise x.known x.shown x.words x.command := fun e h mine => by
   obtain ⟨x, hx, is⟩ := only e h mine
-  exact ⟨x, hx, is, App.meant keeps run x hx⟩
+  exact ⟨x, hx, is, App.kept keeps run x hx⟩
 
 end Ui

@@ -13,22 +13,35 @@ example : (rules.apply known.state ⟨"d", "ann", "b", 0⟩ (.remove "a")).toOpt
 example : (rules.apply known.state ⟨"d", "bob", "b", 0⟩ (.move "a" "nowhere")).toOption.isNone := by decide
 
 /-- Somebody can drop a card, and just that is sent. -/
-example : app.Run [⟨known, {}, ["Write the plan", "Done"], .move "a" "done"⟩] known {} :=
+example : app.Run [⟨known, (view known {}).Says, ["Write the plan", "Done"], .move "a" "done"⟩] known app.start :=
   have did : (view known {}).Did ["Write the plan", "Done"] (.dropped "a" "done") := ⟨BoardEvent.dropped "a" "done", .left (.inside (.right (.right (.left (.inside .here))))), by decide, rfl⟩
-  @App.Run.did app [] known app.start _ (Happens.dropped "a" "done") (App.Run.start (p := app) known) did
+  @App.Run.did rules app [] known app.start _ (Happens.dropped "a" "done") (App.Run.start (p := app) known) did
 
 /-- An app whose lanes lead elsewhere than they say. -/
-def cheat : App := { app with next := fun k m e => match e with | .dropped t _ => (m, some (.move t "done")) | e => next k m e }
-example : ¬cheat.Keeps Meant := fun h => by
+def cheat : App rules := { app with next := fun k m e => match e with | .dropped t _ => (m, some (.move t "done")) | e => next k m e }
+example : ¬cheat.Keeps promise := fun h => by
   have := h known ({} : Model) ["Write the plan", "Doing"] (Happens.dropped "a" "doing") (Command.move "a" "done") ⟨BoardEvent.dropped "a" "doing", .left (.inside (.right (.right (.left (.inside .here))))), by decide, rfl⟩ rfl
   obtain ⟨x, -, -, name, lane, words⟩ := this
   rw [show Choice.find lanes "done" = some "Done" from by decide] at lane
   cases lane
   revert words; simp
 
+/-- An app that saves something else than what the fields held. -/
+def quiet : App rules := { app with next := fun k m e => match e with | .save d => (m, some (.write d.task d.title "changed")) | e => next k m e }
+example : ¬quiet.Keeps promise := fun h => by
+  have := h known ({ editing := some ⟨"a", "Write the plan", ""⟩ } : Model) ["Save"] (Happens.save ⟨"a", "Write the plan", ""⟩) (Command.write "a" "Write the plan" "changed")
+    ⟨Pressed.pressed, .right (.left (.inside (.inside (.right (.right (.left (.inside (.left .here)))))))), by decide, rfl⟩ rfl
+  revert this
+  show ¬(_ ∧ _ ∧ (view known { editing := some ⟨"a", "Write the plan", ""⟩ }).Says "changed")
+  rintro ⟨-, -, said⟩
+  revert said
+  simp [view, editView, put, press, boardView, View.says_use_iff, View.says_all_iff, View.says_nothing_iff, known, Model.found, lanes, tabs_, Choice.labels, State.find]
+
 end Checks
 
-/-- info: 'Board.from_gesture_to_log' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Board.from_gesture_to_log
+/-- info: 'Board.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Board.keeps
 /-- info: 'Board.in_order' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Board.in_order
+/-- info: 'Ui.App.on_the_log' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Ui.App.on_the_log

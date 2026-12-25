@@ -79,6 +79,17 @@ theorem in_order (log : List (Entry rules)) : ∀ t ∈ (rules.after log).tasks,
     all_goals cases h
     exact fun x hx => good x (List.mem_filter.mp hx).1
 
+/-- **What it means that somebody sends one of these**, in whichever app. -/
+def promise : Promise rules := fun k shown words c => match c with
+  -- They took hold of a card that says its title, and let go over the lane of that name
+  | .move t l => ∃ x ∈ k.state.tasks, x.key = t ∧ ∃ name, Choice.find lanes l = some name ∧ words = [x.title, name]
+  -- They pressed Save, and what is written was on the screen
+  | .write _ title notes => words = ["Save"] ∧ shown title ∧ shown notes
+  -- They pressed Remove, with the card's title on the screen, and it is their own
+  | .remove t => words = ["Remove"] ∧ ∃ x, k.state.find t = some x ∧ shown x.title ∧ x.by_ = k.me
+  -- What is added was on the screen
+  | .add title l => shown title ∧ l = "todo"
+
 -- ---- What somebody has before them
 
 inductive Tab | board | table | numbers
@@ -132,7 +143,7 @@ def numbersView (s : State) (m : Model) : V :=
   .use chart ⟨"Cards in each lane", .bars, lanes.map fun l => ⟨l.key, l.label, ((m.found s).filter (·.lane = l.key)).length⟩⟩ (fun _ => none) .nothing
 
 def editView (k : Known rules) (d : Draft) : V :=
-  .use dialog ⟨"Card", .side⟩ (fun _ => some .noted) (put .stack [
+  .use dialog ⟨((k.state.find d.task).map (·.title)).getD "Card", .side⟩ (fun _ => some .noted) (put .stack [
     .use field ⟨"Title", .line, d.title, none, if d.title = "" then some "A card needs a title" else none, true⟩ (fun | .typed t => some (.draft { d with title := t }) | .entered => none) .nothing,
     .use field ⟨"Notes", .area, d.notes, none, none, true⟩ (fun | .typed t => some (.draft { d with notes := t }) | .entered => none) .nothing,
     put .row [press "Save" .main (d.title != "") (.save d), press "Remove" .danger ((k.state.find d.task).any (·.by_ = k.me)) (.remove d.task)]])
@@ -170,8 +181,7 @@ def next (k : Known rules) (m : Model) : Happens → Model × Option Command
   | .add t => ({ m with adding := none }, some (.add t "todo"))
   | .noted => ({ m with editing := none }, none)
 
-def app : App where
-  rules := rules
+def app : App rules where
   Model := Model
   Happens := Happens
   start := {}
@@ -179,19 +189,7 @@ def app : App where
   answered m _ why := { m with refused := why }
   view := view
 
-/-- **What the commands of this app mean.** -/
-def Meant (k : Known rules) (m : Model) (words : List String) : Command → Prop
-  -- They dropped the card with this title, which was on the board, on the lane with this name
-  | .move t l => ∃ x ∈ k.state.tasks, x.key = t ∧ ∃ name, Choice.find lanes l = some name ∧ words = [x.title, name]
-  -- They pressed Save while the fields of this card held just this
-  | .write t title notes => words = ["Save"] ∧ m.editing = some ⟨t, title, notes⟩ ∧ title ≠ ""
-  -- They pressed Remove while this card was open, and it is their own
-  | .remove t => words = ["Remove"] ∧ (∃ d, m.editing = some d ∧ d.task = t) ∧ (k.state.find t).any (·.by_ = k.me)
-  -- They entered this title, or pressed the button under it
-  | .add title l => (words = ["Title"] ∨ words = ["Add to To do"]) ∧ m.adding = some title ∧ l = "todo" ∧ title ≠ ""
-
-/-- All that the author has to prove for it. -/
-theorem keeps (k : Known rules) (m : Model) (words : List String) (e : Happens) (c : Command) (did : (view k m).Did words e) (sent : (next k m e).2 = some c) : Meant k m words c := by
+theorem step (k : Known rules) (m : Model) (words : List String) (e : Happens) (c : Command) (did : (view k m).Did words e) (sent : (next k m e).2 = some c) : promise k (view k m).Says words c := by
   parts [view] at did
   rcases did with did | did | did
   · parts [put, press] at did
@@ -246,10 +244,11 @@ theorem keeps (k : Known rules) (m : Model) (words : List String) (e : Happens) 
       · exact nomatch ev
       · cases o; cases sent
         have := Ui.on_some a
-        exact ⟨this.2, editing, by simpa using this.1⟩
+        exact ⟨this.2, by shown [view]; simp [editing, editView, put]; shown [], by shown [view]; simp [editing, editView, put]; shown []⟩
       · cases o; cases sent
         have := Ui.on_some a
-        exact ⟨this.2, ⟨d, editing, rfl⟩, this.1⟩
+        obtain ⟨x, there, own⟩ := (Option.any_eq_true ..).mp this.1
+        exact ⟨this.2, x, there, by shown [view]; simp [editing, editView, there]; shown [], by simpa using own⟩
     · parts [] at did
   · split at did
     · rename_i t adding
@@ -265,14 +264,13 @@ theorem keeps (k : Known rules) (m : Model) (words : List String) (e : Happens) 
           · cases o
           · rename_i some_
             cases o; cases sent
-            exact ⟨.inl (Ui.on_some a).2, adding, rfl, some_⟩
+            exact ⟨by shown [view]; simp [adding, addView, put]; shown [], rfl⟩
       · cases o; cases sent
         have := Ui.on_some a
-        exact ⟨.inr this.2, adding, rfl, by simpa using this.1⟩
+        exact ⟨by shown [view]; simp [adding, addView, put]; shown [], rfl⟩
     · parts [] at did
 
-/-- **From the gesture to every device.** Whatever of this device's is on the log, somebody did it here, and it means that. -/
-theorem from_gesture_to_log {sent k m} (run : app.Run sent k m) {device : String} {log : List (Entry rules)} (only : OnlySent device sent log) :
-    ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command ∧ Meant x.known x.model x.words x.command := App.on_the_log (p := app) (Meant := Meant) keeps run only
+/-- **The app keeps the promise.** This is what a release has to come with. -/
+theorem keeps : app.Keeps promise := step
 
 end Board
