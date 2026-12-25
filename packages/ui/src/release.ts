@@ -36,7 +36,7 @@ async function loadApp(code: string): Promise<AppModule> {
 /** What stands in the topic. `program`: where the checked program is, to make the app of. */
 export interface Released { readonly release: string; readonly program: string; readonly by: string; readonly at: number }
 
-const REDUCER = `import { derive } from 'chronolog:derive'
+export const RELEASE_REDUCER = `import { derive } from 'chronolog:derive'
 export default {
   reduce(state, tx, ctx) {
     const release = tx.payload && tx.payload.release;
@@ -63,7 +63,7 @@ export async function putChecker(cas: ContentAddressedStore, checker: Uint8Array
 /** Binds the topic, for an owner or administrator. `checker`: wasm/lean-program.wasm. `spec`: what `ui spec` made. */
 export async function bindReleases(app: LogApplicationSession, topic: string, checker: Uint8Array, spec: Uint8Array): Promise<void> {
   const descriptor = await putChecker(app.cas, checker, spec)
-  const module = casRef(await app.cas.put(new TextEncoder().encode(REDUCER), [], 'public')), bound = { topic, module, config: { derive: { descriptors: [descriptor] } } }
+  const module = casRef(await app.cas.put(new TextEncoder().encode(RELEASE_REDUCER), [], 'public')), bound = { topic, module, config: { derive: { descriptors: [descriptor] } } }
   if (app.session.bindings().some(b => b.topics.includes(topic))) await app.rebindTopic(bound)
   else await app.bindTopic(bound)
 }

@@ -6,6 +6,9 @@
  *   take Board            Board.program: what the app is made of, not checked
  *   spec Board            Board.spec.json: what a log asks of each release of it. For the owner of a log, whenever the rules, the promise or the libraries change
  *   release Board         Board.release: the app with its proof, held to that spec here before anybody else does it
+ *   page Board <folder> ["Tasks"]   take, spec and release, and of them a page's folder for Tendriller: put it in a workspace's pages/ and `tendril page publish` it. Only the
+ *                         files in it that are made are written, so its tendril.json stays as it is once it is there
+ *   tendriller <folder>   what Tendriller has of this package (its docs/tutorial/shared/vendor/verified-app)
  *   all                   what the tests read: the libraries, and take, spec and release of each app that is here. It fails if catalogue.ts isn't of today's libraries
  *   lists                 Ui.program, and packages/ui/src/catalogue.ts: all of the libraries, for the tests
  */
@@ -17,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzipSync, gzip, gzipSync } from 'node:zlib'
 import { catalogueOf, makeApp, namesOf, programOf, typesOf } from '../src/app.js'
-import { buildTry } from '../src/build.js'
+import { buildForTendriller, buildTry } from '../src/build.js'
 import { check, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
 import { KNOWN } from '../src/translate.js'
@@ -65,5 +68,20 @@ try {
       response.writeHead(body === undefined ? 404 : 200, { 'content-type': name.endsWith('.html') ? 'text/html' : 'text/javascript', 'cache-control': 'no-store' }).end(body ?? '')
     })
     server.listen(Number(process.env['PORT'] ?? 0), '127.0.0.1', () => { const at = server.address(); console.log(`${app}: http://127.0.0.1:${typeof at === 'object' ? at!.port : ''}/`) })
-  } else throw new Error('try, take, spec, release <module>, lists, or all')
+  } else if (command === 'page') {
+    const [, , , , folder, name = module] = process.argv, topic = module.toLowerCase()
+    if (!folder) throw new Error('Say in which folder the page is to be')
+    for (const step of ['take', 'spec', 'release']) process.stdout.write((await run(process.execPath, [...process.execArgv, self, step, module])).stdout)
+    const { reducer } = makeApp(await readFile(out(`${module}.program`), 'utf8'), module), manifest = `${folder}/tendril.json`
+    if (reducer === null) throw new Error(`${module} is over no topic of its own. A page of Tendriller can have only those that are`)
+    await mkdir(`${folder}/verified`, { recursive: true })
+    await writeFile(`${folder}/verified/rules.mjs`, reducer)
+    for (const [from, to] of [['spec.json', 'spec.json'], ['release', 'app.release']]) await writeFile(`${folder}/verified/${to}`, await readFile(out(`${module}.${from}`)))
+    if (!existsSync(manifest)) await writeFile(manifest, JSON.stringify({ format: 'tendriller-page/v1', name: topic, title: name, verified: { module, topic, releases: 'app' } }, null, 2) + '\n')
+    console.log(`${folder}  a page for Tendriller`)
+  } else if (command === 'tendriller') {
+    // Here the first argument is the folder
+    await mkdir(module, { recursive: true })
+    for (const [name, bytes] of Object.entries(await buildForTendriller())) { await writeFile(`${module}/${name}`, bytes); console.log(`${module}/${name}  ${Math.ceil(bytes.length / 1024)} KB`) }
+  } else throw new Error('try, take, spec, release, page <module>, tendriller <folder>, lists, or all')
 } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1 }

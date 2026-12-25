@@ -8,3 +8,4 @@ import { showApp, type Parts, type Session } from './screen.js'
 export const parts: Parts = { ...plain, ...inputs, ...many, ...drawn }
 /** Show the app that the page's Worker has (`provedApp`) in an element. The answer takes it away again. */
 export const show = (element: Element, session: Session): Promise<() => void> => showApp(element, session, parts)
+export type { Session }

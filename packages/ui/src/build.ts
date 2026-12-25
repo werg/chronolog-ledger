@@ -1,4 +1,4 @@
-/** What a page ships to have an app, each file complete in itself, as a Tendriller page takes them. */
+/** An app as files: for Tendriller's pages, and by itself to try it. */
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -6,21 +6,6 @@ import { build } from 'esbuild'
 import { makeApp } from './app.js'
 import { checker } from './lean.js'
 
-export interface PageAsked {
-  /** The app's module in Lean. */
-  readonly module: string
-  /** The topic that has its rules, and the one that takes its releases. */
-  readonly topic: string
-  readonly releases: string
-}
-/** None of it has the app: that comes from the log, and so a new release needs no new page. */
-export interface PageFiles {
-  /** Runs in the page's Worker, beside the key. */
-  readonly 'worker-extensions.mjs': string
-  /** For the tab: `show(element, session)`. */
-  readonly 'app.mjs': string
-  readonly 'app.css': string
-}
 export interface TryAsked {
   /** What `lean-program` gave for it. */
   readonly program: string
@@ -47,11 +32,14 @@ async function bundle(contents: string, files: Made = {}): Promise<string> {
   return made.outputFiles[0]!.text
 }
 
-export async function buildPage({ module, topic, releases }: PageAsked): Promise<PageFiles> {
-  const [worker, tab, css] = await Promise.all([
-    bundle(`import { ofTopic, provedApp } from './device.js'\nimport { released } from './release.js'\nexport default provedApp(released(${JSON.stringify(releases)}, ${JSON.stringify(module)}), ofTopic(${JSON.stringify(topic)}))`),
-    bundle(`export { show } from './web/index.js'`), readFile(here('./web/style.css'), 'utf8')])
-  return { 'worker-extensions.mjs': worker, 'app.mjs': tab, 'app.css': css }
+/** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
+export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
+  const made = await build({
+    entryPoints: Object.fromEntries(['worker', 'tab', 'owner'].map(name => [name, here(`./tendriller/${name}.ts`)])), absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
+    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'text' }, external: ['@chronolog/*'],
+  })
+  const types = await Promise.all(['worker', 'tab', 'owner'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
+  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...Object.fromEntries(types), 'lean-program.wasm': await checker() }
 }
 
 /** The app by itself (`tryApp`): two people's screens on one page, on a log that is only there. Any server of files will do. */
