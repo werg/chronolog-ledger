@@ -105,13 +105,18 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 
 **New:** the form of `view` and `update` with its renderer; amounts that carry their evidence; `tendril verify`; the list of what is proved and what joins it; the joined model in Lean, of which `Window.lean` is the first piece.
 
+**Pages** (`formal/pages`): what a page does to the ledger is proved once, for every page. A page is written in Lean and only names what the ledger says and what is sent to it; a small proved part
+fills these in, makes the document with its listeners, and says what comes of a press. So its author proves nothing, and what is rich about a page is outside of the proof without being able to get into
+it. `from_press_to_ledger` joins this to `Window.lean`. The terms that the proof checker reads are the ones that are translated for the browser. This takes the place of whole frontends in a proof
+language for exact Wasm, which Rattle is and which stays right for contracts.
+
 ## 7. In which order
 
 1. *Done:* the window's hole; S1 for keys.
 2. The account's wish; signatures that say for whom they speak; the most an ask may give. **These come first:** they carry S1 from keys to accounts, where people's money lies, and from one program to any.
 3. Namlu's window from the bytes, and one review in the rules' module.
 4. Releases with their derivation, and `tendril verify`. Receipts of the OS.
-5. One page as `view` and `update`: the ledger's demo, with S2 and S3 as its laws.
+5. *Begun* (`formal/pages`): a page as `view` and `update`, with its theorems, in three browsers. Next: over the device's real state, with the signing joined to it, then as a release on a log that names its export.
 6. The list of what is proved, shown to people.
 
 Each is of use without those after it.

@@ -1,0 +1,50 @@
+# Pages of which one can prove what they do to the ledger
+
+A page is written in Lean: a model, what comes next, and a `view`. It is written freely and nothing of it has to be proved. The theorems are about **every** page,
+because a page can't write what the ledger says or what is sent to it. It only names them, and `draw` puts them there.
+
+| | |
+|---|---|
+| `Page.lean` | What a page can be made of, the document that comes of it with every element and listener, and the theorems |
+| `Money.lean` | What there is to show and to offer about somebody's money, and one page |
+| `OnLedger.lean` | From a press to what the ledger does, over the ledger's model in `../lean` |
+| `Cheat.lean` | A page that would like to deceive somebody |
+| `Checks.lean` | What the theorems speak of does happen; which axioms they rest on |
+| `run/translate.mjs` | From the terms that a proof checker has read to JavaScript |
+| `run/screen.mjs` | Makes the elements in the browser |
+
+## What is proved
+
+- **Nothing is sent but by a press on a button that said so** (`Page.only_as_it_said`): whatever was typed and pressed before, and however the ledger changed meanwhile, the button was in the document
+  at that moment, had the words of just this request on it, and the request could be done.
+- **The ledger does what stood on the button, or nothing** (`Money.does_just_that`, `or_nothing`): that much goes from the one to the other, and no other balance changes.
+- **From the press to the ledger** (`Money.from_press_to_ledger`): over any history, whoever else does what, no more leaves somebody than the sum of the payments that they pressed.
+- What each listener is on, and what it does (`clicks`), and that what is typed goes to the page and nowhere else (`inputs`).
+- What is shown as a fact is one (`facts_true`), and the page's own words and pictures can't depend on what the ledger says (`apart`).
+- An author may prove more about their own page. `paid_as_typed`: what is paid is what stands in the field.
+
+## The page that runs is the one that was checked
+
+`run/export.sh` writes one file with the pages, the theorems and all that they rest on, as terms. A proof checker reads it (Chronolog's, `@chronolog/verify/lean`, runs in Wasm as a derivation: 2.3 s for the
+pages, 12 s for the theorem over the ledger), and `run/translate.mjs` makes the browser's module of the same terms. So neither Lean's compiler nor what made terms of the author's text has to be trusted.
+
+```
+EXPORTER=…/lean4export run/export.sh            # lean4export 3.1, built with the Lean of lean-toolchain
+node --test run/translate.test.mjs
+node run/browser.mjs ../../../tendriller out/pages.export
+```
+
+## What is trusted
+
+- **The checker, `run/translate.mjs` and `run/screen.mjs`**, and the browser. `run/browser.mjs` compares what is seen, covered and pressed in Chromium, Firefox and WebKit with the screen that the theorems
+  are about, also for `Cheat.lean`. It fails if a picture gets out of its box, an amount is drawn wrong or a listener is on another button.
+- **What runs the page** (`OnlyPage`): the key signs the payments that the page sent, and nothing else. No host does that yet.
+- What the device says of the ledger is taken as it comes. The theorem over the ledger needs nothing of it; what is shown does.
+
+## What is missing
+
+- A person's name on a button is not who it is: two people can have the same one.
+- A page can write "1000 points" itself. It can't know the amount, and only facts have a mark, but somebody may not see the difference.
+- The device's state, the signing and the release of a page on a log are not joined to this yet, and the translation doesn't run on the log.
+- Requests are payments. The other things that the ledger can do need their words and a theorem like `does_just_that`.
+- Looking somebody up goes through the whole list, so a page with 1000 people takes over a second to draw.

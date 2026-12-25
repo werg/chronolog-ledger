@@ -1,0 +1,23 @@
+name = "pages"
+version = "0.1.0"
+defaultTargets = ["Page", "Money", "Cheat", "OnLedger", "Checks"]
+
+[[lean_lib]]
+name = "Page"
+
+[[lean_lib]]
+name = "Money"
+
+[[lean_lib]]
+name = "Cheat"
+
+# What a payment does once it is sent is said over the model of the ledger
+[[lean_lib]]
+name = "OnLedger"
+
+[[require]]
+name = "chronolog-ledger"
+path = "../lean"
+
+[[lean_lib]]
+name = "Checks"
