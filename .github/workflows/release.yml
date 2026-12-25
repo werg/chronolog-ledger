@@ -124,7 +124,7 @@ jobs:
               flags=()
               if [[ "$version" == *-* ]]; then flags+=(--tag next); fi
               echo "Publishing ${name}@${version}"
-              if ! npm publish "$archive" --access public "${flags[@]}" --registry=https://registry.npmjs.org; then
+              if ! npm publish "./$archive" --access public "${flags[@]}" --registry=https://registry.npmjs.org; then
                 echo "::error::Failed to publish ${name}@${version} via OIDC. Run 'npm publish $archive --access public' once from a logged-in npm account and attach Trusted Publisher (werg/chronolog-ledger -> release.yml) on https://www.npmjs.com/package/@chronolog/ledger/access."
                 exit 1
               fi
