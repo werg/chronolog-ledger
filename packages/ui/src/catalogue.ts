@@ -61,6 +61,8 @@ export type ToggleEvent = readonly ['set', boolean]
 export interface TreeProps { readonly label: string; readonly nodes: readonly TreeNode[]; readonly opened: readonly string[]; readonly current: string | null }
 export interface TreeNode { readonly key: string; readonly parent: string | null; readonly label: string }
 export type TreeEvent = readonly ['chose', string] | readonly ['set', string, boolean]
+export interface WidgetProps { readonly title: string; readonly code: string; readonly data: string; readonly height: Num }
+export type WidgetEvent = readonly ['said', string]
 /** What each component is given, and what it can say. */
 export interface Catalogue {
   readonly badge: { readonly props: BadgeProps; readonly event: Never }
@@ -89,4 +91,5 @@ export interface Catalogue {
   readonly text: { readonly props: TextProps; readonly event: Never }
   readonly toggle: { readonly props: ToggleProps; readonly event: ToggleEvent }
   readonly tree: { readonly props: TreeProps; readonly event: TreeEvent }
+  readonly widget: { readonly props: WidgetProps; readonly event: WidgetEvent }
 }

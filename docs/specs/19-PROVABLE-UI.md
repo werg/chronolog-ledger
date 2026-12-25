@@ -58,8 +58,34 @@ its state is what the log says.
 bring files or change who is a member. It could still play an event that is possible on the screen, as if somebody had done it, so nothing but the renderer may run in the tab.
 A topic bound with `approves` refuses what comes past the app at the log as well; Chronolog has this for reducers after 0.5.0.
 
-*Open: Tendriller's own Worker serves its tab everything* (access `admin`), with its calls for members, access and releases beside those of the page. A proved page there needs a Worker that serves
-it as `serveApp` does, a policy that lets no other script into the tab, and proved apps for what an owner does. Until then none of this holds of a Tendriller page.
+## A page on Tendriller
+
+`pnpm ui page Board <folder>` makes a folder with the rules, the spec and the release. The page publishes no code: its document, the script in the tab and the Worker are Tendriller's, and the app
+comes from the page's log. The policy of the document lets nothing else run at that address, and the host refuses a publication that has a script or a document of its own. So the author of a page,
+or a library they use, has no place from which to change the proved part.
+
+*Not covered:* the host delivers the platform's own code, so it has to be trusted for that. What an owner does, such as members and releases, goes by the platform's program and not by a proved app.
+
+## Parts that others made
+
+Whether a script behaves can't be read off it, and one that can reach a single node of a page can reach all of it. So code that nobody proves is not inspected but kept apart (`Ui.widget`). It can be
+any program with any library: `Stars.lean` has a picker made with Material UI, as npm has it.
+
+| What could go wrong | What holds against it |
+|---|---|
+| It changes the proved part, or reads what the device keeps | It runs in a frame without an origin. One port joins it to the app: a text goes in, texts come out |
+| It draws over a button, or looks like one | It draws only inside its own frame, with its title above. A button drawn there sends nothing |
+| It says something to have it sent | Its text is an event as any other. The promise is about all of them, so an app that sends just because a widget said something breaks a promise about what somebody pressed |
+| It changes what stands on a button as somebody presses | For 500 ms after its words changed the drawing around it, nothing outside of it sends |
+| It tells others what it was given | Its document's policy has no network, no windows and no forms, and calls (WebRTC) are taken out of it |
+
+`packages/ui/test/widget.ts` runs a widget that tries all this, with a server that counts what comes, in Chromium, Firefox and WebKit.
+
+*What stays:* it can show something wrong inside its frame, take the keyboard's focus and use the processor. An app that shows a widget's words elsewhere shows what others wrote. Calls are the one
+way that no policy closes in every browser, so there the widget's document has to do it.
+
+Popular libraries can't themselves be proved: there is no complete description of JavaScript, CSS and a browser to prove them against. The catalogue is made with one (React Aria), whose components
+are trusted for what `shows` and `acts` say and tested for it. Any other is a widget.
 
 *What no page can promise:* what another person's device signs. They hold their own key and can write without any page. For their entries the rules hold, and the ledger's, not the promise.
 
@@ -73,4 +99,7 @@ it as `serveApp` does, a policy that lets no other script into the tab, and prov
 6. An app with all of it on a real log.
 7. A release that the log refuses without a checked proof.
 8. An app over a ledger (`formal/pay`).
-   *1 to 8 are done.*
+9. Pages on Tendriller, for apps with `Rules`.
+10. Parts that others made (`formal/ui/Stars.lean`).
+   *1 to 10 are done.*
+11. Apps over a ledger as Tendriller pages. `ui page` refuses them so far.

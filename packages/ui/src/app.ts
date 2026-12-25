@@ -30,6 +30,8 @@ export function makeApp(text: string, module: string, { quick = true }: { readon
     roots: signs ? [app, rules] : [app], types: TYPES,
     forms: { ...forms, happens: ['Ui.App.Happens', world, app] }, parts: PARTS,
   }, { quick })
+  const missing = [...new Set([...code.matchAll(/new Error\("([^"]+) can't be computed"\)/gu)].map(m => m[1]))]
+  if (missing.length > 0) throw new Error(`What the app does rests on what can't be computed: ${missing.join(', ')}. Some of Lean's own functions do, such as String.toNat?`)
   const own = parts.filter(p => !p.startsWith(CATALOGUE))
   if (own.length > 0) throw new Error(`An app is made of the catalogue's components. ${own.join(', ')} isn't one`)
   return {

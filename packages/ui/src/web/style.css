@@ -84,3 +84,6 @@
 @media (max-width: 640px) { .ui-points button { grid-template-columns: 90px 1fr auto; } .ui-side .ui-modal { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .ui * { transition: none !important; } }
 @media (forced-colors: active) { .ui [data-hue], .ui-bar span, .ui-track span { forced-color-adjust: none; } }
+.ui-widget { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; contain: paint; }
+.ui-widget figcaption { padding: 6px 12px; font-size: 13px; color: var(--quiet, inherit); border-bottom: 1px solid var(--line); }
+.ui-widget iframe { display: block; width: 100%; border: 0; background: #fff; color-scheme: light; }

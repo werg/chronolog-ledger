@@ -19,6 +19,9 @@ export type Sign = (once: Uint8Array) => Uint8Array | null
 interface Placed { readonly part: string; readonly props: Value; readonly plain: Data; readonly on: Value; readonly inside: readonly string[] }
 type Drawing = ReadonlyMap<string, Placed>
 const SEEN = 256
+/** What others made says things when it likes (`Ui.widget`), and by that it could put something under somebody's hand as they press. So for this many milliseconds after it changed what is drawn around it, nothing that somebody does sends anything. */
+export const SETTLES = 500
+const WIDGET = 'Ui.widget'
 export const ROOT = ''
 
 export const same = (a: unknown, b: unknown): boolean => {
@@ -27,6 +30,13 @@ export const same = (a: unknown, b: unknown): boolean => {
   const x = Object.keys(a), y = Object.keys(b)
   return x.length === y.length && x.every(k => Object.hasOwn(b, k) && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
 }
+
+/** Whether two drawings are the same but for what is in widgets. */
+const sameAround = (a: Drawing, b: Drawing): boolean => a.size === b.size && [...a].every(([at, x]) => {
+  const y = b.get(at)
+  return y !== undefined && x.part === y.part && same(x.inside, y.inside) && (x.part === WIDGET ? same(size(x), size(y)) : same(x.plain, y.plain))
+})
+const size = ({ plain }: Placed): unknown => { const { title, height } = plain as { title: string; height: Data }; return { title, height } }
 
 /** One app in one tab, somewhere in its course (`Ui.App.Run`). */
 export class LiveApp {
@@ -40,7 +50,8 @@ export class LiveApp {
   /** What the log said when each of the last drawings was made. */
   #seen = new Map<number, Value>()
   #count = 0
-  constructor(private readonly lean: AppModule, known: Known) {
+  #stirred = -Infinity
+  constructor(private readonly lean: AppModule, known: Known, private readonly clock: () => number = () => performance.now()) {
     const { read, roots, now } = lean, [, , , start, next, answered, view] = read('Ui.App', roots[lean.app]), parts = Object.keys(roots).filter(name => name !== lean.app)
     this.#app = { next, answered, view }
     this.#parts = new Map(parts.map(name => [now(roots[name]), name]))
@@ -129,9 +140,13 @@ export class LiveApp {
     }
     if (!here) return null
     const known = this.#known, [, model, sends] = lean.read('Prod', lean.call(this.#app.next, known, this.#model, lean.into('happens', here.happens))), [is, command] = lean.read('Option', sends)
+    const widget = this.#now().get(at)!.part === WIDGET
+    if (is === 'some' && !widget && this.clock() - this.#stirred < SETTLES) return null
     // What the new model is has to be known before what it was is let go
+    const before = widget ? this.#now() : null
     this.#model = lean.now(model)
     this.#drawing = null
+    if (before && !sameAround(before, this.#now())) this.#stirred = this.clock()
     return { command: is === 'some' ? lean.out('command', command) : null, sign: once => {
       if (lean.signed === null) return null
       const [, , bytes] = lean.read('Ui.Signed', lean.roots[lean.signed]), [is, made] = lean.read('Option', lean.call(bytes, lean.read('Ui.Known', known)[1], command, once))

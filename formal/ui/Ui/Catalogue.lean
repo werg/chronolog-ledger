@@ -324,4 +324,22 @@ abbrev chart : Component where
   name := "chart"; Props := ChartProps; Event := Chose
   shows p := p.label :: p.points.map (·.label); acts p | .chose k => (p.points.find? (·.key = k)).map ([·.label])
 
+-- ---- Of others
+
+structure WidgetProps where
+  title : String
+  /-- An ES module, whole. Its default export is called with an element and with `{ data, onData, say }`. `include_str` reads one from a file. -/
+  code : String
+  /-- What the app tells it. It is told again when this changes. -/
+  data : String
+  height : Nat
+/-- Whatever it likes to say, whenever it does. Nobody need have done anything. -/
+inductive WidgetEvent | said (text : String)
+/-- A program that nobody has proved anything about, made with whatever library. It draws in a frame of its own, from where it reaches neither the app nor the log, the network or
+    what the device keeps, and what it says is input like what somebody types. It acts on no words: so nothing that a promise wants words for can come of it, and what it shows
+    there is no part of what the app shows (`shows`). -/
+abbrev widget : Component where
+  name := "widget"; Props := WidgetProps; Event := WidgetEvent
+  shows p := [p.title]; acts _ _ := some []
+
 end Ui

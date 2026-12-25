@@ -32,13 +32,21 @@ async function bundle(contents: string, files: Made = {}): Promise<string> {
   return made.outputFiles[0]!.text
 }
 
+/** A widget as the one text that an app has of it (`Ui.widget`), with the libraries in it. */
+export async function buildWidget(file: string): Promise<string> {
+  const made = await build({ entryPoints: [file], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'text', '.svg': 'dataurl', '.woff2': 'dataurl' }, nodePaths: [here('../node_modules')] })
+  return made.outputFiles[0]!.text
+}
+
+const FOR_TENDRILLER = ['worker', 'tab', 'owner', 'widget']
 /** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
 export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
   const made = await build({
-    entryPoints: Object.fromEntries(['worker', 'tab', 'owner'].map(name => [name, here(`./tendriller/${name}.ts`)])), absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
+    entryPoints: Object.fromEntries(FOR_TENDRILLER.map(name => [name, here(`./tendriller/${name}.ts`)])), absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
     platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'text' }, external: ['@chronolog/*'],
   })
-  const types = await Promise.all(['worker', 'tab', 'owner'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
+  const types = await Promise.all(FOR_TENDRILLER.map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
   return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...Object.fromEntries(types), 'lean-program.wasm': await checker() }
 }
 

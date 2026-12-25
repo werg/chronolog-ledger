@@ -9,13 +9,13 @@ import { serveApp } from './serve.js'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { bindRules } from './bind.js'
 import { makeApp, type AppMade, type AppModule, type Node } from './app.js'
-import { bundled, LiveApp, ofTopic, provedApp, same, type Did, type Known, type Shown } from './device.js'
+import { bundled, LiveApp, ofTopic, provedApp, same, SETTLES, type Did, type Known, type Shown } from './device.js'
 import { QUICK, translate, type Lean } from './translate.js'
 
 // `packages/ui/scripts/ui.ts` makes them: `take Board` and `lists`
 const read = (name: string) => readFile(new URL(`../../../formal/ui/out/${name}.program`, import.meta.url), 'utf8')
 const LISTS = Object.keys(QUICK).filter(n => n.startsWith('List.') || n.startsWith('Ui.'))
-let made: AppMade, lean: AppModule, quick: Lean, slow: Lean
+let made: AppMade, lean: AppModule, stars: AppModule, quick: Lean, slow: Lean
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ui-')), lists = await read('Ui')
   made = makeApp(await read('Board'), 'Board')
@@ -23,6 +23,7 @@ beforeAll(async () => {
   const asked = { roots: [...LISTS, 'Nat.ble', 'Nat.add', 'Nat.decEq', 'instBEqOfDecidableEq', 'instDecidableEqNat'], types: ['Option'], forms: { texts: ['List', 'String'], nats: ['List', 'Nat'], lists: ['List', ['List', 'Nat']], nat: 'Nat', yes: 'Bool' } } as const
   try {
     lean = await load('device.mjs', made.device)
+    stars = await load('stars.mjs', makeApp(await read('Stars'), 'Stars').device)
     ;[quick, slow] = [await load('quick.mjs', translate(lists, asked).code), await load('slow.mjs', translate(lists, asked, { quick: false }).code)]
   } finally { await rm(dir, { recursive: true }) }
 }, 60_000)
@@ -126,6 +127,38 @@ describe('an app', () => {
     // The same component by a name of the author's
     const other = text.replace(id[0], `{"in":${id[1]},"str":{"pre":0,"str":"mine"}}`)
     expect(() => makeApp(other, 'Board')).toThrow("mine isn't one")
+  })
+  it('rests on nothing that can\'t be computed', async () => {
+    // As if the app's own `lanes` were an axiom
+    const rows = (await read('Board')).split('\n'), name = rows.map(r => /^\{"in":(\d+),"str":\{"pre":\d+,"str":"lanes"\}\}/u.exec(r)?.[1]).find(Boolean)!
+    const changed = rows.map(r => { const d = r.startsWith('{"def"') ? JSON.parse(r) as { def: { name: number; type: number; levelParams: unknown } } : null; return d?.def.name === Number(name) ? JSON.stringify({ axiom: { name: d.def.name, type: d.def.type, levelParams: d.def.levelParams, isUnsafe: false } }) : r })
+    expect(changed).not.toEqual(rows)
+    expect(() => makeApp(changed.join('\n'), 'Board')).toThrow("rests on what can't be computed: Board.lanes")
+  })
+})
+
+describe('an app with a widget', () => {
+  const none = { state: { given: [] }, me: 'ann' }, four = { label: 'Give 4 stars' }
+  it('takes what it says as something to look at, and sends nothing by it', () => {
+    let now = 0
+    const app = new LiveApp(stars, none, () => now)
+    for (const text of ['Give 5 stars', '-1', '6', '', '{"stars":5}', '4']) expect(act(app, 'widget', {}, ['said', text])).toMatchObject({ command: null })
+    expect(act(app, 'widget', {}, ['give'])).toBeNull()
+    now = SETTLES
+    expect(act(app, 'button', four, 'pressed')).toMatchObject({ command: { stars: 4 } })
+  })
+  it('sends nothing in the moment after it moved something under somebody\'s hand', () => {
+    let now = 0
+    const app = new LiveApp(stars, none, () => now)
+    act(app, 'widget', {}, ['said', '2'])
+    now += SETTLES
+    act(app, 'widget', {}, ['said', '4'])
+    now += SETTLES - 1
+    expect(act(app, 'button', four, 'pressed')).toBeNull()
+    // What changes nothing around it doesn't count, so it can't hold somebody up by talking
+    act(app, 'widget', {}, ['said', '4'])
+    now += 1
+    expect(act(app, 'button', four, 'pressed')).toMatchObject({ command: { stars: 4 } })
   })
 })
 

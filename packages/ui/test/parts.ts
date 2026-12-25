@@ -14,6 +14,7 @@ import { chromium, firefox, webkit, type Locator, type Page } from 'playwright-c
 import { catalogueModule } from '../src/app.js'
 import type { Catalogue } from '../src/catalogue.js'
 import type { Lean } from '../src/translate.js'
+import { WIDGET_DOCUMENT, WIDGET_PLACE, WIDGET_POLICY } from '../src/widget.js'
 
 type Kind = keyof Catalogue
 /** `on`: what was acted on. `gone`: what was there only during the gesture, by the words that could be read on it. */
@@ -86,6 +87,9 @@ part('board', board, { name: 'a press on a card', says: [['opened', 'a']], did: 
 for (const looks of ['bars', 'line', 'share'] as const) part('chart', { label: 'Cards in each lane', look: looks, points: [{ key: 'a', label: 'To do', value: 12 }, { key: 'b', label: 'Doing', value: 0 }, { key: 'c', label: 'Done', value: 31 }] },
   { name: 'a press', says: [['chose', 'c']], did: async p => { const b = p.getByRole('button', { name: /Done/u }); await b.click(); return [b] } })
 
+part('widget', { title: 'From elsewhere', code: 'export default (it, { data, say }) => { it.innerHTML = "<button>Say</button>"; it.firstChild.onclick = () => { say("not yet"); say("hello " + data); }; }', data: 'you', height: 80 },
+  { name: 'what it says', says: [['said', 'hello you']], did: async p => { await p.frameLocator('iframe').getByRole('button', { name: 'Say' }).click(); return [] } })
+
 const [engine = 'chromium', shots] = process.argv.slice(2), here = fileURLToPath(new URL('.', import.meta.url)), dir = await mkdtemp(join(tmpdir(), 'ui-parts-'))
 let failed = 0
 try {
@@ -129,7 +133,8 @@ try {
   await Promise.all(Array.from({ length: 4 }, async () => {
     const context = await browser.newContext({ viewport: { width: 900, height: 640 }, locale: 'en-US' }), page = await context.newPage()
     page.setDefaultTimeout(4000)
-    await page.setContent(html); await page.addScriptTag({ content: made.outputFiles[0]!.text })
+    await page.route('http://localhost:8123/**', route => route.fulfill(new URL(route.request().url()).pathname === WIDGET_PLACE ? { body: WIDGET_DOCUMENT, contentType: 'text/html', headers: { 'content-security-policy': WIDGET_POLICY } } : { body: html, contentType: 'text/html' }))
+    await page.goto('http://localhost:8123/'); await page.addScriptTag({ content: made.outputFiles[0]!.text })
     for (let next = queue.shift(); next; next = queue.shift()) await one(page, ...next)
   }))
   if (untried.size > 0) { failed++; console.log(`✗ no case for ${[...untried].join(', ')}`) }
