@@ -1,6 +1,16 @@
 # 19 · Provable interfaces
 
-Status: JSX-in-Lean over `.d.ts`-generated library tables (`formal/ui/Ui/Core.lean`, `Ui/Jsx.lean`, `packages/ui/src/elements.ts`, `web/screen.ts`, `web/seen.ts`), proof-checked releases (`release.ts`, `lean-program.wasm`), and bare-key ledger payments (`formal/pay`) are built or in progress on the current branch. The Guard inversion with truthful `means` (§1–§3), four sending places and three-context isolation (§2–§3), unified ledger/contract `means` after signature scoping (§4), laws over whole histories (§5), open styling and Radix/Tailwind packs (§6), and device-local verification for custom and alternative interfaces (§7) are the target design that supersedes the earlier catalogue and `View.Says` promise.
+Status: built, but for what this table names. How to write an app is in [`formal/ui/README.md`](../../formal/ui/README.md).
+
+| Part | Built | Not built |
+|---|---|---|
+| Words and Guard (§1–§3) | `means` with who gave a name; the four sending places; what has to be read there, decided by a proved function (`Ui/Read.lean`); the Guard beside the key, with its answers put together by a module that is proved in Rattle (`guard.wasm`); an app's own Worker without an origin, and an end for one that hangs (`packages/ui/src/apart.ts`); checks of the hand, covering, contrast and dwell in three browsers (`web/seen.ts`) | Owner's actions: a tab of a verified page can take none (`serve.ts`), and Tendriller's own window does them without the Guard. A drawing without any library, should one break |
+| Same words, same effect (§2) | Proved for all four apps, and `ui spec` refuses an owner without it | |
+| Ledger (§4) | Bare keys: paying, offering, letting somebody take, taking back (`formal/pay`), with one theorem from the press to the ledger over any history; one `review` in Rust and Lean, held together by tests | Accounts with several devices, rights with limits, and going on in the passkey window; pools; a verified Tendriller page over a ledger. What holds the keys comes first: wallet or passkey |
+| Laws over histories (§5) | Whole traces, `CanSend`, no leaks through links and pictures; proved for the apps that are here | Finality and disputes as something that a law speaks of |
+| Libraries (§6) | Material UI with charts and trees, by generation; themes for light and dark; pictures from the log | A second generated library, such as Radix |
+| Other interfaces (§7) | Checking on the device, `World.combine`, and the Guard's sheet for any code that asks (`app.propose`) | A place where people find them |
+| Checkers (§8) | `lean-program` on the log. `ui second` puts the same proofs before nanoda, with all of Lean's library that they rest on | nanoda as something that a log asks for |
 
 ## 1. What it is for, and the core inversion
 
@@ -17,7 +27,7 @@ A proof that "the right words stood *somewhere* on the screen" (`View.Says`) is 
 |---|---|---|
 | **Owner (`Rules` / `Signed` + `means`)** | State, commands, preconditions, truthful structured `means` (including owner actions), and optional history laws | Owner's one-time proof that `means` describes the effect of `apply` / the ledger, and that same words mean the same effect |
 | **Guard Worker (isolated, beside the key)** | Checking `means`, enforcing one gesture → at most one command, signing/submitting only checked commands | Small, isolated codebase; target for compilation with our proved **Rattle** fork down to Wasm bytes |
-| **App Worker (isolated from tab and Guard)** | Running the app (`Model`, `view`, `next`), keeping untrusted/complex app computation out of both the tab and the Guard | Checked on the log (or device) by Lean's kernel (`lean-program.wasm`, plus a second checker for high-value logs) against the owner's history laws |
+| **App Worker (isolated from tab and Guard)** | Running the app (`Model`, `view`, `next`), keeping untrusted/complex app computation out of both the tab and the Guard | Checked on the log (or device) by Lean's kernel (`lean-program.wasm`) against the owner's history laws |
 | **Tab (`screen.ts`, `seen.ts`)** | Drawing pinned library packs, filling sending places from `means`, checking real hand gestures and visibility/covering | `.d.ts`-generated library tables, targeted hostile browser tests in three browsers, Tendriller signed shell (`tendril verify`) |
 
 ## 2. The owner's words (`means`), preconditions, and the four sending places
@@ -36,7 +46,7 @@ means : State → Command → Option Sentence
 - **Preconditions against post-click races:** the Guard only sees state up to the click. To prevent a concurrent write from changing the meaning of an in-flight command, a command carries the facts it relied on (chosen by the owner so harmless concurrent edits do not cause needless refusals), and `apply` or the ledger refuses the command if those facts no longer hold when it is applied.
 - **Structured sentences for translations and icons:** `means` returns a **structured sentence** (typed parts + owner-approved wording templates per language, including accessible names for icon buttons), not a hardcoded English string. It normalizes or rejects Unicode control characters, Bidi/RTL overrides, zero-width characters, and confusable punctuation (`LOOKS_LIKE_OURS`).
 - **Names carry their source (provenance, not collision-only suffixes):** adding a suffix only on collision fails when a stranger names themselves *"Alice"* and the real Alice is not listed. `means` always shows **who gave a name** (e.g., *your contacts*, *log directory*, *issuer-signed asset*, or *self-declared by `a1b2…`*).
-- **Owner and administrative actions have `means` too:** membership changes, topic bindings, app releases, and **changing `means` itself** are commands with their own `means` and go through the same Guard, so no log write bypasses verification.
+- **Owner and administrative actions have `means` too** (not built): membership changes, topic bindings, app releases, and **changing `means` itself** are to be commands with their own `means` that go through the same Guard. Until then a verified page refuses them all. They hang on what a person proves with their passkey, so they come with that.
 - **Four sending places, so normal interfaces stay natural:**
   1. **Action trigger / drag pair** — a button (`"Pay 12.50 ku to Alice"`), icon button (accessible name + label), or drag-and-drop pair (`what` card onto `onto` lane).
   2. **Direct input** — a checkbox, switch, select, slider, or shared text editor, where what somebody sets *is* what is sent (its label and new value together are `means`).
@@ -62,7 +72,7 @@ means : State → Command → Option Sentence
 - **Scoped dwell window:** a sending place cannot fire during a brief stability window after **its own words or position** changed—never blocked by unrelated updates elsewhere on a live page—and **dragging is exempt**.
 - **Contrast and font size:** checked once per theme, *and* enforced on the sending place itself (either by locking the sending place's own typography/color surface to validated theme tokens or by checking effective opacity, minimum font size, and contrast on that one element at click time).
 - **Top Layer and modal masking:** Guard confirmation sheets render in the browser's Top Layer; in Lean (`Ui/Core.lean`), an open modal/drawer (`modal := true`, `shut := false`) masks background sibling views from `Says` and `Did`.
-- **Safe-mode escape hatch:** the platform ships a minimal unstyled fallback driven directly from the Guard and canonical `means`, so a broken or revoked Library Pack can never trap user funds.
+- **If a library breaks** (not built): a drawing with no library at all, out of the Guard and `means` alone, so that nobody's money hangs on one. It has to have inputs that work, or it helps nobody.
 
 ## 4. One meaning everywhere: Ledger, accounts, and contracts
 
@@ -94,8 +104,8 @@ Because the Guard already guarantees WYSIWYS command meaning and one-gesture-one
 
 - **JSX in Lean, zero app JS in the tab:** authors write views in Lean with React-style JSX (`formal/ui/Ui/Jsx.lean`) over generic `View.el` (`formal/ui/Ui/Core.lean`). Only our signed renderer (`screen.ts`) and pinned library packs run in the tab.
 - **Libraries by generation (`elements.ts`):** each **Library Pack** is generated from the package's TypeScript `.d.ts` types into a hash-pinned `elements.json` table (plain props, slots, safe style schema, `opens`, `modal`, `known`, `place`, `typed`, gesture handlers), pinned in Chronolog CAS, and tested automatically in Chromium, Firefox, and WebKit—with targeted hostile tests covering covering, `pointer-events: none`, CSS text, contrast, and Accessibility Tree parity. Minimal hash-pinned glue (such as `extra.tsx`) is permitted only where a library requires render-props or hooks, held to the same tests.
-- **First two packs:** Material UI (`@mui/material`, `@mui/x-charts`, `@mui/x-tree-view`) and **Radix with Tailwind**.
-- **Open styling, themes, icons, and CAS media** *(opened only after the covering and CSS-text holes in §3 are closed)*: apps declare plain themes/design tokens, use rich `sx`/Tailwind styling (colors, borders, radii, shadows, typography, responsive layouts, transitions—with `pointer-events: none` and CSS `content` disallowed), use pinned icon sets, and render `<Img cas={hash} alt="..." />` directly from Chronolog CAS with zero external network access.
+- **First generated library table & future packs:** Material UI (`@mui/material`, `@mui/x-charts`, `@mui/x-tree-view`), React Aria, CodeMirror, pinned vector `<Icon>`, and CAS `<Img>` (generated directly from TypeScript `.d.ts` into `elements.json`); the next one, such as Radix, comes the same way: by its types, and not as components written by hand.
+- **Open styling, validated themes, icons, and CAS media** *(now enabled with covering, `pointer-events: none`, and CSS-text holes closed)*: apps declare WCAG AA light/dark themes (`UiTheme`, checked once on load for contrast, size, and pinned system font stacks), use rich safe `sx` styling (with `pointerEvents`, `content`, `position`, `zIndex`, `opacity`, and `transform` disallowed), use pinned `<Icon symbol="..." />` symbols, and render `<Img cas={hash} alt="..." />` fetched strictly from the log's public CAS via `app.picture` (served as `blob:` URLs with zero external network access).
 - **Many skins, one proved brain:** any designer or agent can publish a new visual release—or switch library packs—over the same `rules`, `means`, and history laws.
 
 ## 7. Custom and alternative interfaces
@@ -117,23 +127,23 @@ Whoever relies on an interface brings their own pins (Spec 01). A log's `release
 For a log's default app (or a curated UI registry topic), the owner pins: `rules` (or `Signed`), `means` (with its truthfulness and same-words-same-effect proofs), optional history laws, and the checker(s). A log may also pin recommended Library Pack hashes for its default release; for alternative UIs, the user's device decides which signed Library Packs it trusts (§7).
 
 - **A release** carries the app, its proof of the owner's history laws (if any), and the pinned Library Pack hash it targets.
-- **The log checks it** as a deterministic derivation (`lean-program.wasm`, plus a second independent checker such as `nanoda` or `lean4lean` for high-value releases). Releases using new axioms beyond Lean's three, mismatched pinned names, or malformed pack references are refused.
+- **The log checks it** as a deterministic derivation (`lean-program.wasm`). Whoever doesn't want to go by one kernel has nanoda look at the same proofs (`ui second`). Releases using new axioms beyond Lean's three, mismatched pinned names, or malformed pack references are refused.
 - **Signed platform shell:** Tendriller signs the platform's document, renderer (`screen.ts`), App Worker host, Guard Worker, and pinned Library Pack bundles, verified with `tendril verify` (Tendriller `e330c5ea`). Strict CSP forbids inline scripts, `eval`, and external network fetches; the host refuses any app publication containing its own HTML or JS.
 
 | Trusted for **command meaning** (`means`) | Additional trust for **history laws** |
 |---|---|
 | The browser and device; ML-DSA and SHA-256 | `translate.ts` running the app in the App Worker |
-| The Guard Worker (small; target for our Rattle fork) | The Lean proof checkers (`lean-program.wasm` + secondary checker) |
+| The Guard Worker (small; target for our Rattle fork) | The Lean proof checker (`lean-program.wasm`) |
 | **How `means` runs:** for `Rules` topics, `translate.ts` running `means` (until `means` too is Rattle-compiled); for the ledger, Rust `crates/ledger` `review` (connected to Lean `Review.lean` by `review-parity` tests today, Aeneas proof next) | Authenticated `World` feeding `StateTree` / finality cuts from Chronolog |
 | `screen.ts` + `seen.ts` (signed platform shell, `tendril verify`) and pinned Library Pack builds | |
 | Owner's proofs that `means` matches `apply` / the ledger | |
 
 *What no page can promise:* what another person's device signs without any page. For their entries the topic's rules and the ledger's kernel hold, not an app's laws.
 
-## 9. Order of work
+## 9. What comes next
 
-1. **Commands in the view + truthful `means` + preconditions.** Put the command in the view itself; add structured, localized `means` (with name provenance, owner proofs tying `means` to effect and same-words-same-effect, and relied-on preconditions in `apply`); port `Board`, `Stars`, and `Pay`.
-2. **Four sending places, three-context split, owner actions, and hardened `seen.ts`.** Implement the four sending places filled directly from `means` (forbidding app images, CSS text, and untrusted fonts inside them while allowing pinned theme fonts and icons); separate Tab, App Worker, and Guard Worker (with one-gesture-one-command); keep `window.event` (zero `userActivation` fallback for commands), close `pointer-events: none` covering, scope dwell to the sending place (exempting dragging), add Lean modal masking, and add `means` for owner actions (members, releases, changing `means`).
-3. **Signature scope, then ledger `means`, accounts, and passkeys.** Land Spec 18 §6 signature scoping (whom a signature speaks for + ask caps); move canonical `review` into `crates/ledger` Wasm shared by pages, Tier-1 external clients, and the passkey approval window (linked to Lean by `review-parity` → Aeneas); prove `account.wasm` + scoped Worker `Right`s + passkey escalation; add `World.combine`; build the flagship **Account + Rows/Offers** app (then **Pool + `wayOut`**) and enable ledger apps in `ui page`.
-4. **Open styling, themes, generated packs, and alternative UIs** *(only once the covering and CSS-text holes in step 2 are closed)*. Open safe styling, themes, icons, and CAS media; generalize `elements.ts` into hash-pinned generated packs; ship **Radix + Tailwind** beside MUI; add device-local verification for alternative UIs (Tiers 2–3) and Safe-Mode fallback.
-5. **History laws, second checker, and proved Guard.** Support full `App.Run` and 2-run relational laws in releases and device-local checks (liveness, `no_second`, S2/S3 authenticated finality/disputes, and 2-run non-interference covering commands, links, and image fetches); add a second Lean checker (`nanoda`/`lean4lean`); run targeted hostile browser tests and Accessibility Tree parity checks (plus optional property-based pack checks); compile the Guard (and where feasible `means`) with our Rattle fork.
+1. **Passkeys and wallets:** who holds the key that a verified page signs with. On it hang accounts with limits, owner's actions through the Guard, and ledger apps on Tendriller's verified pages.
+2. **A second generated library**, and with it a way for a log to say which build of a library a release is for.
+3. **Pools with a way out that is always there** (`wayOut`), as the next app over the ledger.
+4. **Finality and disputes in what an app knows**, so that a law can speak of them.
+5. **`review` proved from its Rust source** in place of tests that hold it to Lean's.

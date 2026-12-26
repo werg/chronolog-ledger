@@ -12,7 +12,6 @@
     "./second": "./src/second.ts",
     "./workers": "./src/workers.ts",
     "./local-verify": "./src/local-verify.ts",
-    "./packs": "./src/packs.ts",
     "./theme": "./src/web/theme.ts",
     "./serve": "./src/serve.ts",
     "./bind": "./src/bind.ts",

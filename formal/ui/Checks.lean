@@ -59,7 +59,3 @@ end Checks
 #guard_msgs in #print axioms Ui.Guard.always_read
 /-- info: 'Ui.Guard.same_words_same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ui.Guard.same_words_same_effect
-/-- info: 'Ui.Owner.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ui.Owner.same_effect
-/-- info: 'Ui.Owner.means_true' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ui.Owner.means_true

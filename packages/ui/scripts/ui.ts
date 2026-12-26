@@ -103,10 +103,11 @@ try {
     if (!folder) throw new Error('Say in which folder the page is to be')
     for (const step of ['take', 'spec', 'release']) process.stdout.write((await run(process.execPath, [...process.execArgv, self, step, module])).stdout)
     const { reducer } = makeApp(await readFile(out(`${module}.program`), 'utf8'), module), manifest = `${folder}/tendril.json`
+    if (reducer === null) throw new Error(`${module} signs for a ledger, and a verified page of Tendriller has none. An own page can have it: packages/page/src/app.ts`)
     await mkdir(`${folder}/verified`, { recursive: true })
-    if (reducer !== null) await writeFile(`${folder}/verified/rules.mjs`, `// @ts-nocheck Made of the app (ui page ${module}). Its log runs it.\n${reducer}`)
+    await writeFile(`${folder}/verified/rules.mjs`, `// @ts-nocheck Made of the app (ui page ${module}). Its log runs it.\n${reducer}`)
     for (const [from, to] of [['spec.json', 'spec.json'], ['release', 'app.release']]) await writeFile(`${folder}/verified/${to}`, await readFile(out(`${module}.${from}`)))
-    const verified = reducer !== null ? { module, topic, releases: 'app' } : { module, ledger: true, releases: 'app' }
+    const verified = { module, topic, releases: 'app' }
     if (!existsSync(manifest)) await writeFile(manifest, JSON.stringify({ format: 'tendriller-page/v1', name: topic, title: name, verified }, null, 2) + '\n')
     console.log(`${folder}  a page for Tendriller`)
   } else if (command === 'tendriller') {

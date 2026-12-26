@@ -1,10 +1,11 @@
 # Apps with proofs
 
-An app is written in Lean. Its screen is made of the components of a catalogue (`Ui/Catalogue.lean`), and what each command means is promised and proved. A log takes a release only with that
-proof, and every device runs the terms that the log's checker read. What this proves and what it trusts: [Spec 19](../../docs/specs/19-PROVABLE-UI.md).
+An app is written in Lean, with the elements of Material UI and a few other libraries. The owner of a log says once what each command means, in words, and a Guard beside the device's key
+lets a command through only if just these words stood where somebody acted. That holds for every app, proved or not. What an author proves is what their app does over time. What all this
+trusts: [Spec 19](../../docs/specs/19-PROVABLE-UI.md).
 
-`Board.lean` here is a whole app over a topic of its own. [`../pay/Pay.lean`](../pay/Pay.lean) is one over a ledger, where the device's key signs what the app sends.
-`Stars.lean` is the smallest.
+`Board.lean` is a whole app over a topic of its own, and `Stars.lean` the smallest one. [`../pay/Pay.lean`](../pay/Pay.lean) and [`../pay/Account.lean`](../pay/Account.lean) are over a ledger, where the device's key
+signs what the app sends. `Gallery.lean` has nearly every element.
 
 ## A module
 
@@ -12,12 +13,38 @@ A module `Board` has these names:
 
 | Name | What it is | Whose it is |
 |---|---|---|
-| `Board.rules` | `Rules`: the state, the commands and what they do. Or `Signed`: which bytes a command is, for a program of another kind | the log's owner's |
-| `Board.promise` | What each command means: of what the device knows, what is on the screen, and the words on what somebody acted on | the log's owner's |
+| `Board.rules` | `Rules`: the state, the commands, what they do (`apply`) and what they mean (`means`). Or `Signed`: `means`, and which bytes a command is, for a program of another kind | the log's owner's |
+| `Board.same_effect` | The proof of `rules.SameEffect`: the same words always do the same. `ui spec` doesn't go on without it | the log's owner's |
+| `Board.promise` | A law over everything that an app sends, links to and shows pictures of, from its start on (`HistoryLaw`) | the log's owner's |
 | `Board.app` | The model, the view, and what comes of each event | the author's, new in each release |
-| `Board.keeps` | The proof of `app.Keeps promise` | the author's, new in each release |
+| `Board.keeps` | The proof of `app.KeepsHistory promise` | the author's, new in each release |
 
 State and commands are plain data: structures, inductive types, lists, options, numbers, texts and bytes, without functions or proofs in them.
+
+`means` gives a `Sentence`, or nothing if the command can't be sent now. Its `kind` says where it may stand:
+
+| Kind | Where | What has to be read there |
+|---|---|---|
+| `action` | A button, or what is dragged and where to | The title |
+| `input` | A control that sends what is set | Its label and what it is set to |
+| `form` | A form | The title, each field with what is in it, and the button |
+| `sheet` | The Guard's own sheet, over the page | All of it. An app asks for it from any button (`sendSheet`), and the Guard puts it up by itself for what the owner wants there |
+
+A name in a sentence says who gave it (`NameSource`), since anybody can call themselves "Ada". A command also has in it what somebody saw (`remove (key) (title)`), and `apply` refuses it if that is no longer so.
+
+## Views
+
+JSX, as in React, with the properties that the libraries have. `{.each xs key f}`, `{.when b x}` and `match` stand where JavaScript has `map`, `&&` and `? :`.
+
+```lean
+<Button variant="contained" send={Command.mk m.chosen} after={.cleared}>{words m.chosen}</Button>
+```
+
+`onClick`, `onChange` and the like make an event for the app's own `next`. `send`, `sendForm` and `sendSheet` hand a command to the Guard, and the words on such a button are the owner's, whatever the app
+writes there. `<Img cas={hash} alt="…"/>` shows public content of the log; no other address is ever asked for a picture.
+
+What there is stands in `Ui/elements.json`. `pnpm ui elements` makes it of the types of the installed libraries (`packages/ui/src/elements.ts`), and that is how another library comes in: by its types, and without a
+component written by hand. The libraries themselves are trusted. What they may be given isn't: no `dangerouslySetInnerHTML`, no functions, no addresses.
 
 ## From the file to a page
 
@@ -25,29 +52,26 @@ State and commands are plain data: structures, inductive types, lists, options, 
 pnpm ui try Board Tasks    # two people's screens side by side, proved or not. Open the address that it says
 pnpm ui spec Board         # what a log asks of each release: the owner makes it, whenever the rules, the promise or the libraries change
 pnpm ui release Board      # the app with its proof, held to that spec
+pnpm ui second Board       # another proof checker, by other people, looks at the same proofs. NANODA says where it is
+pnpm ui page Board <folder>   # a page for Tendriller. It has the rules, the spec and the release in it, and no code
 ```
 
-The files are in `out/`. On the log, once: `bindRules(app, 'tasks', makeApp(program, 'Board').reducer)` for an app with `Rules`, and `bindReleases(app, 'releases', await checker(), spec)`. Then each
-version is `release(app, 'releases', id, file)`, by whoever has the capability `publisher`. `pnpm ui page Board <folder>` makes a Tendriller page of it: the folder has the rules, the spec and the release, and no code. What it publishes stays
-the same when a new version comes.
+The files are in `out/`. On a log without Tendriller, once: `bindRules(app, 'tasks', makeApp(program, 'Board').reducer)` for an app with `Rules`, and `bindReleases(app, 'releases', await checker(), spec)`. Then each
+version is `release(app, 'releases', id, file)`, by whoever has the capability `publisher`.
 
-## Libraries
+An app needn't come from the log. `verifyAlternativeUi` checks any app over the same rules on the device itself, and `localVerified` runs it with the same Guard.
 
-`pnpm ui try Board Tasks --material` draws the same app with Material UI. The proof doesn't change, since it is about the components' descriptions.
+Lean's `String.toNat?`, `String.contains` and a few others can't be computed on a device. `pnpm ui take` says so.
 
-To add a component, describe it in `Ui/Catalogue.lean` and draw it in `packages/ui/src/web` for each library, with a case in `packages/ui/test/parts.ts`. To add a library, name what may be used of it in
-`TRUSTED` (`packages/ui/src/boundary.ts`), and write a file as `web/material.tsx`. What opens over the page or keeps the focus has to be all of one library. `boundary.test.ts` says where a component's
-code does more than it may.
+## Proofs
 
-Lean's `String.toNat?` and a few others can't be translated. `pnpm ui take` says so.
+- `KeepsHistory` goes by induction over `Guard.Run`. If the law is about each moment by itself, all cases come down to one lemma about the view (`view_quiet` in `Stars.lean`).
+- `simp [ui, View.when, View.each]` works out what a view links to, fetches or lets somebody do. `shown [view, …]` proves that somebody can do a certain thing with it.
+- For `SameEffect` the words have to tell one command from another. `Pay.amount_inj` and `Pay.amount_then` read an amount back from a text.
+- `Guard.always_means`, `Guard.always_read` and `Guard.on_the_log` are there for every app. `OnLedger.Writes.most` ([`../pay/OnLedger.lean`](../pay/OnLedger.lean)) bounds what all that was sent can take from somebody on a ledger.
 
-## Proving `keeps`
+`Checks.lean` has examples that must be refused, and what every theorem rests on: Lean's own three axioms.
 
-The proof goes through everything that somebody can do with the screen.
+## Tests
 
-- `parts [view, …] at did` takes the view apart: one case for each component. `rcases` then gives the event `ev`, that the component allows it, `a`, and what comes of it, `o`.
-- Most cases send nothing: `cases ev <;> cases o <;> cases sent`.
-- For a button that sends, `Ui.on_some a` says that it was enabled and which words stood on it.
-- `shown [view, …]` proves that words are somewhere on the screen.
-
-An app that breaks its promise has no such proof. `Checks.lean` has two, with the proofs that they can't be proved.
+`pnpm ui all` makes what the tests read. `packages/ui/test/{board,gallery,pay,apart}.ts` run in Chromium, Firefox and WebKit. In a test without a browser, `Trial` (`@chronolog-ledger/ui/testing`) acts as a tab does.

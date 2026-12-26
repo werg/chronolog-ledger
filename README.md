@@ -42,7 +42,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 15 | [ONE-WAY-FOR-EACH-THING](docs/specs/15-ONE-WAY-FOR-EACH-THING.md) | *Which mechanisms do the same job, and which one stays?* Design, being checked: three guards against twice, one limit, one permission, one way between ledgers, two presets, ten kinds of rows instead of eighteen tables |
 | 17 | [ROWS, PROGRAMS AND LAWS](docs/specs/17-LAWS.md) | *How can anybody's program work with what belongs to others?* Built: rows that say how they may leave, so most programs need no proof, proofs for pools and for who is chosen, and laws that a ledger checks before it lets somebody's code in. Design: lanes, standing orders. |
 | 18 | [END TO END](docs/specs/18-END-TO-END.md) | *What is proved from what somebody sees to what the ledger does?* Built: the approval window's sum is the kernel's, and over any history nothing leaves a key but what its person was shown. Design: releases that name their build, receipts that others can check |
-| 19 | [PROVABLE INTERFACES](docs/specs/19-PROVABLE-UI.md) | *Can what somebody presses be proved to mean what it says?* Built: apps in Lean over a catalogue of components, logs that take a release only with its proof, and an app that pays ([how to write one](formal/ui/README.md)). |
+| 19 | [PROVABLE INTERFACES](docs/specs/19-PROVABLE-UI.md) | *Can what somebody presses be proved to mean what it says?* Built: apps in Lean with Material UI, a Guard that sends only what stood where somebody acted, logs that take a release only with its proof, and apps that pay and set money aside ([how to write one](formal/ui/README.md)). |
 
 What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
 
