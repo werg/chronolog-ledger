@@ -5,7 +5,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import type { MakeWorld } from '@chronolog-ledger/ui/device'
 import type { Verified } from '@chronolog-ledger/ui/tendriller'
-import { ofMoney } from '../money.js'
+import { ofMoney, type Members } from '../money.js'
 import type { WorkerContext } from '../worker.js'
 
 declare const LEDGER_PROGRAM: string
@@ -17,5 +17,5 @@ const program = async (app: LogApplicationSession, topic: string): Promise<Uint8
   return bytes
 }
 
-/** `currency`: `verified.currency` of the page's configuration. Each tab says which passkey is in use as it opens. */
-export const moneyWorld = ({ topic, currency }: Verified & { readonly currency: string }): MakeWorld<WorkerContext> => ofMoney({ currency, topic, program: app => program(app, topic) }, { key: null })
+/** `currency`: `verified.currency` of the page's configuration. `members`: the page's own list of people, and its way of removing one. Each tab says which passkey is in use as it opens. */
+export const moneyWorld = ({ topic, currency }: Verified & { readonly currency: string }, members: Members): MakeWorld<WorkerContext> => ofMoney({ currency, topic, program: app => program(app, topic), members }, { key: null })

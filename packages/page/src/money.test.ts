@@ -19,7 +19,7 @@ import { find, labelled, readOf, textsOf, type Which } from '@chronolog-ledger/u
 import { afterEach, beforeAll, expect, it } from 'vitest'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
-import { currencyOf, ofMoney } from './money.js'
+import { currencyOf, ofMoney, type Members } from './money.js'
 
 let made: AppMade, lean: AppModule
 beforeAll(async () => {
@@ -29,6 +29,12 @@ beforeAll(async () => {
 }, 60_000)
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
+
+/** On a log without accounts everybody is their one device. */
+const membersOf = (app: LogApplicationSession): Members => ({
+  removable: () => app.members().filter(m => m.principalHex !== app.identity.id).map(m => ({ who: m.principalHex, name: m.displayName ?? '' })),
+  remove: who => app.removeDevice(who),
+})
 
 /** A page's log as its owner has it once the app is there: nobody has said anything yet, and there is no money. */
 async function page(called: readonly [string, string] = ['points', 'points']) {
@@ -41,7 +47,7 @@ async function page(called: readonly [string, string] = ['points', 'points']) {
     await app.sync()
     if (n === 1) { await bindRules(app, 'money', made.reducer!); await app.sync() }
     const key = mldsa65PublicKeyFromSeedSync(await testPasskey(n).derive(approvalPurpose(ada.id))), places = new Map<string, Node>(), asks: Asked[] = [], ledger = LedgerSession.on(app)
-    const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), ofMoney({ currency: called[n - 1]!, topic: 'money', program: async () => program }, { key: null }))({ app, identity })
+    const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), ofMoney({ currency: called[n - 1]!, topic: 'money', program: async () => program, members: membersOf(app) }, { key: null }))({ app, identity })
     const stop = serveApp(app, port1 as unknown as LogOwnerPort, served), tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
     let drawn = 0, count = 0, now: Shown | null = null
@@ -103,7 +109,7 @@ it('waits, and says nothing is wrong, on a device that has yet to get the page f
     domains: [{ domain: 'app', topics: ['money'], isDefaultDomain: true }, { domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), isDefaultDomain: false, factFuel: LEDGER_FACT_FUEL }] })
   const [owner, friend] = await Promise.all([ada, bea].map(identity => LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })))
   closing.push(() => owner!.close(), () => friend!.close())
-  const served = await provedApp(bundled(lean), ofMoney({ currency: 'points', topic: 'money', program: loadLedgerProgram }, { key: null }))({ app: friend!, identity: bea }), told: Shown[] = []
+  const served = await provedApp(bundled(lean), ofMoney({ currency: 'points', topic: 'money', program: loadLedgerProgram, members: membersOf(friend!) }, { key: null }))({ app: friend!, identity: bea }), told: Shown[] = []
   closing.push(() => { served.close() })
   served.subscribe(m => told.push(m as Shown))
   await served.methods['app.open']('tab')
@@ -151,11 +157,32 @@ it('pays small amounts without the passkey, up to what was set aside, and never 
   expect(await Promise.all([a, b].map(async x => (await b.ledger.balances(x.who)).get(asset)))).toEqual([97899n, 2101n])
 }, 90_000)
 
+it('lets an owner remove somebody, who is out with their device and keeps their money', async () => {
+  const { a, b, sync } = await page()
+  await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await a.sees('1000.00 points'); await sync()
+  await b.sees('Let people here pay you'); await b.type('Your name', 'Bea'); await b.click('Go on'); await b.yes(); await b.sees('0.00 points'); await sync()
+  await a.sees('Who is here'); await expect.poll(() => a.texts().includes('Bea'), { timeout: 15_000 }).toBe(true)
+  expect(b.texts().join()).not.toContain('Who is here')
+  // Whoever is no owner gets no sheet for it, whatever their tab asks for
+  expect(await b.tab.extensions.call('app.propose', ['tab', ['log', ['people', { who: a.identity.id }]]])).toBeNull()
+
+  await a.click('Remove')
+  expect(await a.yes()).toEqual(['Remove somebody from this page', 'Who', 'Bea', 'Their number', b.identity.id, 'What it does', 'Their devices are out at once, and stay out until somebody lets them back in',
+    'Their money', 'It stays theirs, but they can\u2019t pay with it on this page while they are out', 'Remove them'])
+  await expect.poll(() => a.app.members().some(m => m.principalHex === b.identity.id), { timeout: 15_000 }).toBe(false)
+  await expect.poll(() => a.texts().filter(t => t === 'Remove').length, { timeout: 15_000 }).toBe(0)
+  await sync()
+  expect(b.app.isMember()).toBe(false)
+  // They are paid all the same: it is their passkey's
+  await a.click('Bea'); await a.sees('How much?'); await a.type('Amount', '1'); await a.click('Pay 1.00 points to Bea (directory)'); await a.approve(); await a.sees('Done')
+  expect((await a.ledger.balances(b.who)).get(toHex(currencyOf(a.app, 'points')))).toBe(100n)
+}, 90_000)
+
 it('begins once, and finds nothing under another name than the owner gave it', async () => {
   const { a, b, sync } = await page(['points', 'gold'])
   await a.open(); await a.sees('This page has no points yet')
   await a.type('How much', '5'); await a.click('Go on'); await a.yes(); await a.sees('5.00 points'); await sync()
-  const command = ['log', { to: toHex(a.who), much: 1, currency: 'points' }]
+  const command = ['log', ['money', { to: toHex(a.who), much: 1, currency: 'points' }]]
   expect(await a.tab.extensions.call('app.propose', ['tab', command])).toBeNull()
   await expect(b.open()).rejects.toThrow('This ledger does not know gold')
 }, 60_000)
@@ -163,9 +190,10 @@ it('begins once, and finds nothing under another name than the owner gave it', a
 it('signs for the ledger alone, and each command has the words of its own rules', () => {
   const guard = new CommandGuard(lean), id = (c: string) => c.repeat(64), who = (key: string, name: string, has: number) => ({ key, id: key, name, source: ['directory'] as const, has, final: has })
   const known: Known = { me: 'ann', state: { ledger: { pay: { me: who(id('a'), 'Ada', 500), others: [who(id('b'), 'Bea', 0)], currency: { name: 'points', logId: id('c'), domainId: 'ledger', asset: id('d') } }, device: id('9'), asides: [] },
-    topic: { people: [], mine: id('a') }, log: { owner: false, begun: true, mine: id('a'), currency: 'points' } } } as unknown as Known
+    topic: { people: [], mine: id('a') }, log: { money: { owner: false, begun: true, mine: id('a'), currency: 'points' }, people: { admin: true, people: [{ who: 'ann', name: 'Ada' }, { who: 'bob', name: 'Bea' }] } } } } as unknown as Known
   const title = (command: unknown) => guard.means(known, command as never)?.title ?? null
   expect(title(['ledger', ['pay', { to: id('b'), much: 100 }]])).toBe('Pay 1.00 points to Bea (directory)')
   expect(title(['topic', { key: id('a'), name: 'Ada' }])).toBe('Let people here pay you')
-  for (const no of [['ledger', ['pay', { to: id('b'), much: 501 }]], ['ledger', ['fill', 501, 30]], ['topic', { key: id('b'), name: 'Ada' }], ['log', { to: id('a'), much: 1, currency: 'points' }], ['more', {}], { to: id('b'), much: 100 }]) expect(title(no)).toBeNull()
+  expect(title(['log', ['people', { who: 'bob' }]])).toBe('Remove somebody from this page')
+  for (const no of [['log', ['people', { who: 'ann' }]], ['log', ['people', { who: 'carl' }]], ['ledger', ['pay', { to: id('b'), much: 501 }]], ['ledger', ['fill', 501, 30]], ['topic', { key: id('b'), name: 'Ada' }], ['log', ['money', { to: id('a'), much: 1, currency: 'points' }]], ['more', {}], { to: id('b'), much: 100 }]) expect(title(no)).toBeNull()
 })

@@ -17,6 +17,9 @@ name = "Pay"
 name = "Begin"
 
 [[lean_lib]]
+name = "Keeper"
+
+[[lean_lib]]
 name = "Pocket"
 
 [[lean_lib]]
