@@ -45,7 +45,7 @@ describe('a committee that makes the ledger domain final', () => {
     badValue[badValue.length - 1]! ^= 1
     expect(verifyShownPayout(run.packed, run.rule, badValue)).toEqual({ ok: false, code: 'evidence:row_missing' })
     const [part] = run.evidence.rows
-    const badProof = part!.proof.slice()
+    const badProof = (part!.proof as Uint8Array).slice()
     badProof[badProof.length - 1]! ^= 1
     expect(verifyShownPayout(packShown({ ...run.evidence, rows: [{ ...part!, proof: badProof }] }), run.rule, run.value)).toEqual({ ok: false, code: 'shown:proof' })
     expect(verifyShownPayout(run.packed, { ...run.rule, of: ['00'.repeat(32), 'ledger'] }, run.value)).toEqual({ ok: false, code: 'shown:word' })

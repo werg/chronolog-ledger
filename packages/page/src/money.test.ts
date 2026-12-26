@@ -239,8 +239,8 @@ it('lets an owner remove somebody, who is out with their device and keeps their 
 
 it('lets an owner say what somebody may do, but not what they may do themselves', async () => {
   const { a, b, sync } = await page()
-  await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await sync()
-  await b.sees('Let people here pay you'); await b.type('Your name', 'Bea'); await b.click('Go on'); await b.yes(); await sync()
+  await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await a.sees('1000.00 points'); await sync()
+  await b.sees('Let people here pay you'); await b.type('Your name', 'Bea'); await b.click('Go on'); await b.yes(); await b.sees('0.00 points'); await sync()
   await expect.poll(() => a.texts().includes('Bea'), { timeout: 15_000 }).toBe(true)
   const role = async (who: string, to: string) => a.tab.extensions.call('app.propose', ['tab', ['log', ['page', ['people', ['role', who, to]]]]])
   expect([await role(a.identity.id, 'reader'), await role(b.identity.id, 'writer')]).toEqual([null, null])
@@ -255,7 +255,7 @@ it('lets an owner say what somebody may do, but not what they may do themselves'
 
 it('lets an owner invite people by a link that only they see, and take it back', async () => {
   const { a, b, joins, sync } = await page()
-  await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await sync()
+  await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await a.sees('1000.00 points'); await sync()
   await a.sees('Invite people'); await a.click('Invite')
   expect(await a.yes()).toEqual(['Invite to this page', 'Who can join with it', 'Whoever has the link, and only the first who does', 'What they may do here', 'Read and write', 'For how long', '7 days',
     'The link', 'Only you are shown it, and whoever you give it to can pass it on', 'Make the link'])

@@ -4,7 +4,7 @@ import { ESCROW_RIGHTS, keySigner, rightKey, signTransition } from '@chronolog-l
 import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
 import { checkShown } from '@chronolog/peer-session/shown'
 import {
-  createLogIdentity, exportRecord, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, type LedgerSession,
+  createLogIdentity, exportRecord, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, type LedgerSession, showsOf,
 } from './index.js'
 import { BFT, COMMITTEES, head, height, KINDS, ONE, onceNo, openLog, setup, showFrom, QUIET, withoutReplica, type Kind } from './ordered.fixture.js'
 import { beginning, enter, genesisOf, purchase } from './testing.js'
@@ -121,8 +121,11 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     const checked = checkShown(packed, null)
     expect(checked.given.rows).toHaveLength(1)
     expect(decodeBalance(checked.given.rows[0]!.value as Uint8Array)).toBe(7n)
+    // The ledger's program takes rows of another log, and none of another domain of its own
+    expect(showsOf(shown)).toBeGreaterThan(part!.root.length)
+    expect(() => showsOf({ rows: [{ ...part!, of: ['self', 'elsewhere'] }] })).toThrow('shown:sibling_domain')
     // Tampering with the proof fails verification
-    const bad = part!.proof.slice()
+    const bad = (part!.proof as Uint8Array).slice()
     bad[bad.length - 1]! ^= 1
     expect(() => checkShown(encodeKernelCbor([['shown/0', part!.of, part!.root, part!.word, part!.rows.map(r => [r.path, r.taker]), bad], shown.keys]), null)).toThrow('shown:proof')
   })
