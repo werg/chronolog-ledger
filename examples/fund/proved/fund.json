@@ -1,8 +1,8 @@
 {
- "shell": "64639adbb5f7ef408adb0bc702258605fc579ea82f41e57546a41544c9275bff",
+ "shell": "f125e23d8ac1666c0032e2eb6d547400e7139f5776d1da5ba705dbe2439c8a69",
  "law": {
-  "exit": "81efd0efdbe45ca8fcc9daa24aa65923d54b0be088aac0dc9a6b2181cd85ae14",
-  "shell": "31c8a3fd31a85425bcf46dfcc999efeaa3d5f7ff442efdca5699c5d6dffd14ac",
+  "exit": "776f31f4897614f9c6b6bcb03990163679da2b52bce10342415cb4fd71386ae3",
+  "shell": "3ce9b22b06915bc7ae2ef84bea447b7450fa692d59c48c8dcec2ebf21d32cd00",
   "checker": "afefde3132501e5402e39488b6a498d14dc50d3d8d5a89687cd9e495097a8a17",
   "statement": "\"Kept.program\" : \"Wasm.Promise.FileKeeps\" \"Rattle-strategy-specs.Promise.Passes\" ({file})",
   "maxFuel": "1000000000000",
@@ -13,18 +13,18 @@
    "verdict": "passed",
    "status": 0,
    "reason": "",
-   "module": "297500ece3ad6e9da2abdf1abf17d02692391a81590aad1f3d0354e40359b86a",
+   "module": "9cb86812da8d67303172992e724770d5981374cb4b42a2010e7bb8ca6652422f",
    "proof": "409ba378f2d400baa0dc3d99dd967d17fc70c5b7adbff0fe930b71f2e0efe5ed",
-   "marks": "e3f38b6de9097401dc060ab2659d8078dd574b52240f95b02c63f647aa11db4a",
+   "marks": "4c53f26f7c8da6833c9ccfe969288a2957424e1b244565466a8aa5699af9fea8",
    "fuel": "36504149565"
   },
   "strategy": {
    "verdict": "passed",
    "status": 0,
    "reason": "",
-   "module": "82c71c4b3f011316929aa00e5228e7a081336a8a5f7eab837e87b6cd2a6ceb51",
+   "module": "edbdd7ad0d3f58629870e867ccdbb203e2187881a6c5bc95a56b191b6be28be5",
    "proof": "fc789fb964de7d0c3ed4d80a4daaa9408323b558d6f2a44445c5636539fd569b",
-   "marks": "7324faacb19bf12a7665810fdae5916c13e4194c94e47b5f520c7e43a17254a6",
+   "marks": "8174112ad6fed961f2f84ad62d868165256b2b9f104b75172421771220ac908a",
    "fuel": "18320335659"
   }
  }

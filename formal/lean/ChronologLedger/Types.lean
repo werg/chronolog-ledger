@@ -210,12 +210,15 @@ structure Ask where
   pays : List Pays := []
   /-- How many rows its answer may lay. -/
   lays : Nat := 0
+  /-- Optional signer scope (Spec 18 §6): when present, only these signers are shown in `Question.signers` to this ask. -/
+  forSigners : Option (List PrincipalId) := none
   deriving DecidableEq
 /-- The program that the thing has, whichever answers. -/
 def Ask.own (a : Ask) : Digest32 := match a.instead with | none => a.program | some i => i.program
 def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program),
   ("laws", nullable .bytes a.laws), ("instead", nullable Instead.encode a.instead), ("input", .bytes a.input),
-  ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))), ("lays", .uint a.lays)]
+  ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
+  ("lays", .uint a.lays), ("forSigners", nullable byteStrings a.forSigners)]
 
 /-! ## Law-governed program admission (Spec 17 §5–§6) -/
 
@@ -510,10 +513,10 @@ def instead (v : CborVal) : Result Instead := do
   let [p, r] ← record ["program", "rest"] v | throw invalid
   return ⟨← digest p, ← digest r⟩
 def ask (v : CborVal) : Result Ask := do
-  let [t, p, lw, n, i, u, rs, ps, l] ← record ["thing", "program", "laws", "instead", "input", "units", "reads", "pays", "lays"] v | throw invalid
+  let [t, p, lw, n, i, u, rs, ps, l, fs] ← record ["thing", "program", "laws", "instead", "input", "units", "reads", "pays", "lays", "forSigners"] v | throw invalid
   return {
     thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, instead := ← opt instead n, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
-    pays := ← list pays ps, lays := ← u32 l }
+    pays := ← list pays ps, lays := ← u32 l, forSigners := ← opt (list digest) fs }
 def checkerClaim (v : CborVal) : Result CheckerClaim := do
   let [c, m, s] ← record ["checker", "marks", "statement"] v | throw invalid
   return ⟨← digest c, ← digest m, ← digest s⟩

@@ -45,18 +45,21 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
   for (const ask of body.asks) {
     // The same for each part of an ask. What it may do at most (`units`, `reads`, `pays`, `lays`) only holds its program back
-    const { thing: _thing, program, laws, instead, input: _input, units: _units, reads: _reads, pays: _pays, lays: _lays, ...more } = ask
+    const { thing: _thing, program, laws, instead, input: _input, units: _units, reads: _reads, pays: _pays, lays: _lays, forSigners, ...more } = ask
     more satisfies Record<string, never>
+    const speaksHere = forSigners === null || forSigners.some(s => equalBytes(s, who))
+    if (!speaksHere) continue
     if (!isAccount(program)) throw new NotShown(WHY_NOT['unknown-program'])
     // (what stands in an account whose program was convicted was written by that one, and this window knows neither it nor the way out)
     if (laws !== null || instead !== null) throw new NotShown('It puts an account under laws that this window can\'t show, so it can\'t be approved here.')
   }
-  // Every account that is asked may do it on this very signature, whether or not the page says that it is theirs. So what could go wrong there concerns them. But it may be a
-  // stranger's all the same, so each has a sum of its own: what goes from them to it, or from one to the other, is never left out
-  const accounts = body.asks.flatMap(a => a.thing ?? []), review = reviewIntent(body, [who, ...accounts], { row: id => look.row(toHex(id)), isAccount })
+  // Every account to which this signature speaks may act on it, whether or not the page says it is theirs.
+  // Asks whose `forSigners` explicitly excludes `who` never see `who` in `Question.signers` (`signature_scope_isolated`).
+  const accounts = body.asks.flatMap(a => (a.thing && (a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)))) ? [a.thing] : [])
+  const review = reviewIntent(body, [who, ...accounts], { row: id => look.row(toHex(id)), isAccount })
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
-  if (review.asks.some(a => a.wish === null)) throw new NotShown(WHY_NOT['unknown-program'])
+  if (review.asks.some(a => a.speaksToMe && a.wish === null)) throw new NotShown(WHY_NOT['unknown-program'])
   // Somebody's key is no thing (`no_more_leaves` asks for that)
   if (review.asks.some(a => equalBytes(a.thing, who))) throw unreadable()
 
@@ -134,7 +137,10 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
     const id = assetId(d)
     fact('Defines', `${label(id)}, ${d.mintedBy === 'nobody' ? 'never more than is made here' : 'its issuer can make more'}${d.maxSupply === null ? '' : `, at most ${formatAmount(d.maxSupply, d.displayDecimals)}`}`)
   }
-  for (const { thing, begins, wish } of asks) { fact(begins ? 'Begins the account' : 'In the account', toHex(thing)); wished(wish!) }
+  for (const { thing, begins, wish, speaksToMe } of asks) {
+    if (!speaksToMe) { fact('Other account (not signed by you)', toHex(thing)); continue }
+    fact(begins ? 'Begins the account' : 'In the account', toHex(thing)); wished(wish!)
+  }
   const others = body.signers.filter(s => !equalBytes(s, who))
   if (others.length > 0) fact('Signs too', others.map(toHex).join(', '))
   if (body.validFromMs !== null) fact('Not before', timeText(body.validFromMs))

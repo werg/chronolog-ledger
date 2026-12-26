@@ -11,6 +11,7 @@ import type { ledgerExtension } from './worker.js'
 import { approvalPurpose, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { mldsa65PublicKeyFromSeedSync } from '@chronolog-ledger/core'
+import { LedgerSession } from '@chronolog-ledger/runtime/page'
 import { transactionKind } from './approval.js'
 import { TRANSACTION, type TransactionAsked } from './asked.js'
 import { buildPageFiles } from './build.js'
@@ -219,5 +220,21 @@ describe('the ledger a page ships', () => {
     expect(await tab.ledger.balances(me.principalId)).toEqual(new Map())
     await expect(tab.ledger.propose({ signers: [] })).rejects.toThrow()
     await expect(tab.ledger.setUp(program)).rejects.toThrow()
+  })
+  it('computes canonical transaction review directly inside the ledger Wasm (Question::Review)', async () => {
+    const { all: [a] } = await devices()
+    const { ref, me } = await a!.ledger.setUp(program), bob = new Uint8Array(32).fill(8)
+    const points = page.asset(ref!, me.principalId, { name: 'points' })
+    await a!.ledger.send(page.defineAsset(points, me.principalId, [{ to: me.principalId, amount: 100n }]), () => true)
+    const { body } = await a!.ledger.propose(page.pay({ from: me.principalId, to: bob, resourceId: points.resourceId, amount: 25n }))
+    const session = LedgerSession.on(a!.app)
+    const [rev] = await session.read({ kind: 'review', intent: body, principals: [me.principalId, bob] })
+    expect(rev.unknownRows).toEqual([])
+    expect(rev.lines).toHaveLength(1)
+    expect(rev.lines[0]!.amount).toBe(25n)
+    expect(rev.lines[0]!.from.kind).toBe('free')
+    const meSum = rev.sums.find(s => page.toHex(s.who) === page.toHex(me.principalId))!
+    const bobSum = rev.sums.find(s => page.toHex(s.who) === page.toHex(bob))!
+    expect([meSum.leaves, meSum.arrives, bobSum.leaves, bobSum.arrives]).toEqual([25n, 0n, 0n, 25n])
   })
 })

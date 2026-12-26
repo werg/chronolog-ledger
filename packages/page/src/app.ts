@@ -52,7 +52,7 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
       const { asset, name } = of.currency, { logId, domainId } = await ledger.terms()
       const others = of.people.filter(p => !equalBytes(p.key, me)), keys = [me, ...others.map(p => p.key)], asked = keys.map(owner => ({ kind: 'balance' as const, owner, resourceId: asset }))
       const has = await ledger.read(...asked), final = await ledger.readFinal(...asked)
-      const person = (i: number, called: string) => ({ key: toHex(keys[i]!), id: toHex(keys[i]!), name: called, has: nat(has[i]!), final: nat(final.kind === 'final' ? final.answers[i]! : 0n) })
+      const person = (i: number, called: string) => ({ key: toHex(keys[i]!), id: toHex(keys[i]!), name: called, source: ['directory'] as const, has: nat(has[i]!), final: nat(final.kind === 'final' ? final.answers[i]! : 0n) })
       // Who shares a name with somebody is told apart here. The promise lets nobody be paid whose name says less than who it is
       const calls = (p: { key: Uint8Array; name: string }) => (others.some(q => q !== p && q.name === p.name) ? `${p.name} (${toHex(p.key).slice(0, 8)})` : p.name)
       return { me: toHex(me), state: {

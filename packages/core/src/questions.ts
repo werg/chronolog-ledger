@@ -1,9 +1,44 @@
 import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
 import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u64, type Codec, type Of } from './codec.js'
-import { AdmittedRecord, Definition, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
+import { AdmittedRecord, Definition, IntentBody, LaidRow, Laying, Mark, Marked, RowWant, SupplyRecord } from './transition.js'
 
 /** What a ledger's program answers about a state, whichever replica holds it (`crates/ledger/src/query.rs`). Whoever asks brings the topics it is about; the program says which one is lacking. */
 export const LEDGER_QUESTIONS = 'ledger/read/1'
+
+export const ReviewedOrigin = choice({
+  free: { owner: id },
+  laid: { owner: id },
+  made: {},
+})
+export const ReviewedLine = record({
+  to: nullable(id),
+  from: ReviewedOrigin,
+  laid: nullable(Laying),
+  amount,
+  resourceId: id,
+})
+export const ReviewedAsk = record({
+  thing: id,
+  begins: flag,
+  program: id,
+  forSigners: nullable(list(id)),
+  speaksToWho: flag,
+})
+export const ReviewedSum = record({
+  who: id,
+  leaves: amount,
+  arrives: amount,
+  resourceId: id,
+})
+export const ReviewResult = record({
+  tx: id,
+  asks: list(ReviewedAsk),
+  sums: list(ReviewedSum),
+  lines: list(ReviewedLine),
+  wants: list(RowWant),
+  unknownRows: list(id),
+})
+export type ReviewResult = Of<typeof ReviewResult>
 
 export const Question = choice({
   balance: { owner: id, resourceId: id },
@@ -17,6 +52,8 @@ export const Question = choice({
   row: { rowId: id },
   /** Permanent admission record for `(laws, module)`, if admitted. */
   admitted: { laws: id, module: id },
+  /** Canonical review of an intent body against the ledger's state tree (Spec 18 §6, Spec 19 §5). */
+  review: { intent: IntentBody, principals: list(id) },
   limits: {},
 })
 export type Question = Of<typeof Question>
@@ -34,6 +71,8 @@ const Answers = {
   row: nullable(LaidRow),
   /** Permanent admission record for `(laws, module)`, if admitted. */
   admitted: nullable(AdmittedRecord),
+  /** Canonical review of an intent body computed inside the ledger Wasm. */
+  review: ReviewResult,
   /** What a ledger allows, by its config and by its program. */
   limits: record({ maxFuel: u64, open: flag, checkable: flag, bounds: asRecordOf(u64) }),
 }

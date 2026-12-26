@@ -115,6 +115,8 @@ export const Ask = record({
   lays: u32,
   /** The most work it may take, all of which is paid for. */
   units: u32,
+  /** Optional signer scope (Spec 18 §6): when present, only these signers (strictly sorted subset of `body.signers`) are shown in `Question.signers` to this ask. */
+  forSigners: nullable(list(id)),
 })
 export type Ask = Of<typeof Ask>
 

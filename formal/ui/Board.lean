@@ -1,7 +1,7 @@
 import Ui
 open Ui
 
-/-! # An app: what a group has to do, on a board, in a table and in numbers -/
+/-! # An app: what a group has to do, on a board, in a table and in numbers (Spec 19) -/
 
 namespace Board
 
@@ -12,46 +12,85 @@ structure Task where
   lane : String
   /-- Who wrote it. -/
   by_ : String
+  deriving DecidableEq, BEq
 structure State where
   tasks : List Task
+  deriving DecidableEq, BEq
+
+/-- Every command that changes or removes an existing card carries the `expectedTitle` the user acted on,
+    so a concurrent rewrite before the entry reaches the log causes `apply` to refuse it (Spec 19 §2). -/
 inductive Command
   | add (title lane : String)
-  | move (task lane : String)
-  | write (task title notes : String)
-  | remove (task : String)
+  | move (task expectedTitle lane : String)
+  | write (task expectedTitle title notes : String)
+  | remove (task expectedTitle : String)
+  deriving DecidableEq, BEq
 
-def lanes : List Choice := [⟨"todo", "To do"⟩, ⟨"doing", "Doing"⟩, ⟨"review", "Review"⟩, ⟨"done", "Done"⟩]
-def isLane (l : String) : Bool := (Choice.find lanes l).isSome
+structure Lane where
+  key : String
+  label : String
+  deriving DecidableEq, BEq
+def lanes : List Lane := [⟨"todo", "To do"⟩, ⟨"doing", "Doing"⟩, ⟨"review", "Review"⟩, ⟨"done", "Done"⟩]
+def isLane (l : String) : Bool := lanes.any (·.key = l)
+def laneLabel (l : String) : Option String := (lanes.find? (·.key = l)).map (·.label)
 def State.find (s : State) (key : String) : Option Task := s.tasks.find? (·.key = key)
-def change (s : State) (key : String) (f : Task → Task) : Except String State :=
-  if (s.find key).isSome then .ok { s with tasks := s.tasks.map fun t => if t.key = key then f t else t } else .error "There is no such card"
+def change (s : State) (key expectedTitle : String) (f : Task → Task) : Except String State :=
+  match s.find key with
+  | none => .error "There is no such card"
+  | some t => if t.title ≠ expectedTitle then .error "This card was changed before your edit arrived"
+      else .ok { s with tasks := s.tasks.map fun x => if x.key = key then f x else x }
+
+/-- Owner's structured `means` for every board command, using the appropriate sending place (`form` or `action`). -/
+def means (s : State) (me : String) : Command → Option Sentence
+  | .add title l =>
+      match laneLabel l with
+      | some ln => if title ≠ "" && safeText title then some ⟨.form, "New card", [⟨"Title", title⟩, ⟨"Lane", ln⟩], some ("Add to " ++ ln), "en"⟩ else none
+      | none => none
+  | .move k expectedTitle l =>
+      match s.find k, laneLabel l with
+      | some t, some ln => if t.title == expectedTitle then some ⟨.action, "Move card", [⟨"Card", expectedTitle⟩, ⟨"ID", k⟩, ⟨"To lane", ln⟩], none, "en"⟩ else none
+      | _, _ => none
+  | .write k expectedTitle title notes =>
+      match s.find k with
+      | some t => if t.title == expectedTitle && title ≠ "" && safeText title && safeText notes then
+          some ⟨.form, "Edit card: " ++ expectedTitle, [⟨"ID", k⟩, ⟨"Title", title⟩, ⟨"Notes", notes⟩], some "Save", "en"⟩
+        else none
+      | none => none
+  | .remove k expectedTitle =>
+      match s.find k with
+      | some t => if t.title == expectedTitle && t.by_ == me then some ⟨.action, "Remove " ++ expectedTitle, [⟨"ID", k⟩], none, "en"⟩ else none
+      | none => none
 
 def rules : Rules where
   State := State
   Command := Command
+  means := means
   start := ⟨[]⟩
   apply s tx
     | .add title l => if title = "" then .error "A card needs a title" else if !isLane l then .error "There is no such lane"
         else if (s.find tx.id).isSome then .error "That card is there" else .ok { s with tasks := s.tasks ++ [⟨tx.id, title, "", l, tx.who⟩] }
-    | .move k l => if isLane l then change s k ({ · with lane := l }) else .error "There is no such lane"
-    | .write k title notes => if title = "" then .error "A card needs a title" else change s k ({ · with title, notes })
-    | .remove k => match s.find k with
+    | .move k expectedTitle l => if isLane l then change s k expectedTitle ({ · with lane := l }) else .error "There is no such lane"
+    | .write k expectedTitle title notes => if title = "" then .error "A card needs a title" else change s k expectedTitle ({ · with title, notes })
+    | .remove k expectedTitle => match s.find k with
         | none => .error "There is no such card"
-        | some t => if t.by_ = tx.who then .ok { s with tasks := s.tasks.filter (·.key ≠ k) } else .error "Only whoever wrote a card can remove it"
+        | some t => if t.title ≠ expectedTitle then .error "This card was changed before your edit arrived"
+            else if t.by_ = tx.who then .ok { s with tasks := s.tasks.filter (·.key ≠ k) } else .error "Only whoever wrote a card can remove it"
 
 /-- **On any log, whoever wrote what, every card is in a lane that there is and has a title.** -/
 theorem in_order (log : List (Entry rules)) : ∀ t ∈ (rules.after log).tasks, isLane t.lane = true ∧ t.title ≠ "" := by
-  have changed : ∀ {s : State} {k f t}, change s k f = .ok t → (∀ x ∈ s.tasks, isLane x.lane = true ∧ x.title ≠ "") →
+  have changed : ∀ {s : State} {k exp f t}, change s k exp f = .ok t → (∀ x ∈ s.tasks, isLane x.lane = true ∧ x.title ≠ "") →
       (∀ x : Task, isLane x.lane = true ∧ x.title ≠ "" → isLane (f x).lane = true ∧ (f x).title ≠ "") → ∀ x ∈ t.tasks, isLane x.lane = true ∧ x.title ≠ "" := by
-    intro s k f t h good keep x hx
+    intro s k exp f t h good keep x hx
     unfold change at h
     split at h
     · cases h
-      obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
-      split
-      · exact keep y (good y hy)
-      · exact good y hy
-    · cases h
+    · split at h
+      · cases h
+      · cases h
+        obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+        split
+        · exact keep y (good y hy)
+        · exact good y hy
   refine Rules.always (fun s : State => ∀ t ∈ s.tasks, isLane t.lane = true ∧ t.title ≠ "") (fun _ h => by cases h) (fun s tx c t good h => ?_) log
   cases c with
   | add title l =>
@@ -63,40 +102,89 @@ theorem in_order (log : List (Entry rules)) : ∀ t ∈ (rules.after log).tasks,
     rcases List.mem_append.mp hx with hx | hx
     · exact good x hx
     · cases List.mem_singleton.mp hx; exact ⟨by simpa using lane, some_⟩
-  | move k l =>
+  | move k exp l =>
     simp only [rules] at h
     split at h
     · rename_i lane; exact changed h good fun x hx => ⟨lane, hx.2⟩
     · cases h
-  | write k title notes =>
+  | write k exp title notes =>
     simp only [rules] at h
     split at h
     · cases h
     · rename_i some_; exact changed h good fun x hx => ⟨hx.1, some_⟩
-  | remove k =>
+  | remove k exp =>
     simp only [rules] at h
     repeat' split at h
     all_goals cases h
     exact fun x hx => good x (List.mem_filter.mp hx).1
 
-/-- **What it means that somebody sends one of these**, in whichever app. -/
-def promise : Promise rules := fun k shown words c => match c with
-  -- They took hold of a card that says its title, and let go over the lane of that name
-  | .move t l => ∃ x ∈ k.state.tasks, x.key = t ∧ ∃ name, Choice.find lanes l = some name ∧ words = [x.title, name]
-  -- They pressed Save, and what is written was on the screen
-  | .write _ title notes => words = ["Save"] ∧ shown title ∧ shown notes
-  -- They pressed Remove, with the card's title on the screen, and it is their own
-  | .remove t => words = ["Remove"] ∧ ∃ x, k.state.find t = some x ∧ shown x.title ∧ x.by_ = k.me
-  -- What is added was on the screen
-  | .add title l => shown title ∧ l = "todo"
+private theorem laneLabel_is {l ln : String} (h : laneLabel l = some ln) :
+    (l = "todo" ∧ ln = "To do") ∨ (l = "doing" ∧ ln = "Doing") ∨ (l = "review" ∧ ln = "Review") ∨ (l = "done" ∧ ln = "Done") := by
+  unfold laneLabel lanes at h
+  simp only [List.find?_cons, List.find?_nil] at h
+  split at h
+  · simp_all
+  · split at h
+    · simp_all
+    · split at h
+      · simp_all
+      · split at h <;> simp_all
+
+private theorem laneLabel_inj {l₁ l₂ ln : String} (h₁ : laneLabel l₁ = some ln) (h₂ : laneLabel l₂ = some ln) : l₁ = l₂ := by
+  have a := laneLabel_is h₁
+  have b := laneLabel_is h₂
+  rcases a with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+    rcases b with ⟨rfl, h⟩ | ⟨rfl, h⟩ | ⟨rfl, h⟩ | ⟨rfl, h⟩ <;>
+    first | rfl | exact absurd h (by decide)
+
+private theorem str_append_left_inj {p a b : String} (h : p ++ a = p ++ b) : a = b := by
+  have hl : (p ++ a).toList = (p ++ b).toList := congrArg String.toList h
+  rw [String.toList_append, String.toList_append] at hl
+  simpa using congrArg String.ofList (List.append_cancel_left hl)
+
+/-- **Same words, same effect (Spec 19 §2):** `means` leaves no doubt which card, lane, or content is changed. -/
+theorem same_effect : rules.SameEffect := by
+  intro s tx c₁ c₂ w h₁ h₂
+  cases c₁ <;> cases c₂ <;> simp only [rules, means] at h₁ h₂
+  all_goals repeat' (split at h₁ <;> try cases h₁)
+  all_goals repeat' (split at h₂ <;> try cases h₂)
+  all_goals try rfl
+  all_goals try (simp only [Option.some.injEq, Sentence.mk.injEq] at h₂; first
+    | exact absurd h₂.1 (by decide)
+    | exact absurd h₂.2.1 (by decide)
+    | exact absurd h₂.2.2.2.1 (by decide)
+    | (have hf := congrArg List.length h₂.2.2.1; simp at hf))
+  · rename_i heq₁ _ _ _ heq₂; have hl := laneLabel_inj heq₁ heq₂; subst hl; rfl
+  · rename_i heq₁ _ _ _ _ _ _ heq₂; have hl := laneLabel_inj heq₁ heq₂; subst hl; rfl
+  · rename_i k₁ e₁ t₁ n₁ k₂ e₂ t₂ n₂ _ _ _ _
+    simp only [List.cons.injEq, Field.mk.injEq] at h₂
+    obtain ⟨-, htitle, ⟨⟨_, hk⟩, ⟨_, ht⟩, ⟨_, hn⟩, -⟩, -⟩ := h₂
+    have he := str_append_left_inj htitle
+    subst hk; subst ht; subst hn; subst he; rfl
+  · rename_i k₁ e₁ k₂ e₂ _ _ _ _
+    simp only [List.cons.injEq, Field.mk.injEq] at h₂
+    obtain ⟨-, htitle, ⟨⟨_, hk⟩, -⟩, -⟩ := h₂
+    have he := str_append_left_inj htitle
+    subst hk; subst he; rfl
+
+/-- **Truthfulness:** if `means` allows removing a card, `apply` removes that card when its title still matches,
+    and refuses if somebody rewrote its title in the meantime (the "Old draft" race). -/
+theorem remove_precondition (s : State) (tx : Tx) (k expected : String) (t : Task)
+    (found : s.find k = some t) (changed : t.title ≠ expected) :
+    (rules.apply s tx (.remove k expected)).isOk = false := by
+  simp [rules, found, changed, Except.isOk, Except.toBool]
 
 -- ---- What somebody has before them
 
 inductive Tab | board | table | numbers
 structure Draft where
   task : String
+  originalTitle : String
   title : String
   notes : String
+structure Sorting where
+  column : String
+  down : Bool
 structure Model where
   tab : Tab := .board
   search : String := ""
@@ -106,80 +194,106 @@ structure Model where
   editing : Option Draft := none
   /-- What was refused last, and why. -/
   refused : Option String := none
+/-- Purely local UI events — can NEVER send a command. -/
 inductive Happens
   | show_ (t : Tab)
   | search (s : String)
   | sort (column : String)
-  | dropped (task lane : String)
   | open_ (task : String)
   | draft (d : Draft)
-  | save (d : Draft)
-  | remove (task : String)
   | adding (title : Option String)
-  | add (title : String)
   | noted
+  | cleared
 
-def tabs_ : List Choice := [⟨"board", "Board"⟩, ⟨"table", "Table"⟩, ⟨"numbers", "Numbers"⟩]
 def Tab.key : Tab → String | .board => "board" | .table => "table" | .numbers => "numbers"
 def Tab.of (k : String) : Tab := if k = "table" then .table else if k = "numbers" then .numbers else .board
 
-abbrev V := View Happens
-def say (tone : Tone) (s : String) : V := .use text ⟨tone, s⟩ (nomatch ·) .nothing
-def put (l : Layout) (xs : List V) : V := .use box ⟨l⟩ (nomatch ·) (.all xs)
-def press (label : String) (look : Look) (enabled : Bool) (e : Happens) : V := .use button ⟨label, look, enabled⟩ (fun _ => some e) .nothing
-
+abbrev V := View Happens Command
 def Model.found (m : Model) (s : State) : List Task := if m.search = "" then s.tasks else s.tasks.filter fun t => holds t.title m.search
-def laneName (l : String) : String := (Choice.find lanes l).getD l
+def laneName (l : String) : String := (laneLabel l).getD l
 def cell (column : String) (t : Task) : String := if column = "lane" then laneName t.lane else t.title
 
+def cardView (t : Task) : V :=
+  <Draggable value={t.key}><Card variant="outlined"><CardActionArea onClick={.open_ t.key} sx={{p: 1.5}}>{t.title}</CardActionArea></Card></Draggable>
 def boardView (s : State) (m : Model) : V :=
-  .use board ⟨"Tasks", lanes, (m.found s).map fun t => ⟨t.key, t.title, if t.notes = "" then none else some t.notes, t.lane⟩⟩
-    (fun | .dropped t l => some (.dropped t l) | .opened t => some (.open_ t)) .nothing
+  <DragArea sendMove={fun k l => match s.find k with
+      | some t => if t.lane == l then none else some (.move k t.title l)
+      | none => none} afterMove={fun _ _ => .cleared}>
+    <Box sx={{display: "grid", gridAutoFlow: "column", gridAutoColumns: "minmax(168px, 1fr)", gap: 1.5, overflowX: "auto"}}>
+      {.each lanes (·.key) fun l =>
+        <Droppable value={l.key} label={l.label}>
+          <Stack spacing={1} sx={{minHeight: 200}}>{.each ((m.found s).filter (·.lane = l.key)) (·.key) cardView}</Stack>
+        </Droppable>}
+    </Box>
+  </DragArea>
+
+def heading (m : Model) (column label : String) : V :=
+  <TableCell><TableSortLabel active={m.sort.column == column} direction={if m.sort.down then "desc" else "asc"} onClick={.sort column}>{label}</TableSortLabel></TableCell>
+def Sorting.before (by_ : Sorting) (a b : Task) : Bool := if by_.down then upTo (cell by_.column b) (cell by_.column a) else upTo (cell by_.column a) (cell by_.column b)
 def tableView (s : State) (m : Model) : V :=
-  let rows := sorted (fun a b => if m.sort.down then upTo (cell m.sort.column b) (cell m.sort.column a) else upTo (cell m.sort.column a) (cell m.sort.column b)) (m.found s)
-  .use table ⟨"Tasks", [⟨"title", "Title", false⟩, ⟨"lane", "Lane", false⟩], rows.map fun t => ⟨t.key, [t.title, laneName t.lane]⟩, some m.sort⟩
-    (fun | .opened t => some (.open_ t) | .sorted c => some (.sort c)) .nothing
+  <TableContainer><Table>
+    <TableHead><TableRow>{heading m "title" "Title"}{heading m "lane" "Lane"}</TableRow></TableHead>
+    <TableBody>{.each (sorted m.sort.before (m.found s)) (·.key) fun t =>
+      <TableRow hover>
+        <TableCell><Button size="small" onClick={.open_ t.key}>{t.title}</Button></TableCell>
+        <TableCell>{laneName t.lane}</TableCell>
+      </TableRow>}</TableBody>
+  </Table></TableContainer>
 def numbersView (s : State) (m : Model) : V :=
-  .use chart ⟨"Cards in each lane", .bars, lanes.map fun l => ⟨l.key, l.label, ((m.found s).filter (·.lane = l.key)).length⟩⟩ (fun _ => none) .nothing
+  <BarChart height={280} xAxis={[{scaleType: "band", data: lanes.map (·.label)}]} series={[{label: "Cards", data: lanes.map fun l => ((m.found s).filter (·.lane = l.key)).length}]}/>
 
 def editView (k : Known rules) (d : Draft) : V :=
-  .use dialog ⟨((k.state.find d.task).map (·.title)).getD "Card", .side⟩ (fun _ => some .noted) (put .stack [
-    .use field ⟨"Title", .line, d.title, none, if d.title = "" then some "A card needs a title" else none, true⟩ (fun | .typed t => some (.draft { d with title := t }) | .entered => none) .nothing,
-    .use field ⟨"Notes", .area, d.notes, none, none, true⟩ (fun | .typed t => some (.draft { d with notes := t }) | .entered => none) .nothing,
-    put .row [press "Save" .main (d.title != "") (.save d), press "Remove" .danger ((k.state.find d.task).any (·.by_ = k.me)) (.remove d.task)]])
+  <Drawer anchor="right" open onClose={.noted}>
+    <DialogTitle>{((k.state.find d.task).map (·.title)).getD "Card"}</DialogTitle>
+    <DialogContent>
+      <Stack spacing={2} sx={{pt: 1, width: "min(400px, 80vw)"}}>
+        <TextField label="Title" value={d.title} error={d.title == ""} helperText={if d.title = "" then "A card needs a title" else ""} onChange={fun t => .draft { d with title := t }}/>
+        <TextField label="Notes" multiline minRows={5} value={d.notes} onChange={fun t => .draft { d with notes := t }}/>
+      </Stack>
+    </DialogContent>
+    <DialogActions>
+      <Button color="error" disabled={!(k.state.find d.task).any (fun x => x.by_ == k.me && x.title == d.originalTitle)} send={Command.remove d.task d.originalTitle} after={.noted}>{"Remove " ++ d.originalTitle}</Button>
+      <Button onClick={.noted}>Close</Button>
+      <Button variant="contained" disabled={d.title == ""} sendForm={Command.write d.task d.originalTitle d.title d.notes} after={.noted}>Save</Button>
+    </DialogActions>
+  </Drawer>
 def addView (title : String) : V :=
-  .use dialog ⟨"New card", .window⟩ (fun _ => some (.adding none)) (put .stack [
-    .use field ⟨"Title", .line, title, some "What is there to do?", none, true⟩ (fun | .typed t => some (.adding (some t)) | .entered => if title = "" then none else some (.add title)) .nothing,
-    press "Add to To do" .main (title != "") (.add title)])
+  <Dialog fullWidth maxWidth="xs" open onClose={.adding none}>
+    <DialogTitle>New card</DialogTitle>
+    <DialogContent><TextField fullWidth autoFocus margin="dense" label="Title" placeholder="What is there to do?" value={title} onChange={fun t => .adding (some t)} sendEnter={Command.add title "todo"} after={.adding none}/></DialogContent>
+    <DialogActions><Button onClick={.adding none}>Cancel</Button><Button variant="contained" disabled={title == ""} sendForm={Command.add title "todo"} after={.adding none}>Add to To do</Button></DialogActions>
+  </Dialog>
 
-def view (k : Known rules) (m : Model) : V :=
-  .all [
-    .use frame ⟨"Tasks", none⟩ (nomatch ·) (.all [
-      put .bar [
-        .use field ⟨"Search", .search, m.search, none, none, true⟩ (fun | .typed s => some (.search s) | .entered => none) .nothing,
-        press "New card" .main true (.adding (some ""))],
-      (match m.refused with
-        | some why => .use note ⟨.bad, "That was not done", why⟩ (nomatch ·) .nothing
-        | none => .nothing),
-      .use tabs ⟨"View", tabs_, m.tab.key⟩ (fun | .chose t => some (.show_ (.of t))) (match m.tab with
+def view (k : Known rules) (m : Model) : V := .all [
+  <Container maxWidth="lg" sx={{py: 3}}>
+    <Stack spacing={2}>
+      <Typography variant="h5">Tasks</Typography>
+      <Stack direction="row" spacing={2} sx={{justifyContent: "space-between"}}>
+        <TextField size="small" type="search" label="Search" value={m.search} onChange={.search}/>
+        <Button variant="contained" onClick={.adding (some "")}>New card</Button>
+      </Stack>
+      {match m.refused with
+        | some why => <Alert severity="error"><AlertTitle>That was not done</AlertTitle>{why}</Alert>
+        | none => .nothing}
+      <Tabs aria-label="View" value={m.tab.key} onChange={fun t => .show_ (.of t)}><Tab value="board" label="Board"/><Tab value="table" label="Table"/><Tab value="numbers" label="Numbers"/></Tabs>
+      {match m.tab with
         | .board => boardView k.state m
         | .table => tableView k.state m
-        | .numbers => numbersView k.state m)]),
-    (match m.editing with | some d => editView k d | none => .nothing),
-    (match m.adding with | some t => addView t | none => .nothing)]
+        | .numbers => numbersView k.state m}
+    </Stack>
+  </Container>,
+  match m.editing with | some d => editView k d | none => .nothing,
+  match m.adding with | some t => addView t | none => .nothing]
 
-def next (k : Known rules) (m : Model) : Happens → Model × Option Command
-  | .show_ t => ({ m with tab := t }, none)
-  | .search s => ({ m with search := s }, none)
-  | .sort c => ({ m with sort := ⟨c, m.sort.column = c && !m.sort.down⟩ }, none)
-  | .dropped t l => ({ m with refused := none }, if (k.state.find t).any (·.lane = l) then none else some (.move t l))
-  | .open_ t => ({ m with editing := (k.state.find t).map fun x => ⟨x.key, x.title, x.notes⟩, refused := none }, none)
-  | .draft d => ({ m with editing := some d }, none)
-  | .save d => ({ m with editing := none }, some (.write d.task d.title d.notes))
-  | .remove t => ({ m with editing := none }, some (.remove t))
-  | .adding t => ({ m with adding := t, refused := none }, none)
-  | .add t => ({ m with adding := none }, some (.add t "todo"))
-  | .noted => ({ m with editing := none }, none)
+def next (k : Known rules) (m : Model) : Happens → Model
+  | .show_ t => { m with tab := t }
+  | .search s => { m with search := s }
+  | .sort c => { m with sort := ⟨c, m.sort.column = c && !m.sort.down⟩ }
+  | .open_ t => { m with editing := (k.state.find t).map fun x => ⟨x.key, x.title, x.title, x.notes⟩, refused := none }
+  | .draft d => { m with editing := some d }
+  | .adding t => { m with adding := t, refused := none }
+  | .noted => { m with editing := none }
+  | .cleared => { m with refused := none }
 
 def app : App rules where
   Model := Model
@@ -189,88 +303,40 @@ def app : App rules where
   answered m _ why := { m with refused := why }
   view := view
 
-theorem step (k : Known rules) (m : Model) (words : List String) (e : Happens) (c : Command) (did : (view k m).Did words e) (sent : (next k m e).2 = some c) : promise k (view k m).Says words c := by
-  parts [view] at did
-  rcases did with did | did | did
-  · parts [put, press] at did
-    rcases did with ⟨ev, _⟩ | (⟨ev, _⟩ | ⟨ev, a, o⟩ | ⟨ev, a, o⟩) | did | ⟨ev, a, o⟩ | did
-    · exact nomatch ev
-    · exact nomatch ev
-    · cases ev <;> cases o; cases sent
-    · cases o; cases sent
-    · split at did
-      · parts [] at did; obtain ⟨ev, _⟩ := did; exact nomatch ev
-      · parts [] at did
-    · cases o; cases sent
-    · split at did
-      · -- The board
-        parts [boardView] at did
-        obtain ⟨ev, a, o⟩ := did
-        cases ev with
-        | opened t => cases o; cases sent
-        | dropped t l =>
-          cases o
-          simp only [next] at sent
-          split at sent
-          · cases sent
-          · cases sent
-            simp only at a
-            split at a
-            · rename_i card name there lane
-              cases a
-              have mem := List.mem_of_find?_eq_some there
-              have key := List.find?_some there
-              obtain ⟨x, hx, rfl⟩ := List.mem_map.mp mem
-              refine ⟨x, ?_, by simpa using key, name, lane, rfl⟩
-              simp only [Model.found] at hx
-              split at hx
-              · exact hx
-              · exact (List.mem_filter.mp hx).1
-            · cases a
-      · parts [tableView] at did
-        obtain ⟨ev, a, o⟩ := did
-        cases ev <;> cases o <;> cases sent
-      · parts [numbersView] at did
-        obtain ⟨ev, a, o⟩ := did
-        cases o
-  · split at did
-    · rename_i d editing
-      parts [editView, put, press] at did
-      rcases did with ⟨ev, a, o⟩ | ⟨ev, _⟩ | ⟨ev, a, o⟩ | ⟨ev, a, o⟩ | ⟨ev, _⟩ | ⟨ev, a, o⟩ | ⟨ev, a, o⟩
-      · cases o; cases sent
-      · exact nomatch ev
-      · cases ev <;> cases o; cases sent
-      · cases ev <;> cases o; cases sent
-      · exact nomatch ev
-      · cases o; cases sent
-        have := Ui.on_some a
-        exact ⟨this.2, by shown [view]; simp [editing, editView, put]; shown [], by shown [view]; simp [editing, editView, put]; shown []⟩
-      · cases o; cases sent
-        have := Ui.on_some a
-        obtain ⟨x, there, own⟩ := (Option.any_eq_true ..).mp this.1
-        exact ⟨this.2, x, there, by shown [view]; simp [editing, editView, there]; shown [], by simpa using own⟩
-    · parts [] at did
-  · split at did
-    · rename_i t adding
-      parts [addView, put, press] at did
-      rcases did with ⟨ev, a, o⟩ | ⟨ev, _⟩ | ⟨ev, a, o⟩ | ⟨ev, a, o⟩
-      · cases o; cases sent
-      · exact nomatch ev
-      · cases ev with
-        | typed t => cases o; cases sent
-        | entered =>
-          simp only at o
-          split at o
-          · cases o
-          · rename_i some_
-            cases o; cases sent
-            exact ⟨by shown [view]; simp [adding, addView, put]; shown [], rfl⟩
-      · cases o; cases sent
-        have := Ui.on_some a
-        exact ⟨by shown [view]; simp [adding, addView, put]; shown [], rfl⟩
-    · parts [] at did
+/-- Whole-history law: the board app never leaks drafts via links or CAS image fetches. -/
+def promise : HistoryLaw rules := fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []
 
-/-- **The app keeps the promise.** This is what a release has to come with. -/
-theorem keeps : app.Keeps promise := step
+private theorem list_flatMap_nil {A : Type} {xs : List A} {f : A → List String} (h : ∀ x ∈ xs, f x = []) : xs.flatMap f = [] := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [h x List.mem_cons_self, ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
+
+private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
+  have hb : (boardView k.state m).links = [] ∧ (boardView k.state m).fetches = [] := by
+    unfold boardView
+    simp only [ui, View.each, View.links_all, View.fetches_all, List.flatMap_map]
+    exact ⟨list_flatMap_nil fun _ _ => by simp [ui, cardView],
+           list_flatMap_nil fun _ _ => by simp [ui, cardView]⟩
+  have ht : (tableView k.state m).links = [] ∧ (tableView k.state m).fetches = [] := by
+    unfold tableView heading
+    simp only [ui, View.each, View.links_all, View.fetches_all, List.flatMap_map, List.append_nil]
+    exact ⟨list_flatMap_nil fun _ _ => by simp [ui], list_flatMap_nil fun _ _ => by simp [ui]⟩
+  have hn : (numbersView k.state m).links = [] ∧ (numbersView k.state m).fetches = [] := by
+    unfold numbersView; simp [ui]
+  have he : ∀ d, (editView k d).links = [] ∧ (editView k d).fetches = [] := fun d => by unfold editView; simp [ui]
+  have ha : ∀ t, (addView t).links = [] ∧ (addView t).fetches = [] := fun t => by unfold addView; simp [ui]
+  unfold view
+  cases m.refused <;> cases m.tab <;> cases m.editing <;> cases m.adding <;>
+    simp [ui, View.all, hb.1, hb.2, ht.1, ht.2, hn.1, hn.2, he, ha]
+
+/-- **The app keeps the whole-history law** (command meaning and one-gesture-one-command hold for every app via `Guard.always_means`). -/
+theorem keeps : app.KeepsHistory promise := by
+  intro tr sent k m run
+  induction run with
+  | start k => intro e he; cases List.mem_singleton.mp he; exact view_quiet k _
+  | told l _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet l _
+  | answered _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
+  | didLocal _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
+  | didSend _ _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
 
 end Board

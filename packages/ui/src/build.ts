@@ -11,8 +11,6 @@ export interface TryAsked {
   readonly program: string
   readonly module: string
   readonly title: string
-  /** The library that draws it. The app and its proof are the same with either. */
-  readonly components?: 'aria' | 'material'
   /** For an app over something else than a topic with its rules: a module that exports `over`, a function from `files` to a `TryWorld`. */
   readonly over?: { readonly module: string; readonly files: Readonly<Record<string, Uint8Array>> }
   /** `Board.spec.json` and `Board.release`, to have the log check it as a page's log does. */
@@ -34,27 +32,37 @@ async function bundle(contents: string, files: Made = {}): Promise<string> {
   return made.outputFiles[0]!.text
 }
 
-const FOR_TENDRILLER = ['worker', 'tab', 'owner', 'material']
+/** What a tab loads: the entries by their names, and beside them the pieces of which few apps need each. */
+async function inTab(entryPoints: Readonly<Record<string, string>>, end: '.js' | '.mjs'): Promise<Readonly<Record<string, string>>> {
+  const made = await build({
+    entryPoints, absWorkingDir: here('../../..'), outdir: '/', bundle: true, splitting: true, chunkNames: 'tab-[hash]', outExtension: { '.js': end }, write: false, format: 'esm', platform: 'browser', target: 'es2022', minify: true, legalComments: 'none',
+    charset: 'utf8', jsx: 'automatic', logLevel: 'silent', define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'text' }, external: ['module', 'binaryen'],
+  })
+  return Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text]))
+}
+const FOR_TENDRILLER = ['worker', 'owner']
 /** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
 export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
-  const made = await build({
+  const [made, tab] = await Promise.all([build({
     entryPoints: Object.fromEntries(FOR_TENDRILLER.map(name => [name, here(`./tendriller/${name}.ts`)])), absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
-    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'text' }, external: ['@chronolog/*'],
-  })
-  const types = await Promise.all(FOR_TENDRILLER.map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
-  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...Object.fromEntries(types), 'lean-program.wasm': await checker() }
+    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, external: ['@chronolog/*'],
+  }), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
+  const types = await Promise.all([...FOR_TENDRILLER, 'tab'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
+  const guardWasm = await readFile(here('../wasm/guard.wasm'))
+  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'guard.wasm': new Uint8Array(guardWasm) }
 }
 
 /** The app by itself (`tryApp`): two people's screens on one page, on a log that is only there. Any server of files will do. */
-export async function buildTry(asked: TryAsked): Promise<Readonly<Record<'index.html' | 'worker.mjs' | 'page.mjs', string>>> {
+export async function buildTry(asked: TryAsked): Promise<Readonly<Record<string, string>>> {
   const made = makeApp(asked.program, asked.module), given = asked.release, { over } = asked, quickJs = createRequire(import.meta.url).resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm'), css = await readFile(here('./web/style.css'), 'utf8')
   if (made.reducer === null && !over) throw new Error(`${asked.module} is over no topic of its own, so it has to be said what it is over`)
   const [worker, page] = await Promise.all([
     bundle(`import * as lean from 'made:device'\n${over ? `import { over } from ${JSON.stringify(over.module)}\n${Object.keys(over.files).map((name, i) => `import f${i} from ${JSON.stringify(`made:${name}`)}\n`).join('')}` : "import reducer from 'made:reducer'\n"}import quickJs from ${JSON.stringify(quickJs)}\nimport { overTopic, tryApp } from './try.js'\n${given ? "import checker from 'made:checker'\nimport spec from 'made:spec'\nimport release from 'made:release'\n" : ''}await tryApp(lean, ${over ? `over({ ${Object.keys(over.files).map((name, i) => `${JSON.stringify(name)}: f${i}`).join(', ')} })` : "overTopic('app', reducer)"}, { module: ${JSON.stringify(asked.module)}${given ? ', release: { checker, spec, release }' : ''} }, quickJs)`,
       { ...(given ? { ...given, checker: await checker() } : {}), ...over?.files, device: made.device, reducer: `export default ${JSON.stringify(made.reducer)}` }),
-    bundle(`import { tryPage } from './try-page.js'\n${asked.components === 'material' ? "import { material as library } from './web/material.js'" : "import { parts } from './web/index.js'\nconst library = { parts }"}\nawait tryPage(new Worker('./worker.mjs', { type: 'module' }), [document.getElementById('a'), document.getElementById('b')], library)`)])
+    inTab({ page: here('./try-page.ts') }, '.mjs'),
+  ])
   const title = asked.title.replace(/[&<>]/gu, c => `&#${c.charCodeAt(0)};`)
-  return { 'worker.mjs': worker, 'page.mjs': page, 'index.html': `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${css}
+  return { 'worker.mjs': worker, ...page, 'index.html': `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${css}
 body { margin: 0; } #a, #b { background: var(--page); min-height: 100vh; } @media (min-width: 1500px) { body { display: grid; grid-template-columns: 1fr 1fr; } #b { border-left: 1px solid var(--line); } }</style></head>
 <body><div id="a" class="ui"></div><div id="b" class="ui"></div><script type="module" src="./page.mjs"></script></body></html>` }
 }

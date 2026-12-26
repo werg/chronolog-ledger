@@ -1,46 +1,96 @@
-/** What is made of an app in Lean (`Ui.App`) and its rules (`Ui.Rules`): a module for the page's Worker, and the reducer of its topic. */
-import { translate, typeOf, type Form, type Forms, type Lean, type Term } from './translate.js'
+/**
+ * What is made of an app in Lean (`Ui.App`) and its rules (`Ui.Rules` / `Ui.Signed`):
+ * - `device`: ES module (`AppModule`) for the App Worker (`app`, `COMES`, `STATIC_SEND`)
+ * - `guard`: ES module (`GuardModule`) for the separate Guard Worker (`rules` / `means` / `signed`)
+ * - `reducer`: topic reducer for `Ui.Rules` (null for `Ui.Signed`)
+ */
+import { translate, typeOf, type Forms, type Lean, type Term } from './translate.js'
 
-/** The parts of one component on the screen, as a tab gets them. `inside`: the places of what lies in it, in order. */
-export interface Node { readonly is: string; readonly props: unknown; readonly inside: readonly string[] }
+/** `Ui.Val` as plain data. */
+export type Val = readonly ['flag', boolean] | readonly ['num', n: number | string, places: number | string] | readonly ['text', string] | readonly ['list', readonly Val[]] | readonly ['fields', readonly (readonly [name: string, is: Val])[]]
+/** `Ui.PlaceKind` as plain data (the four sending places of Spec 19 §2). */
+export type PlaceKind = 'action' | 'input' | 'form' | 'sheet'
+/** `Ui.Field` as plain data. */
+export interface SentenceField { readonly label: string; readonly value: string }
+/** `Ui.Sentence` as plain data: structured, localized owner wording for a command. */
+export interface Sentence {
+  readonly kind: PlaceKind
+  readonly title: string
+  readonly fields: readonly SentenceField[]
+  readonly confirm: string | null
+  readonly lang: string
+}
+/** `Ui.Is` as plain data: what an element is given. */
+export interface Is {
+  readonly says: readonly (readonly [name: string, text: string])[]
+  readonly looks: readonly (readonly [name: string, is: Val])[]
+  readonly value: string | null
+  readonly place: string | null
+  readonly off: boolean
+  readonly shut: boolean
+  readonly modal: boolean
+  readonly cas: string | null
+  readonly link: string | null
+}
+/** What lies in an element: one that has a place of its own, a text, or what goes to one of the element's slots. */
+export type Inside = string | { readonly text: string } | { readonly slot: string; readonly inside: readonly Inside[] }
+export type HandlerKind = 'here' | 'tells' | 'picks' | 'moves' | 'sendHere' | 'sendTells' | 'sendPicks' | 'sendMoves'
+/** One element on the screen, as a tab gets it. If `sending` is present, the renderer fills the sending place directly from `sending.sentence`. */
+export interface Node {
+  readonly el: string
+  readonly is: Is
+  readonly on: readonly (readonly [name: string, how: HandlerKind, kind?: PlaceKind])[]
+  readonly inside: readonly Inside[]
+  /** Filled by the Guard from `means` when this element has a static sending command (`sendHere`). */
+  readonly sending?: { readonly kind: PlaceKind; readonly sentence: Sentence }
+}
+/** `Ui.Event` as plain data: what a tab says of a gesture. */
+export type Event = readonly ['here'] | readonly ['tells', Val] | readonly ['picks', string] | readonly ['moves', what: string, onto: string]
 
 export interface AppMade {
-  /** An ES module (`Lean`) for `provedApp`. */
+  /** An ES module (`AppModule`) for the App Worker & Guard Worker. */
   readonly device: string
   /** The source of the reducer, whole. Null for an app over a program of another kind (`Ui.Signed`). */
   readonly reducer: string | null
   readonly forms: Forms
-  /** The components that the app has, by their names in the catalogue. */
-  readonly components: readonly string[]
 }
-const CATALOGUE = 'Ui.'
 
-const TYPES = ['Ui.App', 'Ui.World', 'Ui.Rules', 'Ui.Signed', 'Ui.Known', 'Ui.View', 'Ui.Component', 'Ui.Tx', 'Option', 'Prod', 'Except']
-/** By what names an app is known in Lean: those of its module. A log fixes `rules` and `promise`, and a release has `app` and the proof that it `keeps` them. */
+const TYPES = ['Ui.App', 'Ui.World', 'Ui.Rules', 'Ui.Signed', 'Ui.Known', 'Ui.View', 'Ui.On', 'Ui.Outcome', 'Ui.PlaceKind', 'Ui.Sentence', 'Ui.Field', 'Ui.Tx', 'Option', 'Prod', 'Except']
+/** What says of a gesture whether it counts, and what comes of it (`Ui.View.comes`). */
+export const COMES = 'Ui.View.comes'
+/** Extracts a static `sendHere` command from a view element so the Guard can pre-render `means`. */
+export const STATIC_SEND = 'Ui.View.staticSend'
+/** By what names an app is known in Lean: those of its module. A log fixes `rules` (including `means`) and `promise` (history law), and a release has `app` and `keeps`. */
 export const namesOf = (module: string) => ({ app: `${module}.app`, rules: `${module}.rules`, promise: `${module}.promise`, keeps: `${module}.keeps` })
 /** What of it a program has to hold (`lean-program`), the app first. */
-export const programOf = (module: string): readonly string[] => { const { app, rules } = namesOf(module); return [app, rules, ...TYPES, 'Ui.App.Happens', 'Ui.World.State', 'Ui.World.Command', 'Ui.Rules.toWorld', 'Ui.Signed.toWorld', 'Ui.Component.Props', 'Ui.Component.Event'] }
+export const programOf = (module: string): readonly string[] => {
+  const { app, rules } = namesOf(module)
+  return [app, rules, COMES, STATIC_SEND, ...TYPES, 'Ui.Is', 'Ui.Event', 'Ui.App.Happens', 'Ui.World.State', 'Ui.World.Command', 'Ui.World.means', 'Ui.Rules.toWorld', 'Ui.Signed.toWorld']
+}
 
 /** `text`: what `lean-program` gave for the app of this module. `quick`: see `translate`. */
 export function makeApp(text: string, module: string, { quick = true }: { readonly quick?: boolean } = {}): AppMade {
   const { app, rules } = namesOf(module), kind = typeOf(text, rules)
   if (kind !== 'Ui.Rules' && kind !== 'Ui.Signed') throw new Error(`${rules} is neither Ui.Rules nor Ui.Signed`)
   const signs = kind === 'Ui.Signed', world: Term = [`${kind}.toWorld`, rules], forms: Record<string, Term> = { state: ['Ui.World.State', world], command: ['Ui.World.Command', world] }
-  const { code, forms: all, parts } = translate(text, {
-    roots: signs ? [app, rules] : [app], types: TYPES,
-    forms: { ...forms, happens: ['Ui.App.Happens', world, app] }, parts: PARTS,
+  const { code, forms: all } = translate(text, {
+    roots: [app, rules, COMES, STATIC_SEND], types: TYPES,
+    forms: { ...forms, happens: ['Ui.App.Happens', world, app], is: 'Ui.Is', event: 'Ui.Event', sentence: 'Ui.Sentence', placeKind: 'Ui.PlaceKind' },
   }, { quick })
   const missing = [...new Set([...code.matchAll(/new Error\("([^"]+) can't be computed"\)/gu)].map(m => m[1]))]
   if (missing.length > 0) throw new Error(`What the app does rests on what can't be computed: ${missing.join(', ')}. Some of Lean's own functions do, such as String.toNat?`)
-  const own = parts.filter(p => !p.startsWith(CATALOGUE))
-  if (own.length > 0) throw new Error(`An app is made of the catalogue's components. ${own.join(', ')} isn't one`)
   return {
-    device: `${code}export const app = ${JSON.stringify(app)}, signed = ${JSON.stringify(signs ? rules : null)};\n`, forms: all, components: parts.map(p => p.slice(CATALOGUE.length)),
-    reducer: signs ? null : reducerOf(translate(text, { roots: [rules], types: ['Ui.Rules', 'Ui.Tx', 'Except'], forms }, { quick }).code, rules),
+    device: `${code}export const app = ${JSON.stringify(app)}, rulesName = ${JSON.stringify(rules)}, signed = ${JSON.stringify(signs ? rules : null)};\n`, forms: all,
+    reducer: signs ? null : reducerOf(translate(text, { roots: [rules], types: ['Ui.Rules', 'Ui.World', 'Ui.Tx', 'Except'], forms }, { quick }).code, rules),
   }
 }
-/** The module of an app, as the Worker has it. */
-export type AppModule = Lean & { readonly app: string; /** The name of what gives a command's bytes (`Ui.Signed`), or null where the app's topic takes the command itself. */ readonly signed: string | null }
+/** The module of an app and its owner rules/means, as the App Worker and Guard Worker have it. */
+export type AppModule = Lean & {
+  readonly app: string
+  readonly rulesName: string
+  /** The name of what gives a command's bytes (`Ui.Signed`), or null where the app's topic takes the command itself. */
+  readonly signed: string | null
+}
 
 const reducerOf = (code: string, rules: string) => `${code.replace(/^export /gmu, '')}
 const [, , start, apply] = read('Ui.Rules', roots[${JSON.stringify(rules)}]);
@@ -54,23 +104,3 @@ export default {
   query(state) { return state === null ? out('state', start) : state; },
 };
 `
-
-const PARTS = { type: 'Ui.Component', forms: { props: 'Ui.Component.Props', event: 'Ui.Component.Event' } }
-/** The whole catalogue, of a program with all of it (`ui lists`). */
-const catalogue = (text: string) => translate(text, { roots: [], types: ['Ui.Component', 'Option'], parts: { ...PARTS, all: true } })
-/** What each component is given and says. */
-export const catalogueOf = (text: string): Forms => catalogue(text).forms
-/** The descriptions themselves, to hold components to (test/parts.ts). */
-export const catalogueModule = (text: string): string => catalogue(text).code
-
-/** TypeScript for these, by which components are held to what Lean says of them. */
-export function typesOf({ kinds, named }: Forms): string {
-  const id = (name: string) => name.replace(/^Ui\./u, '').replace(/[^A-Za-z0-9]+/gu, '_').replace(/_$/u, '')
-  const write = (f: Form): string => (typeof f === 'string' ? { nat: 'Num', int: 'Num', text: 'string', bool: 'boolean', bytes: 'string' }[f]
-    : 'list' in f ? `readonly ${/ /u.test(write(f.list)) ? `(${write(f.list)})` : write(f.list)}[]` : 'maybe' in f ? `${write(f.maybe)} | null` : 'pair' in f ? `readonly [${f.pair.map(write).join(', ')}]` : id(f.kind))
-  const types = Object.entries(kinds).map(([name, k]) => ('fields' in k ? `export interface ${id(name)} { ${k.fields.map(([n, f]) => `readonly ${n}: ${write(f)}`).join('; ')} }`
-    : `export type ${id(name)} = ${k.cases.map(([n, fs]) => (k.plain ? `'${n}'` : `readonly ['${n}'${fs.map(f => `, ${write(f)}`).join('')}]`)).join(' | ') || 'never'}`))
-  const parts = [...new Set(Object.keys(named).map(n => n.slice(0, n.lastIndexOf('.'))))]
-  return `// Made by packages/ui/scripts/ui.ts (lists) of formal/ui/Ui/Catalogue.lean\n\n/** A number, or its digits where a number isn't exact any more. */\nexport type Num = number | string\n${types.join('\n')}
-/** What each component is given, and what it can say. */\nexport interface Catalogue {\n${parts.map(p => `  readonly ${id(p)}: { readonly props: ${write(named[`${p}.props`]!)}; readonly event: ${write(named[`${p}.event`]!)} }`).join('\n')}\n}\n`
-}

@@ -99,7 +99,7 @@ fn put(thing: Option<Id>, rows: &[(u8, Option<usize>)]) -> Ask {
     let state = rows.iter().zip(0..).map(|((n, len), at)| Puts { at, value: len.map(|len| vec![*n; len].into()) }).collect();
     let answer = Answer::Yes { once: false, over: false, state, takes: vec![], wants: vec![], becomes: None };
     let reads = rows.iter().map(|(n, _)| StateKey { at: None, key: vec![*n].into() }).collect();
-    Ask { laws: None, instead: None, lays: 0, pays: vec![], input: encode(&answer).into(), reads, thing, units: 1_000, program: content_ref(&module("obedient")) }
+    Ask { laws: None, instead: None, lays: 0, pays: vec![], input: encode(&answer).into(), reads, thing, units: 1_000, program: content_ref(&module("obedient")), for_signers: None }
 }
 fn transaction(place: &Place, p: Plan) -> Transaction {
     let by = who(p.signer);

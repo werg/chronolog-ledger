@@ -95,4 +95,25 @@ describe('a transaction in the approval window', () => {
     expect(() => shown({ ...pay({ from: me, to: bob, ...$(1n) }), programs: [new Uint8Array(8)] })).toThrow('can\'t show')
     expect(() => shown({ asks: [byRight(at, { signers: [me] }, usd.resourceId, [unit], 5n)] })).toThrow('uses a right for something')
   })
+  it('enforces per-ask signature scoping via forSigners (Spec 18 §6)', () => {
+    const [alice, mallory] = [testSigner('me'), testSigner('mallory')]
+    const coin = asset(TEST_LEDGER, mallory.principalId, { name: 'usd', decimals: 2 }), sum = { resourceId: coin.resourceId, amount: 500n }
+    const l = new TestLedger([alice, mallory], { programs: [account.bytes], assets: [coin], accounts: [{ owner: me, resourceId: coin.resourceId, amount: 1000n }] })
+    const [theirs] = l.apply({ asks: [newAccount(account.id, rules(group(1, me, mallory.principalId)))], signers: [mallory.principalId] }), trap = { thing: theirs!, program: account.id }
+    // Mallory's ask is scoped to `forSigners: [mallory]` (excluding `me`), so `me`'s signature never speaks to it:
+    // even if Mallory's ask has an unknown program, `approval.ts` can safely explain `me`'s payment without trusting Mallory's contract!
+    const strangerProg = new Uint8Array(32).fill(9)
+    const plan: IntentPlan = {
+      ...pay({ from: me, to: bob, ...sum }),
+      asks: [{ thing: theirs!, program: strangerProg, input: new Uint8Array([1, 2]), signers: [mallory.principalId], forSigners: [mallory.principalId] }],
+    }
+    const w = words(draft(TEST_LEDGER, plan), me, [account.id], { asset: () => ({ definition: coin.definition, name: 'usd' }), row: () => { throw new Error('no row') } })
+    expect(w.facts.map(([k, v]) => `${k}: ${v}`)).toContain(`Other account (not signed by you): ${toHex(theirs!)}`)
+    // And on the ledger kernel itself, an ask with `forSigners: []` hides `me` from `account.wasm`, so `account.wasm` refuses!
+    const scopedRefusal = l.run(l.sign({
+      ...pay({ from: me, to: mallory.principalId, ...sum }),
+      asks: [{ ...acting(trap, { signers: [me] }, { notes: { n: new Uint8Array([1]) } }), forSigners: [] }],
+    }).transaction)
+    expect(scopedRefusal.ok).toBe(false)
+  })
 })

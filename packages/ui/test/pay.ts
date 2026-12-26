@@ -28,8 +28,10 @@ try {
     assert(await a.getByRole('button', { name: 'Enter an amount that you have' }).isDisabled())
   })
   await step('Ada pays', async () => {
-    await a.getByLabel('Amount').fill('12.5'); await shot('amount')
-    await a.getByRole('button', { name: 'Pay 12.50 points to Bea', exact: true }).dblclick()
+    await a.getByLabel('Amount').fill('12.5')
+    const payBtn = a.getByRole('button', { name: 'Pay 12.50 points to Bea (directory)', exact: true })
+    await payBtn.waitFor(); await page.waitForTimeout(260); await shot('amount')
+    await payBtn.dblclick()
     await a.getByText('Done', { exact: true }).waitFor(); await shot('done')
   })
   await step('both have it, once', async () => { await press(a, 'OK'); await a.getByText('37.50 points').first().waitFor(); await b.getByText('12.50 points').first().waitFor() })

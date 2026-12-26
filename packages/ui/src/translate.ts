@@ -196,8 +196,6 @@ export interface Asked {
   readonly types: readonly string[]
   /** What `out` and `into` know, by names of one's own. */
   readonly forms?: Readonly<Record<string, Term>>
-  /** Constants of this type that the roots use become roots too, and the terms given for each become forms: `<constant>.<name>`. */
-  readonly parts?: { readonly type: string; readonly forms: Readonly<Record<string, string>>; /** Also those that no root uses. */ readonly all?: boolean }
 }
 
 /** The type of a definition, if that is a constant by itself, and null otherwise. */
@@ -208,7 +206,7 @@ export function typeOf(text: string, name: string): string | null {
   return of === undefined ? null : names[of]!
 }
 /** `quick`: false computes texts, bytes and lists as Lean's library says, one by one. */
-export function translate(text: string, asked: Asked, { quick = true }: { readonly quick?: boolean } = {}): { readonly code: string; readonly forms: Forms; readonly parts: readonly string[] } {
+export function translate(text: string, asked: Asked, { quick = true }: { readonly quick?: boolean } = {}): { readonly code: string; readonly forms: Forms } {
   const { roots, types } = asked
   const names = [''], exprs: any[] = [], decls = new Map<number, Decl>(), ctors = new Map<number, Ctor>(), recs = new Map<number, Rec>(), kinds = new Map<number, Type>()
   for (const line of text.split('\n')) {
@@ -387,18 +385,14 @@ export function translate(text: string, asked: Asked, { quick = true }: { readon
     // Proofs and axioms are nothing to compute with. An opaque one has a value, but not one that the checker knows of.
     return d.kind === 'thm' || name === 'propext' || name === 'Quot.sound' ? 'null' : `(()=>{throw new Error(${JSON.stringify(`${name} can't be computed`)})})()`
   }
-  const isPart = (id: number) => { const t = decls.get(id)?.type; return t !== undefined && exprs[t].const !== undefined && exprs[t].const.name === byName.get(asked.parts!.type) }
-  const entry = new Map([...roots, ...(asked.parts?.all ? [...decls.keys()].filter(isPart).map(id => names[id]!) : [])].map(r => [r, global(idOf(r))]))
+  const entry = new Map(roots.map(r => [r, global(idOf(r))]))
   const [yes, no] = ['Bool.true', 'Bool.false'].map(n => (byName.has(n) ? global(idOf(n)) : 'null'))
   const defs: string[] = []
   for (let id = queue.shift(); id !== undefined; id = queue.shift()) { const v = define(id); defs.push(`const ${made.get(id)}=later(()=>${v}); // ${names[id]}`) }
-  const parts = asked.parts ? [...made.keys()].filter(isPart).map(id => names[id]!).sort() : []
-  for (const p of parts) entry.set(p, made.get(idOf(p))!)
   const named: Record<string, Form> = {}
   for (const [name, t] of Object.entries(asked.forms ?? {})) named[name] = form(term(t), name)
-  for (const p of parts) for (const [name, of] of Object.entries(asked.parts!.forms)) named[`${p}.${name}`] = form(term([of, p]), `${p}.${name}`)
   const code = `${RUNTIME}const forms = ${JSON.stringify(forms)}, kinds = ${JSON.stringify(formKinds)}, plainForms = ${JSON.stringify(named)};
 const bool = b => now(b ? ${yes} : ${no}), decided = b => ({ c: 0, f: [bool(b), null] });
 ${out.join('\n')}\n${defs.join('\n')}\nexport const roots = {${[...entry].map(([r, k]) => `${JSON.stringify(r)}:${k}`).join()}};\n`
-  return { code, forms: { kinds: formKinds, named }, parts }
+  return { code, forms: { kinds: formKinds, named } }
 }

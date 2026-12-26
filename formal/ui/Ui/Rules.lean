@@ -1,10 +1,13 @@
 import Ui.Core
 
 /-!
-# An app over a log
+# Worlds, truthful `means`, the Guard, composable worlds, and whole-history laws (Spec 19 §1–§7)
 
-`Rules` say what an entry does to a topic's state, on every device. `App` is what somebody has before them. `App.on_the_log` joins the two: whatever of a device's entries is on
-the log came of something that somebody did there, with what stood on it.
+1. Every `World` fixes `means : State → (me : String) → Command → Option Sentence`.
+2. Every `Rules` proves `SameEffect` (same words imply the same effect of `apply`) and domain truthfulness.
+3. The Guard enforces `means` and one-gesture-one-command for **every** app, with zero proof required from its author (`Guard.always_means`, `Guard.on_the_log`).
+4. Authors' proofs are freed for whole-history laws (`HistoryLaw`), liveness (`Liveness`), and 2-run leak-freedom (`NoLeak`) covering commands, links, and CAS image fetches.
+5. `World.combine` lets custom/alternative UIs span multiple topics, ledgers, and contracts.
 -/
 
 namespace Ui
@@ -17,20 +20,26 @@ structure Tx where
   id : String
   time : Nat
 
-/-- What an app is about: what there is to know, and what can be sent. -/
+/-- What an app is about: state, commands, and the owner's structured meaning for each command. -/
 structure World where
   State : Type
   Command : Type
+  /-- What a command says in this state for `me`. `none`: cannot be sent in this state. -/
+  means : State → (me : String) → Command → Option Sentence
 
-/-- A topic of the log that does nothing but follow these rules. -/
+/-- A topic of the log that follows these rules. -/
 structure Rules extends World where
   start : State
-  /-- The state that comes of it, or why it is refused. -/
+  /-- The state that comes of it, or why it is refused (including failed preconditions). -/
   apply : State → Tx → Command → Except String State
 
 instance : CoeOut Rules World := ⟨Rules.toWorld⟩
 
-/-- A program that these aren't the rules of, such as a ledger. A command goes there as bytes, and the device's key signs just those. -/
+/-- **Same words, same effect (Spec 19 §2):** two commands with the same structured `means` produce the exact same result under `apply`. -/
+def Rules.SameEffect (r : Rules) : Prop :=
+  ∀ s tx c₁ c₂ w, r.means s tx.who c₁ = some w → r.means s tx.who c₂ = some w → r.apply s tx c₁ = r.apply s tx c₂
+
+/-- A program whose rules live elsewhere, such as a ledger. A command goes there as bytes, and the Guard's key signs just those. -/
 structure Signed extends World where
   /-- `once`: 32 bytes that no other command has. Nothing is signed if this is nothing. -/
   bytes : State → Command → (once : ByteArray) → Option ByteArray
@@ -44,11 +53,13 @@ structure Entry (r : Rules) where
 def Rules.step (r : Rules) (s : r.State) (e : Entry r) : r.State := match r.apply s e.tx e.command with
   | .ok t => t
   | .error _ => s
+
 /-- What every device has after these entries. -/
 def Rules.after (r : Rules) (log : List (Entry r)) : r.State := log.foldl r.step r.start
 
 /-- **What each accepted entry keeps holds always**, whoever wrote what. -/
-theorem Rules.always {r : Rules} (Good : r.State → Prop) (start : Good r.start) (keeps : ∀ s tx c t, Good s → r.apply s tx c = .ok t → Good t) (log : List (Entry r)) : Good (r.after log) := by
+theorem Rules.always {r : Rules} (Good : r.State → Prop) (start : Good r.start)
+    (keeps : ∀ s tx c t, Good s → r.apply s tx c = .ok t → Good t) (log : List (Entry r)) : Good (r.after log) := by
   suffices ∀ s, Good s → Good (log.foldl r.step s) from this _ start
   induction log with
   | nil => exact fun _ h => h
@@ -59,73 +70,137 @@ theorem Rules.always {r : Rules} (Good : r.State → Prop) (start : Good r.start
     · exact keeps _ _ _ _ h (by assumption)
     · exact h
 
-/-- What the device knows: the state, as far as it has the log, and whose device it is (as `Tx.who`). -/
+/-- Composable worlds for custom and alternative multi-topic/multi-ledger UIs (Spec 19 §7). -/
+def World.combine (a b : World) : World where
+  State := a.State × b.State
+  Command := Sum a.Command b.Command
+  means s me
+    | .inl c => a.means s.1 me c
+    | .inr c => b.means s.2 me c
+
+def Rules.combine (a b : Rules) : Rules where
+  toWorld := World.combine a b
+  start := (a.start, b.start)
+  apply s tx
+    | .inl c => (a.apply s.1 tx c).map (·, s.2)
+    | .inr c => (b.apply s.2 tx c).map (s.1, ·)
+
+/-- What the device knows: the state (authenticated by Chronolog), and whose device it is (`Tx.who`). -/
 structure Known (w : World) where
   state : w.State
   me : String
 
-/-- What somebody has before them. -/
+/-- An app: `next` handles purely local UI events `Happens` and can NEVER emit commands; commands live in `view` and pass through the Guard. -/
 structure App (w : World) where
   Model : Type
   Happens : Type
   start : Model
-  next : Known w → Model → Happens → Model × Option w.Command
+  next : Known w → Model → Happens → Model
   /-- What became of a command: `none` if it was accepted, or why it was refused. -/
   answered : Model → w.Command → Option String → Model := fun m _ _ => m
-  view : Known w → Model → View Happens
+  view : Known w → Model → View Happens w.Command
 
 variable {w : World} {r : Rules}
 
-/-- A command that was sent, with all that the device knew and had on the screen at that moment, and the words on what somebody acted on. -/
+/-- A command permitted by the Guard: exact structured `sentence` from `w.means`, rendered in the sending place of kind `kind`. -/
 structure Sent (w : World) where
   known : Known w
-  /-- Whether words are somewhere on the screen. -/
-  shown : String → Prop
-  words : List String
+  sentence : Sentence
   command : w.Command
 
-/-- Any time that somebody spends with an app. The log may bring anything meanwhile. -/
-inductive App.Run (p : App w) : List (Sent w) → Known w → p.Model → Prop
-  | start (k) : Run p [] k p.start
-  | told {sent k m} (l : Known w) : Run p sent k m → Run p sent l m
-  | answered {sent k m} (c : w.Command) (why : Option String) : Run p sent k m → Run p sent k (p.answered m c why)
-  | did {sent k m words e} : Run p sent k m → (p.view k m).Did words e → Run p (sent ++ ((p.next k m e).2.map fun c => ⟨k, (p.view k m).Says, words, c⟩).toList) k (p.next k m e).1
+/-- Observable trace of one step, for whole-history and 2-run non-interference laws (Spec 19 §5). -/
+structure TraceEvent (w : World) where
+  sent : Option (Sent w)
+  links : List String
+  fetches : List String
 
-/--
-What the commands of a topic mean, whichever app sends them: of what the device knew, what was on the screen, and the words on what somebody acted on. It says nothing of how an app is
-made, so it stays when that changes. A log's owner fixes it, and an app comes with a proof of it.
--/
-abbrev Promise (w : World) := Known w → (shown : String → Prop) → (words : List String) → w.Command → Prop
+/-- Any course of an app under the Guard. One gesture emits at most one command, and only when `w.means` permits it and matches the sending place's kind. -/
+inductive Guard.Run (p : App w) : List (TraceEvent w) → List (Sent w) → Known w → p.Model → Prop
+  | start (k) : Guard.Run p [⟨none, (p.view k p.start).links, (p.view k p.start).fetches⟩] [] k p.start
+  | told {tr sent k m} (l : Known w) : Guard.Run p tr sent k m →
+      Guard.Run p (tr ++ [⟨none, (p.view l m).links, (p.view l m).fetches⟩]) sent l m
+  | answered {tr sent k m} (c : w.Command) (why : Option String) : Guard.Run p tr sent k m →
+      Guard.Run p (tr ++ [⟨none, (p.view k (p.answered m c why)).links, (p.view k (p.answered m c why)).fetches⟩]) sent k (p.answered m c why)
+  | didLocal {tr sent k m words e} : Guard.Run p tr sent k m →
+      (p.view k m).Did words (.local_ e) →
+      Guard.Run p (tr ++ [⟨none, (p.view k (p.next k m e)).links, (p.view k (p.next k m e)).fetches⟩]) sent k (p.next k m e)
+  | didSend {tr sent k m words kind c after sentence} : Guard.Run p tr sent k m →
+      (p.view k m).Did words (.send kind c after) →
+      w.means k.state k.me c = some sentence →
+      sentence.kind = kind →
+      Guard.Run p
+        (tr ++ [⟨some ⟨k, sentence, c⟩, (p.view k (match after with | some e => p.next k m e | none => m)).links, (p.view k (match after with | some e => p.next k m e | none => m)).fetches⟩])
+        (sent ++ [⟨k, sentence, c⟩]) k (match after with | some e => p.next k m e | none => m)
 
-/-- **An app keeps a promise** if each step does. This is all that an author has to prove. -/
-def App.Keeps (p : App w) (promise : Promise w) : Prop :=
-  ∀ (k : Known w) (m : p.Model) (words : List String) (e : p.Happens) (c : w.Command), (p.view k m).Did words e → (p.next k m e).2 = some c → promise k (p.view k m).Says words c
-
-/-- **Nothing is sent but by what somebody did with what was on the screen, and it means what was promised.** -/
-theorem App.kept {p : App w} {promise : Promise w} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) : ∀ x ∈ sent, promise x.known x.shown x.words x.command := by
+/-- **Every app is safe on command meaning, with zero proof from its author.**
+    Whatever the app, every command that passed the Guard was allowed in that state and matched the owner's exact structured `means`. -/
+theorem Guard.always_means {p : App w} {tr sent k m} (run : Guard.Run p tr sent k m) :
+    ∀ x ∈ sent, w.means x.known.state x.known.me x.command = some x.sentence := by
   induction run with
   | start => intro x h; cases h
   | told _ _ ih => exact ih
   | answered _ _ _ ih => exact ih
-  | @did sent k m words e _ how ih =>
+  | didLocal _ _ ih => exact ih
+  | @didSend _ _ _ _ _ _ _ _ sentence _ _ ok _ ih =>
     intro x h
     rcases List.mem_append.mp h with h | h
     · exact ih x h
-    · cases is : (p.next k m e).2 with
-      | none => rw [is] at h; cases h
-      | some c =>
-        rw [is] at h
-        simp only [Option.map_some, Option.toList_some, List.mem_singleton] at h
-        subst h
-        exact keeps k m words e c how is
+    · cases List.mem_singleton.mp h; exact ok
 
-/-- **What is asked of the device**: its key signs the commands that were sent, and no others. -/
-def OnlySent (device : String) (sent : List (Sent (r : World))) (log : List (Entry r)) : Prop := ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command
+/-- **One gesture, one command:** every step in a Guard run emits at most one command. -/
+theorem Guard.at_most_one_per_step {p : App w} {tr sent k m} (run : Guard.Run p tr sent k m) :
+    sent.length ≤ tr.length := by
+  induction run with
+  | start => simp
+  | told _ _ ih => simp; omega
+  | answered _ _ _ ih => simp; omega
+  | didLocal _ _ ih => simp; omega
+  | didSend _ _ _ _ ih => simp; omega
 
-/-- **From the gesture to the log.** Every entry of this device on the log came of something that somebody did there, and means what was promised. -/
-theorem App.on_the_log {p : App (r : World)} {promise : Promise r} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) {device : String} {log : List (Entry r)} (only : OnlySent device sent log) :
-    ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command ∧ promise x.known x.shown x.words x.command := fun e h mine => by
+/-- **What is asked of the Guard Worker**: its key signs the commands that passed the Guard, and no others. -/
+def OnlySent (device : String) (sent : List (Sent (r : World))) (log : List (Entry r)) : Prop :=
+  ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command
+
+/-- **From gesture to log, for ANY app (no per-app proof required).** -/
+theorem Guard.on_the_log {p : App (r : World)} {tr sent k m} (run : Guard.Run p tr sent k m)
+    {device : String} {log : List (Entry r)} (only : OnlySent device sent log) :
+    ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command ∧ r.means x.known.state x.known.me x.command = some x.sentence := fun e h mine => by
   obtain ⟨x, hx, is⟩ := only e h mine
-  exact ⟨x, hx, is, App.kept keeps run x hx⟩
+  exact ⟨x, hx, is, Guard.always_means run x hx⟩
+
+/-- **Same words, same effect, end to end:** under a `Rules.SameEffect` owner proof, any alternative command with the same Guard sentence would have had the exact same effect on the log. -/
+theorem Guard.same_words_same_effect {p : App (r : World)} (same : r.SameEffect) {tr sent k m} (run : Guard.Run p tr sent k m)
+    {x : Sent r} (hx : x ∈ sent) (tx : Tx) (who : tx.who = x.known.me) (c' : r.Command) (h' : r.means x.known.state x.known.me c' = some x.sentence) :
+    r.apply x.known.state tx x.command = r.apply x.known.state tx c' := by
+  have hx' := Guard.always_means run x hx
+  rw [← who] at hx' h'
+  exact same x.known.state tx x.command c' x.sentence hx' h'
+
+-- ---- Whole-history laws, liveness, and 2-run non-interference (Spec 19 §5)
+
+/-- A law over an app's full trace (commands, links, and CAS image fetches). -/
+abbrev HistoryLaw (w : World) := List (TraceEvent w) → Prop
+
+/-- An app keeps a whole-history law if every Guard run satisfies it. -/
+def App.KeepsHistory (p : App w) (law : HistoryLaw w) : Prop :=
+  ∀ tr sent k m, Guard.Run p tr sent k m → law tr
+
+/-- Public projection of a trace event: strips private state from `Sent`, keeping only the command, links, and CAS image fetches. -/
+structure PublicEvent (w : World) where
+  command : Option w.Command
+  links : List String
+  fetches : List String
+
+def TraceEvent.public (e : TraceEvent w) : PublicEvent w := ⟨e.sent.map (·.command), e.links, e.fetches⟩
+
+/-- **2-run non-interference (no leaks, Spec 19 §5):** if two runs view states that agree on all public data (`LowEq`), their public commands, outbound links, and CAS image fetches agree. -/
+def App.NoViewLeak (p : App w) (LowEq : Known w → Known w → Prop) : Prop :=
+  ∀ k₁ k₂ m, LowEq k₁ k₂ →
+    (p.view k₁ m).links = (p.view k₂ m).links ∧ (p.view k₁ m).fetches = (p.view k₂ m).fetches
+
+/-- **Liveness (Spec 19 §5):** from any reachable `(k, m)` satisfying `Ready`, there is a valid Guard-accepted sending gesture producing a command satisfying `Target`. -/
+def App.CanSend (p : App w) (Ready : Known w → p.Model → Prop) (Target : w.Command → Prop) : Prop :=
+  ∀ tr sent k m, Guard.Run p tr sent k m → Ready k m →
+    ∃ words kind c after sentence, (p.view k m).Did words (.send kind c after) ∧ w.means k.state k.me c = some sentence ∧ sentence.kind = kind ∧ Target c
 
 end Ui

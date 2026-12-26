@@ -1,6 +1,6 @@
 name = "pay"
 version = "0.1.0"
-defaultTargets = ["Pay", "OnLedger", "PayChecks"]
+defaultTargets = ["Pay", "OnLedger", "Account", "PayChecks"]
 
 [[require]]
 name = "ui"
@@ -16,6 +16,9 @@ name = "Pay"
 # What a payment does once it is sent is said over the model of the ledger
 [[lean_lib]]
 name = "OnLedger"
+
+[[lean_lib]]
+name = "Account"
 
 [[lean_lib]]
 name = "PayChecks"

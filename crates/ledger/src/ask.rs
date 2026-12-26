@@ -8,7 +8,7 @@ use crate::ids::{asset_principal, laws_id, thing_id, Amount, DomainId, Id};
 use crate::imports::ShownPart;
 use crate::rows::{fixed, Go, Goes, Laid, Row, Source, Terms, To, Want, MAX_TAKES, MAX_WANTS};
 use crate::state::{refuse, require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Topic};
-use crate::supply::{Definitions, Supply};
+use crate::supply::{strictly_sorted, Definitions, Supply};
 use crate::topics::{How, Uses};
 use crate::types::{Definition, IntentBody, StatementCore};
 use crate::{choice, record};
@@ -56,6 +56,8 @@ record! { Ask {
     instead: Option<Instead> = "instead",
     /// The one its asker has agreed to.
     program: Id = "program",
+    /// Optional signer scope (Spec 18 §6): when present, only these signers (strictly sorted subset of `body.signers`) are shown in `Question.signers` to this ask.
+    for_signers: Option<Vec<Id>> = "forSigners",
 } }
 
 impl Ask {
@@ -172,6 +174,7 @@ pub fn check_shapes(b: &IntentBody) -> Rule<()> {
             && x.reads.iter().enumerate().all(|(j, key)| once(x, key, &x.reads[..j]))
             && (x.thing.is_none() || !b.asks[..i].iter().any(|y| y.thing == x.thing))
             && x.instead.as_ref().is_none_or(|own| x.thing.is_some() && x.laws == Some(laws_id(&x.program, &own.rest)))
+            && x.for_signers.as_ref().is_none_or(|fs| strictly_sorted(fs) && fs.iter().all(|id| b.signers.contains(id)))
     };
     let rows: usize = b.asks.iter().map(|x| x.lays as usize + x.pays.len() + x.reads.len()).sum();
     require(b.asks.len() <= MAX_ASKS && b.asks.iter().enumerate().all(formed) && rows <= MAX_ASKED_ROWS, "ask:malformed")
@@ -224,7 +227,8 @@ pub fn put(things: &[Thing], all: &Question, program: &dyn Fn(&Id) -> Rule<Optio
     let mut waits = false;
     for thing in things {
         let bytes = program(&thing.ask.program)?.or_refuse("ask:unknown_program")?;
-        let question = Question { me: thing.id, state: thing.state.clone(), ..all.clone() };
+        let signers = thing.ask.for_signers.clone().unwrap_or_else(|| all.signers.clone());
+        let question = Question { me: thing.id, state: thing.state.clone(), signers, ..all.clone() };
         match host.ask(&Module::Held { id: thing.ask.program, bytes, units: thing.ask.units }, &encode(&question)) {
             Err(Stop::Fault(Fault::Asked)) => waits = true,
             Err(stop) => return Err(stop),

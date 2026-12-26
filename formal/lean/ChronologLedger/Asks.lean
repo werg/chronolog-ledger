@@ -30,14 +30,24 @@ def isProgram (raw : ByteArray) : Bool := raw.extract 0 4 == ⟨#[0, 0x61, 0x73,
 
 /-! ## Stage 1: shapes -/
 
-def askShape (a : Ask) : Prop :=
+/-- The signers visible to one ask: its explicit `forSigners` scope if present, otherwise all transaction signers. -/
+def askSigners (b : IntentBody) (a : Ask) : List PrincipalId := a.forSigners.getD b.signers
+
+/-- **Signature scope isolation (Spec 18 §6):** when an ask declares `forSigners = some ss` and `who ∉ ss`,
+    `who` is never presented as a signer in the `Question` handed to that ask's contract. -/
+theorem signature_scope_isolated {b : IntentBody} {a : Ask} {ss : List PrincipalId} {who : PrincipalId}
+    (hscope : a.forSigners = some ss) (hnot : who ∉ ss) : who ∉ askSigners b a := by
+  simpa [askSigners, hscope] using hnot
+
+def askShape (signers : List PrincipalId) (a : Ask) : Prop :=
   a.input.size ≤ maxInputBytes ∧ a.lays ≤ maxOfAsk ∧ a.pays.length ≤ maxOfAsk ∧ a.reads.length ≤ maxOfAsk ∧ a.reads.Nodup ∧
   (∀ k ∈ a.reads, 0 < k.key.size ∧ k.key.size ≤ maxKeyBytes ∧ (k.at_.isSome → k.at_ ≠ a.thing)) ∧
-  ∀ own ∈ a.instead, a.thing.isSome ∧ a.laws = some (lawsId a.program own.rest)
-instance (a : Ask) : Decidable (askShape a) := by unfold askShape; infer_instance
+  (∀ own ∈ a.instead, a.thing.isSome ∧ a.laws = some (lawsId a.program own.rest)) ∧
+  ∀ fs ∈ a.forSigners, sortedIds fs ∧ ∀ s ∈ fs, s ∈ signers
+instance (signers : List PrincipalId) (a : Ask) : Decidable (askShape signers a) := by unfold askShape; infer_instance
 /-- Each thing is asked once. -/
 def checkAskShapes (b : IntentBody) : Result Unit :=
-  require (b.asks.length ≤ maxAsks ∧ (∀ a ∈ b.asks, askShape a) ∧ (b.asks.filterMap (·.thing)).Nodup ∧ (b.asks.map (·.rows)).sum ≤ maxAskedRows)
+  require (b.asks.length ≤ maxAsks ∧ (∀ a ∈ b.asks, askShape b.signers a) ∧ (b.asks.filterMap (·.thing)).Nodup ∧ (b.asks.map (·.rows)).sum ≤ maxAskedRows)
     "ask:malformed"
 
 /-! ## Stage 3: the things as they are -/
@@ -121,7 +131,7 @@ def Told.question (q : Told) (t : Thing) : CborVal := fields [
   ("state", .array (t.state.map fun (k, v) => fields [("at", nullable .bytes k.at_), ("key", .bytes k.key), ("value", nullable .bytes v)])),
   ("takes", .array (q.takes.map shownTake)), ("wants", .array (q.body.wants.map (·.encode))),
   ("defined", .array (q.body.definitions.map fun d => fields [("id", .bytes d.resourceId), ("definition", d.encode)])),
-  ("shown", .array (q.shown.map (·.encode))), ("signers", byteStrings q.body.signers),
+  ("shown", .array (q.shown.map (·.encode))), ("signers", byteStrings (askSigners q.body t.ask)),
   ("statements", .array (q.statements.map fun (id, s) => fields [("id", .bytes id), ("core", encodeStatementCore s)]))]
 
 /-! ## What it answers -/

@@ -2,15 +2,16 @@
  * An app in Lean, from its file to a screen: `node_modules/.bin/tsx packages/ui/scripts/ui.ts <command> <module>`. All it makes lies in the folder `out` beside the module, which is in
  * formal/ui or another of the packages in formal.
  *
- *   try Board ["Tasks"] [--material]   the app by itself, drawn with React Aria or with Material UI, for two people, whether or not it is proved yet. Open the address that it says
+ *   try Board ["Tasks"]   the app by itself, for two people, whether or not it is proved yet. Open the address that it says
  *   take Board            Board.program: what the app is made of, not checked
  *   spec Board            Board.spec.json: what a log asks of each release of it. For the owner of a log, whenever the rules, the promise or the libraries change
  *   release Board         Board.release: the app with its proof, held to that spec here before anybody else does it
  *   page Board <folder> ["Tasks"]   take, spec and release, and of them a page's folder for Tendriller: put it in a workspace's pages/ and `tendril page publish` it. Only the
  *                         files in it that are made are written, so its tendril.json stays as it is once it is there
  *   tendriller <folder>   what Tendriller has of this package (its docs/tutorial/shared/vendor/verified-app)
- *   all                   what the tests read: the libraries, and take, spec and release of each app that is here. It fails if catalogue.ts isn't of today's libraries
- *   lists                 Ui.program, and packages/ui/src/catalogue.ts: all of the libraries, for the tests
+ *   all                   what the tests read: the libraries, and take, spec and release of each app that is here. It fails if elements.json isn't of the libraries that are installed
+ *   elements              formal/ui/Ui/elements.json: what the libraries have, by their types
+ *   lists                 Ui.program: all of formal/ui's own functions, for the tests
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -19,14 +20,15 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzipSync, gzip, gzipSync } from 'node:zlib'
-import { catalogueOf, makeApp, namesOf, programOf, typesOf } from '../src/app.js'
+import { makeApp, namesOf, programOf } from '../src/app.js'
 import { buildForTendriller, buildTry } from '../src/build.js'
+import { tableOf, written } from '../src/elements.js'
 import { check, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
 import { KNOWN } from '../src/translate.js'
 
-const args = process.argv.slice(2), material = args.includes('--material'), [command, module = '', title = module] = args.filter(a => a !== '--material'), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
-const APPS = ['Board', 'Pay', 'Stars'], run = promisify(execFile), self = fileURLToPath(import.meta.url), catalogueFile = new URL('../src/catalogue.ts', import.meta.url)
+const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
+const APPS = ['Board', 'Pay', 'Account', 'Stars'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url)
 /** The package that has the module. */
 const lean = `${formal}${(await readdir(formal)).find(name => existsSync(`${formal}${name}/${module || 'Ui'}.lean`)) ?? 'ui'}/`, out = (name: string) => `${lean}out/${name}`
 const lake = async (...args: string[]) => (await run('lake', args, { cwd: lean, maxBuffer: 2 ** 30, encoding: 'buffer' })).stdout
@@ -41,11 +43,12 @@ const take = async (module: string) => leanProgram(['take', ...programOf(module)
 
 try {
   if (command === 'all') {
-    const was = await readFile(catalogueFile, 'utf8'), one = async (...args: string[]) => process.stdout.write((await run(process.execPath, [...process.execArgv, self, ...args])).stdout)
+    const one = async (...args: string[]) => process.stdout.write((await run(process.execPath, [...process.execArgv, self, ...args])).stdout)
+    if (await readFile(elementsFile, 'utf8') !== written(tableOf())) throw new Error('formal/ui/Ui/elements.json is of other libraries than those that are installed. Make it anew: ui elements')
     // Its libraries are built once, before both need them
     await one('lists')
-    if (await readFile(catalogueFile, 'utf8') !== was) throw new Error('packages/ui/src/catalogue.ts was of other libraries than formal/ui. It is made anew')
-    await Promise.all(APPS.map(async name => { for (const what of ['take', 'spec', 'release']) await one(what, name) }))
+    // The first builds the app, and after it the others have nothing to build
+    await Promise.all(APPS.map(async name => { await one('spec', name); await Promise.all([one('take', name), one('release', name)]) }))
   } else if (command === 'take') {
     const program = await take(module)
     // So that whoever writes an app hears here of what a device would refuse
@@ -59,15 +62,15 @@ try {
     await check(release, spec)
     await save(`${module}.release`, release)
   } else if (command === 'lists') {
-    const more = ['instBEqOfDecidableEq', 'instDecidableEqNat', 'Ui.holds', 'Ui.upTo', 'Ui.sorted'], all = await exported('Ui', more, true), names = (await lake('env', 'lean', '--run', `${formal}ui/run/Names.lean`, 'Ui')).toString().split('\n').filter(Boolean)
-    const program = await leanProgram(['take', ...KNOWN, ...more, ...names], all)
-    await save('Ui.program', program)
-    await writeFile(catalogueFile, typesOf(catalogueOf(new TextDecoder().decode(program))))
+    const more = ['instBEqOfDecidableEq', 'instDecidableEqNat', 'Ui.holds', 'Ui.upTo', 'Ui.sorted']
+    await save('Ui.program', await leanProgram(['take', ...KNOWN, ...more], await exported('Ui', more, true)))
+  } else if (command === 'elements') {
+    await writeFile(elementsFile, written(tableOf()))
   } else if (command === 'try') {
     const program = new TextDecoder().decode(await take(module))
     // An app that signs is over a ledger here. Its rules are only loaded for that
     const over = makeApp(program, module).reducer === null ? { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await (await import('../../runtime/src/index.js')).loadLedgerProgram() } } : null
-    const files = await buildTry({ program, module, title, components: material ? 'material' : 'aria', ...(over ? { over } : {}) })
+    const files = await buildTry({ program, module, title, ...(over ? { over } : {}) })
     const server = createServer((request, response) => {
       const name = (request.url ?? '/').slice(1) || 'index.html', body = Object.hasOwn(files, name) ? files[name as keyof typeof files] : undefined
       response.writeHead(body === undefined ? 404 : 200, { 'content-type': name.endsWith('.html') ? 'text/html' : 'text/javascript', 'cache-control': 'no-store' }).end(body ?? '')
@@ -78,15 +81,15 @@ try {
     if (!folder) throw new Error('Say in which folder the page is to be')
     for (const step of ['take', 'spec', 'release']) process.stdout.write((await run(process.execPath, [...process.execArgv, self, step, module])).stdout)
     const { reducer } = makeApp(await readFile(out(`${module}.program`), 'utf8'), module), manifest = `${folder}/tendril.json`
-    if (reducer === null) throw new Error(`${module} is over no topic of its own. A page of Tendriller can have only those that are`)
     await mkdir(`${folder}/verified`, { recursive: true })
-    await writeFile(`${folder}/verified/rules.mjs`, `// @ts-nocheck Made of the app (ui page ${module}). Its log runs it.\n${reducer}`)
+    if (reducer !== null) await writeFile(`${folder}/verified/rules.mjs`, `// @ts-nocheck Made of the app (ui page ${module}). Its log runs it.\n${reducer}`)
     for (const [from, to] of [['spec.json', 'spec.json'], ['release', 'app.release']]) await writeFile(`${folder}/verified/${to}`, await readFile(out(`${module}.${from}`)))
-    if (!existsSync(manifest)) await writeFile(manifest, JSON.stringify({ format: 'tendriller-page/v1', name: topic, title: name, verified: { module, topic, releases: 'app' } }, null, 2) + '\n')
+    const verified = reducer !== null ? { module, topic, releases: 'app' } : { module, ledger: true, releases: 'app' }
+    if (!existsSync(manifest)) await writeFile(manifest, JSON.stringify({ format: 'tendriller-page/v1', name: topic, title: name, verified }, null, 2) + '\n')
     console.log(`${folder}  a page for Tendriller`)
   } else if (command === 'tendriller') {
     // Here the first argument is the folder
     await mkdir(module, { recursive: true })
     for (const [name, bytes] of Object.entries(await buildForTendriller())) { await writeFile(`${module}/${name}`, bytes); console.log(`${module}/${name}  ${Math.ceil(bytes.length / 1024)} KB`) }
-  } else throw new Error('try, take, spec, release, page <module>, tendriller <folder>, lists, or all')
+  } else throw new Error('try, take, spec, release, page <module>, tendriller <folder>, elements, lists, or all')
 } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1 }

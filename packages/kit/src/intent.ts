@@ -34,6 +34,8 @@ export interface Asking {
   readonly reads?: readonly (Uint8Array | { readonly at: Uint8Array; readonly key: Uint8Array })[]
   /** Who signs for this. */
   readonly signers?: readonly Uint8Array[]
+  /** Optional explicit signer scope (Spec 18 §6): restrict `Question.signers` for this ask to these signers alone. */
+  readonly forSigners?: readonly Uint8Array[] | null
   /** Other things that are asked before it, since it goes by their word. */
   readonly after?: readonly Asking[]
   /** Its program takes the mark of what the plan carries out (`once`), since those speak here who decide everything about it. */
@@ -134,8 +136,9 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
       const of = 'supply' in t.from ? suppliedAsset(supplyOf(t.from)) : t.from.resourceId
       return [{ of, to: a.thing && equalBytes(t.to, a.thing) ? null : t.to }]
     })
+    const forSigners = a.forSigners == null ? null : unique(a.forSigners, toHex).sort(compareBytes)
     return { thing: a.thing, program: a.program, laws: a.laws ?? null, instead: a.instead ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
-      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS }
+      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS, forSigners }
   })
   const at = plan.once?.at ?? asked.find(a => a.decides)?.thing ?? signers[0] ?? enters
   if (!plan.once?.id || !at) throw new TypeError('intent: nothing says what it carries out once')

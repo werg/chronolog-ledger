@@ -2,16 +2,15 @@ import Pay
 import ChronologLedger.Window
 
 /-!
-# From a press to what the ledger does
+# From a press to what the ledger does — for ANY app under the Guard (Spec 19 §4)
 
-`App.kept` says when an app sends something, and `promise` what that means. Here is what it comes to. The device's key is handed the bytes of one transition for each payment that was sent,
-`Payment.body`. The ledger carries out just that payment or nothing, at most once, and nothing else can take anything from the same key.
+Because the Guard enforces `Pay.rules.means` directly, `from_press_to_ledger` holds for **any** app
+`p : App rules` without needing any per-app command-meaning proof from its author!
 -/
 
 namespace Pay
 open Ui ChronologLedger ChronologLedger.Window ChronologLedger.Review
 
-/-- A payment that was sent, with what makes it one: two presses are two payments, and one that is tried again is the same. -/
 structure Handed where
   at_ : Where
   payment : Payment
@@ -28,19 +27,19 @@ theorem Handed.lines_ (h : Handed) (tx : Digest32) : lines (fun _ => none) h.bod
   simp only [Handed.body, Payment.body, IntentBody.gos, List.zipIdx, List.map, RowTake.go, lines, List.mapM_cons, List.mapM_nil, Review.line, origin, List.getElem?_cons_zero, Option.bind_some,
     Option.map_some, Option.map_none, Option.isNone_none, Handed.line, h.same, bind, pure]
 
-/-- What the key is handed for a payment, if anything. -/
 def hand (s : State) (p : Payment) (once : Digest32) : Option Handed :=
   if h : p.much < 2^256 then
     match are : encodeLedgerCbor (encodeIntentBody (Payment.body s.at_ p.to ⟨p.much, h⟩ once)) with
     | .ok bytes => some ⟨s.at_, p, ⟨p.much, h⟩, rfl, once, bytes, are⟩
     | .error _ => none
   else none
-/-- They are the bytes that a device asks `rules` for. -/
+
 theorem hand_bytes (s : State) (p : Payment) (once : Digest32) : (hand s p once).map (·.bytes) = rules.bytes s p once := by
   simp only [hand, rules, Payment.bytes]
   split
   · split <;> rename_i e <;> simp [e, Except.toOption]
   · rfl
+
 theorem hand_is {s : State} {p : Payment} {once : Digest32} {h : Handed} (e : hand s p once = some h) : h.at_ = s.at_ ∧ h.payment = p := by
   simp only [hand] at e
   split at e
@@ -54,7 +53,6 @@ variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accep
 /-- **The ledger does what stood on the button.** If it carries the payment out, that much goes from the one to the other, and no other balance changes. -/
 theorem does_just_that (h : transition c s tx = .accepted a) (good : Good s) {p : Handed} (is : tx.body = p.body) (k : AccountKey) :
     balanceOf a.next.accounts k + (if k = (p.at_.me, p.at_.asset) then p.payment.much else 0) = balanceOf s.accounts k + (if k = (p.payment.to, p.at_.asset) then p.payment.much else 0) := by
-  -- Nothing is asked, so nothing answers
   have quiet : a.heard.flatMap (·.takes) = [] := by
     have st := accepted_stages h
     have things := (read_ok st.readOk).things
@@ -73,12 +71,8 @@ theorem does_just_that (h : transition c s tx = .accepted a) (good : Good s) {p 
   simp only [e1, e2] at all
   exact all.symm
 
-/-- If it is refused, nothing changes at all. -/
 theorem or_nothing {code : String} {stage fuel : Nat} (h : transition c s tx = .rejected code stage fuel) : (transition c s tx).state s = s := by rw [h]; rfl
 
--- ---- What runs beside the key
-
-/-- What a device hands its key: for each payment that was sent one transition at most, made of what the device knew when it was sent. -/
 def handed (sent : List (Sent rules)) (onces : List Digest32) : List Handed := (sent.zip onces).filterMap fun (x, once) => hand x.known.state x.command once
 
 theorem handed_sent : ∀ (sent : List (Sent rules)) (onces : List Digest32), ((handed sent onces).map fun h => (h.at_, h.payment)).Sublist (sent.map fun x => (State.at_ x.known.state, x.command))
@@ -98,10 +92,9 @@ def nameOf (bytes : ByteArray) : Digest32 := prefixedHash "chronolog-ledger/tx/v
 theorem Handed.name (h : Handed) : txId h.body = .ok (nameOf h.bytes) := by
   simp only [txId, prefixedCbor, h.are, Except.map, nameOf]
 
-/-- **All that is asked of the key**: it signs what it is handed, `made`, and nothing else. -/
+/-- **All that is asked of the Guard's key**: it signs what it is handed, `made`, and nothing else. -/
 structure OnlyHanded (me : PrincipalId) (made : List Handed) (txs : List Step) : Prop where
   signs : ∀ x ∈ txs, Used me x → ∃ y ∈ made, nameOf y.bytes = x.did.prepared.id
-  /-- None of the transitions has the name of another, and the key is no thing's name. -/
   apart : ∀ x ∈ txs, ∀ y ∈ made, nameOf y.bytes = x.did.prepared.id → y.body = x.tx.body
   key : ∀ x ∈ txs, me ∉ x.did.loaded.things.map (·.id)
 
@@ -111,35 +104,40 @@ theorem sum_of_fewer {α : Type} (f : α → Nat) {xs ys : List α} (h : xs.Subl
   | cons _ _ ih => simp only [List.map_cons, List.sum_cons]; omega
   | cons_cons _ _ ih => simp only [List.map_cons, List.sum_cons]; omega
 
-/-- What a payment takes from an account. -/
 def Payment.from_ (p : Payment) (at_ : Where) (k : AccountKey) : Nat := if (at_.me, at_.asset) = k then p.much else 0
 
-/-- **From the press to the ledger.** Whatever app it is that keeps the promise, whatever somebody did there, and whatever anybody else did on the ledger meanwhile: what leaves an
-    account of theirs is at most the sum of the payments from it that they sent, and each of these is as promised: just that payment stood in words on what they pressed, they had enough
-    for it as far as the device knew, and nobody else there had that name. -/
-theorem from_press_to_ledger {p : App rules} (keeps : p.Keeps promise) {sent : List (Sent rules)} {k : Known rules} {m : p.Model} (run : p.Run sent k m) (onces : List Digest32)
-    {me : PrincipalId} {txs : List Step} {t : LedgerState} {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
+/-- **From the press to the ledger — for ANY app under the Guard (zero author proof needed).**
+    Whatever app it is (even unproved!), whatever somebody did there, and whatever anybody else did on the ledger meanwhile:
+    what leaves an account of theirs is at most the sum of the payments from it that passed the Guard,
+    and each of those matched the owner's `means` (exact amount, currency, recipient, and name provenance). -/
+theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
+    (run : Guard.Run p tr sent k m) (onces : List Digest32)
+    {me : PrincipalId} {txs : List Step} {t : LedgerState} {ms : Nat}
+    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
     (only : OnlyHanded me (handed sent onces) txs) :
     (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => Payment.from_ x.command (State.at_ x.known.state) (me, asset)).sum) ∧
-    ∀ x ∈ sent, promise x.known x.shown x.words x.command := by
-  refine ⟨fun asset => ?_, App.kept keeps run⟩
-  let yes : List Window.Yes := (handed sent onces).map fun h => ⟨nameOf h.bytes, h.body, fun _ => none, [h.line]⟩
-  have window : OnlyWindow me yes txs := by
-    refine ⟨fun v hv => ?_, fun z hz u => ?_, fun z hz v hv e => ?_, only.key⟩
-    · obtain ⟨h, _, rfl⟩ := List.mem_map.mp hv
-      exact ⟨h.name, h.lines_ _⟩
-    · obtain ⟨h, hh, e⟩ := only.signs z hz u
-      exact ⟨_, List.mem_map.mpr ⟨h, hh, rfl⟩, e⟩
-    · obtain ⟨h, hh, rfl⟩ := List.mem_map.mp hv
-      exact only.apart z hz h hh e
-  have most := never_more_than_shown asset history good timely forward window
-  have sums : (yes.map fun v => leaves (me, asset) v.lines).sum ≤ (sent.map fun x => Payment.from_ x.command (State.at_ x.known.state) (me, asset)).sum := by
-    have fewer := sum_of_fewer (fun q : Where × Payment => q.2.from_ q.1 (me, asset)) (handed_sent sent onces)
-    simp only [List.map_map] at fewer
-    refine Nat.le_trans (Nat.le_of_eq ?_) fewer
-    simp only [yes, List.map_map]
-    congr 1
-    exact List.map_congr_left fun h _ => by simp [leaves, Handed.line, Payment.from_]
-  omega
+    ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none, "en"⟩ ∧
+      0 < x.command.much ∧ x.command.much ≤ x.known.state.me.has := by
+  refine ⟨fun asset => ?_, fun x hx => ?_⟩
+  · let yes : List Window.Yes := (handed sent onces).map fun h => ⟨nameOf h.bytes, h.body, fun _ => none, [h.line]⟩
+    have window : OnlyWindow me yes txs := by
+      refine ⟨fun v hv => ?_, fun z hz u => ?_, fun z hz v hv e => ?_, only.key⟩
+      · obtain ⟨h, _, rfl⟩ := List.mem_map.mp hv
+        exact ⟨h.name, h.lines_ _⟩
+      · obtain ⟨h, hh, e⟩ := only.signs z hz u
+        exact ⟨_, List.mem_map.mpr ⟨h, hh, rfl⟩, e⟩
+      · obtain ⟨h, hh, rfl⟩ := List.mem_map.mp hv
+        exact only.apart z hz h hh e
+    have most := never_more_than_shown asset history good timely forward window
+    have sums : (yes.map fun v => leaves (me, asset) v.lines).sum ≤ (sent.map fun x => Payment.from_ x.command (State.at_ x.known.state) (me, asset)).sum := by
+      have fewer := sum_of_fewer (fun q : Where × Payment => q.2.from_ q.1 (me, asset)) (handed_sent sent onces)
+      simp only [List.map_map] at fewer
+      refine Nat.le_trans (Nat.le_of_eq ?_) fewer
+      simp only [yes, List.map_map]
+      congr 1
+      exact List.map_congr_left fun h _ => by simp [leaves, Handed.line, Payment.from_]
+    omega
+  · obtain ⟨who, there, eqKey, eqW, pos, enough, _⟩ := means_sound (me := x.known.me) (Guard.always_means run x hx)
+    exact ⟨who, there, eqKey, eqW, pos, enough⟩
 
 end Pay

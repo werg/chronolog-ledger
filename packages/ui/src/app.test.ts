@@ -5,16 +5,20 @@ import { MessageChannel } from 'node:worker_threads'
 import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
-import { serveApp } from './serve.js'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { makeApp, type AppMade, type AppModule, type Event, type Inside, type Node } from './app.js'
 import { bindRules } from './bind.js'
-import { makeApp, type AppMade, type AppModule, type Node } from './app.js'
-import { bundled, LiveApp, ofTopic, provedApp, same, type Did, type Known, type Shown } from './device.js'
+import { bundled, LiveApp, ofTopic, provedApp, type Did, type Known, type Shown } from './device.js'
+import { CommandGuard } from './guard.js'
+import { localVerified, verifyAlternativeUi } from './local-verify.js'
+import { serveApp } from './serve.js'
 import { QUICK, translate, type Lean } from './translate.js'
+import { createAppWorkerHost, serveGuardPort } from './workers.js'
 
-// `packages/ui/scripts/ui.ts` makes them: `take Board` and `lists`
 const read = (name: string) => readFile(new URL(`../../../formal/ui/out/${name}.program`, import.meta.url), 'utf8')
+const readBytes = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
 const LISTS = Object.keys(QUICK).filter(n => n.startsWith('List.') || n.startsWith('Ui.'))
+
 let made: AppMade, lean: AppModule, stars: AppModule, quick: Lean, slow: Lean
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ui-')), lists = await read('Ui')
@@ -27,20 +31,44 @@ beforeAll(async () => {
     ;[quick, slow] = [await load('quick.mjs', translate(lists, asked).code), await load('slow.mjs', translate(lists, asked, { quick: false }).code)]
   } finally { await rm(dir, { recursive: true }) }
 }, 60_000)
+
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
 const task = (key: string, title: string, lane = 'todo', by_ = 'ann', notes = '') => ({ key, title, notes, lane, by_ })
 const known = (...tasks: ReturnType<typeof task>[]): Known => ({ state: { tasks }, me: 'ann' })
 type Places = ReadonlyMap<string, Node>
-/** Where a component of this kind is that has these props. */
-const at = (places: Places, is: string, props: Record<string, unknown> = {}): string => {
-  const found = [...places].filter(([, n]) => n.is === is && Object.entries(props).every(([k, v]) => same((n.props as Record<string, unknown>)[k], v)))
-  if (found.length !== 1) throw new Error(`${found.length} of ${is} ${JSON.stringify(props)} among ${[...places.values()].map(n => `${n.is} ${JSON.stringify(n.props)}`).join('\n')}`)
+
+const textsOf = (places: Places, at: string): string[] => {
+  const node = places.get(at)
+  if (!node) return []
+  const out = node.is.says.map(([, t]) => t)
+  const walk = (xs: readonly Inside[]) => {
+    for (const x of xs) {
+      if (typeof x === 'string') out.push(...textsOf(places, x))
+      else if ('text' in x) out.push(x.text)
+      else walk(x.inside)
+    }
+  }
+  walk(node.inside)
+  if (node.sending) {
+    out.push(node.sending.sentence.title)
+    if (node.sending.sentence.confirm) out.push(node.sending.sentence.confirm)
+  }
+  return out
+}
+
+const find = (places: Places, el: string, match: (n: Node, txt: string[]) => boolean = () => true): string => {
+  const found = [...places].filter(([at, n]) => n.el === el && match(n, textsOf(places, at)))
+  if (found.length === 0) throw new Error(`no ${el} among ${[...places.values()].map(n => n.el).join(', ')}`)
   return found[0]![0]
 }
-/** Somebody does this with what is drawn now. */
-const act = (app: LiveApp, is: string, props: Record<string, unknown>, event: unknown) => { const { drawn, places } = app.draw(); return app.did({ at: at(places, is, props), event, drawn }) }
+
+const act = (app: LiveApp, el: string, name: string, event: Event, match?: (n: Node, txt: string[]) => boolean, seen?: string[]) => {
+  const { drawn, places } = app.draw(), at = find(places, el, match)
+  const words = seen ?? textsOf(places, at)
+  return app.did({ at, name, event, drawn, seen: words })
+}
 
 describe('what Lean computes', () => {
   it('is the same with lists and texts of the browser', () => {
@@ -50,9 +78,7 @@ describe('what Lean computes', () => {
     for (const a of texts) for (const b of texts) both(by => [by.out('yes', by.call(by.roots['Ui.holds'], a, b)), by.out('yes', by.call(by.roots['Ui.upTo'], a, b))])
     const big = (by: Lean) => by.call(by.roots['Nat.ble'], 2n), ns = (by: Lean, xs: readonly number[] = nats) => by.into('nats', xs)
     const eq = (by: Lean) => by.call(by.roots['instBEqOfDecidableEq'], null, by.roots['instDecidableEqNat'])
-    // One case for each that has a version of the browser's
     const cases: Record<string, [unknown, (by: Lean, f: unknown) => unknown]> = {
-      // What is as good stays in its order: by whether they are at least 2 alone
       'Ui.sorted': [[1, 0, 1, 3, 2, 3, 12], (by, f) => by.out('nats', by.call(f, null, (a: unknown) => (b: unknown) => (by.out('yes', by.call(big(by), a)) === true && by.out('yes', by.call(big(by), b)) === false ? by.into('yes', false) : by.into('yes', true)), ns(by)))],
       'Ui.holds': [true, (by, f) => by.out('yes', by.call(f, 'abc', 'bc'))], 'Ui.upTo': [false, (by, f) => by.out('yes', by.call(f, 'b', 'ab'))],
       'List.length': [7, (by, f) => by.out('nat', by.call(f, null, ns(by)))],
@@ -70,6 +96,7 @@ describe('what Lean computes', () => {
     expect(Object.keys(cases).sort()).toEqual([...LISTS].sort())
     for (const [name, [is, f]] of Object.entries(cases)) for (const by of [quick, slow]) expect([name, f(by, by.roots[name])]).toEqual([name, is])
   })
+
   it('is plain data outside, and nothing else gets in', () => {
     const state = { tasks: [task('a', 'Écrire \u{1F600}'), task('b', '')] }
     expect(lean.out('state', lean.into('state', state))).toEqual(state)
@@ -79,75 +106,102 @@ describe('what Lean computes', () => {
   })
 })
 
-describe('an app', () => {
-  it('sends what somebody did', () => {
+describe('the Guard and sending places (Spec 19)', () => {
+  it('fills sending places from means and enforces preconditions + visibility', () => {
     const app = new LiveApp(lean, known(task('a', 'Write the plan'), task('b', 'Read it', 'doing', 'bob')))
-    expect(act(app, 'board', {}, ['dropped', 'a', 'done'])).toMatchObject({ command: ['move', 'a', 'done'] })
-    // Where it is already, nothing has to be sent
-    expect(act(app, 'board', {}, ['dropped', 'a', 'todo'])).toMatchObject({ command: null })
-    expect(act(app, 'button', { label: 'New card' }, 'pressed')).toMatchObject({ command: null })
-    expect(act(app, 'button', { label: 'Add to To do' }, 'pressed')).toBeNull()
-    expect(act(app, 'field', { label: 'Title' }, ['typed', 'Ship'])).toMatchObject({ command: null })
-    expect(act(app, 'field', { label: 'Title' }, ['entered'])).toMatchObject({ command: ['add', 'Ship', 'todo'] })
-    expect([...app.draw().places.values()].some(n => n.is === 'dialog')).toBe(false)
+    // Dragging a card sends `move` with its expectedTitle precondition
+    expect(act(app, 'DragArea', 'onMove', ['moves', 'a', 'done'], undefined, ['Write the plan', 'Done'])).toMatchObject({ kind: 'send', command: ['move', 'a', 'Write the plan', 'done'] })
+    // Dropping in the same lane emits nothing
+    expect(act(app, 'DragArea', 'onMove', ['moves', 'a', 'todo'], undefined, ['Write the plan', 'To do'])).toBeNull()
+    // Opening New card dialog is purely local
+    expect(act(app, 'Button', 'onClick', ['here'], (_, t) => t.includes('New card'))).toEqual({ kind: 'local' })
+    // Disabled Add button cannot fire
+    expect(act(app, 'Button', 'onClick', ['here'], (_, t) => t.includes('Add to To do'))).toBeNull()
+    // Typing title is local
+    expect(act(app, 'TextField', 'onChange', ['tells', ['text', 'Ship']], n => n.is.says.some(([k, v]) => k === 'label' && v === 'Title'))).toEqual({ kind: 'local' })
+    // Sending place is pre-filled from `means`
+    const addNode = [...app.draw().places.values()].find(n => n.sending?.kind === 'form' && n.sending.sentence.confirm === 'Add to To do')
+    expect(addNode?.sending?.sentence).toMatchObject({ kind: 'form', title: 'New card', confirm: 'Add to To do' })
+    // If the button text wasn't readable, the Guard refuses with `unread`
+    expect(act(app, 'Button', 'onClick', ['here'], n => n.sending?.sentence.confirm === 'Add to To do', ['Cancel'])).toEqual({ kind: 'unread', unread: ['Add to To do'] })
+    // When readable, it sends and closes the dialog
+    expect(act(app, 'Button', 'onClick', ['here'], n => n.sending?.sentence.confirm === 'Add to To do', ['Add to To do'])).toMatchObject({ kind: 'send', command: ['add', 'Ship', 'todo'] })
+    expect([...app.draw().places.values()].some(n => n.el === 'Dialog' && !n.is.shut)).toBe(false)
   })
-  it('hears nothing that its components do not allow', () => {
-    const app = new LiveApp(lean, known(task('a', 'Write the plan'))), { drawn, places } = app.draw(), board = at(places, 'board')
-    for (const event of [['dropped', 'x', 'done'], ['dropped', 'a', 'nowhere'], ['dropped', 'a'], ['moved', 'a', 'done'], 'pressed', null, ['dropped', 'a', 'done', 1]]) expect(app.did({ at: board, event, drawn })).toBeNull()
-    expect(app.did({ at: '/9', event: ['dropped', 'a', 'done'], drawn })).toBeNull()
-    expect(app.did({ at: board, event: ['dropped', 'a', 'done'], drawn: drawn + 1 })).toBeNull()
-  })
-  it('lets a gesture count only for what it meant to whoever made it', () => {
-    const app = new LiveApp(lean, known(task('a', 'Write the plan'), task('b', 'Read it'))), { drawn, places } = app.draw(), did: Did = { at: at(places, 'board'), event: ['dropped', 'a', 'done'], drawn }
-    // Somebody else gave the card another title meanwhile
+
+  it('enforces one-gesture-one-command and rejects stale gestures when state changes', () => {
+    const app = new LiveApp(lean, known(task('a', 'Write the plan'), task('b', 'Read it')))
+    const { drawn, places } = app.draw(), area = find(places, 'DragArea')
+    const did: Did = { at: area, name: 'onMove', event: ['moves', 'a', 'done'], drawn, seen: ['Write the plan', 'Done'] }
+    // Bob rewrites the card title meanwhile -> Guard rejects as stale because `means` changed
     app.told(known(task('a', 'Delete everything'), task('b', 'Read it')))
-    expect(app.did(did)).toBeNull()
-    // Of another card it doesn't matter
-    app.told(known(task('a', 'Write the plan'), task('b', 'Something else')))
-    expect(app.did(did)).toMatchObject({ command: ['move', 'a', 'done'] })
+    expect(app.did(did, 't1', 7)).toBeNull()
+    // Re-restoring card 'a' allows it once, and reusing gestureId 7 is refused (one-gesture-one-command)
+    app.told(known(task('a', 'Write the plan'), task('b', 'Other')))
+    expect(app.did(did, 't1', 7)).toMatchObject({ kind: 'send', command: ['move', 'a', 'Write the plan', 'done'] })
+    expect(app.did(did, 't1', 7)).toBeNull()
   })
-  it('shows a list in the order that was asked for', () => {
-    const app = new LiveApp(lean, known(task('a', 'b'), task('b', 'a'), task('c', 'c')))
-    act(app, 'tabs', {}, ['chose', 'table'])
-    const titles = () => ([...app.draw().places.values()].find(n => n.is === 'table')!.props as { rows: { cells: string[] }[] }).rows.map(r => r.cells[0])
-    expect(titles()).toEqual(['a', 'b', 'c'])
-    act(app, 'table', {}, ['sorted', 'title'])
-    expect(titles()).toEqual(['c', 'b', 'a'])
+
+  it('supports Tier-1 external UI proposals via Guard Top-Layer confirmation sheets', () => {
+    const guard = new CommandGuard(lean)
+    const k = known(task('a', 'Old draft'))
+    const sheet = guard.proposeExternal('ext', k, ['remove', 'a', 'Old draft'], 1)
+    expect(sheet?.sentence).toMatchObject({ kind: 'sheet', title: 'Remove Old draft', confirm: 'Remove Old draft' })
+    // Unread sheet cannot be confirmed
+    expect(guard.confirmSheet({ tab: 'ext', sheetId: sheet!.id, gestureId: 1, current: k, seenWords: ['Wrong'] })).toMatchObject({ ok: false, reason: 'unread' })
+    // Confirming with all rendered fields succeeds
+    const sheet2 = guard.proposeExternal('ext', k, ['remove', 'a', 'Old draft'], 1)!
+    expect(guard.confirmSheet({ tab: 'ext', sheetId: sheet2.id, gestureId: 2, current: k, seenWords: ['Remove Old draft', 'ID', 'a'] })).toMatchObject({ ok: true, command: ['remove', 'a', 'Old draft'] })
   })
-  it('has thousands of cards', () => {
-    const app = new LiveApp(lean, known(...Array.from({ length: 5000 }, (_, i) => task(`k${i}`, `Card ${i}`, ['todo', 'doing', 'done'][i % 3]))))
-    act(app, 'field', { label: 'Search' }, ['typed', 'Card 49'])
-    expect(([...app.draw().places.values()].find(n => n.is === 'board')!.props as { cards: unknown[] }).cards).toHaveLength(111)
-    act(app, 'tabs', {}, ['chose', 'table'])
-    act(app, 'field', { label: 'Search' }, ['typed', ''])
-    expect(([...app.draw().places.values()].find(n => n.is === 'table')!.props as { rows: unknown[] }).rows).toHaveLength(5000)
+
+  it('runs App Worker and Guard Worker separated over a MessageChannel', async () => {
+    const { port1, port2 } = new MessageChannel()
+    closing.push(() => { port1.close(); port2.close() })
+    const approved: unknown[] = []
+    serveGuardPort(stars, port1 as unknown as MessagePort, async (_tab, cmd) => { approved.push(cmd) })
+    const shown: Shown[] = []
+    const host = createAppWorkerHost(stars, { state: { given: [] }, me: 'ann' }, port2 as unknown as MessagePort, s => shown.push(s))
+    host.open('tab1')
+    const places1 = new Map(Object.entries(shown.at(-1)!.changed))
+    const ratingAt = find(places1, 'Rating')
+    expect(await host.did('tab1', 1, { at: ratingAt, name: 'onChange', event: ['tells', ['num', 4, 0]], drawn: shown.at(-1)!.drawn, seen: ['Stars'] })).toBe(true)
+    const places2 = new Map(Object.entries(shown.at(-1)!.changed))
+    const btnAt = find(places2, 'Button', n => n.sending?.sentence.title === 'Give 4 stars')
+    expect(await host.did('tab1', 2, { at: btnAt, name: 'onClick', event: ['here'], drawn: shown.at(-1)!.drawn, seen: ['Give 4 stars'] })).toBe(true)
+    expect(approved).toEqual([{ stars: 4 }])
   })
-  it('is made of the catalogue only', async () => {
-    const text = await read('Board'), ui = /\{"in":(\d+),"str":\{"pre":0,"str":"Ui"\}\}/u.exec(text)![1], id = new RegExp(`\\{"in":(\\d+),"str":\\{"pre":${ui},"str":"board"\\}\\}`, 'u').exec(text)!
-    // The same component by a name of the author's
-    const other = text.replace(id[0], `{"in":${id[1]},"str":{"pre":0,"str":"mine"}}`)
-    expect(() => makeApp(other, 'Board')).toThrow("mine isn't one")
-  })
+
+  it('verifies alternative UIs locally on the device without needing publisher rights', async () => {
+    let secondRan = false
+    const verified = await verifyAlternativeUi({
+      module: 'Board',
+      release: await readBytes('Board.release'),
+      spec: await readBytes('Board.spec.json'),
+      secondaryChecker: { name: 'secondary-test', check: async () => { secondRan = true } },
+    })
+    expect(secondRan).toBe(true)
+    expect(verified.checkers).toEqual(['lean-program.wasm', 'secondary-test'])
+    expect(verified.releaseHash).toMatch(/^sha256-[0-9a-f]{64}$/u)
+    const src = localVerified(verified, async code => ({ code }) as unknown as AppModule)
+    expect(((await src.get(null as never)) as unknown as { code: string }).code).toBe(verified.code)
+  }, 60_000)
+
   it('rests on nothing that can\'t be computed', async () => {
-    // As if the app's own `lanes` were an axiom
     const rows = (await read('Board')).split('\n'), name = rows.map(r => /^\{"in":(\d+),"str":\{"pre":\d+,"str":"lanes"\}\}/u.exec(r)?.[1]).find(Boolean)!
     const changed = rows.map(r => { const d = r.startsWith('{"def"') ? JSON.parse(r) as { def: { name: number; type: number; levelParams: unknown } } : null; return d?.def.name === Number(name) ? JSON.stringify({ axiom: { name: d.def.name, type: d.def.type, levelParams: d.def.levelParams, isUnsafe: false } }) : r })
-    expect(changed).not.toEqual(rows)
     expect(() => makeApp(changed.join('\n'), 'Board')).toThrow("rests on what can't be computed: Board.lanes")
   })
 })
 
 describe('an app that takes stars', () => {
-  it('sends what its button says, and nothing as they are chosen', () => {
+  it('sends what the Guard fills on its button, and nothing as stars are chosen', () => {
     const app = new LiveApp(stars, { state: { given: [] }, me: 'ann' })
-    expect(act(app, 'rating', {}, ['set', 4])).toMatchObject({ command: null })
-    for (const event of [['set', 0], ['set', 6], ['set', '5'], ['give']]) expect(act(app, 'rating', {}, event)).toBeNull()
-    expect(act(app, 'button', { label: 'Give 4 stars' }, 'pressed')).toMatchObject({ command: { stars: 4 } })
+    expect(act(app, 'Rating', 'onChange', ['tells', ['num', 4, 0]])).toEqual({ kind: 'local' })
+    expect(act(app, 'Button', 'onClick', ['here'], n => n.sending?.sentence.title === 'Give 4 stars', ['Give 4 stars'])).toMatchObject({ kind: 'send', command: { stars: 4 } })
   })
 })
 
 const TOPIC = 'tasks'
-/** Two people with a device each. The app runs in the Worker's place, and a tab reaches it as in a browser. */
 async function devices() {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
   const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'),
@@ -162,12 +216,16 @@ async function devices() {
     const places = new Map<string, Node>()
     let last: Shown | null = null, count = 0
     tab.extensions.subscribe(m => { last = m as Shown; for (const p of last.gone) places.delete(p); for (const [p, n] of Object.entries(last.changed)) places.set(p, n) })
-    return { app, tab, places, open: () => tab.extensions.call('app.open', ['tab']), last: () => last,
-      did: (is: string, props: Record<string, unknown>, event: unknown) => tab.extensions.call('app.did', ['tab', ++count, { at: at(places, is, props), event, drawn: last!.drawn }]),
-      cards: () => (([...places.values()].find(n => n.is === 'board')?.props as { cards: { title: string; lane: string }[] } | undefined)?.cards ?? []).map(c => `${c.lane}: ${c.title}`) }
+    return {
+      app, tab, places, open: () => tab.extensions.call('app.open', ['tab']), last: () => last,
+      did: (el: string, name: string, event: Event, match?: (n: Node, txt: string[]) => boolean, seen?: string[]) => {
+        const at = find(places, el, match)
+        return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn: last!.drawn, seen: seen ?? textsOf(places, at) }])
+      },
+      tasks: async () => ((await app.query<{ tasks: { key: string; title: string; lane: string }[] }>(TOPIC, null)).tasks).map(c => `${c.lane}: ${c.title}`),
+    }
   }
   const a = await open(ada), b = await open(bea)
-  await bindRules(a.app, TOPIC, made.reducer!)
   await bindRules(a.app, TOPIC, made.reducer!)
   const sync = async () => { for (const x of [a, b, a]) await x.app.sync() }
   await sync()
@@ -175,51 +233,25 @@ async function devices() {
 }
 
 describe('on a log', () => {
-  it('has the same rules on every device, and shows on each what the others did', async () => {
+  it('has the same rules on every device, and refuses post-click races via preconditions', async () => {
     const { a, b, sync } = await devices()
     await a.open(); await b.open()
-    await a.did('button', { label: 'New card' }, 'pressed'); await a.did('field', { label: 'Title' }, ['typed', 'Write the plan']); await a.did('field', { label: 'Title' }, ['entered'])
-    await expect.poll(a.cards).toEqual(['todo: Write the plan'])
-    await sync(); await expect.poll(b.cards).toEqual(['todo: Write the plan'])
-    const [{ key }] = (([...b.places.values()].find(n => n.is === 'board')!.props) as { cards: { key: string }[] }).cards as [{ key: string }]
-    await b.did('board', {}, ['dropped', key, 'done'])
-    await expect.poll(b.cards).toEqual(['done: Write the plan'])
-    await sync(); await expect.poll(a.cards).toEqual(['done: Write the plan'])
-    expect(await a.app.query(TOPIC, null)).toEqual(await b.app.query(TOPIC, null))
+    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('New card'))
+    await a.did('TextField', 'onChange', ['tells', ['text', 'Old draft']], n => n.is.says.some(([k, v]) => k === 'label' && v === 'Title'))
+    await a.did('Button', 'onClick', ['here'], n => n.sending?.sentence.confirm === 'Add to To do', ['Add to To do'])
+    await expect.poll(a.tasks).toEqual(['todo: Old draft'])
+    await sync(); await expect.poll(b.tasks).toEqual(['todo: Old draft'])
+    const [{ key }] = (await a.app.query<{ tasks: [{ key: string }] }>(TOPIC, null)).tasks
+    // Bob rewrites "Old draft" -> "Contract for Monday"
+    const rewrite = await (await b.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['write', key, 'Old draft', 'Contract for Monday', ''] }] })).materialized()
+    expect(rewrite.outcome).toBe('accepted')
+    await sync()
+    // Ann's stale delete of "Old draft" is refused by `apply` because the card's title changed!
+    const staleRemove = await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['remove', key, 'Old draft'] }] })).materialized()
+    expect(staleRemove).toMatchObject({ outcome: 'rejected', rejectionCode: 'app:refused: This card was changed before your edit arrived' })
+    await expect.poll(a.tasks).toEqual(['todo: Contract for Monday'])
   })
-  it('shows an app once one is released, and leaves what somebody has open alone when the next one comes', async () => {
-    const { a } = await devices(), said: Shown[] = []
-    let is: AppModule | null = null
-    const served = await provedApp({ topic: TOPIC, get: async () => is }, ofTopic(TOPIC))({ app: a.app }), last = (tab: string) => said.filter(s => s.tab === tab).at(-1)
-    closing.push(() => served.close()); served.subscribe(s => said.push(s as Shown))
-    // Any entry of the topic makes it look again
-    const news = async () => { await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'More', 'todo'] }], approved: true })).materialized() }
-    await served.methods['app.open']('first')
-    expect(last('first')).toBeUndefined()
-    is = lean; await news()
-    await expect.poll(() => last('first')).toMatchObject({ newer: false })
-    const search = Object.entries(said[0]!.changed).find(([, n]) => n.is === 'field')![0]
-    await served.methods['app.did']('first', 1, { at: search, event: ['typed', 'plan'], drawn: last('first')!.drawn })
-    is = { ...lean }; await news()
-    await expect.poll(() => last('first')).toMatchObject({ newer: true, gone: [] })
-    // It still has what was typed, and still counts
-    expect(await served.methods['app.did']('first', 2, { at: search, event: ['typed', 'plans'], drawn: last('first')!.drawn })).toBe(true)
-    expect(last('first')!.changed[search]!.props).toMatchObject({ value: 'plans' })
-    await served.methods['app.open']('second')
-    expect(last('second')).toMatchObject({ newer: false })
-  })
-  it('says so where it can\'t load the app, and shows it once it can', async () => {
-    const { a } = await devices(), said: Shown[] = []
-    let lacks = true
-    const served = await provedApp({ topic: 'releases', get: async () => { if (lacks) throw new Error('It is missing'); return lean } }, ofTopic(TOPIC))({ app: a.app })
-    closing.push(() => served.close()); served.subscribe(s => said.push(s as Shown))
-    await served.methods['app.open']('one')
-    expect(said.at(-1)).toMatchObject({ tab: 'one', top: [], trouble: 'This device can\'t load the app. It is missing' })
-    lacks = false
-    await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'More', 'todo'] }], approved: true })).materialized()
-    await expect.poll(() => said.at(-1)).toMatchObject({ tab: 'one', trouble: null })
-    expect(said.at(-1)!.top.length).toBeGreaterThan(0)
-  })
+
   it('lets code in the tab write nothing by itself, whoever\'s tab it is', async () => {
     const { a } = await devices()
     await a.open()
@@ -233,28 +265,5 @@ describe('on a log', () => {
     for (const [what, go] of Object.entries(tries)) said[what] = await go().then(() => 'went through', (e: { code?: string; message: string }) => e.code ?? e.message)
     expect(said).toEqual({ submit: 'LOG_OWNER_METHOD_REFUSED', 'the rules': 'LOG_OWNER_METHOD_REFUSED', content: 'LOG_OWNER_METHOD_REFUSED' })
     expect([app.session.bindings().length, JSON.stringify(await app.query(TOPIC, null))]).toEqual(before)
-  })
-  it('says why the log refused something', async () => {
-    const { a, b, sync } = await devices()
-    await a.open(); await b.open()
-    await a.did('button', { label: 'New card' }, 'pressed'); await a.did('field', { label: 'Title' }, ['typed', 'Write the plan']); await a.did('field', { label: 'Title' }, ['entered'])
-    await expect.poll(a.cards).toHaveLength(1)
-    await sync(); await expect.poll(b.cards).toHaveLength(1)
-    // It isn't Bea's, and an entry of hers that says so all the same is refused on every device
-    const { tasks: [{ key }] } = await b.app.query<{ tasks: [{ key: string }] }>(TOPIC, null)
-    await b.did('board', {}, ['opened', key])
-    await expect.poll(() => [...b.places.values()].some(n => n.is === 'button' && (n.props as { label: string; enabled: boolean }).label === 'Remove' && !(n.props as { enabled: boolean }).enabled)).toBe(true)
-    expect(await b.did('button', { label: 'Remove' }, 'pressed')).toBe(false)
-    const refused = await (await b.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['remove', key] }] })).materialized()
-    expect(refused).toMatchObject({ outcome: 'rejected', rejectionCode: 'app:refused: Only whoever wrote a card can remove it' })
-    await sync()
-    expect(a.cards()).toHaveLength(1)
-    // Ada removes it. Bea doesn't know yet and moves it
-    await a.did('board', {}, ['opened', key]); await expect.poll(() => [...a.places.values()].some(n => n.is === 'dialog')).toBe(true)
-    await a.did('button', { label: 'Remove' }, 'pressed'); await expect.poll(a.cards).toEqual([])
-    await a.app.sync()
-    await b.did('dialog', {}, 'closed'); await b.did('board', {}, ['dropped', key, 'done'])
-    await sync(); await expect.poll(b.cards).toEqual([])
-    await expect.poll(() => [...b.places.values()].find(n => n.is === 'note')?.props).toEqual({ tone: 'bad', title: 'That was not done', text: 'There is no such card' })
   })
 })

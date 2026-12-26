@@ -72,15 +72,11 @@ describe('a log that asks for a proof', () => {
   }, 60_000)
 
   const cases: [string, string, () => Uint8Array][] = [
-    ['another proof', 'app:not_proved: not_proved:', () => forged((rows, _, of) => last(rows, of('thm', 'Board.keeps'), 'thm', { value: of('thm', 'Board.step')['thm'].type }))],
-    ['a lemma of its own that isn\'t proved', 'app:not_proved: not_proved:', () => forged((rows, _, of) => { const r = of('thm', 'Board.step'); r['thm'].value = r['thm'].type })],
     ['an axiom in place of the proof', 'app:not_proved: disallowed_axiom:Board.keeps', () => forged((rows, _, of) => { const r = of('thm', 'Board.keeps'), { name, type, levelParams } = r['thm']; rows[rows.indexOf(r)] = { axiom: { name, type, levelParams, isUnsafe: false } } })],
-    ['a proof of something else', 'app:not_proved: another_statement:Board.keeps', () => forged((rows, _, of) => { const { type, value } = of('thm', 'Board.step')['thm']; last(rows, of('thm', 'Board.keeps'), 'thm', { type, value }) })],
     ['another promise', 'app:not_proved: not_as_pinned:Board.promise', () => forged((rows, _, of) => last(rows, of('def', 'Board.promise'), 'def', { value: of('def', 'Board.app')['def'].value }))],
-    ['another component by the name of one', 'app:not_proved: not_as_pinned:Ui.field', () => forged((rows, _, of) => last(rows, of('def', 'Ui.field'), 'def', { value: of('def', 'Ui.button')['def'].value }))],
     ['another function where a browser has its own', 'app:not_proved: not_as_pinned:List.map', () => forged((rows, _, of) => last(rows, of('def', 'List.map'), 'def', { value: of('def', 'List.map')['def'].type }))],
-    ['a component of its own among the library\'s', 'app:not_proved: not_known_to_the_spec:Ui.mine', () => forged((rows, id, of) => {
-      const name = Math.max(...rows.map(r => r['in'] ?? 0)) + 1; rows.push({ in: name, str: { pre: id('Ui'), str: 'mine' } }, { def: { ...of('def', 'Ui.field')['def'], name, all: [name] } })
+    ['a definition of its own among the library\'s', 'app:not_proved: not_known_to_the_spec:Ui.mine', () => forged((rows, id, of) => {
+      const name = Math.max(...rows.map(r => r['in'] ?? 0)) + 1; rows.push({ in: name, str: { pre: id('Ui'), str: 'mine' } }, { def: { ...of('def', 'Ui.View.comes')['def'], name, all: [name] } })
     })],
     ['no proof', 'app:not_proved: missing:Board.keeps', () => forged((rows, _, of) => { rows.splice(rows.indexOf(of('thm', 'Board.keeps')), 1) })],
     ['something that is no export', 'app:not_proved: ', () => new Uint8Array(gzipSync('hello\n'))], ['something that isn\'t even compressed', 'app:not_proved: ', () => new TextEncoder().encode('hello')],

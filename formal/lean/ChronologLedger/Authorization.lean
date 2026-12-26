@@ -144,7 +144,7 @@ theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) : Says c tx a x
       cases hi : q.instead with
       | none => rw [hi] at prog; exact .inl prog
       | some own =>
-        obtain ⟨_, named⟩ := shape own hi
+        obtain ⟨_, named⟩ := shape.1 own hi
         rw [hi] at prog
         rw [checkThingLaws, named] at hlaw
         simp only [hi, requireConvicted] at hlaw

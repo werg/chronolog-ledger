@@ -38,7 +38,18 @@ export interface LaidPart extends Sum { readonly owner: Uint8Array; readonly fro
 /** What somebody has to get from others, or nothing of all this happens. `form`: the terms under which they take it, null if it has to be free. */
 export interface WantedPart extends Sum { readonly to: Uint8Array; readonly form: RowTerms | null }
 /** A thing that is asked. */
-export interface AskedPart { readonly thing: Uint8Array; readonly program: Uint8Array; /** It begins here. */ readonly begins: boolean; /** Where it is an account that several decide about. */ readonly wish: AccountWish | null }
+export interface AskedPart {
+  readonly thing: Uint8Array
+  readonly program: Uint8Array
+  /** It begins here. */
+  readonly begins: boolean
+  /** Where it is an account that several decide about. */
+  readonly wish: AccountWish | null
+  /** Explicit signer scope (Spec 18 §6), or null if all transaction signers are visible to this ask. */
+  readonly forSigners: readonly Uint8Array[] | null
+  /** Whether any of `who`'s signatures speak to this ask. */
+  readonly speaksToMe: boolean
+}
 export interface IntentReview {
   /** All that moves, as far as the intent and the words of accounts say. */
   readonly lines: readonly Line[]
@@ -99,12 +110,13 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
   })
   const asks = body.asks.map((a, i): AskedPart => {
     const thing = a.thing ?? thingId(tx, i)
+    const speaksToMe = a.forSigners === null ? body.signers.some(s => me(s)) : a.forSigners.some(s => me(s))
     let wish: AccountWish | null = null
     if (find.isAccount(a.program)) try { wish = AccountWish.decode(a.input) } catch { /* Nothing its program would do */ }
-    if (!wish && me(thing)) concerns.push({ kind: 'unknown-program', ask: i })
-    const rights = !wish || !a.thing || !me(thing) ? [] : 'rights' in wish ? wish.rights : wish.kind === 'pass' ? [wish.right] : []
+    if (!wish && me(thing) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
+    const rights = !wish || !a.thing || !me(thing) || !speaksToMe ? [] : 'rights' in wish ? wish.rights : wish.kind === 'pass' ? [wish.right] : []
     for (const { id, terms: t } of rights) if (t.total === null && t.period === null) concerns.push({ kind: 'unlimited-right', ask: i, right: toHex(id) })
-    return { thing, program: a.program, begins: !a.thing, wish }
+    return { thing, program: a.program, begins: !a.thing, wish, forSigners: a.forSigners, speaksToMe }
   })
   const lineOf = (t: { row: number; amount: bigint; to: Goes; laid: Laying | null }): Line[] => {
     const row = rows[t.row]
