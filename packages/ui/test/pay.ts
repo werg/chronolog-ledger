@@ -1,15 +1,15 @@
-/** An app that signs in a browser, on a ledger with two devices, taken from a log that checked its proof: `node_modules/.bin/tsx packages/ui/test/pay.ts chromium [folder for pictures] [Pay|Account]`, after `pnpm ui all`. */
+/** An app that signs in a browser, on a ledger with two devices, taken from a log that checked its proof: `node_modules/.bin/tsx packages/ui/test/pay.ts chromium [folder for pictures] [Pay|Account|Pool]`, after `pnpm ui all`. */
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, firefox, webkit } from 'playwright-core'
-import { loadLedgerProgram } from '../../runtime/src/index.js'
+import { loadContract, loadLedgerProgram } from '../../runtime/src/index.js'
 import { buildTry } from '../src/build.js'
 
 const [engine = 'chromium', shots, app = 'Pay'] = process.argv.slice(2), made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/pay/out/${name}`, import.meta.url)))
 const files = await buildTry({ program: new TextDecoder().decode(await made(`${app}.program`)), module: app, title: 'Money', release: { spec: await made(`${app}.spec.json`), release: await made(`${app}.release`) },
-  over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram() } } })
+  over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram(), ...(app === 'Pool' ? { market: loadContract('market').bytes } : {}) } } })
 const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch(), page = await browser.newPage({ viewport: { width: 1600, height: 700 } }), errors: string[] = []
 if (shots) await mkdir(shots, { recursive: true })
 try {
@@ -43,6 +43,26 @@ try {
       await a.getByText('Done', { exact: true }).waitFor(); await shot('done')
     })
     await step('both have it, once', async () => { await press(a, 'OK'); await a.getByText('37.50 points').first().waitFor(); await b.getByText('12.50 points').first().waitFor() })
+  } else if (app === 'Pool') {
+    await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('10.00 points / 10.00 gold').waitFor(); await b.getByText('10.00 points / 10.00 gold').waitFor() })
+    await shot('home')
+    await step('Ada swaps 2.00 points for at least 1.50 gold via Guard sheet', async () => {
+      await a.getByLabel('Bring (points)').fill('2')
+      await a.getByLabel('Minimum (gold)').fill('1.5')
+      await page.waitForTimeout(260)
+      await press(a, 'Swap')
+      await agree(['Swap in pool', 'points -> gold', '2.00 points', '1.50 gold'], 'Swap')
+      await a.getByText('Done on ledger').waitFor()
+      await b.getByText('12.00 points /').waitFor()
+    })
+    await shot('swapped')
+    await step('Ada leaves pool unconditionally via Guard sheet', async () => {
+      await page.waitForTimeout(260)
+      await press(a, 'Leave pool')
+      await agree(['Burn shares'], 'Leave pool')
+      await a.getByText('0.00 points / 0.00 gold').waitFor()
+      await b.getByText('0.00 points / 0.00 gold').waitFor()
+    })
   } else {
     await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('50.00 points').waitFor() })
     await step('Ada pays', async () => {

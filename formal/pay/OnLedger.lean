@@ -1,4 +1,5 @@
 import Account
+import Pool
 import ChronologLedger.Window
 
 /-!
@@ -223,3 +224,73 @@ theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sen
     simpa [all] using most (me, asset)
 
 end Account
+
+namespace Pool
+open Ui OnLedger ChronologLedger ChronologLedger.Window ChronologLedger.Review
+
+/-- What a pool command takes from `k`: for a `swap`, `brings` of the input asset; for `leave`, `shares` of the pool share asset. -/
+def State.takes (s : State) (k : AccountKey) : Command → Nat
+  | .swap side brings _ => if k = (s.meKey, if side = 0 then s.assetA.asset else s.assetB.asset) then brings else 0
+  | .leave shares => if k = (s.meKey, s.shareAsset) then shares else 0
+
+theorem body_lines {s : State} {c : Command} {once : Digest32} {b : IntentBody} (h : c.body s once = some b) :
+    ∃ ls, (∀ tx, Review.lines (fun _ => none) b.sources (b.gos tx) = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+  cases c with
+  | swap side brings least =>
+    simp only [Command.body] at h
+    split at h
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨inp, _, rfl⟩ := h
+      refine ⟨[⟨.free (s.meKey, if side = 0 then s.assetA.asset else s.assetB.asset), brings, .one s.poolId, true⟩], ?_, ?_⟩
+      · intro tx
+        simp [IntentBody.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+      · intro k
+        simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
+        by_cases h1 : k = (s.meKey, if side = 0 then s.assetA.asset else s.assetB.asset) <;> simp [h1, eq_comm]
+    · cases h
+  | leave shares =>
+    simp only [Command.body] at h
+    split at h
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨inp, _, rfl⟩ := h
+      refine ⟨[⟨.free (s.meKey, s.shareAsset), shares, .supply ⟨s.shareAsset, none⟩, true⟩], ?_, ?_⟩
+      · intro tx
+        simp [IntentBody.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+      · intro k
+        simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
+        by_cases h1 : k = (s.meKey, s.shareAsset) <;> simp [h1, eq_comm]
+    · cases h
+
+def make (s : State) (c : Command) (once : Digest32) : Option Made :=
+  match is : c.body s once with
+  | none => none
+  | some b => match are : encodeLedgerCbor (encodeIntentBody b) with
+    | .error _ => none
+    | .ok bytes => some ⟨b, bytes, are, fun _ => none, (Review.lines (fun _ => none) b.sources (b.gos .empty)).getD [],
+        fun tx => by obtain ⟨ls, all, _⟩ := body_lines is; rw [all, all]; rfl⟩
+
+def writes : Writes rules where
+  make := make
+  same s c once := by
+    simp only [make, rules, Command.bytes]
+    split <;> rename_i e <;> simp only [e, Option.map_none, Option.bind_none, Option.bind_some]
+    split <;> rename_i e <;> simp [e, Except.toOption]
+
+/-- **From the press to the ledger, for ANY pool app under the Guard:**
+    what leaves any of `me`'s accounts (input assets or pool shares) is at most the sum of swaps and leaves that passed
+    the Guard, and every one carried the owner's truthful `Pool.means` sheet. -/
+theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
+    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {ms : Nat}
+    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum) ∧
+    ∀ x ∈ sent, means x.known.state x.known.me x.command = some x.sentence := by
+  refine ⟨fun asset => writes.most asset (fun s c => s.takes (me, asset) c) (fun s c once m e => ?_) sent onces history good timely forward only, fun x hx => Guard.always_means run x hx⟩
+  simp only [writes, make] at e
+  split at e
+  · cases e
+  · rename_i b is
+    split at e <;> cases e
+    obtain ⟨ls, all, most⟩ := body_lines is
+    simpa [all] using most (me, asset)
+
+end Pool

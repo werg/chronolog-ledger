@@ -1,6 +1,6 @@
 name = "pay"
 version = "0.1.0"
-defaultTargets = ["Pay", "OnLedger", "Account", "PayChecks"]
+defaultTargets = ["Finality", "Pay", "Account", "Pool", "OnLedger", "PayChecks"]
 
 [[require]]
 name = "ui"
@@ -9,6 +9,9 @@ path = "../ui"
 [[require]]
 name = "chronolog-ledger"
 path = "../lean"
+
+[[lean_lib]]
+name = "Finality"
 
 [[lean_lib]]
 name = "Pay"
@@ -25,12 +28,15 @@ name = "Pocket"
 [[lean_lib]]
 name = "Money"
 
-# What a payment does once it is sent is said over the model of the ledger
-[[lean_lib]]
-name = "OnLedger"
-
 [[lean_lib]]
 name = "Account"
+
+[[lean_lib]]
+name = "Pool"
+
+# What a payment, account action, or pool command does once it is sent is said over the model of the ledger
+[[lean_lib]]
+name = "OnLedger"
 
 [[lean_lib]]
 name = "PayChecks"

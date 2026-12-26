@@ -7,9 +7,9 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
-import { fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, toHex, topic, txId } from '@chronolog-ledger/core'
-import { asset, drawUp, forDays, handBack, newOnce, pay, purse, sell, type IntentPlan } from '@chronolog-ledger/kit'
-import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
+import { fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, sha256, thingId, toHex, topic, txId } from '@chronolog-ledger/core'
+import { asset, BOOK_KEY, drawUp, forDays, handBack, leavePool, newOnce, newPool, openPool, pay, PoolBook, purse, sell, trade, type IntentPlan } from '@chronolog-ledger/kit'
+import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadContract, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
 import { bundled, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
@@ -19,13 +19,13 @@ import { serveApp } from '@chronolog-ledger/ui/serve'
 import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog-ledger/ui/testing'
 import type { GuardStepResult } from '@chronolog-ledger/ui/workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { ofAccount, ofLedger, type About } from './app.js'
+import { ofAccount, ofLedger, ofPool, type About } from './app.js'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 
-let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule
+let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule
 beforeAll(async () => {
-  const [pays, account] = await Promise.all(['Pay', 'Account'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
+  const [pays, account, pool] = await Promise.all(['Pay', 'Account', 'Pool'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
   text = pays!
   const dir = await mkdtemp(join(tmpdir(), 'pay-'))
   const load = async (quick: boolean, module = 'Pay', of = text): Promise<AppModule> => {
@@ -34,7 +34,7 @@ beforeAll(async () => {
     await writeFile(join(dir, `${module}-${quick}.mjs`), made.device)
     return await import(/* @vite-ignore */ join(dir, `${module}-${quick}.mjs`)) as AppModule
   }
-  try { [lean, slow, accountLean] = [await load(true), await load(false), await load(true, 'Account', account)] } finally { await rm(dir, { recursive: true }) }
+  try { [lean, slow, accountLean, poolLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool)] } finally { await rm(dir, { recursive: true }) }
 }, 60_000)
 
 const closing: (() => unknown)[] = []
@@ -42,7 +42,7 @@ afterEach(async () => { for (const close of closing.splice(0).reverse()) await c
 
 const key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n))
 const person = (n: number, name: string, has: number, final = has, source: readonly ['directory'] | readonly ['selfDeclared', string] = ['directory']) => ({ key: hex(n), id: hex(n), name, source, has, final })
-const known = (has = 5000, others = [person(2, 'Bea', 700)]): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) } } })
+const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, dispute } })
 
 const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending).map(n => n.sending!.sentence.title)
 const PAY = 'Pay 12.50 points to Bea (directory)'
@@ -292,4 +292,88 @@ describe('on a ledger', () => {
     }
     expect([await free(), (await ledger.rows({ owner: who[0] })).size, offered(it.places)]).toEqual([1749n, 0, []])
   }, 30_000)
+
+  it('surfaces loud dispute alert and halts outbound payments on equivocation dispute (S2 & S3)', async () => {
+    const disputed = known(5000, [person(2, 'Bea', 700)], 'Committee equivocation at height 4')
+    const it = await paying(lean, '12.5', disputed)
+    const allTexts = [...it.places.keys()].flatMap(p => textsOf(it.places, p))
+    expect(allTexts).toContain('Ledger equivocation dispute')
+    expect(allTexts).toContain('Committee equivocation at height 4')
+    // Guard refuses the payment because Pay.means returns none during dispute
+    expect(offered(it.places)).toEqual([])
+  })
+
+  it('trades in a liquidity pool and lets members leave unconditionally (even under dispute/conviction)', async () => {
+    const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
+    const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), domains: [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }] })
+    const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, points = asset(ref, who[0], { name: 'points', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
+    const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
+    closing.push(() => app.close())
+    await app.sync()
+    const ledger = LedgerSession.on(app), market = loadContract('market')
+    await ledger.bind(await loadLedgerProgram(), genesisOf({
+      programs: [market.bytes],
+      assets: [points, gold],
+      accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }, { owner: who[0], resourceId: gold.resourceId, amount: 5000n }],
+    }))
+    const terms = await ledger.terms()
+    const begin = drawUp(terms, { ...newPool(market.id, who[0]), once: { id: newOnce() } })
+    expect((await ledger.submit({ intent: { body: begin.body, signatures: [null] } }, { commandId: toHex(begin.body.once.id), keys: [ada.publicKey], approved: txId(begin.body) })).outcome).toBe('accepted')
+    const poolId = thingId(txId(begin.body), 0), share = asset(ref, poolId, { name: 'pool-share', decimals: 2 })
+    const opened = drawUp(terms, { ...openPool({ thing: poolId, program: market.id }, share, who[0], [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }]), once: { id: newOnce() } })
+    expect((await ledger.submit({ intent: { body: opened.body, signatures: [null] } }, { commandId: toHex(opened.body.once.id), keys: [ada.publicKey], approved: txId(opened.body) })).outcome).toBe('accepted')
+    await app.sync()
+
+    let convicted = false
+    const world = await ofPool(async () => ({
+      poolId, poolProgram: market.id,
+      assetA: { name: 'points', asset: points.resourceId },
+      assetB: { name: 'gold', asset: gold.resourceId },
+      people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }],
+      convicted,
+    }))({ app, identity: ada }, async () => {})
+    closing.push(() => world.close())
+
+    const it = await Trial.of(poolLean, (await world.known())!)
+    closing.push(() => it.close())
+    const readBook = async () => PoolBook.decode((await ledger.read({ kind: 'state', thing: poolId, rowKey: BOOK_KEY }))[0]!)
+    const onSheetFirst = async (step: GuardStepResult, title: string): Promise<GuardStepResult> => {
+      expect(step).toMatchObject({ kind: 'sheet', sheet: { sentence: { title } } })
+      const { id, sentence } = it.guard.pendingSheet!
+      return await it.guard.confirm('tab', id, ++it.press, ['sheet', onSheet(sentence)])
+    }
+    const goes = async (step: GuardStepResult, plan: IntentPlan): Promise<void> => {
+      if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
+      const once = newOnce(2)
+      expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...plan, once: { id: once } }).body)))
+      expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBeNull()
+      it.frame = await it.guard.answered(step.command, null)
+      await it.told((await world.known())!)
+    }
+
+    // 1. Swap 2.00 points for at least 1.50 gold via Guard sheet — byte-for-byte identical to kit/market.ts `trade`
+    await it.type('Bring (points)', '2')
+    await it.type('Minimum (gold)', '1.5')
+    const bookBefore = await readBook()
+    await goes(await onSheetFirst(await it.click('Swap'), 'Swap in pool'), trade({ thing: poolId, program: market.id }, bookBefore, who[0], 0, 200n, 150n))
+    const bookAfterSwap = await readBook()
+    expect(bookAfterSwap.has[0]).toBe(1200n)
+    expect(bookAfterSwap.has[1]!).toBeLessThan(1000n)
+
+    // 2. Even under strategy conviction AND an active equivocation dispute, `swap` is halted while `Leave pool` (`always_can_leave`) still works!
+    convicted = true
+    const kDisputed = (await world.known())!
+    const stateDisputed = { ...(kDisputed.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9' }
+    await it.told({ ...kDisputed, state: stateDisputed })
+    const screenTexts = [...it.places.keys()].flatMap(p => textsOf(it.places, p))
+    expect(screenTexts).toContain('Ledger equivocation dispute')
+    expect(screenTexts).toContain('Strategy convicted')
+    // Swap is disabled under dispute/conviction
+    expect(offered(it.places)).not.toContain('Swap')
+    // Leave pool still opens the Guard sheet and burns all shares to reclaim both reserves!
+    const myShares = (await ledger.balances(who[0])).get(toHex(bookAfterSwap.share))!
+    expect(myShares).toBeGreaterThan(0n)
+    await goes(await onSheetFirst(await it.click('Leave pool'), 'Leave pool'), leavePool({ thing: poolId, program: market.id }, bookAfterSwap, who[0], myShares))
+    expect(await ledger.read({ kind: 'balance', owner: poolId, resourceId: points.resourceId }, { kind: 'balance', owner: poolId, resourceId: gold.resourceId })).toEqual([0n, 0n])
+  }, 60_000)
 })

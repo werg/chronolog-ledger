@@ -13,6 +13,7 @@ namespace Ui.Jsx
 open Lean Elab Term Meta Parser
 
 initialize table : Json ← IO.ofExcept (Json.parse (include_str "elements.json"))
+initialize radixTable : Json ← IO.ofExcept (Json.parse (include_str "radix.json"))
 
 declare_syntax_cat jsx
 declare_syntax_cat jsxChild
@@ -83,11 +84,14 @@ private partial def data (d : Syntax) : TermElabM Term := do
     `(Ui.Val.fields [$xs,*])
 
 private def isModalTag (name : String) : Bool :=
-  ["Dialog", "Drawer", "Menu", "Popover"].contains name
+  ["Dialog", "Drawer", "Menu", "Popover", "RxDialog"].contains name
 
 private def build (tag : TSyntax `Lean.Parser.Term.rawIdent) (name : String) (attrs : Array (TSyntax `jsxAttr)) (children : Array (TSyntax `jsxChild)) : TermElabM Term := do
-  let some kind := ((table.getObjVal? "elements").bind (·.getObjVal? name)).toOption | do
-    let near := (names table "elements").filter fun n => n.toLower.startsWith (name.toLower.take 3).toString
+  let kind? := ((table.getObjVal? "elements").bind (·.getObjVal? name)).toOption
+    <|> ((radixTable.getObjVal? "elements").bind (·.getObjVal? name)).toOption
+  let some kind := kind? | do
+    let allNames := names table "elements" ++ names radixTable "elements"
+    let near := allNames.filter fun n => n.toLower.startsWith (name.toLower.take 3).toString
     throwErrorAt tag "The library has no `{name}`{if near.isEmpty then "" else s!". There is {", ".intercalate near}"}"
   let mut says : Array Term := #[]
   let mut looks : Array Term := #[]

@@ -67,7 +67,7 @@ def Aside.whose (a : Aside) : String := if a.here then "This device" else "Anoth
 def means (s : State) (me : String) : Command → Option Sentence
   | .pay p => Pay.means (s.source p.much) me p
   | .fill much days =>
-      if 0 < much && much ≤ s.pay.me.has && 0 < days && safeText s.pay.currency.name then
+      if s.pay.dispute.isNone && 0 < much && much ≤ s.pay.me.has && 0 < days && safeText s.pay.currency.name then
         some ⟨.sheet, "Pay without your passkey, up to a limit", [⟨"All that this device can pay", s.pay.money much⟩, ⟨"For so many days", days.repr⟩], some "Set it aside", "en"⟩
       else none
   | .back id => (s.byId id).map fun a =>

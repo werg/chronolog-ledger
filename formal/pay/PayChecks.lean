@@ -24,7 +24,8 @@ example : rules.means mine "me" ⟨bea.key, 1250⟩ = some ⟨.action, "Pay 12.5
 example : rules.means mine "me" ⟨bea.key, 5001⟩ = none := by decide
 
 theorem pressed : (view known paying).Did ["Pay 12.50 points to Bea (directory)"] (.send .action ⟨bea.key, 1250⟩ (some (.sending "Pay 12.50 points to Bea (directory)"))) := by
-  shown [view, paying, muchView, known]
+  have hd : mine.dispute = none := rfl
+  shown [view, paying, muchView, known, hd]
   rw [show offer mine "b" "12.5" = some (bea, 1250) from rfl]
   shown [words]
 
@@ -34,6 +35,12 @@ end PayChecks
 #guard_msgs in #print axioms Pay.keeps
 /-- info: 'Pay.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.same_effect
+/-- info: 'Pay.halted_on_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pay.halted_on_dispute
+/-- info: 'Pay.loud_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pay.loud_dispute
+/-- info: 'Pay.truthful_finality_home' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pay.truthful_finality_home
 /-- info: 'Pay.no_second' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.no_second
 /-- info: 'Pay.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -42,3 +49,17 @@ end PayChecks
 #guard_msgs in #print axioms Pay.does_just_that
 /-- info: 'Account.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Account.from_press_to_ledger
+/-- info: 'Pool.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pool.same_effect
+/-- info: 'Pool.halted_on_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pool.halted_on_dispute
+/-- info: 'Pool.truthful_finality' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pool.truthful_finality
+/-- info: 'Pool.loud_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pool.loud_dispute
+/-- info: 'Pool.always_can_leave' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pool.always_can_leave
+/-- info: 'Pool.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pool.keeps
+/-- info: 'Pool.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pool.from_press_to_ledger

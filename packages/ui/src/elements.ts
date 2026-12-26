@@ -42,6 +42,8 @@ export interface Table { readonly styles: readonly string[]; readonly elements: 
 
 /** Beside these files each library is taken as a whole. A name that two have is the first one's. */
 export const LIBRARIES = ['./extra.js', './editor.js', '@mui/material', '@mui/x-charts', '@mui/x-tree-view'] as const
+/** Second generated library: official Radix UI primitives (`@radix-ui/react-*`) + Tailwind-style tokens. */
+export const RADIX_LIBRARIES = ['./radix.js'] as const
 
 // ---- What the types don't say
 
@@ -50,14 +52,14 @@ const OUT = /^(?:Unstable_|Experimental_|unstable_)|(?:Root|Context|Provider|Scr
 /** Of the charts these, and not the pieces that they are made of. */
 const CHARTS = /^(?:\w+Chart|Gauge)$/u
 /** One of these is chosen in what lies around it. */
-const KNOWN: Readonly<Record<string, string>> = { Tab: 'value', MenuItem: 'value', ToggleButton: 'value', Radio: 'value', FormControlLabel: 'value', BottomNavigationAction: 'value', TreeItem: 'itemId', Draggable: 'value' }
+const KNOWN: Readonly<Record<string, string>> = { Tab: 'value', MenuItem: 'value', ToggleButton: 'value', Radio: 'value', FormControlLabel: 'value', BottomNavigationAction: 'value', TreeItem: 'itemId', Draggable: 'value', RxTab: 'value', RxOption: 'value' }
 /** And here something is put. */
 const PLACE: Readonly<Record<string, string>> = { Droppable: 'value' }
-const CLOSED = new Set(['Select', 'Search', 'TreeItem'])
+const CLOSED = new Set(['Select', 'Search', 'TreeItem', 'RxSelect'])
 /** What the library makes of a text that it doesn't show, or only to some. */
 const UNSEEN = new Set(['Tooltip.title'])
-const OPENS: Readonly<Record<string, string>> = { Accordion: 'expanded', Collapse: 'in', Dialog: 'open', Drawer: 'open', Menu: 'open', Popover: 'open', Snackbar: 'open' }
-const MODALS = new Set(['Dialog', 'Drawer', 'Menu', 'Popover'])
+const OPENS: Readonly<Record<string, string>> = { Accordion: 'expanded', Collapse: 'in', Dialog: 'open', Drawer: 'open', Menu: 'open', Popover: 'open', Snackbar: 'open', RxDialog: 'open' }
+const MODALS = new Set(['Dialog', 'Drawer', 'Menu', 'Popover', 'RxDialog'])
 /** By these an app would get past what is plain: to the page's own elements and names, or to looks that hide what is said. */
 const NEVER = /^(?:children|key|ref|\w*Style|initial[A-Z]\w*|showToolbar|id|name|sx|style|className|classes|slots|slotProps|component|components|componentsProps|theme|action|href|src|srcSet|target|rel|type|disabled|disablePortal|keepMounted|hidden|role|tabIndex|form\w*|default[A-Z]\w*|aria-labelledby|aria-describedby|\w*(?:Ripple|ClassName|Classes|Overrides)|absolute|anchor(?:Position|Reference)|arcLabel\w*|aria-modal|checkboxSelection|componentName|disable(?:AutoFocus|EnforceFocus|InjectingGlobalStyles|ItemFocus|PrefersReducedMotion|RestoreFocus|ScrollLock|Selection|SelectionOnClick|Swap|WindowBlurListener)|disableAutoFocusItem|disable\w*Listener|easing|enter|exit|focused|hiddenLabel|hideBackdrop|htmlColor|iconMapping|variantMapping|image|LinkComponent|localeText|marginThreshold|multiSelect|nativeButton|noWrap|invisible|sizes|scope|shapeRendering|skipFocusWhenDisabled|unstable_\w+|transitionDuration|timeout|skipAnimation|apiRef|experimentalFeatures|itemChildrenIndentation|autoHideDuration|resumeHideDuration|select|SelectDisplayProps|inputProps|open|expanded|in)$/u
 /** These come by themselves, or say nothing that somebody would have meant. */
@@ -84,10 +86,10 @@ function either(all: readonly Shape[]): Shape | null {
   return out.length === 0 ? null : out.length === 1 ? out[0]! : { any: out }
 }
 
-/** Reads the types. It takes some seconds. */
-export function tableOf(): Table {
+/** Reads the types for `libraries` (defaults to Material UI + extras). It takes some seconds. */
+export function tableOf(libraries: readonly string[] = LIBRARIES): Table {
   const here = (path: string) => fileURLToPath(new URL(path, import.meta.url)), file = here('./web/__elements.tsx'), read = ts.getParsedCommandLineOfConfigFile(here('../../../tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: d => { throw new Error(String(d.messageText)) } })!
-  const text = `import type { ComponentProps, ElementType } from 'react'\n${LIBRARIES.map((l, i) => `import * as L${i} from '${l}'\ntype P${i} = { [K in keyof typeof L${i}]: (typeof L${i})[K] extends ElementType ? ComponentProps<(typeof L${i})[K]> : never }\nexport declare const l${i}: P${i}`).join('\n')}\n`
+  const text = `import type { ComponentProps, ElementType } from 'react'\n${libraries.map((l, i) => `import * as L${i} from '${l}'\ntype P${i} = { [K in keyof typeof L${i}]: (typeof L${i})[K] extends ElementType ? ComponentProps<(typeof L${i})[K]> : never }\nexport declare const l${i}: P${i}`).join('\n')}\n`
   const host = ts.createCompilerHost(read.options), { getSourceFile, fileExists, readFile } = host
   host.fileExists = p => p === file || fileExists(p); host.readFile = p => (p === file ? text : readFile(p))
   host.getSourceFile = (p, ...rest) => (p === file ? ts.createSourceFile(p, text, rest[0], true) : getSourceFile(p, ...rest))
@@ -128,13 +130,13 @@ export function tableOf(): Table {
     return 'here'
   }
   const out: Record<string, Kind> = {}
-  LIBRARIES.forEach((from, i) => {
+  libraries.forEach((from, i) => {
     const all = types.getTypeOfSymbol(types.getExportsOfModule(types.getSymbolAtLocation(source)!).find(s => s.name === `l${i}`)!)
     for (const c of types.getPropertiesOfType(all)) {
       const name = c.name, props = types.getTypeOfSymbol(c)
-      if (!/^[A-Z]/u.test(name) || (from !== './extra.js' && OUT.test(name)) || Object.hasOwn(out, name) || (from === '@mui/x-charts' && !CHARTS.test(name)) || is(props, ts.TypeFlags.Never | ts.TypeFlags.Any)) continue
+      if (!/^[A-Z]/u.test(name) || (from !== './extra.js' && from !== './radix.js' && OUT.test(name)) || Object.hasOwn(out, name) || (from === '@mui/x-charts' && !CHARTS.test(name)) || is(props, ts.TypeFlags.Never | ts.TypeFlags.Any)) continue
       const looks: Record<string, Shape> = {}, slots: string[] = [], on: Record<string, Says> = {}, list = types.getPropertiesOfType(props), has = (n: string) => list.some(p => p.name === n)
-      const known = KNOWN[name], place = PLACE[name], pressed = list.some(p => p.name === 'focusRipple' || (p.name === 'onDelete' && own(p)))
+      const known = KNOWN[name], place = PLACE[name], pressed = from === './radix.js' ? has('onClick') : list.some(p => p.name === 'focusRipple' || (p.name === 'onDelete' && own(p)))
       let short = ''
       for (const p of list) {
         const t = types.getTypeOfSymbol(p), mine = own(p), plain = types.getNonNullableType(t)
@@ -156,11 +158,13 @@ export function tableOf(): Table {
       if (name === 'Tooltip') for (const h of Object.keys(on)) delete on[h]
       if (on['onChange'] !== undefined) delete on['onClick']
       if (typed) { looks['type'] = TYPES; delete looks['value']; on['onEnter'] = 'here' }
-      if (name === 'Link' || (pressed && has('href'))) looks['href'] = 'text'
-      out[name] = { from, looks: Object.fromEntries(Object.entries({ ...ALSO, ...looks }).sort(([a], [b]) => (a < b ? -1 : 1))), slots, on, ...(has('disabled') && known !== 'Radio' ? { off: true } : {}), ...(opens ? { opens } : {}), ...(MODALS.has(name) ? { modal: true } : {}), ...(closed ? { closed: true } : {}), ...(known ? { known } : {}), ...(place ? { place } : {}), ...(typed ? { typed: true } : {}) }
+      if (name === 'Link' || name === 'RxLink' || (pressed && has('href'))) looks['href'] = 'text'
+      out[name] = { from, looks: Object.fromEntries(Object.entries({ ...ALSO, ...looks }).sort(([a], [b]) => (a < b ? -1 : 1))), slots, on, ...(has('disabled') && name !== 'Radio' ? { off: true } : {}), ...(opens ? { opens } : {}), ...(MODALS.has(name) ? { modal: true } : {}), ...(closed ? { closed: true } : {}), ...(known ? { known } : {}), ...(place ? { place } : {}), ...(typed ? { typed: true } : {}) }
     }
   })
   return { styles: STYLES, elements: out }
 }
+/** Reads the types of the second generated library (`radix.json`: Radix UI primitives + Tailwind tokens). */
+export const radixTableOf = (): Table => tableOf(RADIX_LIBRARIES)
 /** One line for each, so that a change of a library can be read. */
 export const written = ({ styles, elements }: Table): string => `{"styles": ${JSON.stringify(styles)},\n"elements": {\n${Object.entries(elements).map(([name, kind]) => `${JSON.stringify(name)}: ${JSON.stringify(kind)}`).join(',\n')}\n}}\n`

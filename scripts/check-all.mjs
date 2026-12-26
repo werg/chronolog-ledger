@@ -149,13 +149,13 @@ function admit() {
   }
 }
 /** Run a command in its own process group and return its status and output; the output is printed when it ends. */
-async function run(cmd, args, { threads = 1, cwd = root, timeoutMs = 3_600_000 } = {}) {
+async function run(cmd, args, { threads = 1, cwd = root, timeoutMs = 3_600_000, env: childEnv = env } = {}) {
   const want = Math.min(threads, workers)
   await new Promise(start => { waiting.push({ threads: want, start }); admit() })
   const began = Date.now()
   try {
     return await new Promise(resolve => {
-      const child = spawn('nice', ['-n', '10', cmd, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+      const child = spawn('nice', ['-n', '10', cmd, ...args], { cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
       running.add(child)
       const chunks = []
       child.stdout.on('data', d => chunks.push(d))
@@ -232,7 +232,7 @@ async function checkLean() {
     const apps = await run('lake', ['build', '--wfail'], { cwd: join(root, 'formal', name), threads: 2 })
     if (apps.status !== 0) fail(`formal/${name}\n${apps.out.slice(-4000)}`)
   }
-  const made = await run('pnpm', ['-s', 'ui', 'all'], { threads: 2 })
+  const made = await run('pnpm', ['-s', 'ui', 'all'], { threads: Math.min(2, workers), env: { ...env, UI_WORKERS: String(Math.min(2, workers)) } })
   if (made.status !== 0) fail(`the apps' programs, specs and releases\n${made.out.slice(-4000)}`)
   const axioms = await run('lake', ['env', 'lean', 'CheckAxioms.lean'], { cwd: lean })
   if (axioms.status !== 0) fail(`CheckAxioms.lean\n${axioms.out}`)

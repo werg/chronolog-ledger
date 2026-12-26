@@ -16,21 +16,21 @@
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzipSync, gzip, gzipSync } from 'node:zlib'
 import { makeApp, namesOf, programOf } from '../src/app.js'
 import { buildForTendriller, buildTry } from '../src/build.js'
-import { tableOf, written } from '../src/elements.js'
+import { radixTableOf, tableOf, written } from '../src/elements.js'
 import { check, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
 import { assuming, second } from '../src/second.js'
 import { KNOWN } from '../src/translate.js'
 
 const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
-const APPS = ['Board', 'Pay', 'Account', 'Stars', 'People', 'Money'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url)
+const APPS = ['Board', 'Pay', 'Account', 'Pool', 'Stars', 'RadixStars', 'People', 'Money'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url), radixFile = new URL('../../../formal/ui/Ui/radix.json', import.meta.url)
 /** The package that has the module. */
 const lean = `${formal}${(await readdir(formal)).find(name => existsSync(`${formal}${name}/${module || 'Ui'}.lean`)) ?? 'ui'}/`, out = (name: string) => `${lean}out/${name}`
 const lake = async (...args: string[]) => (await run('lake', args, { cwd: lean, maxBuffer: 2 ** 30, encoding: 'buffer' })).stdout
@@ -56,15 +56,16 @@ try {
   if (command === 'all') {
     const one = async (...args: string[]) => process.stdout.write((await run(process.execPath, [...process.execArgv, self, ...args])).stdout)
     if (await readFile(elementsFile, 'utf8') !== written(tableOf())) throw new Error('formal/ui/Ui/elements.json is of other libraries than those that are installed. Make it anew: ui elements')
+    if (await readFile(radixFile, 'utf8') !== written(radixTableOf())) throw new Error('formal/ui/Ui/radix.json is of other libraries than those that are installed. Make it anew: ui elements')
     // Its libraries are built once, before both need them
     await one('lists')
-    // Each takes up to 2 GB, so there are no more at a time than there is free memory for
-    const left = [...APPS], lanes = Math.max(1, Math.min(left.length, Math.floor(process.availableMemory() / 3e9)))
-    // One Lake for all apps of a package: two at a time would write the same files
-    for (const name of await readdir(formal)) {
-      const here = APPS.filter(app => existsSync(`${formal}${name}/${app}.lean`))
-      if (here.length > 0) await run('lake', ['build', ...here], { cwd: `${formal}${name}`, maxBuffer: 2 ** 30, env: { ...process.env, LEAN_NUM_THREADS: String(lanes) } })
-    }
+    // Pre-build each Lean package once sequentially so parallel workers never clobber `.lake/build` on clean checkouts
+    const formalDirs = await readdir(formal)
+    const pkgs = [...new Set(APPS.map(name => `${formal}${formalDirs.find(dir => existsSync(`${formal}${dir}/${name}.lean`)) ?? 'ui'}/`))]
+    for (const pkgDir of pkgs) await run('lake', ['build'], { cwd: pkgDir, maxBuffer: 2 ** 30 })
+    // Each `leanexport` + `lean-program` can peak at ~3 GB; cap lanes tightly (max 2, or UI_WORKERS) so the machine never OOMs
+    const cap = Number(process.env['UI_WORKERS'] ?? 2)
+    const left = [...APPS], lanes = Math.max(1, Math.min(left.length, cap, Math.floor(process.availableMemory() / 6e9)))
     await Promise.all(Array.from({ length: lanes }, async () => { for (let name; (name = left.shift()) !== undefined;) for (const step of ['spec', 'take', 'release']) await one(step, name) }))
   } else if (command === 'take') {
     const program = await take(module)
@@ -94,10 +95,12 @@ try {
     await save('Ui.program', await leanProgram(['take', ...KNOWN, ...more], await exported('Ui', more, true)))
   } else if (command === 'elements') {
     await writeFile(elementsFile, written(tableOf()))
+    await writeFile(radixFile, written(radixTableOf()))
   } else if (command === 'try') {
     const program = new TextDecoder().decode(await take(module))
     // An app that signs is over a ledger here. Its rules are only loaded for that
-    const over = makeApp(program, module).reducer === null ? { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await (await import('../../runtime/src/index.js')).loadLedgerProgram() } } : null
+    const runtime = makeApp(program, module).reducer === null ? await import('../../runtime/src/index.js') : null
+    const over = runtime ? { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await runtime.loadLedgerProgram(), ...(module === 'Pool' ? { market: runtime.loadContract('market').bytes } : {}) } } : null
     const files = await buildTry({ program, module, title, ...(over ? { over } : {}) })
     const server = createServer((request, response) => {
       const name = (request.url ?? '/').slice(1) || 'index.html', body = Object.hasOwn(files, name) ? files[name as keyof typeof files] : undefined
@@ -119,6 +122,12 @@ try {
   } else if (command === 'tendriller') {
     // Here the first argument is the folder
     await mkdir(module, { recursive: true })
-    for (const [name, bytes] of Object.entries(await buildForTendriller())) { await writeFile(`${module}/${name}`, bytes); console.log(`${module}/${name}  ${Math.ceil(bytes.length / 1024)} KB`) }
+    const built = await buildForTendriller()
+    for (const old of await readdir(module)) {
+      if (/^tab-[A-Z0-9]+\.js$/u.test(old) && !Object.hasOwn(built, old)) {
+        await rm(`${module}/${old}`, { force: true })
+      }
+    }
+    for (const [name, bytes] of Object.entries(built)) { await writeFile(`${module}/${name}`, bytes); console.log(`${module}/${name}  ${Math.ceil(bytes.length / 1024)} KB`) }
   } else throw new Error('try, take, spec, release, second, page <module>, tendriller <folder>, elements, lists, or all')
 } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1 }

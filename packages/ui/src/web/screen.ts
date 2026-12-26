@@ -9,22 +9,29 @@
  *   contrast/font-size/opacity, and scoped dwell stability (exempting dragging).
  */
 import * as material from '@mui/material'
-import { createElement, isValidElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { Component, createElement, isValidElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import table from '../../../../formal/ui/Ui/elements.json' with { type: 'json' }
+import radixTable from '../../../../formal/ui/Ui/radix.json' with { type: 'json' }
 import type { HandlerKind, Inside, Node, PlaceKind, Read, SentenceField, Val } from '../app.js'
 import type { Asked, Did, PendingSheet, Shown } from '../device.js'
-import type { Kind, Shape, Table } from '../elements.js'
+import type { Elements, Kind, Shape, Table } from '../elements.js'
 import * as extra from './extra.js'
+import { FallbackView } from './fallback.js'
 import { Pictures, PicturesOf } from './pictures.js'
 import { Approvals, ApprovalSheet } from './approve.js'
 import { byHand, DwellTracker, press, readable, watchPresses } from './seen.js'
 import { themeOfLibrary, themeVars, type UiTheme } from './theme.js'
 
-const { elements, styles } = table as unknown as Table
+const { elements: muiElements, styles } = table as unknown as Table
+const { elements: radixElements } = radixTable as unknown as Table
+const elements: Elements = { ...muiElements, ...radixElements }
 const LOADED: Record<string, Readonly<Record<string, unknown>>> = { '@mui/material': material, './extra.js': extra }
 const LATER: Readonly<Record<string, () => Promise<Readonly<Record<string, unknown>>>>> = {
-  './editor.js': () => import('./editor.js'), '@mui/x-charts': () => import('@mui/x-charts'), '@mui/x-tree-view': () => import('@mui/x-tree-view'),
+  './editor.js': () => import('./editor.js'),
+  './radix.js': () => import('./radix.js'),
+  '@mui/x-charts': () => import('@mui/x-charts'),
+  '@mui/x-tree-view': () => import('@mui/x-tree-view'),
 }
 
 const no = (what: string): never => { throw new Error(`The app draws what can't be drawn: ${what}`) }
@@ -86,6 +93,8 @@ export interface ScreenOptions {
   readonly theme?: UiTheme
   /** The address of the approval window, for an app whose money is somebody's passkey's. */
   readonly approval?: string
+  /** Start directly in the zero-library plain HTML Fallback Display (Spec 19 §3 Safe-Mode escape hatch). */
+  readonly fallback?: boolean
 }
 
 /** What is on the screen. A piece is made anew only if it or something in it changed. */
@@ -104,12 +113,34 @@ export class Screen {
   #whole: ReactNode = null
   #sheetOpenedAt = 0
   #sheetId: string | null = null
+  #fallback: boolean
+  #fallbackReason: string | null = null
   sheet: PendingSheet | null = null
   trouble: string | null = null
   newer = false
   readonly #cb: ScreenCallbacks
 
-  constructor(cb: ScreenCallbacks) { this.#cb = cb }
+  constructor(cb: ScreenCallbacks, options: ScreenOptions = {}) {
+    this.#cb = cb
+    this.#fallback = options.fallback === true
+  }
+
+  get isFallback(): boolean { return this.#fallback }
+
+  /** Switch to zero-library Fallback Display (e.g. if a UI library throws or fails to load). */
+  useFallback(reason: string | null): void {
+    this.#fallback = true
+    this.#fallbackReason = reason
+    this.#draw()
+  }
+
+  /** Attempt to return to the standard component library display. */
+  exitFallback(): void {
+    this.#fallback = false
+    this.#fallbackReason = null
+    this.#made.clear()
+    this.#draw()
+  }
 
   /** Nothing was drawn yet. */
   get empty(): boolean { return this.#top.length === 0 }
@@ -131,7 +162,35 @@ export class Screen {
 
   #stale(place: string): void { for (let at: string | undefined = place; at !== undefined; at = this.#around.get(at)) this.#made.delete(at) }
   #draw(): void {
-    try { this.#whole = this.#top.map(at => this.#make(at)) } catch (error) { this.trouble = error instanceof Error ? error.message : String(error); this.#whole = null }
+    if (this.#fallback) {
+      this.#whole = createElement(FallbackView, {
+        id: this.id,
+        places: this.#places,
+        top: this.#top,
+        elements,
+        held: this.#held,
+        reason: this.#fallbackReason,
+        onSay: (at, name, event, sending, sendKind, hold) => this.#say(at, name, event, sending, sendKind, hold ?? null),
+        onResumeLibrary: this.#fallbackReason === null ? () => this.exitFallback() : undefined,
+      })
+    } else {
+      try {
+        this.#whole = this.#top.map(at => this.#make(at))
+      } catch (error) {
+        // Automatic failover to plain HTML Fallback Display if rendering throws (Spec 19 §3)
+        this.#fallback = true
+        this.#fallbackReason = error instanceof Error ? error.message : String(error)
+        this.#whole = createElement(FallbackView, {
+          id: this.id,
+          places: this.#places,
+          top: this.#top,
+          elements,
+          held: this.#held,
+          reason: this.#fallbackReason,
+          onSay: (at, name, event, sending, sendKind, hold) => this.#say(at, name, event, sending, sendKind, hold ?? null),
+        })
+      }
+    }
     for (const tell of this.#hear) tell()
   }
   /** What sends when it is pressed, and so has the owner's words on it. */
@@ -181,7 +240,7 @@ export class Screen {
       const how = baseHandler(rawHow), sending = isSendHandler(rawHow)
       const says = Object.hasOwn(kind.on, name) ? kind.on[name]! : no(`${node.el} with ${name}`)
       if (how !== (says === 'flag' || says === 'num' || says === 'text' ? 'tells' : says)) no(`${node.el} with ${name} for something else`)
-      if (how === 'here' && props['aria-label'] !== undefined && (own || node.inside.length > 0) && node.el !== 'IconButton') no(`${node.el} with a text and another name`)
+      if (how === 'here' && props['aria-label'] !== undefined && (own || node.inside.length > 0) && node.el !== 'IconButton' && node.el !== 'RxIconButton') no(`${node.el} with a text and another name`)
       if (name === 'onEnter') put('onKeyDown', (event: React.KeyboardEvent) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && props['multiline'] !== true) { event.preventDefault(); this.#say(at, name, ['here'], sending, sendKind) } })
       else put(name, (event: unknown, value: unknown) => {
         if (says === 'here') this.#say(at, name, ['here'], sending, sendKind)
@@ -223,13 +282,13 @@ export class Screen {
     if (node.sending && node.sending.kind !== 'sheet' && this.#sends(node)) {
       const label = node.sending.kind === 'form' ? (node.sending.sentence.confirm ?? node.sending.sentence.title) : node.sending.sentence.title
       props['data-sending'] = node.sending.kind
-      if (node.el === 'IconButton') {
+      if (node.el === 'IconButton' || node.el === 'RxIconButton') {
         props['aria-label'] = label
         inside = layIconsOnly(node.inside)
       } else if (node.el === 'Chip') {
         props['label'] = label
         inside = []
-      } else if (node.el === 'Button' || node.el === 'Fab') {
+      } else if (node.el === 'Button' || node.el === 'Fab' || node.el === 'RxButton') {
         layIconsOnly(node.inside.filter(x => typeof x === 'object' && 'slot' in x))
         inside = [label]
       } else {
@@ -312,7 +371,12 @@ export class Screen {
       const now = this.#held.get(at)?.value, look = (name: string) => node.is.looks.find(([n]) => n === name)?.[1]
       let value: string
       if (kind.typed) value = el.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea:not([aria-hidden])')?.value ?? String(now ?? node.is.says.find(([n]) => n === 'value')?.[1] ?? '')
-      else if (how === 'picks') { const key = typeof now === 'string' ? now : node.is.value, option = key === null ? null : this.#find(at, 'value', key); value = option === null ? '' : this.#words(option) }
+      else if (how === 'picks') {
+        const v = look('value')
+        const key = typeof now === 'string' ? now : (v?.[0] === 'text' ? v[1] : node.is.value)
+        const option = key === null ? null : this.#find(at, 'value', key)
+        value = option === null ? '' : this.#words(option)
+      }
       else if (how === 'flag') value = valued(['flag', el.querySelector<HTMLInputElement>('input[type=checkbox], input[type=radio]')?.checked ?? (typeof now === 'boolean' ? now : look('checked')?.[1] === true)])
       else value = now !== undefined ? String(now) : (v => (v ? valued(v) : ''))(look('value'))
       return [{ label: this.#called(at, readable(el, false)), value }]
@@ -359,6 +423,14 @@ function GuardSheet({ sheet, screen }: { readonly sheet: PendingSheet | null; re
   )
 }
 
+/** React ErrorBoundary around third-party UI libraries: any render crash immediately fails over to Fallback Display. */
+class LibraryErrorBoundary extends Component<{ readonly onCrash: (reason: string) => void; readonly children?: ReactNode }, { readonly crashed: boolean }> {
+  override state = { crashed: false }
+  static getDerivedStateFromError(): { readonly crashed: boolean } { return { crashed: true } }
+  override componentDidCatch(error: Error, _info: ErrorInfo): void { this.props.onCrash(error.message || 'Component library render error') }
+  override render(): ReactNode { return this.state.crashed ? null : this.props.children }
+}
+
 const LOOKS: material.ThemeOptions = { colorSchemes: { light: true, dark: true }, typography: { button: { textTransform: 'none' }, overline: { textTransform: 'none' } } }
 
 /** Until there is something to show. The first time a device also checks the app's proof, which takes a while. */
@@ -383,17 +455,22 @@ function Whole({ screen, theme, pictures, again }: { readonly screen: Screen; re
       document.removeEventListener('animationend', settle, true)
     }
   }, [screen])
-  return createElement(material.ThemeProvider, { theme }, createElement(PicturesOf.Provider, { value: pictures }, all),
+  const content = screen.isFallback
+    ? createElement(PicturesOf.Provider, { value: pictures }, all)
+    : createElement(LibraryErrorBoundary, { onCrash: reason => screen.useFallback(reason) },
+        createElement(material.ThemeProvider, { theme }, createElement(PicturesOf.Provider, { value: pictures }, all)))
+  return createElement('div', { className: 'ui-shell' }, content,
     screen.empty && screen.trouble === null && createElement(Waiting),
     createElement(GuardSheet, { sheet: screen.sheet, screen }),
-    screen.trouble !== null && createElement(material.Snackbar, { open: true }, createElement(material.Alert, { severity: 'error' }, screen.trouble)),
-    screen.newer && createElement(material.Snackbar, { open: true, anchorOrigin: { vertical: 'bottom', horizontal: 'right' }, message: 'There is a newer version.', action: createElement(material.Button, { size: 'small', color: 'inherit', onClick: again }, 'Use it') }))
+    screen.trouble !== null && createElement('div', { role: 'alert', className: 'ui-trouble-bar' }, screen.trouble),
+    screen.newer && createElement('div', { role: 'status', className: 'ui-newer-bar' }, 'There is a newer version. ', createElement('button', { type: 'button', onClick: again }, 'Use it')))
 }
 
 export interface Session { readonly extensions: { call(name: string, args: unknown[]): Promise<unknown>; subscribe(tell: (message: unknown) => void): () => void } }
 
 /** Show the app that the page's Guard Worker serves (`provedApp`) in an element. */
-export async function show(element: Element, session: Session, { theme: chosen, approval }: ScreenOptions = {}): Promise<() => void> {
+export async function show(element: Element, session: Session, options: ScreenOptions = {}): Promise<() => void> {
+  const { theme: chosen, fallback, approval } = options
   const theme = material.createTheme(LOOKS, chosen ? themeOfLibrary(chosen) : {})
   if (chosen && element instanceof HTMLElement) for (const [name, value] of Object.entries(themeVars(chosen))) element.style.setProperty(name, value)
   watchPresses()
@@ -403,13 +480,19 @@ export async function show(element: Element, session: Session, { theme: chosen, 
       did: (count, did) => { session.extensions.call('app.did', [tab, count, did]).catch((error: unknown) => console.error(error)) },
       confirm: (count, sheetId, press, read) => { session.extensions.call('app.confirm', [tab, count, sheetId, press, read]).catch((error: unknown) => console.error(error)) },
       cancel: sheetId => { session.extensions.call('app.cancel', [tab, sheetId]).catch((error: unknown) => console.error(error)) },
-    }), root = createRoot(element), pictures = new Pictures(async hash => await session.extensions.call('app.picture', [tab, hash]) as Uint8Array | null)
+    }, { fallback }), root = createRoot(element), pictures = new Pictures(async hash => await session.extensions.call('app.picture', [tab, hash]) as Uint8Array | null)
     const approvals = new Approvals((name, args) => session.extensions.call(name, args), tab, approval)
     let last = Promise.resolve()
     const deaf = session.extensions.subscribe(message => {
       if ((message as Partial<Asked> | null)?.askedOf === tab) { approvals.asked(message as Asked); return }
       const shown = message as Shown
-      if ((message as Partial<Shown> | null)?.tab === tab) last = last.then(async () => { await load(shown.changed); screen.show(shown); pictures.again() }).catch((error: unknown) => console.error(error))
+      if ((message as Partial<Shown> | null)?.tab === tab) last = last.then(async () => {
+        if (!screen.isFallback) {
+          try { await load(shown.changed) } catch (error) { screen.useFallback(`Library chunk failed to load: ${error instanceof Error ? error.message : String(error)}`) }
+        }
+        screen.show(shown)
+        pictures.again()
+      }).catch((error: unknown) => console.error(error))
     })
     element.classList.add('ui')
     root.render([createElement(Whole, { key: 'app', screen, theme, pictures, again: () => { close(); void start().then(next => { close = next }) } }), createElement(ApprovalSheet, { key: 'approval', approvals })])

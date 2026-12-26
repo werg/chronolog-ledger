@@ -1,7 +1,8 @@
 import Ui
+import Finality
 import ChronologLedger.Types
 import Std.Data.String.ToNat
-open Ui
+open Ui Finality
 
 /-! # An app over a ledger: somebody's money, and paying others with it (Spec 19) -/
 
@@ -91,6 +92,8 @@ structure State where
   me : Person
   others : List Person
   currency : Currency
+  /-- Certified equivocation dispute from `LedgerSession.dispute()`, if any (Spec 18 S3). -/
+  dispute : Option String := none
 structure Payment where
   to : ByteArray
   much : Nat
@@ -116,9 +119,10 @@ def labelOf (s : State) (to : Person) (much : Nat) : String :=
 /-- Nobody else in `others` is called the same. What counts is all that can be read: somebody may well have " (directory)" in their name. -/
 def State.only (s : State) (p : Person) : Bool := s.others.all fun q => decide (q.shown = p.shown → q.key = p.key)
 
-/-- Owner's structured `means`: includes recipient name, provenance, exact amount, and currency. -/
+/-- Owner's structured `means`: includes recipient name, provenance, exact amount, and currency; halts during an equivocation dispute (S3). -/
 def means (s : State) (_ : String) (p : Payment) : Option Sentence :=
-  match s.others.find? (·.key == p.to) with
+  if s.dispute.isSome then none
+  else match s.others.find? (·.key == p.to) with
   | none => none
   | some who =>
       if 0 < p.much && p.much ≤ s.me.has && s.only who && safeText who.name && safeText s.currency.name then
@@ -131,22 +135,29 @@ def rules : Signed where
   means := means
   bytes s p once := p.bytes s.at_ once
 
-/-- Any payment permitted by `means` has a uniquely named recipient in `others`, positive amount within balance, and exact title with name provenance. -/
+/-- **S3 — Halted on dispute:** no payment passes the Guard while an equivocation dispute stands. -/
+theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) (fun _ => true) := by
+  intro s me p hd _
+  simp [rules, means, hd]
+
+/-- Any payment permitted by `means` has a uniquely named recipient in `others`, positive amount within balance, no active dispute, and exact title with name provenance. -/
 theorem means_sound {s : State} {me : String} {p : Payment} {w : Sentence} (h : means s me p = some w) :
     ∃ who ∈ s.others, who.key = p.to ∧ w = ⟨.action, labelOf s who p.much, [], none, "en"⟩ ∧
       0 < p.much ∧ p.much ≤ s.me.has ∧ ∀ q ∈ s.others, q.shown = who.shown → q.key = who.key := by
   unfold means at h
   split at h
   · cases h
-  · rename_i who found
-    split at h
-    · rename_i ok; cases h
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
-      have eqKey : who.key = p.to := by simpa using List.find?_some found
-      refine ⟨who, List.mem_of_find?_eq_some found, eqKey, rfl, ok.1.1.1.1, ok.1.1.1.2, ?_⟩
-      intro q hq e
-      exact of_decide_eq_true (List.all_eq_true.mp ok.1.1.2 q hq) e
+  · split at h
     · cases h
+    · rename_i who found
+      split at h
+      · rename_i ok; cases h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+        have eqKey : who.key = p.to := by simpa using List.find?_some found
+        refine ⟨who, List.mem_of_find?_eq_some found, eqKey, rfl, ok.1.1.1.1, ok.1.1.1.2, ?_⟩
+        intro q hq e
+        exact of_decide_eq_true (List.all_eq_true.mp ok.1.1.2 q hq) e
+      · cases h
 
 /-- **Same words, same payment:** what stands on the button says whom it pays, and how much. -/
 theorem same_payment {s : State} {me : String} {p q : Payment} {w : Sentence} (hp : means s me p = some w) (hq : means s me q = some w) : p = q := by
@@ -184,7 +195,16 @@ def offer (s : State) (to typed_ : String) : Option (Person × Nat) := match s.o
 
 abbrev V := View Happens Payment
 def State.money (s : State) (n : Nat) : String := amount n ++ " " ++ s.currency.name
-def settled (s : State) : String := if s.me.has = s.me.final then "All of it is final" else s.money s.me.final ++ " of it is final so far"
+def provisionalText (s : State) : String := s.money s.me.final ++ " of it is final so far"
+def settled (s : State) : String := if s.me.has = s.me.final then ALL_FINAL else provisionalText s
+
+theorem provisionalText_ne_allFinal (s : State) : provisionalText s ≠ ALL_FINAL := by
+  intro eq
+  have hl := congrArg String.length eq
+  simp only [provisionalText, ALL_FINAL, String.length_append] at hl
+  have h1 : (" of it is final so far").length = 22 := by decide
+  have h2 : ("All of it is final").length = 18 := by decide
+  omega
 
 def homeView (s : State) : V :=
   <Stack spacing={2}>
@@ -230,6 +250,9 @@ def lastView (l : Last) : V :=
 
 def view (k : Known rules) (m : Model) : V :=
   <Container maxWidth="sm" sx={{py: 3}}>
+    {match k.state.dispute with
+      | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert>
+      | none => .nothing}
     <Typography variant="h5" gutterBottom>Money of {k.state.me.name}</Typography>
     {match m.last, m.step with
       | some l, _ => lastView l
@@ -251,18 +274,13 @@ def app : App rules where
   answered m _ why := { m with last := m.last.map fun l => { l with became := match why with | none => .done | some why => .refused why } }
   view := view
 
-/-- Whole-history law: the app leaks no links or CAS fetches (command meaning holds for *every* app via `Guard.always_means`). -/
+/-- Whole-history law: zero leaks (links/fetches); finality and dispute laws hold via `loud_dispute`, `halted_on_dispute`, `truthful_finality_home`. -/
 def promise : HistoryLaw rules := quiet rules
-
-private theorem list_flatMap_nil {A : Type} {xs : List A} {f : A → List String} (h : ∀ x ∈ xs, f x = []) : xs.flatMap f = [] := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih => simp [h x List.mem_cons_self, ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
 
 theorem silent : app.Quiet := fun k m => by
   show (view k m).links = [] ∧ (view k m).fetches = []
   unfold view
-  cases hlast : m.last with
+  cases k.state.dispute <;> cases hlast : m.last with
   | some l =>
     unfold lastView; cases hb : l.became <;> simp [hb, ui]
   | none =>
@@ -274,6 +292,46 @@ theorem silent : app.Quiet := fun k m => by
     | much to =>
       unfold muchView
       cases ho : offer k.state to m.typed <;> simp [ho, ui]
+
+/-- **S3 — Loud dispute:** on every reachable state where a dispute stands, the equivocation banner is unmasked on screen. -/
+theorem loud_dispute : LoudDispute app (·.dispute) := by
+  intro tr sent k m _ msg hd
+  have hnm : (match m.last, m.step with
+      | some l, _ => lastView l
+      | none, .home => homeView k.state
+      | none, .whom => whomView k.state
+      | none, .much to => muchView k.state to m.typed).hasModal = false := by
+    cases m.last with
+    | some l => dsimp only; unfold lastView; cases l.became <;> rfl
+    | none =>
+      cases m.step with
+      | home =>
+        dsimp only; unfold homeView
+        have he : (View.each k.state.others (·.id) fun p =>
+            (<TableRow hover><TableCell><Button size="small" onClick={.go (.much p.id)}>{p.name}</Button></TableCell><TableCell align="right">{k.state.money p.has}</TableCell></TableRow> : V)).hasModal = false := by
+          induction k.state.others with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+        simpa [View.hasModal] using he
+      | whom =>
+        dsimp only; unfold whomView
+        have he : (View.each k.state.others (·.id) fun p =>
+            (<ListItemButton onClick={.go (.much p.id)}><ListItemText primary={p.name ++ " (" ++ p.source.tag ++ ")"} secondary={k.state.money p.has}/></ListItemButton> : V)).hasModal = false := by
+          induction k.state.others with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+        simpa [View.hasModal] using he
+      | much to =>
+        dsimp only; unfold muchView; cases offer k.state to m.typed <;> rfl
+  dsimp only at hd
+  simp only [app]; unfold view; rw [hd]
+  constructor <;> (simp [ui]; exact Or.inl hnm)
+
+/-- **S2 — Truthful finality on the home balance view:** whenever provisional balance differs from final, the exact final cut disclosure is unmasked on screen. -/
+theorem truthful_finality_home (s : State) (hne : s.me.has ≠ s.me.final) :
+    (homeView s).Says (provisionalText s) ∧ provisionalText s ≠ ALL_FINAL := by
+  refine ⟨?_, provisionalText_ne_allFinal s⟩
+  have he : (View.each s.others (·.id) fun p =>
+      (<TableRow hover><TableCell><Button size="small" onClick={.go (.much p.id)}>{p.name}</Button></TableCell><TableCell align="right">{s.money p.has}</TableCell></TableRow> : V)).hasModal = false := by
+    induction s.others with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+  unfold homeView
+  simp [settled, hne, ui, he]
 
 /-- **The app keeps the whole-history law.** -/
 theorem keeps : app.KeepsHistory promise := silent.keeps
@@ -287,6 +345,6 @@ theorem no_second {k : Known rules} {m : Model} {words : List String} {kind : Pl
     unfold view at did
     rw [h] at did
     unfold lastView at did
-    cases hb : l.became <;> simp [hb, ui] at did
+    cases hdisp : k.state.dispute <;> cases hb : l.became <;> simp [hdisp, hb, ui] at did
 
 end Pay

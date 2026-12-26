@@ -1,5 +1,6 @@
 import Pay
-open Ui ChronologLedger
+import Finality
+open Ui ChronologLedger Finality
 
 /-!
 # Somebody's money, what they set aside of it, and paying others (Spec 19 §4)
@@ -35,6 +36,8 @@ structure State where
   /-- Payments up to this need no sheet. -/
   everyday : Nat
   asides : List Aside
+  /-- Certified equivocation dispute from `LedgerSession.dispute()`, if any (Spec 18 S3). -/
+  dispute : Option String := none
 
 inductive Command
   | pay (to : ByteArray) (much : Nat)
@@ -43,7 +46,7 @@ inductive Command
   | takeBack (id : String)
 
 /-- Everyone but the one whose it is, as the payment app has them. -/
-def State.payers (s : State) : Pay.State := ⟨s.me, s.others, s.currency⟩
+def State.payers (s : State) : Pay.State := ⟨s.me, s.others, s.currency, s.dispute⟩
 def State.byKey (s : State) (k : ByteArray) : Option Person := s.others.find? (·.key == k)
 def State.byId (s : State) (id : String) : Option Aside := s.asides.find? (·.id = id)
 
@@ -75,16 +78,20 @@ def Aside.shown (s : State) (a : Aside) : String := money a.much s.currency ++ (
 /-- Whether nothing else that is set aside reads the same. -/
 def State.plain (s : State) (a : Aside) : Bool := s.asides.all fun b => decide (b.shown s = a.shown s → b.id = a.id)
 
+def Command.isOutbound : Command → Bool
+  | .pay _ _ | .offer _ _ _ | .allow _ _ _ => true
+  | .takeBack _ => false
+
 def means (s : State) (_ : String) : Command → Option Sentence
-  | .pay to much => (s.byKey to).bind fun p =>
+  | .pay to much => if s.dispute.isSome then none else (s.byKey to).bind fun p =>
       if much > 0 && much ≤ s.me.has && s.payers.only p then
         some (if much ≤ s.everyday then ⟨.action, Pay.labelOf s.payers p much, [], none, "en"⟩ else ⟨.sheet, Pay.labelOf s.payers p much, [], some "Pay", "en"⟩)
       else none
   | .offer give least days =>
-      if give > 0 && give ≤ s.me.has && least > 0 && days > 0 then
+      if s.dispute.isNone && give > 0 && give ≤ s.me.has && least > 0 && days > 0 then
         some ⟨.sheet, "Offer money", [⟨"Set aside", money give s.currency⟩, ⟨"For at least", money least s.quoteCurrency⟩, ⟨"Days", days.repr⟩], some "Offer it", "en"⟩
       else none
-  | .allow to much days => (s.byKey to).bind fun p =>
+  | .allow to much days => if s.dispute.isSome then none else (s.byKey to).bind fun p =>
       if much > 0 && much ≤ s.me.has && days > 0 && s.payers.only p then
         some ⟨.sheet, "Let somebody take money", [⟨"Who", p.shown⟩, ⟨"Up to", money much s.currency⟩, ⟨"Days", days.repr⟩], some "Allow it", "en"⟩
       else none
@@ -96,6 +103,15 @@ def rules : Signed where
   Command := Command
   means := means
   bytes := Command.bytes
+
+/-- **S3 — Halted on dispute:** no outbound payment, offer, or allowance passes the Guard during a dispute, while `takeBack` stays open. -/
+theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.isOutbound := by
+  intro s me c hd hout
+  cases c with
+  | takeBack _ => simp [Command.isOutbound] at hout
+  | pay _ _ => simp [rules, means, hd]
+  | offer _ _ _ => cases h : s.dispute with | none => simp [h] at hd | some _ => simp [rules, means, h]
+  | allow _ _ _ => simp [rules, means, hd]
 
 /-- What is said of a command holds: there is such a person or thing, and enough money. -/
 theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) :
@@ -110,29 +126,35 @@ theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : 
         w = if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none, "en"⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back", "en"⟩ := by
   cases c with
   | pay to much =>
-    simp only [means, Option.bind_eq_some_iff] at h
-    obtain ⟨p, found, h⟩ := h
+    simp only [means] at h
     split at h
-    · rename_i ok; cases h
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
-      refine ⟨p, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, ok.1.1, ok.1.2, fun q hq e => of_decide_eq_true (List.all_eq_true.mp ok.2 q hq) e, ?_⟩
-      split <;> simp [*]
     · cases h
+    · simp only [Option.bind_eq_some_iff] at h
+      obtain ⟨p, found, h⟩ := h
+      split at h
+      · rename_i ok; cases h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+        refine ⟨p, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, ok.1.1, ok.1.2, fun q hq e => of_decide_eq_true (List.all_eq_true.mp ok.2 q hq) e, ?_⟩
+        split <;> simp [*]
+      · cases h
   | offer give least days =>
     simp only [means] at h
     split at h
     · rename_i ok; cases h
       simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
-      exact ⟨ok.1.1.1, ok.1.1.2, ok.1.2, rfl⟩
+      exact ⟨ok.1.1.1.2, ok.1.1.2, ok.1.2, rfl⟩
     · cases h
   | allow to much days =>
-    simp only [means, Option.bind_eq_some_iff] at h
-    obtain ⟨p, found, h⟩ := h
+    simp only [means] at h
     split at h
-    · rename_i ok; cases h
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
-      exact ⟨p, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, ok.1.1.1, ok.1.1.2, fun q hq e => of_decide_eq_true (List.all_eq_true.mp ok.2 q hq) e, rfl⟩
     · cases h
+    · simp only [Option.bind_eq_some_iff] at h
+      obtain ⟨p, found, h⟩ := h
+      split at h
+      · rename_i ok; cases h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+        exact ⟨p, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, ok.1.1.1, ok.1.1.2, fun q hq e => of_decide_eq_true (List.all_eq_true.mp ok.2 q hq) e, rfl⟩
+      · cases h
   | takeBack id =>
     simp only [means, Option.map_eq_some_iff] at h
     obtain ⟨a, found, h⟩ := h
@@ -271,6 +293,9 @@ def asideTab (s : State) (m : Model) : V :=
 def view (k : Known rules) (m : Model) : V :=
   <Container maxWidth="sm" sx={{py: 3}}>
     <Stack spacing={2}>
+      {match k.state.dispute with
+        | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert>
+        | none => .nothing}
       <Card variant="outlined"><CardContent>
         <Typography color="textSecondary">Money of {k.state.me.name}</Typography>
         <Typography variant="h4">{money k.state.me.has k.state.currency}</Typography>
@@ -309,7 +334,7 @@ def app : App rules where
   answered := answered
   view := view
 
-/-- Whole-history law: nothing on the screen fetches or leads anywhere, so nobody else hears of what is on it. -/
+/-- Whole-history law: nothing on the screen fetches or leads anywhere; finality and dispute laws hold via `truthful_finality`, `loud_dispute`, `halted_on_dispute`. -/
 def promise : HistoryLaw rules := fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []
 
 private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
@@ -318,21 +343,58 @@ private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = []
   have aside : (asideTab k.state m).links = [] ∧ (asideTab k.state m).fetches = [] := by
     unfold asideTab people; cases m.why <;> cases m.aside k.state <;> simp [ui, View.each]
   unfold view
-  rcases m.last with _ | (_ | _) <;> cases m.tab <;> simp [ui, send, aside]
+  cases k.state.dispute <;> rcases m.last with _ | (_ | _) <;> cases m.tab <;> simp [ui, send, aside]
 
-theorem keeps : app.KeepsHistory promise := by
-  intro tr sent k m run
-  induction run with
-  | start k => intro e he; cases List.mem_singleton.mp he; exact view_quiet k app.start
-  | told l _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet l _
-  | answered _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
-  | didLocal _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
-  | didSend _ _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
+private theorem tab_no_modal (s : State) (m : Model) :
+    (match m.tab with | .send => sendTab s m | .aside => asideTab s m).hasModal = false := by
+  have hp : ∀ lbl, (people s m lbl).hasModal = false := fun lbl => by
+    unfold people
+    simp [View.hasModal]
+  cases m.tab with
+  | send => unfold sendTab; cases m.payment s <;> simp [View.hasModal, hp]
+  | aside =>
+    unfold asideTab
+    have ha : (View.each s.asides (·.id) fun a => (<Button variant="outlined" disabled={m.busy} send={Command.takeBack a.id} after={.started}>{"Take back " ++ a.shown s}</Button> : V)).hasModal = false := by
+      induction s.asides with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+    cases m.why <;> cases m.aside s <;> simp [View.hasModal, hp, ha]
+
+private theorem last_no_modal (l : Option Became) :
+    (match l with
+      | some .done => <Alert severity="success" onClose={.clear}>Done</Alert>
+      | some (.refused why) => <Alert severity="error" onClose={.clear}><AlertTitle>Not done</AlertTitle>{why}</Alert>
+      | none => .nothing : V).hasModal = false := by
+  rcases l with _ | (_ | _) <;> rfl
+
+/-- **S2 — Truthful finality on every reachable screen of `Account`.** -/
+theorem truthful_finality : TruthfulFinality app (·.me.has) (·.me.final) (fun s => Pay.provisionalText s.payers) := by
+  intro tr sent k m _ hne
+  dsimp only at hne
+  refine ⟨?_, Pay.provisionalText_ne_allFinal k.state.payers⟩
+  have hdisp : (match k.state.dispute with | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert> | none => .nothing : V).hasModal = false := by
+    cases k.state.dispute <;> rfl
+  simp only [app]; unfold view
+  simp [Pay.settled, State.payers, hne, ui]
+  exact Or.inr ⟨Or.inl ⟨last_no_modal m.last, tab_no_modal k.state m⟩, Or.inl hdisp⟩
+
+/-- **S3 — Loud dispute on every reachable screen of `Account`.** -/
+theorem loud_dispute : LoudDispute app (·.dispute) := by
+  intro tr sent k m _ msg hd
+  dsimp only at hd
+  simp only [app]; unfold view; rw [hd]
+  constructor <;> (simp [ui]; exact Or.inl ⟨last_no_modal m.last, tab_no_modal k.state m⟩)
+
+theorem keeps : app.KeepsHistory promise := keeps_quiet view_quiet
 
 /-- info: 'Account.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms same_effect
 /-- info: 'Account.stays_mine' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms stays_mine
+/-- info: 'Account.halted_on_dispute' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms halted_on_dispute
+/-- info: 'Account.truthful_finality' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms truthful_finality
+/-- info: 'Account.loud_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms loud_dispute
 /-- info: 'Account.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms keeps
 

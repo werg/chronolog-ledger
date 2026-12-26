@@ -8,9 +8,14 @@ name = "elements"
 path = "Ui/elements.json"
 text = true
 
+[[input_file]]
+name = "radix"
+path = "Ui/radix.json"
+text = true
+
 [[lean_lib]]
 name = "Ui"
-needs = ["elements"]
+needs = ["elements", "radix"]
 
 [[lean_lib]]
 name = "Board"
@@ -26,6 +31,9 @@ name = "People"
 
 [[lean_lib]]
 name = "Members"
+
+[[lean_lib]]
+name = "RadixStars"
 
 [[lean_lib]]
 name = "Gallery"
