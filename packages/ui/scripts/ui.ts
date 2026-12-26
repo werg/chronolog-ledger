@@ -27,10 +27,10 @@ import { radixTableOf, tableOf, written } from '../src/elements.js'
 import { check, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
 import { assuming, second } from '../src/second.js'
-import { KNOWN } from '../src/translate.js'
+import { KNOWN, typeOf } from '../src/translate.js'
 
 const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
-const APPS = ['Board', 'Pay', 'Account', 'Pool', 'Stars', 'RadixStars', 'People', 'Money'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url), radixFile = new URL('../../../formal/ui/Ui/radix.json', import.meta.url)
+const APPS = ['Board', 'Pay', 'Account', 'Pool', 'Stars', 'RadixStars', 'People', 'Tasks', 'Money'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url), radixFile = new URL('../../../formal/ui/Ui/radix.json', import.meta.url)
 /** The package that has the module. */
 const lean = `${formal}${(await readdir(formal)).find(name => existsSync(`${formal}${name}/${module || 'Ui'}.lean`)) ?? 'ui'}/`, out = (name: string) => `${lean}out/${name}`
 const lake = async (...args: string[]) => (await run('lake', args, { cwd: lean, maxBuffer: 2 ** 30, encoding: 'buffer' })).stdout
@@ -111,12 +111,12 @@ try {
     const [, , , , folder, name = module] = process.argv, topic = module.toLowerCase()
     if (!folder) throw new Error('Say in which folder the page is to be')
     for (const step of ['take', 'spec', 'release']) process.stdout.write((await run(process.execPath, [...process.execArgv, self, step, module])).stdout)
-    const { reducer, kind } = makeApp(await readFile(out(`${module}.program`), 'utf8'), module), manifest = `${folder}/tendril.json`
+    const program = await readFile(out(`${module}.program`), 'utf8'), { reducer, kind } = makeApp(program, module), manifest = `${folder}/tendril.json`
     if (reducer === null) throw new Error(`${module} signs for a ledger, and has no topic of its own that says who is who. For a verified page put it beside one (Ui.Together, as formal/pay/Money.lean does). An own page can have it: packages/page/src/app.ts`)
     await mkdir(`${folder}/verified`, { recursive: true })
     await writeFile(`${folder}/verified/rules.mjs`, `// @ts-nocheck Made of the app (ui page ${module}). Its log runs it.\n${reducer}`)
     for (const [from, to] of [['spec.json', 'spec.json'], ['release', 'app.release']]) await writeFile(`${folder}/verified/${to}`, await readFile(out(`${module}.${from}`)))
-    const verified = { module, topic, releases: 'app', ...kind === 'Ui.Together' ? { currency: 'points' } : {} }
+    const verified = { module, topic, releases: 'app', ...kind !== 'Ui.Together' ? {} : typeOf(program, 'Owner.none') === null ? { currency: 'points' } : { owner: true } }
     if (!existsSync(manifest)) await writeFile(manifest, JSON.stringify({ format: 'tendriller-page/v1', name: topic, title: name, verified }, null, 2) + '\n')
     console.log(`${folder}  a page for Tendriller`)
   } else if (command === 'tendriller') {

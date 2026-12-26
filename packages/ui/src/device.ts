@@ -110,6 +110,9 @@ export function together<C extends WorkerContext>(ledger: MakeWorld<C>, topic: M
   }
 }
 
+/** The ledger of a page that has none (`Owner.none`). */
+export const noLedger: MakeWorld = () => ({ known: async () => ({ me: '', state: 'nothing' }), concerns: () => false, send: async () => 'This page has no ledger', close() {} })
+
 /** Where a Worker has its app from. `get` gives the same one as long as it is the same app, and null if there is none yet. */
 export interface Source { get(app: LogApplicationSession): Promise<Loaded | null>; readonly topic?: string }
 /** `code`: the text of the same module, which a browser runs apart. */

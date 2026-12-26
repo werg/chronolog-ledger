@@ -4,6 +4,7 @@
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { casRef, parseCasRef } from '@chronolog/peer-session/kernel'
+import { noLedger, ofTopic, together, type MakeWorld } from './device.js'
 import { leaveRelease, takeRelease, waiting } from './release.js'
 import type { Data } from './translate.js'
 
@@ -71,3 +72,15 @@ export function ownerOf(app: LogApplicationSession, members: Members, page: Owne
     },
   }
 }
+
+/** What an app over a topic is about that has its owner's acts under it (`Owner.beside`). */
+export const besideOwner = (page: OwnedPage, members: Members): MakeWorld => together(noLedger, ofTopic(page.topic), ({ app }) => {
+  const itself = ownerOf(app, members, page)
+  return {
+    known: async () => ({ me: app.identity.id, state: await itself.known() }),
+    // Who is here and who may join are in no topic
+    concerns: () => true,
+    send: (_, command) => itself.send(command as unknown as OwnerCommand),
+    close() {},
+  }
+})

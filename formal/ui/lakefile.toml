@@ -42,6 +42,9 @@ name = "Releases"
 name = "Owner"
 
 [[lean_lib]]
+name = "Tasks"
+
+[[lean_lib]]
 name = "RadixStars"
 
 [[lean_lib]]

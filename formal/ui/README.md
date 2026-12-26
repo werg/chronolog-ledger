@@ -4,7 +4,7 @@ An app is written in Lean, with the elements of Material UI and a few other libr
 lets a command through only if just these words stood where somebody acted. That holds for every app, proved or not. What an author proves is what their app does over time. What all this
 trusts: [Spec 19](../../docs/specs/19-PROVABLE-UI.md).
 
-`Board.lean` is a whole app over a topic of its own, and `Stars.lean` the smallest one. [`../pay/Pay.lean`](../pay/Pay.lean) and [`../pay/Account.lean`](../pay/Account.lean) are over a ledger, where the device's key
+`Board.lean` is a whole app over a topic of its own, `Tasks.lean` a page with it, and `Stars.lean` the smallest one. [`../pay/Pay.lean`](../pay/Pay.lean) and [`../pay/Account.lean`](../pay/Account.lean) are over a ledger, where the device's key
 signs what the app sends. [`../pay/Money.lean`](../pay/Money.lean) is over a ledger and a topic at once: a page with money of its own, which passkeys pay. Within a daily limit that a passkey set, this device pays alone ([`../pay/Pocket.lean`](../pay/Pocket.lean)). What its owner does to the page itself is in [`../pay/Keeper.lean`](../pay/Keeper.lean), of which `Owner.lean` fits any app over a log: people and their roles (`Members.lean`), invitations (`Invites.lean`) and new versions of the app (`Releases.lean`). `Gallery.lean` has nearly every element.
 
 ## A module
@@ -20,6 +20,18 @@ A module `Board` has these names:
 | `Board.keeps` | The proof of `app.KeepsHistory promise` | the author's, new in each release |
 
 For `Together`, `App.together` makes one app of three, and what is proved of each holds for the whole (`App.together_did`, `App.Quiet.together`).
+
+An app over a topic gets its owner's acts (people and roles, invitations, new versions) under it so, as `Tasks.lean` does with `Board`:
+
+```lean
+def rules : Together := Owner.beside Board.rules
+theorem same_effect : rules.SameEffect := Owner.beside_same_effect Board.same_effect
+def app : App rules := Owner.under Board.app
+def promise : HistoryLaw rules := quiet rules
+theorem keeps : app.KeepsHistory promise := (Owner.under_silent Board.silent).keeps
+```
+
+Only an administrator sees them. `Owner.under_did` says that nothing of that part writes to the topic. On a page with money they are in `Keeper`.
 
 State and commands are plain data: structures, inductive types, lists, options, numbers, texts and bytes, without functions or proofs in them.
 

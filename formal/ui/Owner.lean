@@ -88,6 +88,37 @@ theorem silent (also : List Field) : (app also).Quiet := fun k m => by
   exact ⟨List.append_eq_nil_iff.mpr ⟨(View.map_links _).trans r.1, List.append_eq_nil_iff.mpr ⟨(View.map_links _).trans p.1, (View.map_links _).trans i.1⟩⟩,
     List.append_eq_nil_iff.mpr ⟨(View.map_fetches _).trans r.2, List.append_eq_nil_iff.mpr ⟨(View.map_fetches _).trans p.2, (View.map_fetches _).trans i.2⟩⟩⟩
 
+/-! ## Beside an app of a page without money -/
+
+inductive Nothing
+  | nothing
+inductive Never
+/-- The ledger of a page that has none: nothing can go there. -/
+def none : Signed where
+  State := Nothing
+  Command := Never
+  means _ _ c := nomatch c
+  bytes _ c _ := nomatch c
+def silence : App (none : World) where
+  Model := Nothing
+  Happens := Never
+  start := .nothing
+  next _ m _ := m
+  view _ _ := .nothing
+
+/-- What a page is about whose topic has these rules, with all that its owner does to the page itself. -/
+def beside (r : Rules) : Together := ⟨none, r, acts []⟩
+/-- **Same words, same effect** for both, if it is so for the topic. -/
+theorem beside_same_effect {r : Rules} (same : r.SameEffect) : (beside r).SameEffect := ⟨fun _ _ c => (nomatch c), same, same_effect []⟩
+/-- The app, and under it what only an administrator sees. -/
+def under {r : Rules} (p : App (r : World)) : App (beside r : World) := .together (t := beside r) silence p (app []) fun _ _ => [.topic, .log]
+theorem under_silent {r : Rules} {p : App (r : World)} (quiet : p.Quiet) : (under p).Quiet :=
+  App.Quiet.together (t := beside r) (l := silence) (fun _ _ => ⟨rfl, rfl⟩) quiet (silent [])
+/-- **What anybody has the app write is still what the app itself has for it:** nothing of the owner's part ever writes to the topic. -/
+theorem under_did {r : Rules} {p : App (r : World)} {k : Known (beside r : World)} {m : (under p).Model} {words : List String} {kind : PlaceKind} {c : r.Command} {after}
+    (did : ((under p).view k m).Did words (.send kind (.topic c) after)) : ∃ after, (p.view ⟨k.state.topic, k.me⟩ m.topic).Did words (.send kind c after) :=
+  (App.together_did (t := beside r) did).2
+
 end Owner
 /-- info: 'Owner.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Owner.same_effect

@@ -397,6 +397,8 @@ private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = []
   cases m.refused <;> cases m.tab <;> cases m.editing <;> cases m.adding <;>
     simp [ui, View.all, hb.1, hb.2, ht.1, ht.2, hn.1, hn.2, he, ha]
 
+theorem silent : app.Quiet := view_quiet
+
 /-- **The app keeps the whole-history law** (command meaning and one-gesture-one-command hold for every app via `Guard.always_means`). -/
 theorem keeps : app.KeepsHistory promise := by
   intro tr sent k m run
