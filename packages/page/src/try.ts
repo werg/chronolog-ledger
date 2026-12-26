@@ -9,8 +9,8 @@ import { ofAccount, ofLedger, type About } from './app.js'
 export const over = ({ rules }: { readonly rules: Uint8Array }, module: string): TryWorld => ({
   domains: [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }],
   async setUp(app, people) {
-    const who = people.map(p => principalId(p.publicKey)), ledger = LedgerSession.on(app), points = asset({ logId: fromHex(app.session.logId), domainId: LEDGER_DOMAIN }, who[0]!, { name: 'points', supply: 'fixed' })
-    const gold = asset({ logId: fromHex(app.session.logId), domainId: LEDGER_DOMAIN }, who[1]!, { name: 'gold', supply: 'fixed' })
+    const who = people.map(p => principalId(p.publicKey)), ledger = LedgerSession.on(app), points = asset({ logId: fromHex(app.session.logId), domainId: LEDGER_DOMAIN }, who[0]!, { name: 'points', decimals: 2, supply: 'fixed' })
+    const gold = asset({ logId: fromHex(app.session.logId), domainId: LEDGER_DOMAIN }, who[1]!, { name: 'gold', decimals: 2, supply: 'fixed' })
     const resources = [points, gold].map(({ definition: { issuerPrincipalId: issuer, kind, salt, displayDecimals, mintedBy, maxSupply, metadataDigest } }) => ({ issuer, kind, salt, displayDecimals, mintedBy, maxSupply, metadataDigest }))
     await ledger.bind(rules, { programs: [], resources, accounts: [{ owner: who[0]!, resourceId: points.resourceId, amount: 5000n }, { owner: who[1]!, resourceId: gold.resourceId, amount: 1000n }] })
     const about: About = { currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0]!, name: 'Ada' }, { key: who[1]!, name: 'Bea' }] }

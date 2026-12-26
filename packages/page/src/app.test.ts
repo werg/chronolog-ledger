@@ -5,12 +5,14 @@ import { MessageChannel } from 'node:worker_threads'
 import { admitAs, committeePolicy, createLogIdentity, type DomainOptions } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
-import { fromHex, IntentBody, principalId, toHex, topic, txId } from '@chronolog-ledger/core'
+import { approvalPurpose } from '@chronolog/peer-session/approval-window'
+import { testPasskey } from '@chronolog/peer-session/testing'
+import { fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, toHex, topic, txId } from '@chronolog-ledger/core'
 import { asset, drawUp, forDays, handBack, newOnce, pay, purse, sell, type IntentPlan } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
-import { bundled, provedApp, type Known, type Shown } from '@chronolog-ledger/ui/device'
+import { bundled, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
 import { checker } from '@chronolog-ledger/ui/lean'
 import { bindReleases, release, released } from '@chronolog-ledger/ui/release'
 import { serveApp } from '@chronolog-ledger/ui/serve'
@@ -18,6 +20,8 @@ import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from 
 import type { GuardStepResult } from '@chronolog-ledger/ui/workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ofAccount, ofLedger, type About } from './app.js'
+import { transactionKind } from './approval.js'
+import type { TransactionAsked } from './asked.js'
 
 let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule
 beforeAll(async () => {
@@ -105,25 +109,29 @@ describe('the app', () => {
 const onSheet = (s: Sentence): string[] => [s.title, ...s.fields.flatMap(f => [f.label, f.value]), s.confirm ?? s.title].filter(text => text !== '')
 
 const made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/pay/out/${name}`, import.meta.url)))
-async function devices(onLog = false) {
+/** `passkeys`: the money is their passkeys' and not their devices'. */
+async function devices(onLog = false, passkeys = false, decimals = 2) {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
   const domain = (domain: string, topics: string[], isDefaultDomain: boolean): DomainOptions => ({ domain, topics, isDefaultDomain, ...(isDefaultDomain ? {} : { factFuel: LEDGER_FACT_FUEL }) })
   const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'),
     domains: [domain('app', ['notes', 'releases'], true), domain(LEDGER_DOMAIN, Object.keys(ledgerPageTopics()), false)] })
-  const who = [ada, bea].map(i => principalId(i.publicKey)) as [Uint8Array, Uint8Array], ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
-  const points = asset(ref, who[0], { name: 'points', supply: 'fixed' }), about: About = { currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
+  const theirs = await Promise.all([1, 2].map(async n => mldsa65PublicKeyFromSeedSync(await testPasskey(n).derive(approvalPurpose(ada.id)))))
+  const who = (passkeys ? theirs : [ada.publicKey, bea.publicKey]).map(principalId) as [Uint8Array, Uint8Array], ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
+  const points = asset(ref, who[0], { name: 'points', decimals, supply: 'fixed' }), about: About = { currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
   let held: Promise<void> = Promise.resolve()
   const hold = () => { let release = () => {}; held = new Promise(r => { release = r }); return release }
   const open = async (identity: typeof ada) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
-    const { port1, port2 } = new MessageChannel(), served = await provedApp(onLog ? released('releases', 'Pay', code => import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`)) : bundled(lean), ofLedger(async () => { await held; return about }))({ app, identity })
+    const { port1, port2 } = new MessageChannel(), served = await provedApp(onLog ? released('releases', 'Pay', code => import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`)) : bundled(lean), ofLedger(async () => { await held; return about }, passkeys ? () => theirs[identity === ada ? 0 : 1]! : undefined))({ app, identity })
     const stop = serveApp(app, port1 as unknown as LogOwnerPort, served), tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
     const places = new Map<string, Node>(), texts: string[] = []
     let drawn = 0, count = 0
+    const asks: Asked[] = []
     tab.extensions.subscribe(m => {
       const s = m as Shown
+      if ('askedOf' in s) { asks.push(s as unknown as Asked); return }
       for (const at of s.gone) places.delete(at)
       for (const [at, n] of Object.entries(s.changed)) places.set(at, n)
       drawn = s.drawn; texts.push(JSON.stringify([...places.keys()].flatMap(p => textsOf(places, p))))
@@ -133,7 +141,7 @@ async function devices(onLog = false) {
       return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn, press: count, read: readOf(places, at, event) }])
     }
     const sees = (what: string) => expect.poll(() => texts.at(-1), { timeout: 20_000 }).toContain(what)
-    return { app, tab, ledger: LedgerSession.on(app), texts, places, identity, did, sees, open: () => tab.extensions.call('app.open', ['tab']),
+    return { app, tab, ledger: LedgerSession.on(app), texts, asks, places, identity, did, sees, open: () => tab.extensions.call('app.open', ['tab']),
       async goPay(typed: string, words: string) { await did('Button', 'onClick', ['here'], (_, t) => t.includes('Bea')); await sees('How much?'); await did('TextField', 'onChange', ['tells', ['text', typed]]); await sees(words) } }
   }
   const a = await open(ada), b = await open(bea)
@@ -171,6 +179,56 @@ describe('on a ledger', () => {
     expect(await has(a)).toEqual([3000n, 2000n])
   }, 60_000)
 
+  it('is not opened over a currency whose amounts it would write wrongly', async () => {
+    const { a } = await devices(false, false, 0)
+    await expect(a.open()).rejects.toThrow('points has 0')
+    expect(a.texts).toEqual([])
+  }, 60_000)
+
+  it('pays out of what a passkey owns, with the signature of the approval window and nothing less', async () => {
+    const { a, who, has } = await devices(false, true), CONFIRM = async (n = 1, other = 0) => {
+      await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBeGreaterThan(0)
+      const it = a.asks.shift()!, of = structuredClone(it.of) as TransactionAsked, window = await transactionKind([]).show({ origin: 'https://page.example', of, object: () => Promise.reject(new Error('nothing else')) })
+      const { answer } = await window.yes(testPasskey(n)) as { answer: { publicKey: Uint8Array; signature: Uint8Array } }
+      if (other) answer.signature[0]! ^= other
+      return { it, answer, shown: window.shown.writes[0]! }
+    }
+    const press = async (amount: string) => { await a.goPay(amount, `Pay ${amount} points to Bea (directory)`); expect(await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(`Pay ${amount} points to Bea (directory)`))).toBe(true) }
+    const answer = (id: string, is: unknown, why: string | null = null, tab = 'tab') => a.tab.extensions.call('app.answer', [tab, id, is, why])
+    const again = async () => { await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('OK')); await a.sees('Pay someone') }
+    await a.open(); await a.sees('50.00 points')
+
+    // They say no
+    await press('12.50')
+    await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBe(1)
+    await answer(a.asks.shift()!.id, null, 'Nobody approved it.')
+    await a.sees('Not done'); await a.sees('Nobody approved it.'); await again()
+
+    // The tab makes something up, here by one bit. It is asked once, and only the tab that was pressed
+    await press('12.50')
+    const bad = await CONFIRM(1, 1)
+    expect(await answer(bad.it.id, bad.answer, null, 'other')).toBe(false)
+    expect([await answer(bad.it.id, bad.answer), await answer(bad.it.id, bad.answer)]).toEqual([true, false])
+    await a.sees('no signature of your passkey'); await again()
+    expect(await has(a)).toEqual([5000n, 0n])
+
+    // The window says the same as the button did, out of the bytes
+    await press('12.50')
+    const good = await CONFIRM()
+    expect(good.shown).toMatchObject({ title: 'Pay 12.5 “points” [1]?', words: [{ who: `The page calls ${toHex(who[1])}`, text: 'Bea' }] })
+    expect(await answer(good.it.id, good.answer)).toBe(true)
+    await a.sees('Done')
+    expect(await has(a)).toEqual([3750n, 1250n])
+
+    // The page may be closed while the window is open (nothing is sent, and nothing fails that nobody hears of)
+    await again(); await press('1.00')
+    await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBe(1)
+    const late = await CONFIRM()
+    await a.tab.extensions.call('app.close', ['tab'])
+    expect(await answer(late.it.id, late.answer)).toBe(false)
+    expect(await has(a)).toEqual([3750n, 1250n])
+  }, 90_000)
+
   it('lets code in the tab do nothing but what the Guard allows', async () => {
     const { a, who, points, has } = await devices()
     await a.open(); await a.sees('50.00 points')
@@ -185,7 +243,7 @@ describe('on a ledger', () => {
   it('sets money aside and takes it back, as the exact bytes the kit makes', async () => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
     const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), domains: [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }] })
-    const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, usd = asset(ref, who[0], { name: 'USD', supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', supply: 'fixed' })
+    const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, usd = asset(ref, who[0], { name: 'USD', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())
     await app.sync()
@@ -203,7 +261,7 @@ describe('on a ledger', () => {
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
       const once = newOnce(2)
       expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...plan, once: { id: once } }).body)))
-      expect(await world.send(toHex(once), step.command, step.sign)).toBeNull()
+      expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('This device has the key itself') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)
     }

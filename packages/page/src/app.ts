@@ -3,11 +3,13 @@
  * payment are Lean's (`Pay.rules`). The key signs just these, which `ledger.submit` holds to the name of what is in the entry, and nothing else (`OnLedger.OnlyMade`).
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { equalBytes, IntentBody, prefixedHash, principalId, toHex, topic } from '@chronolog-ledger/core'
+import { assetId, equalBytes, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync } from '@chronolog-ledger/core'
 import { newOnce } from '@chronolog-ledger/kit'
 import { LedgerSession } from '@chronolog-ledger/runtime/page'
 import type { MakeWorld } from '@chronolog-ledger/ui/device'
-import type { WorkerContext } from './worker.js'
+import { TRANSACTION } from './asked.js'
+import { askingFor } from './asking.js'
+import type { Signature, WorkerContext } from './worker.js'
 
 /** What the ledger doesn't know: which asset the app is about, and what it calls people, by their principals. */
 export interface About {
@@ -23,21 +25,35 @@ export interface AccountAbout extends About {
   readonly everyday: bigint
 }
 /** `said`: what the app was told became of it, and undefined before that. `waits`: whoever still waits for the first answer. */
-interface Sent { readonly once: Uint8Array; readonly name: Uint8Array; factId: string | null; said: string | null | undefined; waits: ((why: string | null) => void) | null }
+interface Sent { readonly once: Uint8Array; readonly at: Uint8Array; readonly name: Uint8Array; factId: string | null; said: string | null | undefined; waits: ((why: string | null) => void) | null }
+
+/**
+ * The public key of somebody's passkey in this ledger (`ApprovalWindow.key`), or null as long as they haven't said which. The money is that key's then, the approval window signs
+ * for it, and the key of this device owns nothing. Left out, the device's key pays.
+ */
+export type Passkey = () => Uint8Array | null
+
+/** The apps write every amount with two decimals (`Pay.amount`). Of an asset with others they would say a hundredth of what goes out, or a hundredfold. */
+const DECIMALS = 2
+const hasOurDecimals = async (ledger: LedgerSession, { name, asset }: About['currency']): Promise<void> => {
+  const is = (await ledger.assets()).find(a => equalBytes(assetId(a.definition), asset))
+  if (is?.definition.displayDecimals !== DECIMALS) throw Object.assign(new Error(is ? `This app writes amounts with ${DECIMALS} decimals, but ${name} has ${is.definition.displayDecimals}` : `This ledger does not know ${name}`), { code: 'APP_CURRENCY_REFUSED' })
+}
 
 const TX = 'chronolog-ledger/tx/v2', SENT = 64
 const WORDS: Readonly<Record<string, string>> = { 'row:too_little': 'The account does not hold that much' }
 const nat = (n: bigint) => (n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n))
 
 /** For an app over `Pay.rules`: `export default provedApp(released(…), ofLedger(…))` is a whole `worker-extensions.mjs`. `about`: null as long as there is no money here. */
-export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>): MakeWorld<WorkerContext> => ({ app, identity }, later) => {
-  const ledger = LedgerSession.on(app), me = principalId(identity.publicKey), sent = new Map<string, Sent>()
+export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey): MakeWorld<WorkerContext> => ({ app, identity }, later) => {
+  let checked: string | null = null
+  const ledger = LedgerSession.on(app), payer = passkey ?? (() => identity.publicKey), sent = new Map<string, Sent>()
 
   /** Undefined while nobody can tell. */
-  const became = async ({ once, name, factId }: Sent): Promise<string | null | undefined> => {
+  const became = async ({ once, at, name, factId }: Sent): Promise<string | null | undefined> => {
     if (factId === null) {
       // Whether it was carried out after all is the ledger's to say
-      const [{ mark }] = await ledger.read({ kind: 'mark', mark: { kind: 'once', onceId: once }, topic: topic('account', me) })
+      const [{ mark }] = await ledger.read({ kind: 'mark', mark: { kind: 'once', onceId: once }, topic: topic('account', at) })
       return mark && equalBytes(mark.txId, name) ? null : undefined
     }
     const code = ledger.outcome(factId)
@@ -55,8 +71,11 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
 
   return {
     async known() {
-      const of = await ledger.refusal() === null ? await about(app) : null
-      if (!of) return null
+      const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
+      if (!of || !key) return null
+      const me = principalId(key)
+      // A definition is what its id is the hash of, so once is enough
+      if (checked !== toHex(of.currency.asset)) { await hasOurDecimals(ledger, of.currency); checked = toHex(of.currency.asset) }
       const { asset, name } = of.currency, { logId, domainId } = await ledger.terms()
       const others = of.people.filter(p => !equalBytes(p.key, me)), keys = [me, ...others.map(p => p.key)], asked = keys.map(owner => ({ kind: 'balance' as const, owner, resourceId: asset }))
       const has = await ledger.read(...asked), final = await ledger.readFinal(...asked)
@@ -70,16 +89,28 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
     },
     // The names that people have are the app's to know, and may come from any topic
     concerns: () => true,
-    async send(id, _, sign) {
+    async send(id, _, sign, ask) {
       const once = newOnce(), bytes = sign(once)
       if (bytes === null) return 'This can\'t be written as a ledger transaction'
-      const body = IntentBody.decode(bytes), it: Sent = { once: body.once.id, name: prefixedHash(TX, bytes), factId: null, said: undefined, waits: null }
+      const body = IntentBody.decode(bytes), key = payer()
+      if (key === null || !body.signers.every(s => equalBytes(s, principalId(key)))) return 'This is to be paid by another key than the one in use here'
+      let signature: Uint8Array | null = null
+      if (passkey) {
+        const of = await about(app), names = Object.fromEntries([...of?.people ?? []].map(p => [toHex(p.key), p.name]))
+        let answer: Signature
+        try { answer = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(key), { names: { ...names, ...of && { [toHex(of.currency.asset)]: of.currency.name } } })) as Signature }
+        catch (error) { return `It was not approved. ${error instanceof Error ? error.message : String(error)}` }
+        // It came through the tab, so it may be anything
+        if (!(answer?.signature instanceof Uint8Array) || !verifyMLDSA65Sync(key, sigPayload(body.logId, body.domainId, txId(body)), answer.signature)) return 'What came back is no signature of your passkey for this. Nothing was sent'
+        signature = answer.signature
+      }
+      const it: Sent = { once: body.once.id, at: body.once.at, name: prefixedHash(TX, bytes), factId: null, said: undefined, waits: null }
       // From the start: the log may tell what became of it before `submit` is through
       const answer = new Promise<string | null>(resolve => { it.waits = resolve })
       sent.set(id, it)
       for (const old of [...sent.keys()].slice(0, -SENT)) sent.delete(old)
       try {
-        it.factId = (await ledger.submit({ intent: { body, signatures: [null] } }, { commandId: toHex(it.once), keys: [identity.publicKey], approved: it.name })).factId
+        it.factId = (await ledger.submit({ intent: { body, signatures: [signature] } }, { commandId: toHex(it.once), keys: [key], approved: it.name })).factId
         if (it.said === undefined) await check(id, it)
       } catch (error) { it.waits = null; throw error }
       return await answer
@@ -90,14 +121,15 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
 
 const DAY_MS = 86_400_000
 /** For an app over `Account.rules`: the same, with what somebody set aside that they can have back whenever they like. */
-export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>): MakeWorld<WorkerContext> => async (context, later) => {
-  let of: AccountAbout | null = null
-  const ledger = LedgerSession.on(context.app), me = principalId(context.identity.publicKey), world = await ofLedger(async app => (of = await about(app)))(context, later)
+export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => async (context, later) => {
+  let of: AccountAbout | null = null, checked: string | null = null
+  const ledger = LedgerSession.on(context.app), world = await ofLedger(async app => (of = await about(app)), passkey)(context, later)
   return { ...world, async known() {
     const is = await world.known(), { quoteCurrency: quote, currency, everyday } = of ?? {}
     if (!is || !quote || !currency || everyday === undefined) return null
+    if (checked !== toHex(quote.asset)) { await hasOurDecimals(ledger, quote); checked = toHex(quote.asset) }
     const state = is.state as { readonly currency: Readonly<Record<string, string>>; readonly others: readonly { readonly key: string; readonly name: string }[] }
-    const asides = [...await ledger.rows({ owner: me, asset: currency.asset })].flatMap(([id, { amount, laid: { terms: { by, of: priced, least, per, bound, until } } }]) => {
+    const asides = [...await ledger.rows({ owner: fromHex(is.me), asset: currency.asset })].flatMap(([id, { amount, laid: { terms: { by, of: priced, least, per, bound, until } } }]) => {
       const who = by?.kind === 'one' ? toHex(by.principalId) : null, name = state.others.find(p => p.key === who)?.name
       // `least` buys all that is left if `per` is no less. The ledger writes it out where the kit left it open
       const use = by === null && (per === null || amount <= per) && equalBytes(priced, quote.asset) ? ['offer', nat(least)] as const : who !== null && least === 0n ? ['allowance', name === undefined ? who.slice(0, 8) : `${name} (directory)`] as const : null

@@ -1,3 +1,4 @@
+import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, equalBytes, IntentBody, LaidRow, principalId, toHex, txId, unitAsset, type GenesisForm } from '@chronolog-ledger/core'
 import { keySigner, Wallet, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Principal } from '@chronolog-ledger/kit'
@@ -65,11 +66,7 @@ export interface LedgerCalls {
   /** What was shown as final here and is not, because the ledger's committee certified two histories; null when it did not. */
   dispute(): Promise<Dispute | null>
 }
-export interface AskingMore {
-  readonly units?: readonly { readonly collection: Uint8Array; readonly unit: Uint8Array }[]
-  /** By id (hex), of an asset or a person. */
-  readonly names?: Readonly<Record<string, string>>
-}
+export type { AskingMore } from './asking.js'
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
 const ACCESS = { status: 'read', assets: 'read', balances: 'read', things: 'read', state: 'read', rows: 'read', row: 'read', fact: 'read', dispute: 'read',
@@ -134,21 +131,10 @@ export function ledgerExtension(options: LedgerOptions = {}) {
         if (!body.signers.some(x => equalBytes(x, me.principalId))) throw refused('LEDGER_NOT_A_SIGNER', 'This intent does not need your signature')
         return { publicKey: me.publicKey, signature: (await wallet(id).sign(body))! }
       },
-      async asking(id, who, { units = [], names = {} } = {}) {
+      async asking(id, who, more) {
         const waits = waiting.get(id)
         if (!waits) throw refused('LEDGER_PROPOSAL_UNKNOWN', 'This proposal was answered already or is too old')
-        const { body } = waits, laid = await Promise.all(body.rows.flatMap(r => r.kind === 'row' ? [toHex(r.rowId)] : []).map(async row => [row, await ledger.row(row)] as const))
-        const rows = laid.length === 0 ? null : await app.show(ledger.domain, laid.map(([row]) => ({ path: rowPath(row), taker: null })))
-        if (laid.length > 0 && rows === null) throw refused('LEDGER_ROWS_UNSIGNED', 'The ledger\'s signers have not said yet that these rows are there. Try again in a moment')
-        // Whatever of the ledger's assets is named anywhere in it, by its id
-        const bytes = IntentBody.encode(body), said = [bytes, ...laid.flatMap(([, row]) => row ? [LaidRow.encode(row)] : [])].map(toHex), named = (asset: Uint8Array) => said.some(s => s.includes(toHex(asset)))
-        const known = new Map([...(await ledger.assets()).map(a => a.definition), ...body.definitions].map(d => [toHex(assetId(d)), d])), assets: AssetNamed[] = []
-        for (const [asset, definition] of known) if (said.some(s => s.includes(asset)) || body.definitions.includes(definition)) assets.push({ definition, ...names[asset] !== undefined && { name: names[asset] } })
-        for (const { collection, unit } of units) {
-          const definition = known.get(toHex(collection)), asset = unitAsset(collection, unit), name = names[toHex(asset)]
-          if (definition && (named(asset) || named(unit))) assets.push({ definition, unit, ...name !== undefined && { name } })
-        }
-        return { creator: ledger.genesis.creator, who, body: bytes, assets, rows, names }
+        return await askingFor(app, ledger, waits.body, who, more)
       },
       async decline(id) { waiting.delete(id) },
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null } },
