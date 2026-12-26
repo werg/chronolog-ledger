@@ -34,8 +34,13 @@ prove() { # prove contracts/NAME or examples/NAME: writes what it finds to its o
 }
 for what in "${@:-build}"; do case $what in
   build) "$here/build.sh" contracts ;;
-  prove) : "${AENEAS:?the folder of charon and aeneas}" "${AENEAS_LEAN:?their Lean library}"; bad=0; jobs=()
-    for p in "$here"/{contracts,examples}/*/proof; do p=${p%/proof}; (prove "${p#"$here"/}") & jobs+=($!); done
-    for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [ $bad = 0 ] ;;
+  prove) : "${AENEAS:?the folder of charon and aeneas}" "${AENEAS_LEAN:?their Lean library}"; bad=0; n=0
+    # Lean takes 1 to 3 GB for each, so there are no more at a time than there is free memory for
+    lanes=$(awk '/^MemAvailable/ { print int($2 / 3000000) }' /proc/meminfo 2>/dev/null || echo 4); [ "${lanes:-0}" -ge 1 ] || lanes=1
+    for p in "$here"/{contracts,examples}/*/proof; do
+      [ $n -lt "$lanes" ] || { wait -n || bad=1; n=$((n - 1)); }
+      p=${p%/proof}; (prove "${p#"$here"/}") & n=$((n + 1))
+    done
+    while [ $n -gt 0 ]; do wait -n || bad=1; n=$((n - 1)); done; [ $bad = 0 ] ;;
   *) echo "contracts.sh: no $what"; exit 1 ;;
 esac; done

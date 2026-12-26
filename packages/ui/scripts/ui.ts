@@ -58,8 +58,9 @@ try {
     if (await readFile(elementsFile, 'utf8') !== written(tableOf())) throw new Error('formal/ui/Ui/elements.json is of other libraries than those that are installed. Make it anew: ui elements')
     // Its libraries are built once, before both need them
     await one('lists')
-    // The first builds the app, and after it the others have nothing to build
-    await Promise.all(APPS.map(async name => { await one('spec', name); await Promise.all([one('take', name), one('release', name)]) }))
+    // Each takes up to 2 GB, so there are no more at a time than there is free memory for
+    const left = [...APPS], lanes = Math.max(1, Math.min(left.length, Math.floor(process.availableMemory() / 3e9)))
+    await Promise.all(Array.from({ length: lanes }, async () => { for (let name; (name = left.shift()) !== undefined;) for (const step of ['spec', 'take', 'release']) await one(step, name) }))
   } else if (command === 'take') {
     const program = await take(module)
     // So that whoever writes an app hears here of what a device would refuse
