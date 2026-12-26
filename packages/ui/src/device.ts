@@ -42,7 +42,7 @@ interface Tab {
   top: readonly string[]
   trouble: string | null
 }
-const TABS = 32, SENT = 256
+const TABS = 32, SENT = 256, PICTURE = 8 * 2 ** 20
 const stopped = (error: unknown): string => `This app stopped, and what you did last may not have been sent. Load the page again to go on. ${error instanceof Error ? error.message : String(error)}`
 const REFUSED = 'app:refused: '
 const toHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
@@ -212,6 +212,12 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
       if (is?.kind === 'send') void send(is.command, is.sign, id, tab, count)
       return is !== null && is.kind !== 'refused'
     }
+    /** Public content of the log, while an app has it on the screen. */
+    const picture = async (id: string, hash: string): Promise<Uint8Array | null> => {
+      if (![...open(id).places.values()].some(({ is }) => is.cas === hash)) return null
+      const bytes = await app.content.get(hash, { length: PICTURE + 1 })
+      return bytes && bytes.length <= PICTURE ? bytes : null
+    }
     const methods = {
       async open(id: string): Promise<void> {
         if (!host) { waiting.add(id); return await look() }
@@ -231,8 +237,8 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
       async close(id: string): Promise<void> { dropTab(id); waiting.delete(id) },
     }
     return {
-      methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.confirm': methods.confirm, 'app.cancel': methods.cancel, 'app.propose': methods.propose, 'app.close': methods.close },
-      access: { 'app.open': 'read', 'app.did': 'write', 'app.confirm': 'write', 'app.cancel': 'write', 'app.propose': 'write', 'app.close': 'read' } as const,
+      methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.confirm': methods.confirm, 'app.cancel': methods.cancel, 'app.propose': methods.propose, 'app.picture': picture, 'app.close': methods.close },
+      access: { 'app.open': 'read', 'app.did': 'write', 'app.confirm': 'write', 'app.cancel': 'write', 'app.propose': 'write', 'app.picture': 'read', 'app.close': 'read' } as const,
       subscribe(tell: (shown: unknown) => void) { hear.add(tell); return () => { hear.delete(tell) } },
       close() { stop(); world.close(); for (const id of [...tabs.keys()]) dropTab(id) },
     }

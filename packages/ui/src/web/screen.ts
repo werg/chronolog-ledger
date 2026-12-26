@@ -15,11 +15,10 @@ import table from '../../../../formal/ui/Ui/elements.json' with { type: 'json' }
 import type { HandlerKind, Inside, Node, PlaceKind, Read, SentenceField, Val } from '../app.js'
 import type { Did, PendingSheet, Shown } from '../device.js'
 import type { Kind, Shape, Table } from '../elements.js'
-import { verifyPackPin } from '../packs.js'
 import * as extra from './extra.js'
-import { RADIX_PACK_COMPONENTS } from './radix-pack.js'
+import { Pictures, PicturesOf } from './pictures.js'
 import { byHand, DwellTracker, press, readable, watchPresses } from './seen.js'
-import { DEFAULT_LIGHT_THEME, themeCssVars, type UiTheme } from './theme.js'
+import { themeOfLibrary, themeVars, type UiTheme } from './theme.js'
 
 const { elements, styles } = table as unknown as Table
 const LOADED: Record<string, Readonly<Record<string, unknown>>> = { '@mui/material': material, './extra.js': extra }
@@ -82,20 +81,11 @@ export interface ScreenCallbacks {
   readonly cancel?: (sheetId: string) => void
 }
 
-export interface ScreenOptions {
-  /** Select which hash-pinned Library Pack renders the verified Lean `View` (`mui`, `radix-tailwind`, or zero-library `safe-mode`). */
-  readonly pack?: 'mui' | 'radix-tailwind' | 'safe-mode'
-  /** Optional expected Library Pack SHA-256 pin; fails closed if the installed pack does not match. */
-  readonly packSha256?: string
-  /** Optional validated `UiTheme` overriding shell design tokens (contrast/font checked once at load). */
-  readonly theme?: UiTheme
-}
+export interface ScreenOptions { readonly theme?: UiTheme }
 
 /** What is on the screen. A piece is made anew only if it or something in it changed. */
 export class Screen {
   readonly id = crypto.randomUUID().slice(0, 8)
-  readonly pack: 'mui' | 'radix-tailwind' | 'safe-mode'
-  readonly themeVars: Readonly<Record<string, string>>
   #places = new Map<string, Node>()
   #around = new Map<string, string>()
   #made = new Map<string, ReactNode>()
@@ -114,14 +104,7 @@ export class Screen {
   newer = false
   readonly #cb: ScreenCallbacks
 
-  constructor(cb: ScreenCallbacks | ((count: number, did: Did) => void), options: ScreenOptions = {}) {
-    this.#cb = typeof cb === 'function' ? { did: cb } : cb
-    this.pack = options.pack ?? 'mui'
-    if (options.packSha256 !== undefined && !verifyPackPin(this.pack, options.packSha256)) {
-      throw new Error(`Library Pack "${this.pack}" failed SHA-256 pin check`)
-    }
-    this.themeVars = themeCssVars(options.theme ?? DEFAULT_LIGHT_THEME)
-  }
+  constructor(cb: ScreenCallbacks) { this.#cb = cb }
 
   show({ drawn, answered, top, changed, gone, sheet, trouble, newer }: Omit<Shown, 'tab'>): void {
     this.#drawn = drawn; this.#top = top; this.sheet = sheet ?? null; this.trouble = trouble; this.newer = newer
@@ -250,25 +233,7 @@ export class Screen {
       inside = lay(node.inside)
     }
 
-    if (this.pack === 'safe-mode') {
-      const made = node.sending
-        ? createElement('button', {
-            key: at,
-            type: 'button',
-            'data-ui': this.id + at,
-            'data-sending': node.sending.kind,
-            disabled: Boolean(props['disabled']),
-            className: 'ui-safe-btn',
-            onClick: props['onClick'] as (() => void) | undefined,
-          }, node.sending.kind === 'form' ? (node.sending.sentence.confirm ?? node.sending.sentence.title) : node.sending.sentence.title)
-        : createElement('div', { key: at, 'data-ui': this.id + at, className: 'ui-safe-node' }, ...inside)
-      this.#made.set(at, made)
-      return made
-    }
-
-    const comp = this.pack === 'radix-tailwind' && Object.hasOwn(RADIX_PACK_COMPONENTS, node.el)
-      ? RADIX_PACK_COMPONENTS[node.el]
-      : LOADED[kind.from]![node.el]
+    const comp = LOADED[kind.from]![node.el]
     const made = createElement(comp as ComponentType, props, ...inside)
     this.#made.set(at, made)
     return made
@@ -387,9 +352,9 @@ function GuardSheet({ sheet, screen }: { readonly sheet: PendingSheet | null; re
   )
 }
 
-const theme = material.createTheme({ colorSchemes: { light: true, dark: true }, typography: { button: { textTransform: 'none' }, overline: { textTransform: 'none' } } })
+const LOOKS: material.ThemeOptions = { colorSchemes: { light: true, dark: true }, typography: { button: { textTransform: 'none' }, overline: { textTransform: 'none' } } }
 
-function Whole({ screen, again }: { readonly screen: Screen; readonly again: () => void }): ReactNode {
+function Whole({ screen, theme, pictures, again }: { readonly screen: Screen; readonly theme: material.Theme; readonly pictures: Pictures; readonly again: () => void }): ReactNode {
   const all = useSyncExternalStore(screen.on, screen.whole)
   useEffect(() => { screen.observeDwell() }, [all, screen])
   useEffect(() => {
@@ -404,7 +369,7 @@ function Whole({ screen, again }: { readonly screen: Screen; readonly again: () 
       document.removeEventListener('animationend', settle, true)
     }
   }, [screen])
-  return createElement(material.ThemeProvider, { theme }, all,
+  return createElement(material.ThemeProvider, { theme }, createElement(PicturesOf.Provider, { value: pictures }, all),
     createElement(GuardSheet, { sheet: screen.sheet, screen }),
     screen.trouble !== null && createElement(material.Snackbar, { open: true }, createElement(material.Alert, { severity: 'error' }, screen.trouble)),
     screen.newer && createElement(material.Snackbar, { open: true, anchorOrigin: { vertical: 'bottom', horizontal: 'right' }, message: 'There is a newer version.', action: createElement(material.Button, { size: 'small', color: 'inherit', onClick: again }, 'Use it') }))
@@ -413,7 +378,9 @@ function Whole({ screen, again }: { readonly screen: Screen; readonly again: () 
 export interface Session { readonly extensions: { call(name: string, args: unknown[]): Promise<unknown>; subscribe(tell: (message: unknown) => void): () => void } }
 
 /** Show the app that the page's Guard Worker serves (`provedApp`) in an element. */
-export async function show(element: Element, session: Session, options: ScreenOptions = {}): Promise<() => void> {
+export async function show(element: Element, session: Session, { theme: chosen }: ScreenOptions = {}): Promise<() => void> {
+  const theme = material.createTheme(LOOKS, chosen ? themeOfLibrary(chosen) : {})
+  if (chosen && element instanceof HTMLElement) for (const [name, value] of Object.entries(themeVars(chosen))) element.style.setProperty(name, value)
   watchPresses()
   let close = await start()
   async function start(): Promise<() => void> {
@@ -421,17 +388,16 @@ export async function show(element: Element, session: Session, options: ScreenOp
       did: (count, did) => { session.extensions.call('app.did', [tab, count, did]).catch((error: unknown) => console.error(error)) },
       confirm: (count, sheetId, press, read) => { session.extensions.call('app.confirm', [tab, count, sheetId, press, read]).catch((error: unknown) => console.error(error)) },
       cancel: sheetId => { session.extensions.call('app.cancel', [tab, sheetId]).catch((error: unknown) => console.error(error)) },
-    }, options), root = createRoot(element)
-    if (element instanceof HTMLElement) for (const [k, v] of Object.entries(screen.themeVars)) element.style.setProperty(k, v)
+    }), root = createRoot(element), pictures = new Pictures(async hash => await session.extensions.call('app.picture', [tab, hash]) as Uint8Array | null)
     let last = Promise.resolve()
     const deaf = session.extensions.subscribe(message => {
       const shown = message as Shown
-      if ((message as Partial<Shown> | null)?.tab === tab) last = last.then(async () => { if (screen.pack === 'mui') await load(shown.changed); screen.show(shown) }).catch((error: unknown) => console.error(error))
+      if ((message as Partial<Shown> | null)?.tab === tab) last = last.then(async () => { await load(shown.changed); screen.show(shown); pictures.again() }).catch((error: unknown) => console.error(error))
     })
     element.classList.add('ui')
-    root.render(createElement(Whole, { screen, again: () => { close(); void start().then(next => { close = next }) } }))
+    root.render(createElement(Whole, { screen, theme, pictures, again: () => { close(); void start().then(next => { close = next }) } }))
     await session.extensions.call('app.open', [tab])
-    return () => { deaf(); root.unmount(); session.extensions.call('app.close', [tab]).catch(() => {}) }
+    return () => { deaf(); root.unmount(); pictures.close(); session.extensions.call('app.close', [tab]).catch(() => {}) }
   }
   return () => close()
 }

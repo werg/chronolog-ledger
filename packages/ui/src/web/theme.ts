@@ -1,78 +1,40 @@
 /**
- * Validated Theme & Design Tokens (Spec 19 §6).
- *
- * Contrast, minimum font size, and pinned font stacks are checked **once per theme** at load time
- * (preventing low-contrast themes or untrusted external font URLs), while runtime checks in `seen.ts`
- * verify position, covering, opacity, and CSS-text hygiene.
+ * What an app's page may choose of its looks: colours for light and dark, a font of the system, sizes. It is checked once, when it is loaded, so that all of it can be read; what
+ * covers or hides something is checked at each press (`seen.ts`).
  */
+import type { ThemeOptions } from '@mui/material'
 
+/** Colours as `#rrggbb`. */
+export interface Palette {
+  readonly background: string
+  readonly surface: string
+  readonly text: string
+  readonly textSecondary: string
+  readonly primary: string
+  readonly primaryContrast: string
+  readonly error: string
+  readonly border: string
+}
 export interface UiTheme {
-  readonly name: string
-  readonly mode: 'light' | 'dark'
-  /** Hex `#rrggbb` palette colors. */
-  readonly palette: {
-    readonly background: string
-    readonly surface: string
-    readonly text: string
-    readonly textSecondary: string
-    readonly primary: string
-    readonly primaryContrast: string
-    readonly error: string
-    readonly border: string
-  }
-  /** Must be one of the pinned system/shell font stacks (never arbitrary external URLs). */
-  readonly fontStack: 'system' | 'editorial' | 'mono' | 'rounded'
-  /** Base body font size in px (>= 13, <= 24). */
+  readonly light: Palette
+  readonly dark: Palette
+  readonly fontStack: keyof typeof FONTS
+  /** From 13 to 24. */
   readonly baseFontPx: number
-  /** Corner radius in px (0..24). */
+  /** From 0 to 24. */
   readonly radiusPx: number
 }
 
-export const PINNED_FONT_STACKS: Readonly<Record<UiTheme['fontStack'], string>> = {
+/** Fonts that a device has. One that is loaded could draw other letters than are written. */
+export const FONTS = {
   system: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
   editorial: 'ui-serif, Georgia, Cambria, "Times New Roman", serif',
   mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   rounded: 'ui-rounded, "SF Pro Rounded", system-ui, sans-serif',
-}
-
-export const DEFAULT_LIGHT_THEME: UiTheme = {
-  name: 'Chronolog Light',
-  mode: 'light',
-  palette: {
-    background: '#f6f6f5',
-    surface: '#ffffff',
-    text: '#191919',
-    textSecondary: '#575757',
-    primary: '#1565c0',
-    primaryContrast: '#ffffff',
-    error: '#c62828',
-    border: '#deddd9',
-  },
-  fontStack: 'system',
-  baseFontPx: 16,
-  radiusPx: 10,
-}
-
-export const DEFAULT_DARK_THEME: UiTheme = {
-  name: 'Chronolog Dark',
-  mode: 'dark',
-  palette: {
-    background: '#121212',
-    surface: '#1b1b1e',
-    text: '#f2f2f2',
-    textSecondary: '#b3b3b8',
-    primary: '#64b5f6',
-    primaryContrast: '#0b1929',
-    error: '#ef9a9a',
-    border: '#323238',
-  },
-  fontStack: 'system',
-  baseFontPx: 16,
-  radiusPx: 10,
-}
+} as const
 
 function parseHex(hex: string): readonly [number, number, number] | null {
-  const m = /^#([0-9a-f]{6})$/iu.exec(hex.trim())
+  const m = /^#([0-9a-f]{6})$/iu.exec(hex)
   if (!m) return null
   const n = Number.parseInt(m[1]!, 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
@@ -90,46 +52,36 @@ export function hexContrast(a: string, b: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
-export interface ThemeValidation {
-  readonly ok: boolean
-  readonly issues: readonly string[]
-}
-
-/** Validate a theme once before applying it: WCAG AA body contrast (>= 4.5), button/accent contrast (>= 3.0), safe font stack and size. */
-export function validateTheme(theme: UiTheme): ThemeValidation {
-  const issues: string[] = []
-  if (!Object.hasOwn(PINNED_FONT_STACKS, theme.fontStack)) issues.push(`unpinned font stack: ${String(theme.fontStack)}`)
-  if (!Number.isFinite(theme.baseFontPx) || theme.baseFontPx < 13 || theme.baseFontPx > 24) issues.push(`baseFontPx out of range [13, 24]: ${theme.baseFontPx}`)
-  if (!Number.isFinite(theme.radiusPx) || theme.radiusPx < 0 || theme.radiusPx > 24) issues.push(`radiusPx out of range [0, 24]: ${theme.radiusPx}`)
-
-  const p = theme.palette
-  for (const [k, v] of Object.entries(p)) if (!parseHex(v)) issues.push(`invalid hex color for palette.${k}: ${v}`)
-  if (issues.length === 0) {
-    if (hexContrast(p.text, p.background) < 4.5) issues.push('low contrast: text on background (< 4.5)')
-    if (hexContrast(p.text, p.surface) < 4.5) issues.push('low contrast: text on surface (< 4.5)')
-    if (hexContrast(p.textSecondary, p.surface) < 4.5) issues.push('low contrast: textSecondary on surface (< 4.5)')
-    if (hexContrast(p.primaryContrast, p.primary) < 4.5) issues.push('low contrast: primaryContrast on primary (< 4.5)')
-    if (hexContrast(p.primary, p.surface) < 3.0) issues.push('low contrast: primary on surface (< 3.0)')
-    if (hexContrast(p.error, p.surface) < 3.0) issues.push('low contrast: error on surface (< 3.0)')
+/** What is wrong with it: text needs a contrast of 4.5, and what only has to be seen 3 (WCAG AA). */
+export function themeIssues({ light, dark, fontStack, baseFontPx, radiusPx }: UiTheme): string[] {
+  const issues: string[] = [], within = (name: string, x: number, from: number, to: number) => { if (!(x >= from && x <= to)) issues.push(`${name} is ${x}, not from ${from} to ${to}`) }
+  if (!Object.hasOwn(FONTS, fontStack)) issues.push(`the font ${String(fontStack)} isn't one of ${Object.keys(FONTS).join(', ')}`)
+  within('baseFontPx', baseFontPx, 13, 24); within('radiusPx', radiusPx, 0, 24)
+  for (const [mode, p] of Object.entries({ light, dark })) {
+    const bad = Object.entries(p).filter(([, colour]) => !parseHex(colour))
+    for (const [name, colour] of bad) issues.push(`${mode} ${name} is ${String(colour)}, not #rrggbb`)
+    if (bad.length > 0) continue
+    for (const [on, under, least] of [['text', 'background', 4.5], ['text', 'surface', 4.5], ['textSecondary', 'background', 4.5], ['textSecondary', 'surface', 4.5], ['primaryContrast', 'primary', 4.5], ['primary', 'surface', 3], ['error', 'surface', 3]] as const)
+      if (hexContrast(p[on], p[under]) < least) issues.push(`${mode} ${on} can't be read on ${under}`)
   }
-  return { ok: issues.length === 0, issues }
+  return issues
 }
+const checked = (theme: UiTheme): UiTheme => { const issues = themeIssues(theme); if (issues.length > 0) throw new Error(`This theme can't be used: ${issues.join('; ')}`); return theme }
 
-/** Convert a validated `UiTheme` to scoped CSS custom properties applied on the shell root. */
-export function themeCssVars(theme: UiTheme): Readonly<Record<string, string>> {
-  const check = validateTheme(theme)
-  if (!check.ok) throw new Error(`Invalid UiTheme "${theme.name}": ${check.issues.join('; ')}`)
+/** For what isn't the library's: the page, the editor, what is dragged, and the Guard's sheet. */
+export function themeVars(theme: UiTheme): Readonly<Record<string, string>> {
+  const { light, dark, fontStack, baseFontPx, radiusPx } = checked(theme), both = (name: keyof Palette) => `light-dark(${light[name]}, ${dark[name]})`
   return {
-    '--page': theme.palette.background,
-    '--surface': theme.palette.surface,
-    '--ink': theme.palette.text,
-    '--quiet': theme.palette.textSecondary,
-    '--accent': theme.palette.primary,
-    '--accent-ink': theme.palette.primaryContrast,
-    '--error': theme.palette.error,
-    '--line': theme.palette.border,
-    '--radius': `${theme.radiusPx}px`,
-    '--font': PINNED_FONT_STACKS[theme.fontStack],
-    '--font-size': `${theme.baseFontPx}px`,
+    '--page': both('background'), '--surface': both('surface'), '--ink': both('text'), '--quiet': both('textSecondary'), '--accent': both('primary'), '--accent-ink': both('primaryContrast'), '--line': both('border'),
+    '--radius': `${radiusPx}px`, '--font': FONTS[fontStack], '--font-size': `${baseFontPx}px`,
   }
+}
+/** The same for Material UI. */
+export function themeOfLibrary(theme: UiTheme): ThemeOptions {
+  const { light, dark, fontStack, baseFontPx, radiusPx } = checked(theme)
+  const palette = (p: Palette) => ({ palette: {
+    background: { default: p.background, paper: p.surface }, text: { primary: p.text, secondary: p.textSecondary }, primary: { main: p.primary, contrastText: p.primaryContrast }, error: { main: p.error }, divider: p.border,
+  } })
+  // The library's body text is 1rem at a `fontSize` of 14
+  return { colorSchemes: { light: palette(light), dark: palette(dark) }, typography: { fontFamily: FONTS[fontStack], fontSize: baseFontPx * 14 / 16 }, shape: { borderRadius: radiusPx } }
 }

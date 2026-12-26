@@ -1,11 +1,12 @@
 /// <reference lib="dom" />
 /**
- * Minimal hash-pinned glue for primitives that require hooks/render-props (`Select`, `Search`, `DragArea`, `Draggable`, `Droppable`)
- * plus CAS-addressed `<Img>` (zero external network fetches) and pinned `<Icon>` symbols (Spec 19 §6).
+ * Glue for what a library has only as hooks or render props (`Select`, `Search`, `DragArea`, `Draggable`, `Droppable`), with `<Img>` for pictures from the log and a few `<Icon>`s that
+ * may stand beside the owner's words on what sends (Spec 19 §6).
  */
 import { Autocomplete, TextField } from '@mui/material'
-import { Children, createContext, isValidElement, useContext, useId, useRef, type ReactElement, type ReactNode } from 'react'
+import { Children, createContext, isValidElement, useContext, useEffect, useId, useRef, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { useButton, useDrag, useDrop, useFocusRing } from 'react-aria'
+import { PicturesOf } from './pictures.js'
 import { markTrustedDrop } from './seen.js'
 
 type Option = ReactElement<{ readonly 'data-ui'?: string; readonly value?: unknown; readonly children?: ReactNode }>
@@ -69,10 +70,10 @@ export function Icon({ symbol, size = 18 }: IconProps) {
   return <svg aria-hidden width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
 }
 
-/** Content-addressed image served strictly from Chronolog CAS (never fetches an external URL; tracked by 2-run no-leak laws). */
+/** A picture from the log's public content, by its hash. Until it is here, or if it isn't there, it shows what it is of. */
 export interface ImgProps { cas: string; alt: string; width?: number; height?: number }
-export function Img({ cas, alt, width, height }: ImgProps) {
-  const valid = /^cas:sha256-[0-9a-f]{64}$/u.test(cas)
-  if (!valid) return <span role="img" aria-label={alt}>{alt}</span>
-  return <img src={`/_cas/${cas.slice(4)}`} alt={alt} width={width} height={height} loading="lazy" decoding="async" />
+export function Img({ cas, alt, width, height, ...rest }: ImgProps) {
+  const pictures = useContext(PicturesOf), url = useSyncExternalStore(pictures.on, () => pictures.url(cas))
+  useEffect(() => { void pictures.load(cas) }, [pictures, cas])
+  return url === null ? <span {...rest} role="img" aria-label={alt}>{alt}</span> : <img {...rest} src={url} alt={alt} width={width} height={height} decoding="async" />
 }

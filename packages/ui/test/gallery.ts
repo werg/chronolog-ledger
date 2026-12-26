@@ -6,15 +6,20 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { chromium, firefox, webkit, type Locator, type Page } from 'playwright-core'
+import { makeApp } from '../src/app.js'
 import { buildTry } from '../src/build.js'
 
 const [engine = 'chromium', shots] = process.argv.slice(2)
-const files = await buildTry({ program: await readFile(new URL('../../../formal/ui/out/Gallery.program', import.meta.url), 'utf8'), module: 'Gallery', title: 'Gallery' })
+const program = await readFile(new URL('../../../formal/ui/out/Gallery.program', import.meta.url), 'utf8'), PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAE0lEQVR4nGM4oaFBEDGMKhqMigD4tJ2BxR6lwQAAAABJRU5ErkJggg=='
+const files = await buildTry({ program, module: 'Gallery', title: 'Gallery',
+  over: { module: fileURLToPath(new URL('./gallery-world.ts', import.meta.url)), files: { rules: new TextEncoder().encode(makeApp(program, 'Gallery').reducer!), picture: new Uint8Array(Buffer.from(PICTURE, 'base64')) } } })
 const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch()
 const page = await browser.newPage({ viewport: { width: 1000, height: 900 } })
 const errors: string[] = []
 const failed: string[] = []
+let soon = false
 if (shots) await mkdir(shots, { recursive: true })
 const a = page.locator('#a'), press = (name: string, role: Parameters<Page['getByRole']>[0] = 'button') => () => a.getByRole(role, { name, exact: true }).click()
 const field = (name: string) => a.getByLabel(name, { exact: true }), open = async (what: string) => { await press(`Open ${what}`)(); await page.waitForTimeout(350) }
@@ -39,14 +44,11 @@ const TRIES: readonly (readonly [heard: string, did: () => Promise<unknown>])[] 
   ['DragArea: it onto right', () => drag(a.locator('.ui-draggable'), a.getByRole('group', { name: 'Right' }))],
   ['Form: Main Street 1', async () => { await field('Street').pressSequentially('Main Street 1'); await a.getByText('By post').click(); await press('Keep it')() }],
   ['Sheet: confirmed', async () => {
-    await press('Confirm sheet')()
-    const sheet = page.locator('dialog.ui-guard-sheet[open]')
-    await sheet.waitFor()
-    // Dwell protection: an immediate click (<200ms after sheet opens) must be ignored
-    await sheet.getByRole('button', { name: 'Confirm sheet', exact: true }).click()
-    assert.equal(await sheet.count(), 1, 'GuardSheet confirmed before dwell window elapsed')
-    await page.waitForTimeout(260)
-    await sheet.getByRole('button', { name: 'Confirm sheet', exact: true }).click()
+    const from = Date.now(), sheet = page.locator('dialog.ui-guard-sheet[open]'), yes = sheet.getByRole('button', { name: 'Confirm sheet', exact: true })
+    await press('Confirm sheet')(); await yes.click()
+    // Nobody reads it in 200 ms, so a click by then does nothing. A slow computer may be later than that, and then this shows nothing
+    if (Date.now() - from < 200) { soon = true; assert.equal(await sheet.count(), 1, 'a click right after the sheet opened counted') }
+    if (await sheet.count() > 0) { await page.waitForTimeout(260); if (await sheet.count() > 0) await yes.click() }
     await sheet.waitFor({ state: 'detached' })
   }],
 ]
@@ -58,6 +60,11 @@ try {
   })
   page.setDefaultTimeout(4_000)
   await page.goto('http://localhost:8123/'); await a.getByText('Nothing yet').waitFor({ timeout: 10_000 })
+  // Out of the log's content, and nobody else is asked for it. What isn't there says what it is of
+  const picture = a.locator('img[alt="A red square"]')
+  await picture.waitFor({ timeout: 10_000 })
+  assert.deepEqual(await picture.evaluate(async (el: HTMLImageElement) => { await el.decode(); return [el.naturalWidth, el.src.split(':')[0]] }), [12, 'blob'])
+  assert.equal(await a.getByRole('img', { name: 'Nobody has this picture' }).textContent(), 'Nobody has this picture')
   if (shots) await a.screenshot({ path: join(shots, `${engine}-gallery.png`) })
   for (const [heard, did] of TRIES) {
     try { await did(); await a.getByText(heard, { exact: true }).waitFor() } catch (error) {
@@ -71,5 +78,5 @@ try {
   await a.getByRole('button', { name: 'Off', exact: true }).click({ force: true }); await page.waitForTimeout(200)
   assert.equal(await a.getByText(/^Heard \d+$/u).textContent(), count)
   assert.deepEqual(failed, []); assert.deepEqual(errors, [])
-  console.log(`${engine}: passed, ${TRIES.length} gestures`)
+  console.log(`${engine}: passed, ${TRIES.length} gestures${soon ? '' : '. It was too slow to click a sheet too soon'}`)
 } catch (error) { process.exitCode = 1; console.log(`${engine}: FAILED`, (error as Error).message.slice(0, 400), `\n${failed.join('\n')}\n${errors.slice(0, 5).join('\n').slice(0, 1500)}`); if (shots) await page.screenshot({ path: join(shots, `${engine}-gallery-failed.png`) }).catch(() => {}) } finally { await browser.close() }

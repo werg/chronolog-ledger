@@ -61,6 +61,7 @@ def pressed : V := part "Pressed" <| .all [
   <Stack direction="row" spacing={1}>
     <Chip label="Chip" send={cmd .action "Chip" "Chip" "pressed"} after={.setLocal "Chip" "pressed"}/>
     <Chip label="Only there" color="success" variant="outlined" avatar={<Avatar>O</Avatar>}/>
+    <Img cas="9ae5654337977df57722f6bafc820dc1afaaf824e7c4ccc3d63fc2971f025dc2" alt="A red square" width={12} height={12}/><Img cas="2cd520f1792cf36d3ccc4c7e428faafa1cd028cfab6f22775fd7797334565ea9" alt="Nobody has this picture"/>
   </Stack>,
   <Card><CardActionArea send={cmd .action "A card to press" "CardActionArea" "pressed"} after={.setLocal "CardActionArea" "pressed"}><CardContent>A card to press</CardContent></CardActionArea></Card>,
   <Link href="https://example.com/a" underline="hover">A place elsewhere</Link>]

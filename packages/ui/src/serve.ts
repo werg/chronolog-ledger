@@ -9,7 +9,7 @@ import type { provedApp } from './device.js'
 export type Served = Awaited<ReturnType<ReturnType<typeof provedApp>>>
 const CALLS: ReadonlySet<string> = new Set([
   'snapshot', 'presence.list', 'presence.members', 'presence.state', 'peers.list',
-  'ext:app.open', 'ext:app.did', 'ext:app.confirm', 'ext:app.cancel', 'ext:app.propose', 'ext:app.close',
+  'ext:app.open', 'ext:app.did', 'ext:app.confirm', 'ext:app.cancel', 'ext:app.propose', 'ext:app.picture', 'ext:app.close',
 ])
 
 /** Until the answer is called. */

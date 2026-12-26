@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +17,7 @@ import { localVerified, verifyAlternativeUi } from './local-verify.js'
 import { serveApp } from './serve.js'
 import { QUICK, translate, type Lean } from './translate.js'
 import { find, labelled, readOf, textsOf, Trial, type Which } from './testing.js'
+import { assuming } from './second.js'
 
 const read = (name: string) => readFile(new URL(`../../../formal/ui/out/${name}.program`, import.meta.url), 'utf8')
 const readBytes = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
@@ -184,19 +186,22 @@ describe('the Guard', () => {
   })
 
   it('verifies alternative UIs locally on the device without needing publisher rights', async () => {
-    let secondRan = false
-    const verified = await verifyAlternativeUi({
-      module: 'Board',
-      release: await readBytes('Board.release'),
-      spec: await readBytes('Board.spec.json'),
-      secondaryChecker: { name: 'secondary-test', check: async () => { secondRan = true } },
-    })
-    expect(secondRan).toBe(true)
-    expect(verified.checkers).toEqual(['lean-program.wasm', 'secondary-test'])
-    expect(verified.releaseHash).toMatch(/^sha256-[0-9a-f]{64}$/u)
+    const [release, spec] = await Promise.all([readBytes('Board.release'), readBytes('Board.spec.json')]), verified = await verifyAlternativeUi({ module: 'Board', release, spec })
+    expect(verified.program).toBe(await read('Board'))
     const src = localVerified(verified, async code => ({ code }) as unknown as AppModule)
     expect(((await src.get(null as never)) as unknown as { code: string }).code).toBe(verified.code)
   }, 60_000)
+
+  it('hands a second checker a release with nothing assumed but what its spec has pinned', async () => {
+    const spec = JSON.parse(new TextDecoder().decode(await readBytes('Stars.spec.json'))) as { pins: Record<string, string | null> }, release = gunzipSync(await readBytes('Stars.release')).toString()
+    const { axioms, exported } = assuming(release, spec), theorems = (text: string) => text.split('\n').filter(l => l.startsWith('{"thm"')).length
+    expect(axioms.length).toBeGreaterThan(0)
+    expect(axioms.filter(name => !spec.pins[name])).toEqual([])
+    expect(theorems(release) - theorems(exported)).toBe(axioms.length)
+    // What an app proves itself is still to be proved
+    expect(axioms.filter(name => name.startsWith('Stars.'))).toEqual([])
+    expect(assuming(release, { pins: {} }).axioms).toEqual([])
+  })
 
   it('rests on nothing that can\'t be computed', async () => {
     const rows = (await read('Board')).split('\n'), name = rows.map(r => /^\{"in":(\d+),"str":\{"pre":\d+,"str":"lanes"\}\}/u.exec(r)?.[1]).find(Boolean)!
