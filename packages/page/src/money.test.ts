@@ -1,9 +1,10 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { MessageChannel } from 'node:worker_threads'
 import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
+import { MemoryBytesStore, putBlobDag } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
@@ -12,6 +13,7 @@ import { acting, byRight, decide, drawUp, group, newAccount, newOnce, pay, right
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadContract, loadLedgerProgram } from '@chronolog-ledger/runtime'
 import { makeApp, type AppMade, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
 import { bindRules } from '@chronolog-ledger/ui/bind'
+import { buildBehindTab } from '@chronolog-ledger/ui/build'
 import { bundled, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
 import { CommandGuard } from '@chronolog-ledger/ui/guard'
 import { serveApp } from '@chronolog-ledger/ui/serve'
@@ -21,12 +23,18 @@ import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 import { currencyOf, ofMoney, type Members } from './money.js'
 
+/** As Tendriller has it, out of the bundle. */
+let moneyWorld: typeof import('./tendriller/money.js').moneyWorld, window: string
 let made: AppMade, lean: AppModule
 const account = loadContract('account'), accounts = { id: account.id, program: async () => account.bytes }, DAY = 86_400_000
 beforeAll(async () => {
   made = makeApp(await readFile(new URL('../../../formal/pay/out/Money.program', import.meta.url), 'utf8'), 'Money')
   const dir = await mkdtemp(join(tmpdir(), 'money-'))
   try { await writeFile(join(dir, 'money.mjs'), made.device); lean = await import(/* @vite-ignore */ join(dir, 'money.mjs')) as AppModule } finally { await rm(dir, { recursive: true }) }
+  // Chronolog isn't in the bundle, so it has to be found from there
+  const files = await buildBehindTab(), beside = await mkdtemp(fileURLToPath(new URL('../node_modules/.behind-tab-', import.meta.url)))
+  window = files['approve.js']!
+  try { await writeFile(join(beside, 'money.mjs'), files['money.js']!); ({ moneyWorld } = await import(/* @vite-ignore */ join(beside, 'money.mjs')) as typeof import('./tendriller/money.js')) } finally { await rm(beside, { recursive: true }) }
 }, 60_000)
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
@@ -55,9 +63,13 @@ async function page(called: readonly [string, string] = ['points', 'points']) {
   const open = async (identity: typeof ada, n: 1 | 2) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
-    if (n === 1) { await bindRules(app, 'money', made.reducer!); await app.sync() }
+    if (n === 1) {
+      await bindRules(app, 'money', made.reducer!)
+      for (const bytes of [program, account.bytes]) await putBlobDag(app.cas, bytes, app.content.visibilityFor(app.session.domainOfTopic('money')))
+      await app.sync()
+    }
     const key = mldsa65PublicKeyFromSeedSync(await testPasskey(n).derive(approvalPurpose(ada.id))), places = new Map<string, Node>(), asks: Asked[] = [], ledger = LedgerSession.on(app)
-    const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), ofMoney({ currency: called[n - 1]!, topic: 'money', program: async () => program, accounts, members: membersOf(app) }, { key: null }))({ app, identity })
+    const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), moneyWorld({ module: 'Money', topic: 'money', releases: 'app', currency: called[n - 1]! }, membersOf(app)))({ app, identity })
     const stop = serveApp(app, port1 as unknown as LogOwnerPort, served), tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
     let drawn = 0, count = 0, now: Shown | null = null
@@ -117,6 +129,8 @@ it('goes the whole way: the owner begins, both say where they are paid, and one 
   const asset = toHex(currencyOf(b.app, 'points'))
   expect(await Promise.all([a, b].map(async x => (await b.ledger.balances(x.who)).get(asset)))).toEqual([98750n, 1250n])
 }, 90_000)
+
+it('asks at the approval window about the accounts that the ledger has', () => { expect(window).toContain(toHex(account.id)) })
 
 it('waits, and says nothing is wrong, on a device that has yet to get the page from its log', async () => {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })

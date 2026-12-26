@@ -43,17 +43,25 @@ async function inTab(entryPoints: Readonly<Record<string, string>>, end: '.js' |
   })
   return Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text]))
 }
+/** The part of `buildForTendriller` that isn't in the tab: for its Worker, its publisher and the approval window. */
+export async function buildBehindTab(): Promise<Readonly<Record<string, string>>> {
+  const runtime = await import('../../runtime/src/index.js'), account = runtime.loadContract('account')
+  const refOf = async (bytes: Uint8Array) => casRef((await putBlobDag(new ContentAddressedStore({ store: new MemoryBytesStore() }), bytes, 'public')).hash)
+  const made = await build({
+    entryPoints: { worker: here('./tendriller/worker.ts'), owner: here('../../page/src/tendriller/owner.ts'), approve: here('../../page/src/tendriller/approve.ts'), money: here('../../page/src/tendriller/money.ts') }, absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
+    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"', LEDGER_PROGRAM: JSON.stringify(await refOf(await runtime.loadLedgerProgram())),
+      // Where it is stored is a hash over its blocks, and a ledger knows it by the hash of its bytes
+      ACCOUNT_PROGRAM: JSON.stringify(await refOf(account.bytes)), ACCOUNT_ID: JSON.stringify(Buffer.from(account.id).toString('hex')) }, external: ['@chronolog/*'],
+  })
+  return Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text]))
+}
 /** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
 export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
   const runtime = await import('../../runtime/src/index.js'), program = await runtime.loadLedgerProgram(), account = runtime.loadContract('account').bytes
-  const refOf = async (bytes: Uint8Array) => casRef((await putBlobDag(new ContentAddressedStore({ store: new MemoryBytesStore() }), bytes, 'public')).hash)
-  const [made, tab] = await Promise.all([build({
-    entryPoints: { worker: here('./tendriller/worker.ts'), owner: here('../../page/src/tendriller/owner.ts'), approve: here('../../page/src/tendriller/approve.ts'), money: here('../../page/src/tendriller/money.ts') }, absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
-    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"', LEDGER_PROGRAM: JSON.stringify(await refOf(program)), ACCOUNT_PROGRAM: JSON.stringify(await refOf(account)) }, external: ['@chronolog/*'],
-  }), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
+  const [behind, tab] = await Promise.all([buildBehindTab(), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
   const types = await Promise.all(['worker', 'owner', 'tab', 'approve', 'money'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
   const guardWasm = await readFile(here('../wasm/guard.wasm'))
-  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'ledger.wasm': program, 'account.wasm': account, 'guard.wasm': new Uint8Array(guardWasm) }
+  return { ...behind, ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'ledger.wasm': program, 'account.wasm': account, 'guard.wasm': new Uint8Array(guardWasm) }
 }
 
 /** The app by itself (`tryApp`): two people's screens on one page, on a log that is only there. Any server of files will do. */

@@ -4,7 +4,7 @@ import { serveApprovals } from '@chronolog/peer-session/approval-window'
 import { fromHex } from '@chronolog-ledger/core'
 import { transactionKind } from '../approval.js'
 
-declare const ACCOUNT_PROGRAM: string
+declare const ACCOUNT_ID: string
 
 // The accounts out of which a device pays up to so much a day. What asks any other program is something that this window doesn't know, and nobody is asked about it
-serveApprovals({ root: document.querySelector('main')!, passkey: { rpId: location.hostname, name: 'Your pages' }, kinds: [transactionKind([fromHex(ACCOUNT_PROGRAM.slice('cas:sha256-'.length))])] })
+serveApprovals({ root: document.querySelector('main')!, passkey: { rpId: location.hostname, name: 'Your pages' }, kinds: [transactionKind([fromHex(ACCOUNT_ID)])] })
