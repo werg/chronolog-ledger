@@ -304,11 +304,11 @@ describe('on a log', () => {
     await sync(); await expect.poll(b.tasks).toEqual(['todo: Old draft'])
     const [{ key }] = (await a.app.query<{ tasks: [{ key: string }] }>(TOPIC, null)).tasks
     // Bob rewrites "Old draft" -> "Contract for Monday"
-    const rewrite = await (await b.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['write', key, 'Old draft', '', 'Contract for Monday', ''] }] })).materialized()
+    const rewrite = await (await b.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['write', key, 'Old draft', '', 'Contract for Monday', ''] }], approved: true })).materialized()
     expect(rewrite.outcome).toBe('accepted')
     await sync()
     // Ann's stale delete of "Old draft" is refused by `apply` because the card's title changed!
-    const staleRemove = await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['remove', key, 'Old draft'] }] })).materialized()
+    const staleRemove = await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['remove', key, 'Old draft'] }], approved: true })).materialized()
     expect(staleRemove).toMatchObject({ outcome: 'rejected', rejectionCode: 'app:refused: This card was changed before your edit arrived' })
     await expect.poll(a.tasks).toEqual(['todo: Contract for Monday'])
   })
