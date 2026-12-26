@@ -236,5 +236,13 @@ describe('the ledger a page ships', () => {
     const meSum = rev.sums.find(s => page.toHex(s.who) === page.toHex(me.principalId))!
     const bobSum = rev.sums.find(s => page.toHex(s.who) === page.toHex(bob))!
     expect([meSum.leaves, meSum.arrives, bobSum.leaves, bobSum.arrives]).toEqual([25n, 0n, 0n, 25n])
+
+    // Preserves full U256 precision (> 2^128) without truncating to u128
+    const huge = (1n << 130n) + 7n
+    const { body: hugeBody } = await a!.ledger.propose(page.pay({ from: me.principalId, to: bob, resourceId: points.resourceId, amount: huge }))
+    const [hugeRev] = await session.read({ kind: 'review', intent: hugeBody, principals: [me.principalId, bob] })
+    const meHuge = hugeRev.sums.find(s => page.toHex(s.who) === page.toHex(me.principalId))!
+    const bobHuge = hugeRev.sums.find(s => page.toHex(s.who) === page.toHex(bob))!
+    expect([meHuge.leaves, bobHuge.arrives]).toEqual([huge, huge])
   })
 })

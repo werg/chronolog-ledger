@@ -126,21 +126,21 @@ pub fn review_intent(state: &State, body: &IntentBody, who: &[Id]) -> Rule<Revie
         }
     }
 
-    // Compute exact `leaves` and `arrives` per `(who_i, resourceId)` matching `ChronologLedger.Review`.
-    let mut totals: BTreeMap<(Id, Id), (u128, u128)> = BTreeMap::new();
+    // Compute exact full-U256 `leaves` and `arrives` per `(who_i, resourceId)` matching `ChronologLedger.Review`.
+    let max_u256 = Amount([0xff; 32]);
+    let mut totals: BTreeMap<(Id, Id), (Amount, Amount)> = BTreeMap::new();
     for line in &lines {
-        let n = line.amount.low();
         if let Origin::Free { owner } = &line.from {
             if who.contains(owner) {
-                let entry = totals.entry((*owner, line.resource_id)).or_insert((0, 0));
-                entry.0 = entry.0.saturating_add(n);
+                let entry = totals.entry((*owner, line.resource_id)).or_insert((Amount::ZERO, Amount::ZERO));
+                entry.0 = entry.0.plus(line.amount).unwrap_or(max_u256);
             }
         }
         if line.laid.is_none() {
             if let Some(to) = &line.to {
                 if who.contains(to) {
-                    let entry = totals.entry((*to, line.resource_id)).or_insert((0, 0));
-                    entry.1 = entry.1.saturating_add(n);
+                    let entry = totals.entry((*to, line.resource_id)).or_insert((Amount::ZERO, Amount::ZERO));
+                    entry.1 = entry.1.plus(line.amount).unwrap_or(max_u256);
                 }
             }
         }
@@ -149,8 +149,8 @@ pub fn review_intent(state: &State, body: &IntentBody, who: &[Id]) -> Rule<Revie
         .into_iter()
         .map(|((w, resource_id), (leaves, arrives))| ReviewedSum {
             who: w,
-            leaves: Amount::from_u128(leaves),
-            arrives: Amount::from_u128(arrives),
+            leaves,
+            arrives,
             resource_id,
         })
         .collect();
