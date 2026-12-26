@@ -46,7 +46,7 @@ const FOR_TENDRILLER = ['worker', 'owner']
 /** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
 export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
   const [made, tab] = await Promise.all([build({
-    entryPoints: Object.fromEntries(FOR_TENDRILLER.map(name => [name, here(`./tendriller/${name}.ts`)])), absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
+    entryPoints: { ...Object.fromEntries(FOR_TENDRILLER.map(name => [name, here(`./tendriller/${name}.ts`)])), approve: here('../../page/src/tendriller/approve.ts') }, absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
     platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, external: ['@chronolog/*'],
   }), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
   const types = await Promise.all([...FOR_TENDRILLER, 'tab'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
