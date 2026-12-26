@@ -6,7 +6,7 @@ open Ui
 /-!
 # A page with money of its own (Spec 19 §7)
 
-Its owner begins a currency and can remove people, everybody says which passkey is theirs, and people pay one another: small amounts at once, up to a limit that they set, and all else
+Its owner begins a currency and says who is here, who may join and which version of the app it is, everybody says which passkey is theirs, and people pay one another: small amounts at once, up to a limit that they set, and all else
 in the window of their passkey. It is three apps with what is proved of each: `Keeper`, `People` and `Pocket`.
 -/
 

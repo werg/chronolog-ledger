@@ -33,6 +33,15 @@ name = "People"
 name = "Members"
 
 [[lean_lib]]
+name = "Invites"
+
+[[lean_lib]]
+name = "Releases"
+
+[[lean_lib]]
+name = "Owner"
+
+[[lean_lib]]
 name = "RadixStars"
 
 [[lean_lib]]

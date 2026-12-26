@@ -31,10 +31,19 @@ beforeAll(async () => {
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
+const inLog = { administrator: 'admin', writer: 'writer', reader: 'reader' } as const
+const roleOf = (role: string | null): keyof typeof inLog => (role === 'owner' || role === 'admin' ? 'administrator' : role === 'reader' ? 'reader' : 'writer')
 /** On a log without accounts everybody is their one device. */
 const membersOf = (app: LogApplicationSession): Members => ({
-  removable: () => app.members().filter(m => m.principalHex !== app.identity.id).map(m => ({ who: m.principalHex, name: m.displayName ?? '' })),
+  people: () => app.members().filter(m => m.principalHex !== app.identity.id).map(m => ({ who: m.principalHex, name: m.displayName ?? '', role: roleOf(m.role) })),
   remove: who => app.removeDevice(who),
+  async setRole(who, role) {
+    const was = app.members().find(m => m.principalHex === who)!.role!
+    await app.grant({ subject: who, role: inLog[role], target: 'page' }); await app.revokeGrant({ subject: who, role: was, target: 'page' })
+  },
+  invitations: () => app.invites().filter(i => !i.revoked && i.uses < i.maxUses && i.expiresAtMs > Date.now()).map(i => ({ id: i.inviteId, role: roleOf(i.role), uses: i.maxUses, used: i.uses, until: i.expiresAtMs })),
+  async invite({ role, uses, days }) { const is = await app.createInvite({ role: inLog[role], maxUses: uses, expiresAtMs: Date.now() + days * DAY }); return { id: is.inviteId, link: `https://page.example/#invite=${is.token}` } },
+  withdraw: id => app.revokeInvite(id),
 })
 
 /** A page's log as its owner has it once the app is there: nobody has said anything yet, and there is no money. */
@@ -80,7 +89,12 @@ async function page(called: readonly [string, string] = ['points', 'points']) {
       } }
   }
   const a = await open(ada, 1), b = await open(bea, 2)
-  return { a, b, sync: async () => { for (const x of [a, b, a, b]) await x.app.sync() } }
+  const joins = async (inviteToken: string) => {
+    const app = await LogApplicationSession.open({ genesis, host, identity: createLogIdentity(), store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
+    closing.push(() => app.close()); await app.sync(); await app.join({ inviteToken }); await app.sync()
+    return app.members().find(m => m.principalHex === app.identity.id)?.role ?? null
+  }
+  return { a, b, joins, sync: async () => { for (const x of [a, b, a, b]) await x.app.sync() } }
 }
 
 it('goes the whole way: the owner begins, both say where they are paid, and one pays the other', async () => {
@@ -195,7 +209,7 @@ it('lets an owner remove somebody, who is out with their device and keeps their 
   await a.sees('Who is here'); await expect.poll(() => a.texts().includes('Bea'), { timeout: 15_000 }).toBe(true)
   expect(b.texts().join()).not.toContain('Who is here')
   // Whoever is no owner gets no sheet for it, whatever their tab asks for
-  expect(await b.tab.extensions.call('app.propose', ['tab', ['log', ['people', { who: a.identity.id }]]])).toBeNull()
+  expect(await b.tab.extensions.call('app.propose', ['tab', ['log', ['page', ['people', ['remove', a.identity.id]]]]])).toBeNull()
 
   await a.click('Remove')
   expect(await a.yes()).toEqual(['Remove somebody from this page', 'Who', 'Bea', 'Their number', b.identity.id, 'What it does', 'Their devices are out at once, and stay out until somebody lets them back in',
@@ -209,6 +223,47 @@ it('lets an owner remove somebody, who is out with their device and keeps their 
   expect((await a.ledger.balances(b.who)).get(toHex(currencyOf(a.app, 'points')))).toBe(100n)
 }, 90_000)
 
+it('lets an owner say what somebody may do, but not what they may do themselves', async () => {
+  const { a, b, sync } = await page()
+  await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await sync()
+  await b.sees('Let people here pay you'); await b.type('Your name', 'Bea'); await b.click('Go on'); await b.yes(); await sync()
+  await expect.poll(() => a.texts().includes('Bea'), { timeout: 15_000 }).toBe(true)
+  const role = async (who: string, to: string) => a.tab.extensions.call('app.propose', ['tab', ['log', ['page', ['people', ['role', who, to]]]]])
+  expect([await role(a.identity.id, 'reader'), await role(b.identity.id, 'writer')]).toEqual([null, null])
+  expect(await b.tab.extensions.call('app.propose', ['tab', ['log', ['page', ['people', ['role', b.identity.id, 'administrator']]]]])).toBeNull()
+
+  await a.did('Select', 'onChange', ['picks', 'Can read'], n => n.is.looks.some(([name, is]) => name === 'aria-label' && is[1] === 'What Bea may do'))
+  expect(await a.yes()).toEqual(['Change what somebody may do here', 'Who', 'Bea', 'Their number', b.identity.id, 'So far', 'Read and write', 'From now on', 'Only read', 'Change it'])
+  await expect.poll(() => a.app.members().find(m => m.principalHex === b.identity.id)?.role, { timeout: 15_000 }).toBe('reader')
+  await sync()
+  expect([b.app.can('write'), a.app.can('admin')]).toEqual([false, true])
+}, 90_000)
+
+it('lets an owner invite people by a link that only they see, and take it back', async () => {
+  const { a, b, joins, sync } = await page()
+  await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await sync()
+  await a.sees('Invite people'); await a.click('Invite')
+  expect(await a.yes()).toEqual(['Invite to this page', 'Who can join with it', 'Whoever has the link, and only the first who does', 'What they may do here', 'Read and write', 'For how long', '7 days',
+    'The link', 'Only you are shown it, and whoever you give it to can pass it on', 'Make the link'])
+  await a.sees('https://page.example/#invite=')
+  const token = /#invite=([0-9a-f]{64})/u.exec(a.texts().join())![1]!
+  await sync(); await b.sees('Let people here pay you')
+  expect(b.texts().join()).not.toContain('invite')
+  expect(JSON.stringify(b.app.invites())).not.toContain(token)
+  expect(await joins(token)).toBe('writer')
+  await expect(joins(token)).rejects.toThrow()
+
+  // Nobody can join with the first one any more, so its link goes
+  await a.app.sync(); await expect.poll(() => a.texts().join(), { timeout: 15_000 }).not.toContain('#invite=')
+  await a.click('Invite'); await a.yes(); await a.sees('0 of 1 joined, ends in 7 days'); await a.sees('#invite=')
+  const [id] = a.app.invites().filter(i => i.uses === 0).map(i => i.inviteId), second = /#invite=([0-9a-f]{64})/u.exec(a.texts().join())![1]!
+  await a.click('Take back')
+  expect(await a.yes()).toEqual(['Take back an invitation', 'Its number', id, 'What people may do who join with it', 'Read and write', 'What it does', 'Nobody can join with it any more. Whoever has already, stays', 'Take it back'])
+  await expect.poll(() => a.texts().join(), { timeout: 15_000 }).not.toContain('#invite=')
+  await a.app.sync()
+  await expect(joins(second)).rejects.toThrow()
+}, 90_000)
+
 it('begins once, and finds nothing under another name than the owner gave it', async () => {
   const { a, b, sync } = await page(['points', 'gold'])
   await a.open(); await a.sees('This page has no points yet')
@@ -218,15 +273,20 @@ it('begins once, and finds nothing under another name than the owner gave it', a
   await expect(b.open()).rejects.toThrow('This ledger does not know gold')
 }, 60_000)
 
+/** The owner's part of what is known: `people` for an owner. */
+const itself = (people: readonly object[] | null) => ({ people: { admin: people !== null, people: people ?? [] }, invites: { admin: people !== null, there: [], made: null },
+  release: { admin: people !== null, now: '0a', waits: people && { release: '1b', words: '2c', by_: 'bob', name: 'Bea', changes: true } } })
+
 it('signs for the ledger alone, and each command has the words of its own rules', () => {
   const guard = new CommandGuard(lean), id = (c: string) => c.repeat(64), who = (key: string, name: string, has: number) => ({ key, id: key, name, source: ['directory'] as const, has, final: has })
   const known: Known = { me: 'ann', state: { ledger: { pay: { me: who(id('a'), 'Ada', 500), others: [who(id('b'), 'Bea', 0)], currency: { name: 'points', logId: id('c'), domainId: 'ledger', asset: id('d') }, dispute: null }, device: id('9'), program: id('8'), today: 3, purse: null },
-    topic: { people: [], mine: id('a') }, log: { money: { owner: false, begun: true, mine: id('a'), currency: 'points' }, people: { admin: true, people: [{ who: 'ann', name: 'Ada' }, { who: 'bob', name: 'Bea' }] } } } } as unknown as Known
+    topic: { people: [], mine: id('a') }, log: { money: { owner: false, begun: true, mine: id('a'), currency: 'points' }, page: itself([{ who: 'ann', name: 'Ada', role: 'administrator' }, { who: 'bob', name: 'Bea', role: 'writer' }]) } } } as unknown as Known
   const title = (command: unknown) => guard.means(known, command as never)?.title ?? null
   expect(title(['ledger', ['pay', { to: id('b'), much: 100 }]])).toBe('Pay 1.00 points to Bea (directory)')
   expect(title(['topic', { key: id('a'), name: 'Ada' }])).toBe('Let people here pay you')
-  expect(title(['log', ['people', { who: 'bob' }]])).toBe('Remove somebody from this page')
-  for (const no of [['log', ['people', { who: 'ann' }]], ['log', ['people', { who: 'carl' }]], ['ledger', ['pay', { to: id('b'), much: 501 }]], ['ledger', ['allow', 501, 1, 30]], ['ledger', ['stop', id('7')]], ['ledger', ['back']], ['topic', { key: id('b'), name: 'Ada' }], ['log', ['money', { to: id('a'), much: 1, currency: 'points' }]], ['more', {}], { to: id('b'), much: 100 }]) expect(title(no)).toBeNull()
+  expect(title(['log', ['page', ['people', ['remove', 'bob']]]])).toBe('Remove somebody from this page')
+  expect(guard.means(known, ['log', ['page', ['release', ['take', '1b', '2c']]]] as never)?.fields.map(f => f.value)).toEqual(['1b', '0a', 'Bea', 'bob', 'Others than now. What its buttons and sheets say, and what is done then, goes by this version\u2019s own words from then on', '2c'])
+  for (const no of [['log', ['page', ['people', ['remove', 'ann']]]], ['log', ['page', ['people', ['remove', 'carl']]]], ['log', ['page', ['release', ['take', '1b', '2d']]]], ['log', ['page', ['release', ['take', '1c', '2c']]]], ['ledger', ['pay', { to: id('b'), much: 501 }]], ['ledger', ['allow', 501, 1, 30]], ['ledger', ['stop', id('7')]], ['ledger', ['back']], ['topic', { key: id('b'), name: 'Ada' }], ['log', ['money', { to: id('a'), much: 1, currency: 'points' }]], ['more', {}], { to: id('b'), much: 100 }]) expect(title(no)).toBeNull()
 })
 
 it('writes for a daily limit just the bytes that the kit makes', () => {
@@ -234,7 +294,7 @@ it('writes for a daily limit just the bytes that the kit makes', () => {
   const who = (n: number, name: string, has: number) => ({ key: hex(n), id: hex(n), name, source: ['directory'], has, final: has }), has = 8000, today = 20_000
   const mine = { id: hex(6), key: hex(6), each: 5000, left: 5000, here: true, live: true, until_: 'day' }, another = { ...mine, id: hex(7), key: hex(7), here: false }
   const known = (purse: unknown): Known => ({ me: 'ada', state: { ledger: { pay: { me: who(1, 'Ada', 10_000), others: [who(2, 'Bea', 0)], currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, dispute: null }, device: hex(9), program: hex(8), today, purse },
-    topic: { people: [], mine: hex(1) }, log: { money: { owner: false, begun: true, mine: hex(1), currency: 'points' }, people: { admin: false, people: [] } } } }) as unknown as Known
+    topic: { people: [], mine: hex(1) }, log: { money: { owner: false, begun: true, mine: hex(1), currency: 'points' }, page: itself(null) } } }) as unknown as Known
   let press = 0
   const made = (purse: unknown, command: unknown, once: Uint8Array): string => {
     const now = known(purse), sheet = guard.propose('tab', now, ['ledger', command] as never)

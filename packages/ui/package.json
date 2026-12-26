@@ -18,6 +18,7 @@
     "./web": "./src/web/index.ts",
     "./style.css": "./src/web/style.css",
     "./release": "./src/release.ts",
+    "./owner": "./src/owner.ts",
     "./lean": "./src/lean.ts",
     "./build": "./src/build.ts",
     "./try": "./src/try.ts",

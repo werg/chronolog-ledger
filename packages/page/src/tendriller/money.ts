@@ -20,6 +20,6 @@ const program = async (app: LogApplicationSession, topic: string, hash: string):
   return bytes
 }
 
-/** `currency`: `verified.currency` of the page's configuration. `members`: the page's own list of people, and its way of removing one. Each tab says which passkey is in use as it opens. */
-export const moneyWorld = ({ topic, currency }: Verified & { readonly currency: string }, members: Members): MakeWorld<WorkerContext> => ofMoney({
-  currency, topic, program: app => program(app, topic, hashOf(LEDGER_PROGRAM)), accounts: { id: fromHex(hashOf(ACCOUNT_PROGRAM)), program: app => program(app, topic, hashOf(ACCOUNT_PROGRAM)) }, members }, { key: null })
+/** `currency`: `verified.currency` of the page's configuration. `members`: the page's own list of people and invitations, and its ways of changing them. Each tab says which passkey is in use as it opens. */
+export const moneyWorld = ({ module, topic, releases, currency }: Verified & { readonly currency: string }, members: Members): MakeWorld<WorkerContext> => ofMoney({
+  currency, topic, program: app => program(app, topic, hashOf(LEDGER_PROGRAM)), accounts: { id: fromHex(hashOf(ACCOUNT_PROGRAM)), program: app => program(app, topic, hashOf(ACCOUNT_PROGRAM)) }, members, page: { module, topic, releases } }, { key: null })
