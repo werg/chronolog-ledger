@@ -9,7 +9,7 @@
     "./device": "./src/device.ts",
     "./guard": "./src/guard.ts",
     "./guard-wasm": "./src/guard-wasm.ts",
-    "./second-checker": "./src/second-checker.ts",
+    "./second": "./src/second.ts",
     "./workers": "./src/workers.ts",
     "./local-verify": "./src/local-verify.ts",
     "./packs": "./src/packs.ts",

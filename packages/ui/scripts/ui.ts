@@ -4,10 +4,11 @@
  *
  *   try Board ["Tasks"]   the app by itself, for two people, whether or not it is proved yet. Open the address that it says
  *   take Board            Board.program: what the app is made of, not checked
- *   spec Board            Board.spec.json: what a log asks of each release of it. For the owner of a log, whenever the rules, the promise or the libraries change
+ *   spec Board            Board.spec.json: what a log asks of each release of it. The owner's `same_effect` has to be proved for it. For the owner of a log, whenever the rules, the promise or the libraries change
  *   release Board         Board.release: the app with its proof, held to that spec here before anybody else does it
  *   page Board <folder> ["Tasks"]   take, spec and release, and of them a page's folder for Tendriller: put it in a workspace's pages/ and `tendril page publish` it. Only the
  *                         files in it that are made are written, so its tendril.json stays as it is once it is there
+ *   second Board          has another proof checker look at the same proofs (`second.ts`). NANODA says where it is.
  *   tendriller <folder>   what Tendriller has of this package (its docs/tutorial/shared/vendor/verified-app)
  *   all                   what the tests read: the libraries, and take, spec and release of each app that is here. It fails if elements.json isn't of the libraries that are installed
  *   elements              formal/ui/Ui/elements.json: what the libraries have, by their types
@@ -25,6 +26,7 @@ import { buildForTendriller, buildTry } from '../src/build.js'
 import { tableOf, written } from '../src/elements.js'
 import { check, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
+import { assuming, second } from '../src/second.js'
 import { KNOWN } from '../src/translate.js'
 
 const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
@@ -37,6 +39,15 @@ async function exported(module: string, roots: readonly string[], all: boolean):
   try { await lake('build', module) } catch (error) { throw new Error((error as { stdout: Buffer }).stdout.toString().split('\n').filter(l => !/^[✔ℹ]/u.test(l)).join('\n')) }
   const names = (await lake('env', 'lean', '--run', `${formal}ui/run/Names.lean`, ...(all ? ['all'] : []), module)).toString().split('\n').filter(Boolean)
   return new Uint8Array(await promisify(gzip)(await lake('env', 'leanexport', module, '--', ...new Set([...roots, ...names, ...(all ? KNOWN : [])])), { level: 1 }))
+}
+/** What an owner has to have proved before a log goes by their words: that the same words always have the same effect. */
+async function sameEffect(module: string): Promise<void> {
+  const { rules } = namesOf(module), asked = `import ${module}\nexample : (${rules}).SameEffect := ${module}.same_effect\n#print axioms ${module}.same_effect\n`
+  const child = run('lake', ['env', 'lean', '--stdin'], { cwd: lean, maxBuffer: 2 ** 30 })
+  child.child.stdin!.end(asked)
+  const said = await child.then(({ stdout }) => stdout, (error: { stdout: string }) => { throw new Error(`${module} needs a proof \`theorem same_effect : ${rules}.SameEffect\`: two commands with the same words must do the same.\n${error.stdout}`) })
+  const more = (/depends on axioms: \[([^\]]*)\]/u.exec(said)?.[1] ?? '').split(',').map(a => a.trim()).filter(a => a && !['propext', 'Classical.choice', 'Quot.sound'].includes(a))
+  if (more.length > 0) throw new Error(`${module}.same_effect rests on ${more.join(', ')}`)
 }
 const save = async (name: string, bytes: Uint8Array | string) => { await mkdir(out(''), { recursive: true }); await writeFile(out(name), bytes); console.log(`${out(name)}  ${Math.ceil(bytes.length / 1024)} KB`) }
 const take = async (module: string) => leanProgram(['take', ...programOf(module)], await exported(module, programOf(module), false))
@@ -55,12 +66,23 @@ try {
     makeApp(new TextDecoder().decode(program), module)
     await save(`${module}.program`, program)
   }
-  else if (command === 'spec') await save(`${module}.spec.json`, await leanProgram(['spec', keeps, ...programOf(module), '--', ...KNOWN, 'Ui.'], await exported(module, [keeps, ...programOf(module)], true)))
+  else if (command === 'spec') {
+    const exports = await exported(module, [keeps, ...programOf(module)], true)
+    await sameEffect(module)
+    await save(`${module}.spec.json`, await leanProgram(['spec', keeps, ...programOf(module), '--', ...KNOWN, 'Ui.'], exports))
+  }
   else if (command === 'release') {
     const spec = new Uint8Array(await readFile(out(`${module}.spec.json`))), roots = [keeps, ...programOf(module)]
     const release = new Uint8Array(gzipSync(pack(gunzipSync(await exported(module, roots, false)).toString(), JSON.parse(new TextDecoder().decode(spec)), roots), { level: 9 }))
     await check(release, spec)
     await save(`${module}.release`, release)
+  } else if (command === 'second') {
+    const binary = process.env['NANODA']
+    if (!binary) throw new Error('Say in NANODA where nanoda_bin is (https://github.com/ammkrn/nanoda_lib, cargo build --release)')
+    const whole = gunzipSync(await exported(module, [keeps, `${module}.same_effect`, ...programOf(module)], true)), spec = JSON.parse(await readFile(out(`${module}.spec.json`), 'utf8')) as { pins: Record<string, string | null> }
+    const { exported: released, axioms } = assuming(gunzipSync(await readFile(out(`${module}.release`))).toString(), spec)
+    await Promise.all([second(binary, whole), second(binary, released, axioms)])
+    console.log(`${module}: a second checker takes the proofs, with all of Lean's library that they rest on, and those of the release`)
   } else if (command === 'lists') {
     const more = ['instBEqOfDecidableEq', 'instDecidableEqNat', 'Ui.holds', 'Ui.upTo', 'Ui.sorted']
     await save('Ui.program', await leanProgram(['take', ...KNOWN, ...more], await exported('Ui', more, true)))
@@ -91,5 +113,5 @@ try {
     // Here the first argument is the folder
     await mkdir(module, { recursive: true })
     for (const [name, bytes] of Object.entries(await buildForTendriller())) { await writeFile(`${module}/${name}`, bytes); console.log(`${module}/${name}  ${Math.ceil(bytes.length / 1024)} KB`) }
-  } else throw new Error('try, take, spec, release, page <module>, tendriller <folder>, elements, lists, or all')
+  } else throw new Error('try, take, spec, release, second, page <module>, tendriller <folder>, elements, lists, or all')
 } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1 }

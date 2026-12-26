@@ -1,122 +1,95 @@
 import Pay
-import ChronologLedger.Window
-open Ui ChronologLedger ChronologLedger.Review ChronologLedger.Window
+open Ui ChronologLedger
 
 /-!
-# Flagship Account + Rows/Offers App (Spec 19 §5)
+# Somebody's money, what they set aside of it, and paying others (Spec 19 §4)
 
-Demonstrates the full verified UI architecture over `chronolog-ledger`:
-- Everyday payments within a scoped Worker allowance use `PlaceKind.action` (renderer-filled from `means`).
-- High-impact `RowTerms` offers/escrows and `account.wasm` allowance/rule changes use `PlaceKind.sheet`
-  (Guard-rendered Top-Layer `<dialog>` confirmation sheet + passkey escalation).
-- Account asks strictly scope signatures via `forSigners = some [me]` (`signature_scope_isolated`).
-- `account_from_press_to_ledger` proves end-to-end safety from human gesture to ledger state for **ANY** app.
+Four commands, each just what `@chronolog-ledger/kit` makes: pay somebody, offer some for a price (`sell`), let somebody take some (`purse`), and take either back (`handBack`).
+
+A payment up to `everyday` goes out with a press on the button that says it. All else stands on a sheet of the Guard's first, wherever an app has it.
 -/
 
 namespace Account
+open Pay (Person Currency amount)
 
-structure OfferView where
-  rowId : String
-  give : Nat
-  wantMin : Nat
-  days : Nat
-  deriving DecidableEq, BEq
+/-- What somebody set aside: up for a price, or for somebody to take. -/
+inductive Use
+  | offer (least : Nat)
+  | allowance (who : String)
+/-- A row of theirs on the ledger that they can have back whenever they like. -/
+structure Aside where
+  /-- `row`, as a text. -/
+  id : String
+  row : ByteArray
+  much : Nat
+  use : Use
+  /-- The day on which it ends. -/
+  until_ : String
 
 structure State where
-  me : Pay.Person
-  accountId : ByteArray
-  accountProgram : ByteArray
-  allowanceLimit : Nat
-  others : List Pay.Person
-  currency : Pay.Currency
-  quoteCurrency : Pay.Currency
-  offers : List OfferView
+  me : Person
+  others : List Person
+  currency : Currency
+  /-- What offers are priced in. -/
+  quoteCurrency : Currency
+  /-- Payments up to this need no sheet. -/
+  everyday : Nat
+  asides : List Aside
 
 inductive Command
-  /-- Everyday payment within the Worker's scoped allowance. -/
   | pay (to : ByteArray) (much : Nat)
-  /-- Lay a row under explicit `RowTerms` (sell `give` of `currency` for at least `wantMin` of `quoteCurrency` for `days`). -/
-  | layOffer (give wantMin days : Nat)
-  /-- Propose updating the account's allowance limit (scoped to `me` via `forSigners`). -/
-  | setAllowance (newLimit : Nat)
-  deriving DecidableEq, BEq
+  | offer (give least days : Nat)
+  | allow (to : ByteArray) (much days : Nat)
+  | takeBack (id : String)
 
-def State.only (s : State) (p : Pay.Person) : Bool :=
-  (s.others.filter fun q => q.name == p.name && q.source == p.source).length == 1
+/-- Everyone but the one whose it is, as the payment app has them. -/
+def State.payers (s : State) : Pay.State := ⟨s.me, s.others, s.currency⟩
+def State.byKey (s : State) (k : ByteArray) : Option Person := s.others.find? (·.key == k)
+def State.byId (s : State) (id : String) : Option Aside := s.asides.find? (·.id = id)
 
-def State.byKey (s : State) (k : ByteArray) : Option Pay.Person :=
-  s.others.find? (·.key == k)
+-- ---- What it is on the ledger
 
-/-- Build the canonical `IntentBody` for an `Account.Command`. -/
-def Command.body (s : State) (c : Command) (once : Digest32) : Option IntentBody :=
-  let untilMs := (untilMinute once).map (· * 60000)
-  match c with
-  | .pay to much =>
-    if h : much < 2^256 then
-      some {
-        logId := s.currency.logId, domainId := s.currency.domainId, validUntilMs := untilMs,
-        once := ⟨s.me.key, once⟩, signers := [s.me.key],
-        sources := [.balance (s.me.key, s.currency.asset)],
-        takes := [⟨0, ⟨much, h⟩, s.me.key, .one to, none⟩]
-      }
+/-- One entry of `me`'s, of one source and one take. -/
+def entry (s : State) (once : Digest32) (from_ : RowSource) (much : U256) (to : PrincipalId) (laid : Option Laying) : IntentBody :=
+  { logId := s.currency.logId, domainId := s.currency.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.me.key, once⟩, signers := [s.me.key],
+    sources := [from_], takes := [⟨0, much, s.me.key, .one to, laid⟩] }
+
+def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
+  | .pay to much => if h : much < 2^256 then some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ to none) else none
+  | .offer give least days => if h : give < 2^256 ∧ least < 2^256 then
+      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨give, h.1⟩ s.me.key (some ⟨{ by_ := none, pay := assetOf s.quoteCurrency.asset, least, until_ := 0, days }, none⟩))
     else none
-  | .layOffer give wantMin days =>
-    if h : give < 2^256 ∧ wantMin < 2^256 ∧ days > 0 then
-      let terms : Rows.Cond := {
-        by_ := none, pay := assetOf s.quoteCurrency.asset, least := wantMin, per := 0,
-        only := none, from_ := 0, until_ := 0, days := days, bound := false
-      }
-      some {
-        logId := s.currency.logId, domainId := s.currency.domainId, validUntilMs := untilMs,
-        once := ⟨s.me.key, once⟩, signers := [s.me.key],
-        sources := [.balance (s.me.key, s.currency.asset)],
-        takes := [⟨0, ⟨give, h.1⟩, s.me.key, .one s.me.key, some ⟨terms, none⟩⟩]
-      }
+  | .allow to much days => if h : much < 2^256 then
+      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ s.me.key (some ⟨{ by_ := some (placeOf to), pay := assetOf s.currency.asset, until_ := 0, days }, none⟩))
     else none
-  | .setAllowance newLimit =>
-    if newLimit < 2^256 then
-      let wishBytes : ByteArray := ("allowance:" ++ newLimit.repr).toUTF8
-      let ask : Ask := {
-        thing := some s.accountId,
-        program := s.accountProgram,
-        input := wishBytes,
-        units := 4000,
-        forSigners := some [s.me.key]
-      }
-      some {
-        logId := s.currency.logId, domainId := s.currency.domainId, validUntilMs := untilMs,
-        once := ⟨s.me.key, once⟩, signers := [s.me.key],
-        asks := [ask]
-      }
-    else none
+  | .takeBack id => (s.byId id).bind fun a => if h : a.much < 2^256 then some (entry s once (.row a.row) ⟨a.much, h⟩ s.me.key none) else none
 
-def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray :=
-  (c.body s once).bind fun b => (encodeLedgerCbor (encodeIntentBody b)).toOption
+def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.body s once).bind fun b => (encodeLedgerCbor (encodeIntentBody b)).toOption
 
-/-- Owner's truthful `means`: everyday payments use `action`; `RowTerms` offers and allowance changes require a Guard Top-Layer `sheet`. -/
+-- ---- What the owner says of it
+
+def money (n : Nat) (c : Currency) : String := amount n ++ " " ++ c.name
+def Aside.shown (s : State) (a : Aside) : String := money a.much s.currency ++ (match a.use with
+  | .offer least => ", offered for " ++ money least s.quoteCurrency
+  | .allowance who => ", for " ++ who) ++ ", until " ++ a.until_
+/-- Whether nothing else that is set aside reads the same. -/
+def State.plain (s : State) (a : Aside) : Bool := s.asides.all fun b => decide (b.shown s = a.shown s → b.id = a.id)
+
 def means (s : State) (_ : String) : Command → Option Sentence
-  | .pay to much =>
-    match s.byKey to with
-    | some p =>
-      if 0 < much && much ≤ s.me.has && much ≤ s.allowanceLimit && s.only p && safeText p.name && safeText s.currency.name then
-        some ⟨.action, "Pay " ++ Pay.amount much ++ " " ++ s.currency.name ++ " to " ++ p.name ++ " (" ++ p.source.tag ++ ")", [], none, "en"⟩
+  | .pay to much => (s.byKey to).bind fun p =>
+      if much > 0 && much ≤ s.me.has && s.payers.only p then
+        some (if much ≤ s.everyday then ⟨.action, Pay.labelOf s.payers p much, [], none, "en"⟩ else ⟨.sheet, Pay.labelOf s.payers p much, [], some "Pay", "en"⟩)
       else none
-    | none => none
-  | .layOffer give wantMin days =>
-    if 0 < give && give ≤ s.me.has && 0 < wantMin && 0 < days && safeText s.currency.name && safeText s.quoteCurrency.name then
-      some ⟨.sheet, "Create offer",
-        [⟨"Set aside", Pay.amount give ++ " " ++ s.currency.name⟩,
-         ⟨"Minimum price", Pay.amount wantMin ++ " " ++ s.quoteCurrency.name⟩,
-         ⟨"Expires after", days.repr ++ " days"⟩],
-        some "Confirm offer", "en"⟩
-    else none
-  | .setAllowance newLimit =>
-    if safeText s.currency.name then
-      some ⟨.sheet, "Change account allowance",
-        [⟨"New limit", Pay.amount newLimit ++ " " ++ s.currency.name⟩,
-         ⟨"Signature scope", "Account only (forSigners)"⟩],
-        some "Approve allowance", "en"⟩
-    else none
+  | .offer give least days =>
+      if give > 0 && give ≤ s.me.has && least > 0 && days > 0 then
+        some ⟨.sheet, "Offer money", [⟨"Set aside", money give s.currency⟩, ⟨"For at least", money least s.quoteCurrency⟩, ⟨"Days", days.repr⟩], some "Offer it", "en"⟩
+      else none
+  | .allow to much days => (s.byKey to).bind fun p =>
+      if much > 0 && much ≤ s.me.has && days > 0 && s.payers.only p then
+        some ⟨.sheet, "Let somebody take money", [⟨"Who", p.shown⟩, ⟨"Up to", money much s.currency⟩, ⟨"Days", days.repr⟩], some "Allow it", "en"⟩
+      else none
+  | .takeBack id => (s.byId id).map fun a =>
+      if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none, "en"⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back", "en"⟩
 
 def rules : Signed where
   State := State
@@ -124,214 +97,209 @@ def rules : Signed where
   means := means
   bytes := Command.bytes
 
-/-- Soundness of `Account.means`: every allowed command satisfies its economic/structural precondition. -/
+/-- What is said of a command holds: there is such a person or thing, and enough money. -/
 theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) :
     match c with
-    | .pay to much => ∃ p ∈ s.others, p.key = to ∧ 0 < much ∧ much ≤ s.me.has ∧ much ≤ s.allowanceLimit ∧ w.kind = .action
-    | .layOffer give wantMin days => 0 < give ∧ give ≤ s.me.has ∧ 0 < wantMin ∧ 0 < days ∧ w.kind = .sheet
-    | .setAllowance _ => w.kind = .sheet := by
+    | .pay to much => ∃ p ∈ s.others, p.key = to ∧ 0 < much ∧ much ≤ s.me.has ∧ (∀ q ∈ s.others, q.shown = p.shown → q.key = p.key) ∧
+        w.title = Pay.labelOf s.payers p much ∧ (much ≤ s.everyday ∨ w.kind = .sheet)
+    | .offer give least days => 0 < give ∧ give ≤ s.me.has ∧ 0 < least ∧
+        w = ⟨.sheet, "Offer money", [⟨"Set aside", money give s.currency⟩, ⟨"For at least", money least s.quoteCurrency⟩, ⟨"Days", days.repr⟩], some "Offer it", "en"⟩
+    | .allow to much days => ∃ p ∈ s.others, p.key = to ∧ 0 < much ∧ much ≤ s.me.has ∧ (∀ q ∈ s.others, q.shown = p.shown → q.key = p.key) ∧
+        w = ⟨.sheet, "Let somebody take money", [⟨"Who", p.shown⟩, ⟨"Up to", money much s.currency⟩, ⟨"Days", days.repr⟩], some "Allow it", "en"⟩
+    | .takeBack id => ∃ a ∈ s.asides, a.id = id ∧
+        w = if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none, "en"⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back", "en"⟩ := by
   cases c with
   | pay to much =>
-    simp only [means] at h
-    cases hfind : s.byKey to with
-    | none => simp [hfind] at h
-    | some p =>
-      simp only [hfind] at h
-      split at h
-      · rename_i cond
-        cases h
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at cond
-        have hmem : p ∈ s.others := List.mem_of_find?_eq_some hfind
-        have hkey : p.key = to := by simpa [beq_iff_eq] using List.find?_some hfind
-        exact ⟨p, hmem, hkey, cond.1.1.1.1.1, cond.1.1.1.1.2, cond.1.1.1.2, rfl⟩
-      · cases h
-  | layOffer give wantMin days =>
+    simp only [means, Option.bind_eq_some_iff] at h
+    obtain ⟨p, found, h⟩ := h
+    split at h
+    · rename_i ok; cases h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+      refine ⟨p, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, ok.1.1, ok.1.2, fun q hq e => of_decide_eq_true (List.all_eq_true.mp ok.2 q hq) e, ?_⟩
+      split <;> simp [*]
+    · cases h
+  | offer give least days =>
     simp only [means] at h
     split at h
-    · rename_i cond; cases h
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at cond
-      exact ⟨cond.1.1.1.1.1, cond.1.1.1.1.2, cond.1.1.1.2, cond.1.1.2, rfl⟩
+    · rename_i ok; cases h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+      exact ⟨ok.1.1.1, ok.1.1.2, ok.1.2, rfl⟩
     · cases h
-  | setAllowance newLimit =>
-    simp only [means] at h
+  | allow to much days =>
+    simp only [means, Option.bind_eq_some_iff] at h
+    obtain ⟨p, found, h⟩ := h
     split at h
-    · cases h; rfl
+    · rename_i ok; cases h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+      exact ⟨p, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, ok.1.1.1, ok.1.1.2, fun q hq e => of_decide_eq_true (List.all_eq_true.mp ok.2 q hq) e, rfl⟩
     · cases h
+  | takeBack id =>
+    simp only [means, Option.map_eq_some_iff] at h
+    obtain ⟨a, found, h⟩ := h
+    exact ⟨a, List.mem_of_find?_eq_some found, by simpa using List.find?_some found, h.symm⟩
 
-/-- **Signature scope theorem for `setAllowance`:** the generated ask carries `forSigners = some [s.me.key]`,
-    so by `signature_scope_isolated`, no other principal `other ≠ s.me.key` is ever presented as a signer to the account contract. -/
-theorem setAllowance_scoped {s : State} {newLimit : Nat} {once : Digest32} {b : IntentBody}
-    (hb : (Command.setAllowance newLimit).body s once = some b) {other : PrincipalId} (hne : other ≠ s.me.key) :
-    ∀ a ∈ b.asks, other ∉ askSigners b a := by
-  dsimp only [Command.body] at hb
-  split at hb
-  · cases hb
-    intro a ha
-    simp only [List.mem_singleton] at ha
-    subst ha
-    exact signature_scope_isolated rfl (by simp [hne])
-  · cases hb
+private theorem same_money {a b : Nat} {c : Currency} (h : money a c = money b c) : a = b := (Pay.amount_then h).1
 
-/-- **Offer row-terms theorem:** `layOffer` lays a row owned by `s.me.key` (zero free outflow to anyone else)
-    with `least = wantMin` and `days = days`. -/
-theorem layOffer_terms {s : State} {give wantMin days : Nat} {once : Digest32} {b : IntentBody}
-    (hb : (Command.layOffer give wantMin days).body s once = some b) (tx : Digest32) :
-    ∃ ls, Review.lines (fun _ => none) b.sources (b.gos tx) = some ls ∧
-      ls.all (fun l => l.free = false ∧ l.to_ = .one s.me.key) = true := by
-  dsimp only [Command.body] at hb
-  split at hb
-  · cases hb
-    refine ⟨[⟨.free (s.me.key, s.currency.asset), give, .one s.me.key, false⟩], ?_, by simp⟩
-    simp [IntentBody.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
-  · cases hb
+/-- **Same words, same bytes**, for all four, and for any two of them. -/
+theorem same_effect : rules.SameEffect := by
+  intro s me c d w hc hd once
+  suffices c = d by rw [this]
+  have hc := means_sound (me := me) hc
+  have hd := means_sound (me := me) hd
+  cases c with
+  | pay to much =>
+    obtain ⟨p, _, kp, _, _, only, title, _⟩ := hc
+    cases d with
+    | pay to' much' =>
+      obtain ⟨q, hq, kq, _, _, _, title', _⟩ := hd
+      have ⟨e, rest⟩ := Pay.amount_then (Pay.after (title.symm.trans title'))
+      rw [e, ← kp, ← kq, only q hq (Pay.after (Pay.after rest)).symm]
+    | offer => obtain ⟨_, _, _, rfl⟩ := hd; exact absurd (congrArg (·.toList.head?) title) (by simp [Pay.labelOf])
+    | allow => obtain ⟨_, _, _, _, _, _, rfl⟩ := hd; exact absurd (congrArg (·.toList.head?) title) (by simp [Pay.labelOf])
+    | takeBack => obtain ⟨_, _, _, rfl⟩ := hd; split at title <;> exact absurd (congrArg (·.toList.head?) title) (by simp [Pay.labelOf])
+  | offer g l n =>
+    obtain ⟨_, _, _, rfl⟩ := hc
+    cases d with
+    | pay => obtain ⟨_, _, _, _, _, _, title, _⟩ := hd; exact absurd (congrArg (·.toList.head?) title) (by simp [Pay.labelOf])
+    | offer g' l' n' =>
+      obtain ⟨_, _, _, e⟩ := hd
+      simp only [Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, true_and, and_true] at e
+      rw [same_money e.1, same_money e.2.1, Nat.repr_injective e.2.2]
+    | allow => obtain ⟨_, _, _, _, _, _, e⟩ := hd; simp at e
+    | takeBack => obtain ⟨_, _, _, e⟩ := hd; split at e <;> simp at e
+  | allow to much n =>
+    obtain ⟨p, _, kp, _, _, only, rfl⟩ := hc
+    cases d with
+    | pay => obtain ⟨_, _, _, _, _, _, title, _⟩ := hd; exact absurd (congrArg (·.toList.head?) title) (by simp [Pay.labelOf])
+    | offer => obtain ⟨_, _, _, e⟩ := hd; simp at e
+    | allow to' much' n' =>
+      obtain ⟨q, hq, kq, _, _, _, e⟩ := hd
+      simp only [Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, true_and, and_true] at e
+      rw [same_money e.2.1, Nat.repr_injective e.2.2, ← kp, ← kq, only q hq e.1.symm]
+    | takeBack => obtain ⟨_, _, _, e⟩ := hd; split at e <;> simp at e
+  | takeBack id =>
+    obtain ⟨a, _, ka, wa⟩ := hc
+    cases d with
+    | pay => obtain ⟨_, _, _, _, _, _, title, _⟩ := hd; subst wa; split at title <;> exact absurd (congrArg (·.toList.head?) title) (by simp [Pay.labelOf])
+    | offer => obtain ⟨_, _, _, e⟩ := hd; subst wa; split at e <;> simp at e
+    | allow => obtain ⟨_, _, _, _, _, _, e⟩ := hd; subst wa; split at e <;> simp at e
+    | takeBack id' =>
+      obtain ⟨b, hb, kb, wb⟩ := hd
+      rw [← ka, ← kb]
+      rw [wa] at wb
+      split at wb <;> split at wb <;> simp only [Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, reduceCtorEq, false_and, true_and, and_true] at wb
+      · rename_i plain _
+        rw [of_decide_eq_true (List.all_eq_true.mp plain b hb) (Pay.after wb).symm]
+      · rw [wb.2]
 
-/-- **End-to-end Guard + Ledger theorem for ANY Account app (`p : App rules`, zero author proof needed):**
-    - Every payment sent was within the user's balance AND allowance limit and matched `means` on a renderer-filled action button.
-    - Every offer and allowance change passed through the Guard's Top-Layer `sheet`.
-    - Every `setAllowance` ask strictly isolates signatures to `s.me.key` alone. -/
-theorem account_from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)}
-    {k : Known rules} {m : p.Model} (run : Guard.Run p tr sent k m) :
-    ∀ x ∈ sent,
-      match x.command with
-      | .pay to much =>
-          ∃ who ∈ x.known.state.others, who.key = to ∧ 0 < much ∧ much ≤ x.known.state.me.has ∧ much ≤ x.known.state.allowanceLimit ∧ x.sentence.kind = .action
-      | .layOffer give wantMin days =>
-          0 < give ∧ give ≤ x.known.state.me.has ∧ 0 < wantMin ∧ 0 < days ∧ x.sentence.kind = .sheet
-      | .setAllowance newLimit =>
-          x.sentence.kind = .sheet ∧
-          ∀ once b, (Command.setAllowance newLimit).body x.known.state once = some b →
-            ∀ other, other ≠ x.known.state.me.key → ∀ a ∈ b.asks, other ∉ askSigners b a := by
-  intro x hx
-  have hm := Guard.always_means run x hx
-  have hs := means_sound (me := x.known.me) hm
-  match x, hm, hs with
-  | ⟨xk, xs, .pay to much, _⟩, _, hs => exact hs
-  | ⟨xk, xs, .layOffer give wantMin days, _⟩, _, hs => exact hs
-  | ⟨xk, xs, .setAllowance newLimit, _⟩, _, hs =>
-    exact ⟨hs, fun once b hb other hne => setAllowance_scoped hb hne⟩
+/-- **Only a payment gives money away.** Whatever else is signed here lays or takes back a row that stays theirs. -/
+theorem stays_mine {s : State} {c : Command} {once : Digest32} {b : IntentBody} (h : c.body s once = some b) :
+    b.signers = [s.me.key] ∧ b.asks = [] ∧ ∀ t ∈ b.takes, t.by_ = s.me.key ∧ (t.to_ = .one s.me.key ∨ ∃ to, c = .pay to t.amount.val ∧ t.to_ = .one to ∧ t.laid = none) := by
+  cases c <;> simp only [Command.body, Option.bind_eq_some_iff] at h
+  case takeBack =>
+    obtain ⟨a, _, h⟩ := h
+    split at h <;> cases h
+    exact ⟨rfl, rfl, by simp [entry]⟩
+  all_goals split at h <;> cases h; exact ⟨rfl, rfl, by simp [entry]⟩
 
--- ---- Expressive UI for the flagship Account + Rows app
+-- ---- What somebody has before them
 
-inductive Tab | send | offers | allowance deriving DecidableEq
+inductive Tab | send | aside deriving DecidableEq
+def Tab.key : Tab → String | .send => "send" | .aside => "aside"
+def Tab.of (k : String) : Tab := if k = "aside" then .aside else .send
+/-- What to set money aside for. -/
+inductive Why | offer | allowance deriving DecidableEq
+def Why.key : Why → String | .offer => "offer" | .allowance => "allowance"
+def Why.of (k : String) : Why := if k = "allowance" then .allowance else .offer
+
+inductive Became | done | refused (why : String)
 structure Model where
   tab : Tab := .send
-  to : Option ByteArray := none
-  typedAmount : String := ""
-  offerGive : String := ""
-  offerWant : String := ""
-  offerDays : String := "7"
-  newLimit : String := ""
-  busy : Option String := none
-  done : Option String := none
-
+  why : Why := .offer
+  /-- Whom, by `Person.id`. -/
+  to : String := ""
+  much : String := ""
+  price : String := ""
+  days : String := "7"
+  busy : Bool := false
+  last : Option Became := none
 inductive Happens
   | tab (t : Tab)
-  | pick (who : ByteArray)
-  | amount (s : String)
-  | offerGive (s : String)
-  | offerWant (s : String)
-  | offerDays (s : String)
-  | newLimit (s : String)
-  | started (label : String)
+  | why (w : Why)
+  | pick (id : String)
+  | much (s : String)
+  | price (s : String)
+  | days (s : String)
+  | started
   | clear
 
-def Tab.key : Tab → String | .send => "send" | .offers => "offers" | .allowance => "allowance"
-def Tab.of (k : String) : Tab := if k = "offers" then .offers else if k = "allowance" then .allowance else .send
-def parseNatAux : List UInt8 → Nat → Option Nat
-  | [], n => some n
-  | c :: cs, n => (Pay.digit? c).bind fun d => parseNatAux cs (n * 10 + d)
-def parseNat (s : String) : Option Nat := match s.toByteArray.data.toList with
-  | [] => none
-  | cs => parseNatAux cs 0
+/-- A whole number that somebody typed. 46 is the point. -/
+def count (s : String) : Option Nat := if s.toByteArray.data.toList.contains 46 then none else (Pay.typed s).map (· / 100)
+def State.pick (s : State) (id : String) : Option Person := s.others.find? (·.id = id)
 
 abbrev V := View Happens Command
+/-- What the typed amounts and the chosen person come to. -/
+def Model.payment (s : State) (m : Model) : Option Command := (s.pick m.to).bind fun p => (Pay.typed m.much).map (.pay p.key)
+def Model.aside (s : State) (m : Model) : Option Command := (Pay.typed m.much).bind fun n => (count m.days).bind fun d => match m.why with
+  | .offer => (Pay.typed m.price).map (.offer n · d)
+  | .allowance => (s.pick m.to).map (.allow ·.key n d)
 
+def people (s : State) (m : Model) (label : String) : V :=
+  <Select fullWidth label={label} value={m.to} onChange={.pick}>{.each s.others (·.id) fun p => <MenuItem value={p.id}>{p.shown}</MenuItem>}</Select>
 def sendTab (s : State) (m : Model) : V :=
-  let picked := m.to.bind s.byKey
-  let amt := Pay.typed m.typedAmount
-  (<Card variant="outlined"><CardContent><Stack spacing={2}>
-    <Stack direction="row" spacing={1} sx={{flexWrap: "wrap"}}>
-      {.each s.others (·.id) fun p =>
-        <Chip label={p.name ++ " (" ++ p.source.tag ++ ")"} color={if m.to == some p.key then "primary" else "default"} onClick={.pick p.key}/>}
-    </Stack>
-    <TextField label="Amount" value={m.typedAmount} onChange={.amount}/>
-    {match picked, amt with
-      | some p, some n =>
-        if n > 0 && n ≤ s.me.has && n ≤ s.allowanceLimit && s.only p then
-          <Button variant="contained" disabled={m.busy.isSome} send={Command.pay p.key n} after={.started "Payment"}>{"Pay " ++ Pay.amount n ++ " " ++ s.currency.name}</Button>
-        else <Button variant="contained" disabled>Exceeds balance or allowance</Button>
-      | _, _ => <Button variant="contained" disabled>Select recipient and amount</Button>}
-  </Stack></CardContent></Card>)
-
-def offersTab (s : State) (m : Model) : V :=
-  let g := Pay.typed m.offerGive
-  let w := Pay.typed m.offerWant
-  let d := parseNat m.offerDays
-  (<Card variant="outlined"><CardContent><Stack spacing={2}>
-    <TextField label={"Sell (" ++ s.currency.name ++ ")"} value={m.offerGive} onChange={.offerGive}/>
-    <TextField label={"Minimum price (" ++ s.quoteCurrency.name ++ ")"} value={m.offerWant} onChange={.offerWant}/>
-    <TextField label="Days" value={m.offerDays} onChange={.offerDays}/>
-    {match g, w, d with
-      | some gv, some wv, some dv =>
-        if gv > 0 && gv ≤ s.me.has && wv > 0 && dv > 0 then
-          <Button variant="contained" disabled={m.busy.isSome} sendSheet={Command.layOffer gv wv dv} after={.started "Offer"}>Create offer</Button>
-        else <Button variant="contained" disabled>Enter valid offer terms</Button>
-      | _, _, _ => <Button variant="contained" disabled>Enter offer terms</Button>}
-    {.each s.offers (·.rowId) fun o =>
-      <Typography variant="body2">{"Offer " ++ o.rowId ++ ": " ++ Pay.amount o.give ++ " for " ++ Pay.amount o.wantMin ++ " (" ++ o.days.repr ++ "d)"}</Typography>}
-  </Stack></CardContent></Card>)
-
-def allowanceTab (s : State) (m : Model) : V :=
-  let lim := Pay.typed m.newLimit
-  (<Card variant="outlined"><CardContent><Stack spacing={2}>
-    <TextField label={"New allowance (" ++ s.currency.name ++ ")"} value={m.newLimit} onChange={.newLimit}/>
-    {match lim with
-      | some lv => <Button variant="contained" disabled={m.busy.isSome} sendSheet={Command.setAllowance lv} after={.started "Allowance"}>Change account allowance</Button>
-      | none => <Button variant="contained" disabled>Enter allowance limit</Button>}
-  </Stack></CardContent></Card>)
+  <Stack spacing={2} sx={{alignItems: "flex-start"}}>
+    {people s m "To"}
+    <TextField fullWidth label={"Amount in " ++ s.currency.name} value={m.much} onChange={.much}/>
+    {match m.payment s with
+      | some c => <Button variant="contained" disabled={m.busy} send={c} after={.started}>Pay</Button>
+      | none => <Button variant="contained" disabled>Say whom and how much</Button>}
+  </Stack>
+def asideTab (s : State) (m : Model) : V :=
+  <Stack spacing={2} sx={{alignItems: "flex-start"}}>
+    <ToggleButtonGroup exclusive size="small" aria-label="What for" value={m.why.key} onChange={fun k => .why (.of k)}><ToggleButton value="offer">To sell</ToggleButton><ToggleButton value="allowance">For somebody to take</ToggleButton></ToggleButtonGroup>
+    <TextField fullWidth label={"Amount in " ++ s.currency.name} value={m.much} onChange={.much}/>
+    {match m.why with
+      | .offer => <TextField fullWidth label={"Price in " ++ s.quoteCurrency.name} value={m.price} onChange={.price}/>
+      | .allowance => people s m "Who"}
+    <TextField label="Days" value={m.days} onChange={.days}/>
+    {match m.aside s with
+      | some c => <Button variant="contained" disabled={m.busy} sendSheet={c} after={.started}>Set aside</Button>
+      | none => <Button variant="contained" disabled>Say how much and for what</Button>}
+    {.each s.asides (·.id) fun a => <Button variant="outlined" disabled={m.busy} send={Command.takeBack a.id} after={.started}>{"Take back " ++ a.shown s}</Button>}
+  </Stack>
 
 def view (k : Known rules) (m : Model) : V :=
-  let s := k.state
-  (<Container maxWidth="sm" sx={{py: 3}}>
-    <Stack spacing={2.5}>
-      <Card variant="outlined">
-        <CardContent>
-          <Stack spacing={0.5}>
-            <Typography variant="overline" color="textSecondary">Account balance</Typography>
-            <Typography variant="h4">{Pay.amount s.me.has ++ " " ++ s.currency.name}</Typography>
-            <Typography variant="body2" color="textSecondary">{"Final: " ++ Pay.amount s.me.final ++ " · Allowance: " ++ Pay.amount s.allowanceLimit ++ " " ++ s.currency.name}</Typography>
-          </Stack>
-        </CardContent>
-      </Card>
-      {match m.done with
-        | some msg => <Alert severity="success" onClose={.clear}>{msg}</Alert>
+  <Container maxWidth="sm" sx={{py: 3}}>
+    <Stack spacing={2}>
+      <Card variant="outlined"><CardContent>
+        <Typography color="textSecondary">Money of {k.state.me.name}</Typography>
+        <Typography variant="h4">{money k.state.me.has k.state.currency}</Typography>
+        <Typography color="textSecondary">{Pay.settled k.state.payers}</Typography>
+      </CardContent></Card>
+      {match m.last with
+        | some .done => <Alert severity="success" onClose={.clear}>Done</Alert>
+        | some (.refused why) => <Alert severity="error" onClose={.clear}><AlertTitle>Not done</AlertTitle>{why}</Alert>
         | none => .nothing}
-      <Tabs value={m.tab.key} onChange={fun t => .tab (.of t)}>
-        <Tab value="send" label="Pay"/>
-        <Tab value="offers" label="Offers"/>
-        <Tab value="allowance" label="Allowance"/>
-      </Tabs>
+      <Tabs aria-label="What to do" value={m.tab.key} onChange={fun t => .tab (.of t)}><Tab value="send" label="Pay"/><Tab value="aside" label="Set aside"/></Tabs>
       {match m.tab with
-        | .send => sendTab s m
-        | .offers => offersTab s m
-        | .allowance => allowanceTab s m}
+        | .send => sendTab k.state m
+        | .aside => asideTab k.state m}
     </Stack>
-  </Container>)
+  </Container>
 
 def next (_ : Known rules) (m : Model) : Happens → Model
   | .tab t => { m with tab := t }
-  | .pick who => { m with to := some who }
-  | .amount s => { m with typedAmount := s }
-  | .offerGive s => { m with offerGive := s }
-  | .offerWant s => { m with offerWant := s }
-  | .offerDays s => { m with offerDays := s }
-  | .newLimit s => { m with newLimit := s }
-  | .started lbl => { m with busy := some lbl, done := none }
-  | .clear => { m with done := none }
-
+  | .why w => { m with why := w }
+  | .pick id => { m with to := id }
+  | .much s => { m with much := s }
+  | .price s => { m with price := s }
+  | .days s => { m with days := s }
+  | .started => { m with busy := true, last := none }
+  | .clear => { m with last := none }
+/-- What was typed is gone once it is done, and there still if it was refused. -/
 def answered (m : Model) (_ : Command) : Option String → Model
-  | none => { m with busy := none, done := some "Confirmed on ledger" }
-  | some why => { m with busy := none, done := some ("Refused: " ++ why) }
+  | none => { m with busy := false, last := some .done, much := "", price := "" }
+  | some why => { m with busy := false, last := some (.refused why) }
 
 def app : App rules where
   Model := Model
@@ -341,91 +309,31 @@ def app : App rules where
   answered := answered
   view := view
 
-/-- **Account app history law:** every command sent is sound under `Account.means` and scoped via `forSigners`,
-    and the app leaks zero external links or CAS fetches. -/
-def promise : HistoryLaw rules := fun tr =>
-  ∀ ev ∈ tr, ev.links = [] ∧ ev.fetches = [] ∧
-    ∀ s ∈ ev.sent,
-      match s.command with
-      | .pay _ much => 0 < much ∧ much ≤ s.known.state.me.has ∧ much ≤ s.known.state.allowanceLimit
-      | .layOffer give wantMin days => 0 < give ∧ give ≤ s.known.state.me.has ∧ 0 < wantMin ∧ 0 < days
-      | .setAllowance _ => s.sentence.kind = .sheet
+/-- Whole-history law: nothing on the screen fetches or leads anywhere, so nobody else hears of what is on it. -/
+def promise : HistoryLaw rules := fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []
 
-private theorem each_no_links {α : Type} (xs : List α) (key : α → String) (f : α → V)
-    (hf : ∀ x, (f x).links = [] ∧ (f x).fetches = []) :
-    (View.each xs key f).links = [] ∧ (View.each xs key f).fetches = [] := by
-  induction xs with
-  | nil => exact ⟨rfl, rfl⟩
-  | cons x xs ih =>
-    have ⟨h1, h2⟩ := hf x
-    simp only [View.each, View.all, List.map_cons, List.foldr_cons, View.links, View.fetches, h1, h2, List.nil_append]
-    exact ih
-
-private theorem view_no_links (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
-  have htab : (match m.tab with | .send => sendTab k.state m | .offers => offersTab k.state m | .allowance => allowanceTab k.state m).links = [] ∧
-      (match m.tab with | .send => sendTab k.state m | .offers => offersTab k.state m | .allowance => allowanceTab k.state m).fetches = [] := by
-    cases m.tab with
-    | send =>
-      have heach := each_no_links k.state.others (·.id) (fun p => <Chip label={p.name ++ " (" ++ p.source.tag ++ ")"} color={if m.to == some p.key then "primary" else "default"} onClick={.pick p.key}/>) (fun _ => ⟨rfl, rfl⟩)
-      unfold sendTab
-      dsimp only
-      split
-      · split <;> (simp only [View.links, View.fetches, Bool.false_eq_true, ↓reduceIte, Option.toList_none, List.nil_append, List.append_nil]; exact heach)
-      · simp only [View.links, View.fetches, Bool.false_eq_true, ↓reduceIte, Option.toList_none, List.nil_append, List.append_nil]; exact heach
-    | offers =>
-      have ho := each_no_links k.state.offers (·.rowId) (fun o => <Typography variant="body2">{"Offer " ++ o.rowId ++ ": " ++ Pay.amount o.give ++ " for " ++ Pay.amount o.wantMin ++ " (" ++ o.days.repr ++ "d)"}</Typography>) (fun _ => ⟨rfl, rfl⟩)
-      unfold offersTab
-      dsimp only
-      split
-      · split <;> (simp only [View.links, View.fetches, Bool.false_eq_true, ↓reduceIte, Option.toList_none, List.nil_append, List.append_nil]; exact ho)
-      · simp only [View.links, View.fetches, Bool.false_eq_true, ↓reduceIte, Option.toList_none, List.nil_append, List.append_nil]; exact ho
-    | allowance =>
-      unfold allowanceTab
-      dsimp only
-      split <;> exact ⟨rfl, rfl⟩
-  have hdone : (match m.done with | some msg => <Alert severity="success" onClose={.clear}>{msg}</Alert> | none => .nothing : V).links = [] ∧
-      (match m.done with | some msg => <Alert severity="success" onClose={.clear}>{msg}</Alert> | none => .nothing : V).fetches = [] := by
-    cases m.done <;> exact ⟨rfl, rfl⟩
+private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
+  have send : (sendTab k.state m).links = [] ∧ (sendTab k.state m).fetches = [] := by
+    unfold sendTab people; cases m.payment k.state <;> simp [ui]
+  have aside : (asideTab k.state m).links = [] ∧ (asideTab k.state m).fetches = [] := by
+    unfold asideTab people; cases m.why <;> cases m.aside k.state <;> simp [ui, View.each]
   unfold view
-  simp only [View.links, View.fetches, htab.1, htab.2, hdone.1, hdone.2, List.append_nil, List.nil_append]
-  exact ⟨rfl, rfl⟩
+  rcases m.last with _ | (_ | _) <;> cases m.tab <;> simp [ui, send, aside]
 
 theorem keeps : app.KeepsHistory promise := by
   intro tr sent k m run
   induction run with
-  | start k =>
-    intro ev hev
-    simp only [List.mem_singleton] at hev; subst hev
-    exact ⟨(view_no_links k app.start).1, (view_no_links k app.start).2, fun _ h => by cases h⟩
-  | @told _ _ _ m l _ ih =>
-    intro ev hev
-    rcases List.mem_append.mp hev with h | h
-    · exact ih ev h
-    · simp only [List.mem_singleton] at h; subst h
-      exact ⟨(view_no_links l m).1, (view_no_links l m).2, fun _ h => by cases h⟩
-  | @answered _ _ k m c why _ ih =>
-    intro ev hev
-    rcases List.mem_append.mp hev with h | h
-    · exact ih ev h
-    · simp only [List.mem_singleton] at h; subst h
-      exact ⟨(view_no_links k (app.answered m c why)).1, (view_no_links k (app.answered m c why)).2, fun _ h => by cases h⟩
-  | @didLocal _ _ k m _ e _ _ ih =>
-    intro ev hev
-    rcases List.mem_append.mp hev with h | h
-    · exact ih ev h
-    · simp only [List.mem_singleton] at h; subst h
-      exact ⟨(view_no_links k (app.next k m e)).1, (view_no_links k (app.next k m e)).2, fun _ h => by cases h⟩
-  | @didSend _ _ k m _ _ c after sentence _ _ _ ok _ ih =>
-    intro ev hev
-    rcases List.mem_append.mp hev with h | h
-    · exact ih ev h
-    · simp only [List.mem_singleton] at h; subst h
-      refine ⟨(view_no_links k _).1, (view_no_links k _).2, fun s hs => ?_⟩
-      simp only [Option.mem_def, Option.some.injEq] at hs; subst hs
-      have hs := means_sound (me := k.me) ok
-      match c, ok, hs with
-      | .pay to much, _, ⟨_, _, _, h1, h2, h3, _⟩ => exact ⟨h1, h2, h3⟩
-      | .layOffer give wantMin days, _, ⟨h1, h2, h3, h4, _⟩ => exact ⟨h1, h2, h3, h4⟩
-      | .setAllowance _, _, h1 => exact h1
+  | start k => intro e he; cases List.mem_singleton.mp he; exact view_quiet k app.start
+  | told l _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet l _
+  | answered _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
+  | didLocal _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
+  | didSend _ _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
+
+/-- info: 'Account.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms same_effect
+/-- info: 'Account.stays_mine' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms stays_mine
+/-- info: 'Account.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms keeps
 
 end Account

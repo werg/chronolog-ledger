@@ -16,6 +16,8 @@ example : ["", ".5", "12.", "12.505", "1x", "-1", "1,5", " 1", "٣"].map typed =
 example : offer mine "b" "12.5" = some (bea, 1250) := by rfl
 example : offer mine "b" "50.01" = none := by rfl
 example : offer { mine with others := [bea, ⟨"c".toUTF8, "c", "Bea", .directory, 0, 0⟩] } "b" "12.5" = none := by rfl
+/-- A stranger can also write what looks like who gave the name. Then nothing is paid to either. -/
+example : offer { mine with others := [⟨"c".toUTF8, "c", "Bea", .selfDeclared "x) (directory", 0, 0⟩, ⟨"d".toUTF8, "d", "Bea (self-declared x)", .directory, 0, 0⟩] } "d" "12.5" = none := by rfl
 /-- A stranger calling themselves "Bea" (self-declared) is distinguished by provenance from directory Bea. -/
 theorem words : labelOf mine bea 1250 = "Pay 12.50 points to Bea (directory)" := by decide
 example : rules.means mine "me" ⟨bea.key, 1250⟩ = some ⟨.action, "Pay 12.50 points to Bea (directory)", [], none, "en"⟩ := by decide
@@ -30,9 +32,13 @@ end PayChecks
 
 /-- info: 'Pay.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.keeps
+/-- info: 'Pay.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pay.same_effect
 /-- info: 'Pay.no_second' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.no_second
 /-- info: 'Pay.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.from_press_to_ledger
 /-- info: 'Pay.does_just_that' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.does_just_that
+/-- info: 'Account.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Account.from_press_to_ledger

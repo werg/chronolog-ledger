@@ -1,5 +1,6 @@
 import Ui
 import ChronologLedger.Types
+import Std.Data.String.ToNat
 open Ui
 
 /-! # An app over a ledger: somebody's money, and paying others with it (Spec 19) -/
@@ -21,6 +22,50 @@ def typed (s : String) : Option Nat := match s.toByteArray.data.toList with
   | [] | 46 :: _ => none
   | cs => whole cs 0
 
+-- ---- Words that tell one amount from another
+
+private theorem digit_one : ∀ d : Nat, d < 10 → d.repr.toList.length = 1 := by decide
+/-- Two amounts that look the same are the same. -/
+theorem amount_inj {a b : Nat} (h : amount a = amount b) : a = b := by
+  have h := congrArg String.toList h
+  simp only [amount, String.toList_append] at h
+  obtain ⟨h, last⟩ := List.append_inj' h (by rw [digit_one _ (Nat.mod_lt _ (by decide)), digit_one _ (Nat.mod_lt _ (by decide))])
+  obtain ⟨h, tenth⟩ := List.append_inj' h (by rw [digit_one _ (Nat.mod_lt _ (by decide)), digit_one _ (Nat.mod_lt _ (by decide))])
+  obtain ⟨h, _⟩ := List.append_inj' h rfl
+  have h := Nat.repr_injective (String.toList_injective h)
+  have tenth := Nat.repr_injective (String.toList_injective tenth)
+  have last := Nat.repr_injective (String.toList_injective last)
+  omega
+
+theorem no_space {n : Nat} : ' ' ∉ (amount n).toList := by
+  have digits (n : Nat) : ' ' ∉ n.repr.toList := fun h => by
+    rw [Nat.toList_repr] at h
+    exact absurd (Nat.isDigit_of_mem_toDigits (by decide) (by decide) h) (by decide)
+  simp only [amount, String.toList_append, List.mem_append, not_or]
+  exact ⟨⟨⟨digits _, by decide⟩, digits _⟩, digits _⟩
+
+/-- A text up to its first space, and what comes after that. -/
+theorem cut : ∀ {xs ys r t : List Char}, ' ' ∉ xs → ' ' ∉ ys → xs ++ ' ' :: r = ys ++ ' ' :: t → xs = ys ∧ r = t
+  | [], [], _, _, _, _, h => by simpa using h
+  | [], y :: _, _, _, _, hy, h => by simp only [List.nil_append, List.cons_append, List.cons.injEq] at h; exact absurd (h.1 ▸ List.mem_cons_self) hy
+  | x :: _, [], _, _, hx, _, h => by simp only [List.nil_append, List.cons_append, List.cons.injEq] at h; exact absurd (h.1 ▸ List.mem_cons_self) hx
+  | x :: xs, y :: ys, _, _, hx, hy, h => by
+    simp only [List.cons_append, List.cons.injEq] at h
+    have ⟨e, r⟩ := cut (fun i => hx (List.mem_cons_of_mem _ i)) (fun i => hy (List.mem_cons_of_mem _ i)) h.2
+    exact ⟨by rw [h.1, e], r⟩
+
+/-- An amount, a space and more: both can be told from the whole. -/
+theorem amount_then {a b : Nat} {s t : String} (h : amount a ++ " " ++ s = amount b ++ " " ++ t) : a = b ∧ s = t := by
+  have h := congrArg String.toList h
+  simp only [String.toList_append, List.append_assoc] at h
+  have ⟨e, r⟩ : (amount a).toList = (amount b).toList ∧ s.toList = t.toList := cut no_space no_space (by simpa using h)
+  exact ⟨amount_inj (String.toList_injective e), String.toList_injective r⟩
+
+theorem after {p s t : String} (h : p ++ s = p ++ t) : s = t := by
+  have h := congrArg String.toList h
+  rw [String.toList_append, String.toList_append] at h
+  exact String.toList_injective (List.append_cancel_left h)
+
 -- ---- What the owner of a log fixes: state, payment bytes, and truthful `means` with name provenance
 
 structure Person where
@@ -34,6 +79,8 @@ structure Person where
   has : Nat
   /-- What of it is final. -/
   final : Nat
+/-- What somebody is called here: their name, and who says so. -/
+def Person.shown (p : Person) : String := p.name ++ " (" ++ p.source.tag ++ ")"
 /-- What is paid with: what it is called, and which asset of which ledger that is. -/
 structure Currency where
   name : String
@@ -64,11 +111,10 @@ def Payment.bytes (at_ : Where) (p : Payment) (once : Digest32) : Option ByteArr
   if h : p.much < 2^256 then (encodeLedgerCbor (encodeIntentBody (body at_ p.to ⟨p.much, h⟩ once))).toOption else none
 
 def labelOf (s : State) (to : Person) (much : Nat) : String :=
-  "Pay " ++ amount much ++ " " ++ s.currency.name ++ " to " ++ to.name ++ " (" ++ to.source.tag ++ ")"
+  "Pay " ++ (amount much ++ " " ++ (s.currency.name ++ (" to " ++ to.shown)))
 
-/-- Nobody else in `others` has the same name and provenance. -/
-def State.only (s : State) (p : Person) : Bool :=
-  s.others.all fun q => decide (q.name = p.name ∧ q.source = p.source → q.key = p.key)
+/-- Nobody else in `others` is called the same. What counts is all that can be read: somebody may well have " (directory)" in their name. -/
+def State.only (s : State) (p : Person) : Bool := s.others.all fun q => decide (q.shown = p.shown → q.key = p.key)
 
 /-- Owner's structured `means`: includes recipient name, provenance, exact amount, and currency. -/
 def means (s : State) (_ : String) (p : Payment) : Option Sentence :=
@@ -88,7 +134,7 @@ def rules : Signed where
 /-- Any payment permitted by `means` has a uniquely named recipient in `others`, positive amount within balance, and exact title with name provenance. -/
 theorem means_sound {s : State} {me : String} {p : Payment} {w : Sentence} (h : means s me p = some w) :
     ∃ who ∈ s.others, who.key = p.to ∧ w = ⟨.action, labelOf s who p.much, [], none, "en"⟩ ∧
-      0 < p.much ∧ p.much ≤ s.me.has ∧ ∀ q ∈ s.others, q.name = who.name ∧ q.source = who.source → q.key = who.key := by
+      0 < p.much ∧ p.much ≤ s.me.has ∧ ∀ q ∈ s.others, q.shown = who.shown → q.key = who.key := by
   unfold means at h
   split at h
   · cases h
@@ -99,8 +145,19 @@ theorem means_sound {s : State} {me : String} {p : Payment} {w : Sentence} (h : 
       have eqKey : who.key = p.to := by simpa using List.find?_some found
       refine ⟨who, List.mem_of_find?_eq_some found, eqKey, rfl, ok.1.1.1.1, ok.1.1.1.2, ?_⟩
       intro q hq e
-      simpa [e.1, e.2] using List.all_eq_true.mp ok.1.1.2 q hq
+      exact of_decide_eq_true (List.all_eq_true.mp ok.1.1.2 q hq) e
     · cases h
+
+/-- **Same words, same bytes:** what stands on the button says whom it pays, and how much. -/
+theorem same_effect : rules.SameEffect := by
+  intro s me p q w hp hq once
+  obtain ⟨a, _, ka, wa, _, _, only⟩ := means_sound (me := me) hp
+  obtain ⟨b, hb, kb, wb, _⟩ := means_sound (me := me) hq
+  have title := after ((Sentence.mk.injEq .. ▸ wa.symm.trans wb).2.1)
+  have ⟨much, rest⟩ := amount_then title
+  have key := only b hb (after (after rest)).symm
+  obtain ⟨to, n⟩ := p; obtain ⟨to', n'⟩ := q
+  simp only at ka kb much; subst much; subst ka; subst kb; rw [key]
 
 -- ---- What somebody has before them
 

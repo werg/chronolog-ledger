@@ -1,15 +1,78 @@
-import Pay
+import Account
 import ChronologLedger.Window
 
 /-!
 # From a press to what the ledger does — for ANY app under the Guard (Spec 19 §4)
 
-Because the Guard enforces `Pay.rules.means` directly, `from_press_to_ledger` holds for **any** app
-`p : App rules` without needing any per-app command-meaning proof from its author!
+The Guard lets nothing through but what the owner's `means` says, so all of this holds for any app over these rules, with nothing for its author to prove.
+`most` is the part that all rules over a ledger share: what the commands they let through take from somebody bounds what leaves them, over any history.
 -/
 
-namespace Pay
+namespace OnLedger
 open Ui ChronologLedger ChronologLedger.Window ChronologLedger.Review
+
+/-- What the Guard's key signs for a command, and the lines that it comes to on the ledger. -/
+structure Made where
+  body : IntentBody
+  bytes : ByteArray
+  are : encodeLedgerCbor (encodeIntentBody body) = .ok bytes
+  look : Look
+  lines : List Line
+  shown : ∀ tx, Review.lines look body.sources (body.gos tx) = some lines
+
+def nameOf (bytes : ByteArray) : Digest32 := prefixedHash "chronolog-ledger/tx/v2" bytes
+theorem Made.name (m : Made) : txId m.body = .ok (nameOf m.bytes) := by simp only [txId, prefixedCbor, m.are, Except.map, nameOf]
+
+/-- **All that is asked of the Guard's key**: it signs what it is handed, `made`, and nothing else. -/
+structure OnlyMade (me : PrincipalId) (made : List Made) (txs : List Step) : Prop where
+  signs : ∀ x ∈ txs, Used me x → ∃ y ∈ made, nameOf y.bytes = x.did.prepared.id
+  apart : ∀ x ∈ txs, ∀ y ∈ made, nameOf y.bytes = x.did.prepared.id → y.body = x.tx.body
+  key : ∀ x ∈ txs, me ∉ x.did.loaded.things.map (·.id)
+
+/-- How an owner's commands are written: just what `bytes` gives the key. -/
+structure Writes (r : Signed) where
+  make : r.State → r.Command → Digest32 → Option Made
+  same : ∀ s c once, (make s c once).map (·.bytes) = r.bytes s c once
+def Writes.all {r : Signed} (w : Writes r) (sent : List (Sent r)) (onces : List Digest32) : List Made := (sent.zip onces).filterMap fun (x, once) => w.make x.known.state x.command once
+
+theorem Writes.bounded {r : Signed} (w : Writes r) (k : AccountKey) (takes : r.State → r.Command → Nat) (is : ∀ s c once m, w.make s c once = some m → leaves k m.lines ≤ takes s c) :
+    ∀ (sent : List (Sent r)) (onces : List Digest32), ((w.all sent onces).map fun m => leaves k m.lines).sum ≤ (sent.map fun x => takes x.known.state x.command).sum
+  | [], _ => Nat.le_refl _
+  | _ :: _, [] => Nat.zero_le _
+  | x :: sent, once :: onces => by
+    have rest := w.bounded k takes is sent onces
+    simp only [Writes.all, List.zip_cons_cons, List.filterMap_cons, List.map_cons, List.sum_cons] at rest ⊢
+    split
+    · omega
+    · rename_i m e
+      have := is _ _ _ _ e
+      simp only [List.map_cons, List.sum_cons]
+      omega
+
+/-- **What leaves somebody is at most what was sent takes from them**, whatever else anybody does on the ledger meanwhile. -/
+theorem Writes.most {r : Signed} (w : Writes r) {s t : LedgerState} {me : PrincipalId} (asset : ResourceId) (takes : r.State → r.Command → Nat)
+    (is : ∀ s c once m, w.make s c once = some m → leaves (me, asset) m.lines ≤ takes s c)
+    (sent : List (Sent r)) (onces : List Digest32) {txs : List Step} {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
+    (only : OnlyMade me (w.all sent onces) txs) :
+    balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => takes x.known.state x.command).sum := by
+  let yes : List Window.Yes := (w.all sent onces).map fun m => ⟨nameOf m.bytes, m.body, m.look, m.lines⟩
+  have window : OnlyWindow me yes txs := by
+    refine ⟨fun v hv => ?_, fun z hz u => ?_, fun z hz v hv e => ?_, only.key⟩
+    · obtain ⟨m, _, rfl⟩ := List.mem_map.mp hv
+      exact ⟨m.name, m.shown _⟩
+    · obtain ⟨m, hm, e⟩ := only.signs z hz u
+      exact ⟨_, List.mem_map.mpr ⟨m, hm, rfl⟩, e⟩
+    · obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hv
+      exact only.apart z hz m hm e
+  have most := never_more_than_shown asset history good timely forward window
+  have fewer := w.bounded (me, asset) takes is sent onces
+  simp only [yes, List.map_map, Function.comp_def] at most
+  omega
+
+end OnLedger
+
+namespace Pay
+open Ui OnLedger ChronologLedger ChronologLedger.Window ChronologLedger.Review
 
 structure Handed where
   at_ : Where
@@ -73,71 +136,90 @@ theorem does_just_that (h : transition c s tx = .accepted a) (good : Good s) {p 
 
 theorem or_nothing {code : String} {stage fuel : Nat} (h : transition c s tx = .rejected code stage fuel) : (transition c s tx).state s = s := by rw [h]; rfl
 
-def handed (sent : List (Sent rules)) (onces : List Digest32) : List Handed := (sent.zip onces).filterMap fun (x, once) => hand x.known.state x.command once
+def Handed.made (h : Handed) : Made := ⟨h.body, h.bytes, h.are, fun _ => none, [h.line], h.lines_⟩
+def writes : Writes rules where
+  make s p once := (hand s p once).map Handed.made
+  same s p once := by rw [Option.map_map]; exact hand_bytes s p once
 
-theorem handed_sent : ∀ (sent : List (Sent rules)) (onces : List Digest32), ((handed sent onces).map fun h => (h.at_, h.payment)).Sublist (sent.map fun x => (State.at_ x.known.state, x.command))
-  | [], _ => .slnil
-  | _ :: _, [] => List.nil_sublist _
-  | x :: sent, once :: onces => by
-    have rest := handed_sent sent onces
-    simp only [handed, List.zip_cons_cons, List.filterMap_cons, List.map_cons] at rest ⊢
-    split
-    · exact rest.cons _
-    · rename_i h e
-      obtain ⟨at_, is⟩ := hand_is e
-      simp only [List.map_cons, at_, is]
-      exact rest.cons_cons _
-
-def nameOf (bytes : ByteArray) : Digest32 := prefixedHash "chronolog-ledger/tx/v2" bytes
-theorem Handed.name (h : Handed) : txId h.body = .ok (nameOf h.bytes) := by
-  simp only [txId, prefixedCbor, h.are, Except.map, nameOf]
-
-/-- **All that is asked of the Guard's key**: it signs what it is handed, `made`, and nothing else. -/
-structure OnlyHanded (me : PrincipalId) (made : List Handed) (txs : List Step) : Prop where
-  signs : ∀ x ∈ txs, Used me x → ∃ y ∈ made, nameOf y.bytes = x.did.prepared.id
-  apart : ∀ x ∈ txs, ∀ y ∈ made, nameOf y.bytes = x.did.prepared.id → y.body = x.tx.body
-  key : ∀ x ∈ txs, me ∉ x.did.loaded.things.map (·.id)
-
-theorem sum_of_fewer {α : Type} (f : α → Nat) {xs ys : List α} (h : xs.Sublist ys) : (xs.map f).sum ≤ (ys.map f).sum := by
-  induction h with
-  | slnil => exact Nat.le_refl _
-  | cons _ _ ih => simp only [List.map_cons, List.sum_cons]; omega
-  | cons_cons _ _ ih => simp only [List.map_cons, List.sum_cons]; omega
-
+/-- What a payment takes from an account. -/
 def Payment.from_ (p : Payment) (at_ : Where) (k : AccountKey) : Nat := if (at_.me, at_.asset) = k then p.much else 0
 
-/-- **From the press to the ledger — for ANY app under the Guard (zero author proof needed).**
-    Whatever app it is (even unproved!), whatever somebody did there, and whatever anybody else did on the ledger meanwhile:
+/-- **From the press to the ledger, for any app under the Guard.**
+    Whatever app it is, whatever somebody did there, and whatever anybody else did on the ledger meanwhile:
     what leaves an account of theirs is at most the sum of the payments from it that passed the Guard,
-    and each of those matched the owner's `means` (exact amount, currency, recipient, and name provenance). -/
+    and each of those is what the owner says of it: this much, of this currency, to this person. -/
 theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
     (run : Guard.Run p tr sent k m) (onces : List Digest32)
     {me : PrincipalId} {txs : List Step} {t : LedgerState} {ms : Nat}
     (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
-    (only : OnlyHanded me (handed sent onces) txs) :
+    (only : OnlyMade me (writes.all sent onces) txs) :
     (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => Payment.from_ x.command (State.at_ x.known.state) (me, asset)).sum) ∧
     ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none, "en"⟩ ∧
       0 < x.command.much ∧ x.command.much ≤ x.known.state.me.has := by
-  refine ⟨fun asset => ?_, fun x hx => ?_⟩
-  · let yes : List Window.Yes := (handed sent onces).map fun h => ⟨nameOf h.bytes, h.body, fun _ => none, [h.line]⟩
-    have window : OnlyWindow me yes txs := by
-      refine ⟨fun v hv => ?_, fun z hz u => ?_, fun z hz v hv e => ?_, only.key⟩
-      · obtain ⟨h, _, rfl⟩ := List.mem_map.mp hv
-        exact ⟨h.name, h.lines_ _⟩
-      · obtain ⟨h, hh, e⟩ := only.signs z hz u
-        exact ⟨_, List.mem_map.mpr ⟨h, hh, rfl⟩, e⟩
-      · obtain ⟨h, hh, rfl⟩ := List.mem_map.mp hv
-        exact only.apart z hz h hh e
-    have most := never_more_than_shown asset history good timely forward window
-    have sums : (yes.map fun v => leaves (me, asset) v.lines).sum ≤ (sent.map fun x => Payment.from_ x.command (State.at_ x.known.state) (me, asset)).sum := by
-      have fewer := sum_of_fewer (fun q : Where × Payment => q.2.from_ q.1 (me, asset)) (handed_sent sent onces)
-      simp only [List.map_map] at fewer
-      refine Nat.le_trans (Nat.le_of_eq ?_) fewer
-      simp only [yes, List.map_map]
-      congr 1
-      exact List.map_congr_left fun h _ => by simp [leaves, Handed.line, Payment.from_]
-    omega
+  refine ⟨fun asset => writes.most asset (fun s p => Payment.from_ p s.at_ (me, asset)) (fun s p once m e => ?_) sent onces history good timely forward only, fun x hx => ?_⟩
+  · obtain ⟨h, was, rfl⟩ := Option.map_eq_some_iff.mp e
+    obtain ⟨at_, is⟩ := hand_is was
+    simp [Handed.made, leaves, Handed.line, Payment.from_, at_, is]
   · obtain ⟨who, there, eqKey, eqW, pos, enough, _⟩ := means_sound (me := x.known.me) (Guard.always_means run x hx)
     exact ⟨who, there, eqKey, eqW, pos, enough⟩
 
 end Pay
+
+namespace Account
+open Ui OnLedger ChronologLedger ChronologLedger.Window ChronologLedger.Review
+
+/-- What a command takes from what its owner has free. Unless it is a payment it lies in a row then that is still theirs (`stays_mine`). -/
+def Command.free : Command → Nat
+  | .pay _ much | .offer much _ _ | .allow _ much _ => much
+  | .takeBack _ => 0
+
+/-- A row that they take back is one of theirs, of this currency. The ledger refuses it if it isn't. -/
+def State.look (s : State) : Look := fun _ => some (s.me.key, s.currency.asset)
+def State.takes (s : State) (k : AccountKey) (c : Command) : Nat := if (s.me.key, s.currency.asset) = k then c.free else 0
+
+theorem body_lines {s : State} {c : Command} {once : Digest32} {b : IntentBody} (h : c.body s once = some b) :
+    ∃ ls, (∀ tx, Review.lines s.look b.sources (b.gos tx) = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+  have one (from_ : RowSource) (o : Origin) (is : origin s.look from_ = some o) (much : U256) (to : PrincipalId) (laid : Option Laying) (tx : Digest32) :
+      Review.lines s.look (entry s once from_ much to laid).sources ((entry s once from_ much to laid).gos tx) = some [⟨o, much.val, .one to, laid.isNone⟩] := by
+    cases laid <;> simp [entry, IntentBody.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, is, bind, pure]
+  cases c with
+  | takeBack id =>
+    simp only [Command.body, Option.bind_eq_some_iff] at h
+    obtain ⟨a, _, h⟩ := h
+    split at h <;> cases h
+    exact ⟨_, one _ (.laid (s.me.key, s.currency.asset)) rfl _ _ _, fun k => by simp [leaves]⟩
+  | _ =>
+    simp only [Command.body] at h
+    split at h <;> cases h
+    exact ⟨_, one _ (.free (s.me.key, s.currency.asset)) rfl _ _ _, fun k => by simp [leaves, State.takes, Command.free]⟩
+
+def make (s : State) (c : Command) (once : Digest32) : Option Made :=
+  match is : c.body s once with
+  | none => none
+  | some b => match are : encodeLedgerCbor (encodeIntentBody b) with
+    | .error _ => none
+    | .ok bytes => some ⟨b, bytes, are, s.look, (Review.lines s.look b.sources (b.gos .empty)).getD [], fun tx => by obtain ⟨ls, all, _⟩ := body_lines is; rw [all, all]; rfl⟩
+
+def writes : Writes rules where
+  make := make
+  same s c once := by
+    simp only [make, rules, Command.bytes]
+    split <;> rename_i e <;> simp only [e, Option.map_none, Option.bind_none, Option.bind_some]
+    split <;> rename_i e <;> simp [e, Except.toOption]
+
+/-- **From the press to the ledger**, for any app over these rules: what leaves what somebody has free is at most what the commands take that passed the Guard, and each of them is what the owner says. -/
+theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
+    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {ms : Nat}
+    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum) ∧
+    ∀ x ∈ sent, means x.known.state x.known.me x.command = some x.sentence := by
+  refine ⟨fun asset => writes.most asset (fun s c => s.takes (me, asset) c) (fun s c once m e => ?_) sent onces history good timely forward only, fun x hx => Guard.always_means run x hx⟩
+  simp only [writes, make] at e
+  split at e
+  · cases e
+  · rename_i b is
+    split at e <;> cases e
+    obtain ⟨ls, all, most⟩ := body_lines is
+    simpa [all] using most (me, asset)
+
+end Account

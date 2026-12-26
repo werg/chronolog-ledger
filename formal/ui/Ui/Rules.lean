@@ -5,7 +5,7 @@ import Ui.Read
 # Worlds, truthful `means`, the Guard, composable worlds, and whole-history laws (Spec 19 §1–§7)
 
 1. Every `World` fixes `means : State → (me : String) → Command → Option Sentence`.
-2. Every `Rules` proves `SameEffect` (same words imply the same effect of `apply`) and domain truthfulness.
+2. The owner proves `SameEffect`, which `ui spec` asks for: the same words have the same effect (`Rules`) or are the same bytes for the key (`Signed`).
 3. The Guard enforces `means` and one-gesture-one-command for **every** app, with zero proof required from its author (`Guard.always_means`, `Guard.on_the_log`).
 4. Authors' proofs are freed for whole-history laws (`HistoryLaw`), liveness (`Liveness`), and 2-run leak-freedom (`NoLeak`) covering commands, links, and CAS image fetches.
 5. `World.combine` lets custom/alternative UIs span multiple topics, ledgers, and contracts.
@@ -46,6 +46,10 @@ structure Signed extends World where
   bytes : State → Command → (once : ByteArray) → Option ByteArray
 
 instance : CoeOut Signed World := ⟨Signed.toWorld⟩
+
+/-- **Same words, same bytes:** the same for a program whose rules live elsewhere. What two commands with the same words have the key sign is the same, but for `once`. -/
+def Signed.SameEffect (r : Signed) : Prop :=
+  ∀ s me c₁ c₂ w, r.means s me c₁ = some w → r.means s me c₂ = some w → ∀ once, r.bytes s c₁ once = r.bytes s c₂ once
 
 structure Entry (r : Rules) where
   tx : Tx
@@ -192,6 +196,12 @@ theorem Guard.same_words_same_effect {p : App (r : World)} (same : r.SameEffect)
   have hx' := Guard.always_means run x hx
   rw [← who] at hx' h'
   exact same x.known.state tx x.command c' x.sentence hx' h'
+
+/-- **The key signs what the words say:** any other command with these words would have been the same bytes. -/
+theorem Guard.same_words_same_bytes {r : Signed} {p : App (r : World)} (same : r.SameEffect) {tr sent k m} (run : Guard.Run p tr sent k m)
+    {x : Sent r} (hx : x ∈ sent) (c' : r.Command) (h' : r.means x.known.state x.known.me c' = some x.sentence) (once : ByteArray) :
+    r.bytes x.known.state x.command once = r.bytes x.known.state c' once :=
+  same _ _ _ _ _ (Guard.always_means run x hx) h' once
 
 -- ---- Whole-history laws, liveness, and 2-run non-interference (Spec 19 §5)
 
