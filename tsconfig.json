@@ -20,7 +20,8 @@
       "@chronolog-ledger/page/*": ["./packages/page/src/*.ts"],
       "@chronolog-ledger/ui/*": ["./packages/ui/src/*.ts"],
       "@chronolog-ledger/page": ["./packages/page/src/client.ts"],
-      "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"]
+      "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"],
+      "@chronolog/peer-session/browser": ["./packages/page/node_modules/@chronolog/peer-session/browser.d.ts"]
     }
   },
   "include": [
@@ -31,6 +32,7 @@
     "packages/ui/test/**/*.tsx",
     "conformance/**/*.ts",
     "bench/**/*.ts",
-    "examples/**/*.ts"
+    "examples/**/*.ts",
+    "scripts/**/*.ts"
   ]
 }

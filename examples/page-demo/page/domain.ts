@@ -1,5 +1,5 @@
-import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
-import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface'
+import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser'
 
 // The page's own topic holds names only: who is behind an account, and which asset is the group's
 // money. What anyone owns is the ledger's to say.
@@ -22,7 +22,7 @@ const applicationProgram = {
   },
   query(state) { return { ...EMPTY, ...state }; },
 };
-`;
+`
 
 export const definition = defineApplication({
   id: 'group-money',
@@ -46,13 +46,21 @@ export const definition = defineApplication({
       topic: 'names', query: 'names',
     }),
   },
-});
+})
 
-export const imports = { 'app/names': pinApplicationInterface(REDUCER, {
-  topic: 'names', commands: definition.commands, queries: definition.queries,
-}) };
+export const imports: Record<string, string> = {
+  'app/names': pinApplicationInterface(REDUCER, {
+    topic: 'names', commands: definition.commands, queries: definition.queries,
+  }),
+}
+
+interface TopicBinding {
+  readonly module: string | null
+  readonly domain?: string
+}
+
 // The ledger's own domain (`ledgerPageTopics()` in ledger.mjs), reserved here and bound by its owner once the log exists
-export const topics = {
+export const topics: Record<string, TopicBinding> = {
   names: { module: 'app/names' },
-  ...Object.fromEntries(['account/*', 'admitted/*', 'asset/*', 'program/*', 'row/*', 'supply/*'].map(topic => [topic, { module: null, domain: 'ledger' }])),
-};
+  ...Object.fromEntries(['account/*', 'admitted/*', 'asset/*', 'program/*', 'row/*', 'supply/*'].map((topic): [string, TopicBinding] => [topic, { module: null, domain: 'ledger' }])),
+}

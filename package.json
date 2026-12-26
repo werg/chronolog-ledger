@@ -10,7 +10,8 @@
   },
   "scripts": {
     "ui": "tsx packages/ui/scripts/ui.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:no-js": "node scripts/check-no-js.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && node scripts/check-no-js.ts",
     "test": "vitest run",
     "test:conformance": "vitest run conformance/",
     "lean:build": "cd formal/lean && lake build",
@@ -20,7 +21,7 @@
     "bench:fold": "node --import tsx bench/fold.ts",
     "bench:page": "node --import tsx bench/page.ts",
     "bench:transfers": "node --import tsx bench/transfers.ts",
-    "check:all": "node scripts/check-all.mjs"
+    "check:all": "node scripts/check-all.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
