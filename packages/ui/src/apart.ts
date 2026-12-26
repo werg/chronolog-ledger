@@ -3,7 +3,7 @@
  * where the device's keys are. An app that crashes or never comes to an end stops there, and the log goes on.
  */
 import type { AppModule } from './app.js'
-import { serveView, type PortLike } from './app-side.js'
+import { serveView, VIEWS_WITH, type PortLike } from './app-side.js'
 
 /** An app as this device made it. `code`: the text of the module, or null in a test without a browser. */
 export interface Loaded { readonly lean: AppModule; readonly code: string | null }
@@ -12,7 +12,7 @@ export interface Apart { readonly port: PortLike; close(): void }
 /** What the Worker runs. What packs `serveView` may have put calls of `__name` into it, which only names functions. */
 export const apartCode = (code: string): string => `${code}
 { const __name = f => f, serve = ${serveView.toString()};
-self.onmessage = e => { for (const port of e.ports) serve({ roots, call, now, read, make, items, into, out, bytesOf, list, app, rulesName, signed }, port); }; }
+self.onmessage = e => { for (const port of e.ports) serve({ ${VIEWS_WITH.join(', ')} }, port); }; }
 `
 
 /** The app for all tabs that show it: one Worker, as long as there is such a tab. */

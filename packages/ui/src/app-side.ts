@@ -33,8 +33,11 @@ export type AppToGuard =
 
 export type PortLike = Pick<MessagePort, 'postMessage' | 'addEventListener'> & { start?: () => void }
 
+/** What `serveView` has of an app's module. In a browser a Worker hands it over by these names (`apart.ts`), in text that no type check reads. */
+export const VIEWS_WITH = ['app', 'roots', 'call', 'now', 'read', 'make', 'items', 'into', 'out'] as const satisfies readonly (keyof AppModule)[]
+
 /** Its text is what that Worker runs, so it uses nothing but what it is given. */
-export function serveView(lean: AppModule, port: PortLike): void {
+export function serveView(lean: Pick<AppModule, (typeof VIEWS_WITH)[number]>, port: PortLike): void {
   const [, , , start, next, answeredFn, viewFn] = lean.read('Ui.App', lean.roots[lean.app])
   let model: Value = start
   let knownVal: Value | null = null

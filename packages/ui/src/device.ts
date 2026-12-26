@@ -160,7 +160,12 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
       for (const [ask, { tab, refuses }] of asked) if (tab === id) { asked.delete(ask); refuses(new Error('The page was closed before.')) }
     }
     const tab = (id: string, host: AppHost): void => {
-      const apart = host.open(why => { controller.stopped(why) }), controller = new GuardWorkerController(host.loaded.lean, apart.port, () => { host.stop('It does not answer any more.') })
+      const apart = host.open(why => {
+        controller.stopped(why)
+        // Nobody may wait for an answer just now. The tab hears it all the same
+        const it = tabs.get(id)
+        if (it?.controller === controller) { it.trouble = stopped(new Error(why)); emitFrame(id, it, controller.frame) }
+      }), controller = new GuardWorkerController(host.loaded.lean, apart.port, () => { host.stop('It does not answer any more.') })
       dropTab(id)
       tabs.set(id, { host, apart, controller, answered: 0, places: new Map(), top: [], trouble: null })
       for (const old of [...tabs.keys()].slice(0, -TABS)) dropTab(old)

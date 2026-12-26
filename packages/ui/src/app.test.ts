@@ -6,7 +6,8 @@ import { MessageChannel } from 'node:worker_threads'
 import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { AppHost } from './apart.js'
 import { makeApp, type AppMade, type AppModule, type Event, type Node, type Read } from './app.js'
 import { bindRules } from './bind.js'
 import { bundled, ofTopic, provedApp, type Known, type Shown } from './device.js'
@@ -217,6 +218,47 @@ describe('an app that takes stars', () => {
     const give = it.gesture('Button', 'onClick', ['here'])
     for (const words of [['Give 4 stars', 'and all funds'], ['Give 4', ' stars'], []]) expect(await it.say({ ...give, press: ++it.press, read: ['place', words] })).toMatchObject({ kind: 'refused', why: { reason: 'unread', unread: ['Give 4 stars'] } })
     expect(await it.say({ ...give, press: ++it.press })).toMatchObject({ kind: 'send', command: { stars: 4 } })
+  })
+})
+
+describe('an app in a Worker of its own, as a browser runs it', () => {
+  /** A browser's Worker, as far as an app needs one: it runs the text at its address, which has nothing of this module. */
+  class TextWorker {
+    onerror: ((event: { preventDefault(): void; message: string }) => void) | null = null
+    readonly #ready: Promise<void>
+    constructor(address: string) {
+      const scope: { onmessage?: (event: { ports: unknown[] }) => void } = {}
+      vi.stubGlobal('self', scope)
+      this.#ready = import(/* @vite-ignore */ address).then(() => { this.#heard = scope.onmessage })
+      this.#ready.catch(this.#broke)
+    }
+    #heard: ((event: { ports: unknown[] }) => void) | undefined
+    readonly #broke = (error: unknown) => { this.onerror?.({ preventDefault() {}, message: String(error) }) }
+    postMessage(_: null, ports: unknown[]) { this.#ready.then(() => { this.#heard!({ ports }) }).catch(this.#broke) }
+    terminate() {}
+  }
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('draws what it draws anywhere', async () => {
+    vi.stubGlobal('Worker', TextWorker)
+    const host = new AppHost({ lean, code: made.device }), of = known(task('a', 'Water the plants'))
+    const apart = host.open(why => { guard.stopped(why) }), guard = new GuardWorkerController(lean, apart.port)
+    closing.push(() => { apart.close() })
+    const there = await guard.told(of), here = await open(lean, of)
+    expect([...there.places]).toEqual([...here.places])
+  })
+
+  it('says so if it breaks before there is anything to show', async () => {
+    vi.stubGlobal('Worker', TextWorker)
+    let ready = () => {}
+    const slow = new Promise<void>(resolve => { ready = resolve }), world = { known: async () => { await slow; return known() }, concerns: () => true, send: async () => null, close() {} }
+    const served = await provedApp(bundled(lean, 'throw new Error("broken")'), () => world)({ app: { onChange: () => () => {} } as unknown as LogApplicationSession }), told: Shown[] = []
+    closing.push(() => { served.close() })
+    served.subscribe(m => told.push(m as Shown))
+    const opened = served.methods['app.open']('tab')
+    // The app is gone by the time that the log has a state for it
+    await new Promise(resolve => setTimeout(resolve, 200)); ready(); await opened
+    expect(told.at(-1)?.trouble).toMatch(/This app stopped.*broken/u)
   })
 })
 

@@ -11,9 +11,10 @@ import { chromium, firefox, webkit } from 'playwright-core'
 const [engine = 'chromium'] = process.argv.slice(2)
 const worker = (await build({ stdin: { resolveDir: fileURLToPath(new URL('../src', import.meta.url)), loader: 'ts', contents: `
   import { AppHost } from './apart.js'
+  import { VIEWS_WITH } from './app-side.js'
   import { GuardWorkerController } from './workers.js'
   // All that an app's module has, of which each of these gives its own \`read\`
-  const names = ['call', 'now', 'make', 'items', 'into', 'out', 'bytesOf', 'list', 'app', 'rulesName', 'signed'].map(n => n + ' = null').join(', ') + ', roots = {}'
+  const names = VIEWS_WITH.filter(n => n !== 'read').map(n => n + (n === 'roots' ? ' = {}' : ' = null')).join(', ')
   const run = (read: string) => new Promise<unknown>(resolve => {
     const host = new AppHost({ lean: null as never, code: 'const ' + names + ';\\nconst read = () => { ' + read + ' };\\n' })
     const { port } = host.open(why => resolve({ stopped: why }))
