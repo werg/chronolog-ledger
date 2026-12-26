@@ -70,7 +70,7 @@ inductive Happens
 /-- Nobody removes themselves. -/
 def State.others (s : State) (me : String) : List Person := s.people.filter (·.who ≠ me)
 def view (also : List Field) (k : Known (acts also)) (m : Model) : View Happens Command :=
-  .when k.state.admin <Container maxWidth="sm" sx={{py: 3}}>
+  .when (k.state.admin && !(k.state.others k.me).isEmpty) <Container maxWidth="sm" sx={{py: 3}}>
     <Card variant="outlined">
       <CardHeader title="Who is here" subheader="Whoever you remove is out at once"/>
       {.when m.trouble.isSome <CardContent><Alert severity="error"><AlertTitle>Not done</AlertTitle>{m.trouble.getD ""}</Alert></CardContent>}
@@ -91,7 +91,7 @@ def app (also : List Field) : App (acts also) where
 theorem silent (also : List Field) : (app also).Quiet := fun k m => by
   show (view also k m).links = [] ∧ (view also k m).fetches = []
   unfold view
-  cases k.state.admin <;> cases m.trouble <;> simp [ui, View.when, View.each]
+  cases k.state.admin && !(k.state.others k.me).isEmpty <;> cases m.trouble <;> simp [ui, View.when, View.each]
 
 /-! It says something: an owner can remove somebody, whatever they are called, and each kind that doesn't fit is refused. -/
 section
