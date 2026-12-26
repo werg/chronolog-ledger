@@ -1,6 +1,19 @@
 # What a fold and a replica cost
 
-**These are the figures of the first kernel,** JavaScript in QuickJS inside Chronolog's sandbox, on 22 December 2026. It is gone. They stay as what the Rust module is compared with, until `bench/` has been run on it. Nothing here is a promise or a rule.
+## Rust Wasm kernel (measured 26 December 2026, `node --import tsx bench/rust-kernel.ts`)
+
+**Machine:** 13th Gen Intel Core i7-1360P (16 threads), Node v22.22.1, 100 runs per row (10 warm-up), CPU ms via `TestLedger` + `boundOf`.
+
+| Workload | Fastest | 10th percentile | Median | Bound fuel | Run fuel | Payload | Load |
+| :-- | --: | --: | --: | --: | --: | --: | --: |
+| plain transfer | 0.87 ms | 1.14 ms | 1.80 ms | 10,885 | 10,885 | 3,911 B | 3.8–3.8 |
+| multi-row take (4 rows) | 0.95 ms | 1.01 ms | 1.59 ms | 19,681 | 19,681 | 4,707 B | 3.8–3.8 |
+| account contract payment | 2.32 ms | 2.71 ms | 4.92 ms | 66,956 | 66,956 | 7,504 B | 3.8–3.8 |
+| pool swap (`market.wasm`) | 1.91 ms | 2.15 ms | 2.46 ms | 63,830 | 63,830 | 4,441 B | 3.8–3.8 |
+
+---
+
+**Historical baseline (first kernel, JavaScript in QuickJS, 22 December 2026 — deleted):** kept for comparison. The two were not measured in the same way. Nothing here is a promise or a rule.
 
 **Owed:** a test that an ask takes no more than the 40,000 units that Spec 03 §2.2 counts for it. Measured once on 23 December 2026 with Chronolog's own engine, that is about three times what an ask takes: a payment out of an account 1.06 ms in a batch of 128, a plain one 0.45 ms, both with their signature check, and some 13 ms to take in a contract of 110 KB for the first time.
 

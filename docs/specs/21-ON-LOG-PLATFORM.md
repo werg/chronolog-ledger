@@ -1,6 +1,6 @@
 # 21 · Full-Stack On-Log Operating Environment
 
-Status: Active specification (2026-12-26). Implements the auto-computed provenance and trust-receipt layer of [Spec 18](18-END-TO-END.md) (§4, S4, S5), the decentralized UI/contract/library registries and multi-checker verification of [Spec 19](19-PROVABLE-UI.md) (§7–§8), and the `wasi-proc-v3` on-log workbench over Chronolog's `chronolog-drv/v2` derivations.
+Status: Design, **not built** (2026-12-26). A first version of the workbench, the registry and the trust receipt was written that evening and taken out again: its checks compared fields that the submitter had filled in, so a made-up proof passed as well as a real one. What does exist: reproducible builds and their pins (`scripts/check-module.sh`), and two proof checkers for interfaces (`packages/ui`, Lean and `nanoda`). Receipts for any app belong in Chronolog, not here.
 
 ---
 
@@ -172,9 +172,9 @@ All types in this specification are encoded in Strict Ledger CBOR (Spec 00 §2.3
 
 | Module | Canonical Types Owned |
 | :--- | :--- |
-| `packages/kit/src/trust-receipt.ts` | `CheckerKernel`, `ArtifactRole`, `EvidenceKind`, `ProofAttestation`, `ArtifactClaim`, `ResidualTrustItem`, `TrustReceiptBody`, `TrustReceipt`, `TrustPolicy` |
-| `packages/kit/src/registry.ts` | `MultiCheckerVerdict`, `BrowserEngine`, `BrowserHostileTestAttestation`, `ReleaseFileEntry`, `ReleaseManifest`, `RegistryEntry`, `RegistryLogEvent` |
-| `packages/kit/src/workbench.ts` | `WorkbenchJob`, `PinnedTool`, `DerivationInput`, `WorkbenchDerivation`, `WorkbenchOutputClaim` |
+| (design) `trust-receipt` | `CheckerKernel`, `ArtifactRole`, `EvidenceKind`, `ProofAttestation`, `ArtifactClaim`, `ResidualTrustItem`, `TrustReceiptBody`, `TrustReceipt`, `TrustPolicy` |
+| (design) `registry` | `MultiCheckerVerdict`, `BrowserEngine`, `BrowserHostileTestAttestation`, `ReleaseFileEntry`, `ReleaseManifest`, `RegistryEntry`, `RegistryLogEvent` |
+| (design) `workbench` | `WorkbenchJob`, `PinnedTool`, `DerivationInput`, `WorkbenchDerivation`, `WorkbenchOutputClaim` |
 
 ### 6.2 Hash Preimage Tags
 

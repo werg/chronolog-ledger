@@ -194,11 +194,11 @@ fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
 /// Runs a step on the state and writes what it leaves; none for a fault, which no request of the suites causes, and
 /// for a step that counts more than its bytes said.
 fn run(q: &mut Request, s: &Step, noted: &Noting) -> Option<Answer> {
-    let Bound { fuel: most, room, uses, .. } = bound(s.max_fuel, &s.payload);
+    let Bound { fuel: most, room, uses, .. } = bound(s.max_fuel, None, &s.payload);
     q.state.open(uses.iter().map(|(topic, _)| *topic)).ok()?;
-    if let Ok(x) = open_payload(s.max_fuel, &s.payload) {
+    if let Ok(x) = open_payload(s.max_fuel, None, &s.payload) {
         let (state, b) = (State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics }, &x.transaction.intent.body);
-        assert!(named_rows(&state, b, &x.named).len() <= most_rows(b, x.named.looks.len()), "it reaches more rows than its bytes say");
+        assert!(named_rows(&state, b, &x.named, None).len() <= most_rows(b, x.named.looks.len(), false), "it reaches more rows than its bytes say");
     }
     let (mut answer, writes) = judge(q, s, noted)?;
     answer.most = (most, room);
@@ -211,7 +211,7 @@ fn run(q: &mut Request, s: &Step, noted: &Noting) -> Option<Answer> {
 }
 /// What a step comes to, and what it would write.
 fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
-    let x = match open_payload(s.max_fuel, &s.payload) {
+    let x = match open_payload(s.max_fuel, None, &s.payload) {
         Ok(x) => x,
         Err((code, fuel)) => return Some((refused(code, 0, fuel), Writes::default())),
     };
@@ -236,6 +236,7 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
         bytes: x.bytes,
         checkable: q.checkable,
         admission: s.admission.as_ref(),
+        fees: None,
         findings: Some(Findings { evidence: &x.evidence, holds: &holds }),
     };
     let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics };
@@ -291,7 +292,7 @@ fn answer_given(raw: &[u8]) -> Option<String> {
                 Err(code) => write_text(&mut out, code),
             }
         }
-        let looks = open_payload(s.max_fuel, &s.payload).map_or(Vec::new(), |x| x.named.looks);
+        let looks = open_payload(s.max_fuel, None, &s.payload).map_or(Vec::new(), |x| x.named.looks);
         head(&mut out, 4, looks.len() as u64);
         for (thing, _) in &looks {
             write_bytes(&mut out, thing);
@@ -355,7 +356,7 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
     for s in &steps {
         let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], source: None, domain_id: q.domain_id.clone() } });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
-        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable: home });
+        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable: home, fees: None });
         let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
         let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec(), shown: s.fact.shown.clone() };
         host.said = Some(Vec::new());

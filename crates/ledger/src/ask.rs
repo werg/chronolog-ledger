@@ -6,13 +6,13 @@ use crate::admission;
 use crate::cbor::{decode, encode, place};
 use crate::ids::{asset_principal, laws_id, thing_id, Amount, DomainId, Id};
 use crate::imports::ShownPart;
-use crate::rows::{fixed, Go, Goes, Laid, Row, Source, Terms, To, Want, MAX_TAKES, MAX_WANTS};
+use crate::rows::{fixed, standing_ok, Go, Goes, Laid, Row, Source, Terms, To, Want, MAX_TAKES, MAX_WANTS};
 use crate::state::{refuse, require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Topic};
 use crate::supply::{strictly_sorted, Definitions, Supply};
 use crate::topics::{How, Uses};
 use crate::types::{Definition, IntentBody, StatementCore};
 use crate::{choice, record};
-use alloc::{format, rc::Rc, vec::Vec};
+use alloc::{collections::BTreeMap, format, rc::Rc, vec::Vec};
 
 /// How many things an entry may ask, each once.
 pub const MAX_ASKS: usize = 16;
@@ -33,6 +33,10 @@ record! {
 record! {
     /// An account that the answer may pay in this asset. None: the thing itself.
     Pays { of: Id = "of", to: Option<Id> = "to", }
+}
+record! {
+    /// Per-asset spend ceiling for an ask (Spec 18 §6).
+    GivesCap { of: Id = "of", max: Amount = "max", }
 }
 record! {
     /// `program`: what the thing has, which was convicted. `rest`: the hash of the laws without their way out, so that the bytes show which one they name.
@@ -56,6 +60,8 @@ record! { Ask {
     instead: Option<Instead> = "instead",
     /// The one its asker has agreed to.
     program: Id = "program",
+    /// Optional per-asset spend ceiling (Spec 18 §6): when present, this ask's program may move at most `cap.max` of each listed asset and zero of any unlisted asset.
+    max_gives: Option<Vec<GivesCap>> = "maxGives",
     /// Optional signer scope (Spec 18 §6): when present, only these signers (strictly sorted subset of `body.signers`) are shown in `Question.signers` to this ask.
     for_signers: Option<Vec<Id>> = "forSigners",
 } }
@@ -174,6 +180,11 @@ pub fn check_shapes(b: &IntentBody) -> Rule<()> {
             && x.reads.iter().enumerate().all(|(j, key)| once(x, key, &x.reads[..j]))
             && (x.thing.is_none() || !b.asks[..i].iter().any(|y| y.thing == x.thing))
             && x.instead.as_ref().is_none_or(|own| x.thing.is_some() && x.laws == Some(laws_id(&x.program, &own.rest)))
+            && x.max_gives.as_ref().is_none_or(|caps| {
+                caps.len() <= MAX_OF_ASK
+                    && caps.windows(2).all(|w| w[0].of < w[1].of)
+                    && caps.iter().all(|c| c.max.is_u128())
+            })
             && x.for_signers.as_ref().is_none_or(|fs| strictly_sorted(fs) && fs.iter().all(|id| b.signers.contains(id)))
     };
     let rows: usize = b.asks.iter().map(|x| x.lays as usize + x.pays.len() + x.reads.len()).sum();
@@ -244,7 +255,7 @@ pub fn put(things: &[Thing], all: &Question, program: &dyn Fn(&Id) -> Rule<Optio
 /// Whether it is an answer at all, whatever the entry named.
 fn is_formed(over: bool, becomes: &Option<Id>, state: &[Puts], takes: &[Gives], wants: &[Gets]) -> bool {
     let some = |n: &Amount| *n > Amount::ZERO && n.is_u128();
-    let laid = |l: &Laid| fixed(&l.terms) && l.form.as_ref().is_none_or(fixed);
+    let laid = |l: &Laid| fixed(&l.terms) && l.form.as_ref().is_none_or(fixed) && l.lanes.is_none() && l.standing.as_ref().is_none_or(standing_ok);
     let goes = |t: &Gives| match &t.to {
         Goes::One { .. } => true,
         Goes::Supply { .. } => t.laid.is_none(),
@@ -273,6 +284,7 @@ pub fn hear(state: &State, b: &IntentBody, things: &[Thing], answers: Vec<Answer
             admission::require_admitted(state, laws, next_program)?;
         }
         let mut lays = 0;
+        let start = heard.takes.len();
         for t in takes {
             let row = rows.get(t.row as usize).or_refuse("ask:beyond")?;
             let mints = b.rows.get(t.row as usize).and_then(Source::supply);
@@ -304,6 +316,15 @@ pub fn hear(state: &State, b: &IntentBody, things: &[Thing], answers: Vec<Answer
                 lays += 1;
             }
             heard.takes.push(Go { by, to, row: t.row as usize, n: t.amount.low(), laid: t.laid, mints, place });
+        }
+        if let Some(caps) = &thing.ask.max_gives {
+            let mut given: BTreeMap<Id, u128> = BTreeMap::new();
+            for g in &heard.takes[start..] {
+                let asset = rows[g.row].what;
+                let cap = caps.iter().find(|c| c.of == asset).or_refuse("ask:exceeded_cap")?;
+                let entry = given.entry(asset).or_insert(0);
+                *entry = entry.checked_add(g.n).filter(|total| *total <= cap.max.low()).or_refuse("ask:exceeded_cap")?;
+            }
         }
         heard.wants.extend(wants.into_iter().map(|w| Want { of: w.of, to: thing.id, form: w.form, n: w.amount }));
         heard.said.push(Said { once, over, state: state_puts, becomes });

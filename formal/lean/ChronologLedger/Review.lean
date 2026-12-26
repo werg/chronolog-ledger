@@ -252,6 +252,18 @@ theorem nothing_hidden {look : Look} {ls : List Line} (shown : lines look tx.bod
   simp only [origin, Option.some.injEq] at ho
   refine ⟨l, List.mem_filter.mpr ⟨hl, ?_⟩, ho.symm, amount, to_⟩
   simp [← ho, Origin.owner, to_, away]
+
+/-- **Ask spend ceiling over an accepted transition (Spec 18 §6):** for any heard ask `x ∈ a.heard`
+    that declared `maxGives = some caps`, whatever its Wasm program returned, the total amount
+    `x` moves of any asset `asset` is at most `capOf caps asset`. -/
+theorem ask_gives_bounded_step {x : Heard} (hx : x ∈ a.heard) {caps : List GivesCap}
+    (hc : x.thing.ask.maxGives = some caps) (asset : Rows.Asset) :
+    askMoved a.loaded.rows x.takes asset ≤ capOf caps asset := by
+  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
+  obtain ⟨t, _, _, _, hears⟩ := (ask_ok (accepted_stages h)).2.2 i x hi
+  have hmg := hears.maxGives
+  rw [← hears.thing, hc] at hmg
+  exact ask_gives_bounded hmg asset
 end
 
 end Review

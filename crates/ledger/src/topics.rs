@@ -2,9 +2,10 @@
 //! knows which of them can go side by side, and needs no state for it.
 use crate::cbor::place;
 use crate::ask::{laid_place, thing_of, MAX_OF_ASK};
+use crate::fees::FeeSchedule;
 use crate::findings::StateAt;
-use crate::ids::{admitted_id, content_ref, row_id, thing_id, Id};
-use crate::rows::{Goes, Source};
+use crate::ids::{admitted_id, content_ref, lane_row_id, row_id, thing_id, Id};
+use crate::rows::{Goes, Source, MAX_LANES};
 use crate::state::Topic;
 use crate::supply::Supply;
 use crate::types::IntentBody;
@@ -34,9 +35,9 @@ pub struct Named {
 }
 impl Named {
     /// What it says that makes no sense is left out here, and refused when it is judged.
-    pub fn of(b: &IntentBody, looks: Vec<StateAt>) -> Self {
+    pub fn of(b: &IntentBody, looks: Vec<StateAt>, fees: Option<&FeeSchedule>) -> Self {
         let (tx_id, programs) = (b.tx_id(), b.programs.iter().map(|p| content_ref(p)).collect::<Vec<_>>());
-        let uses = Uses::of(b, &tx_id, &programs, &looks);
+        let uses = Uses::of(b, &tx_id, &programs, &looks, fees);
         Self { uses: if uses.iter().len() <= MAX_NAMED { uses } else { Uses::default() }, tx_id, programs, looks }
     }
 }
@@ -62,7 +63,7 @@ pub struct Told {
     pub turn: u64,
 }
 impl Uses {
-    fn of(b: &IntentBody, tx: &Id, brought: &[Id], looks: &[StateAt]) -> Self {
+    fn of(b: &IntentBody, tx: &Id, brought: &[Id], looks: &[StateAt], fees: Option<&FeeSchedule>) -> Self {
         let mut all = Self {
             asked: b.asks.iter().enumerate().map(|(i, x)| thing_of(x, tx, i)).collect(),
             looked: looks.iter().map(|(thing, _)| *thing).chain(b.asks.iter().flat_map(|x| x.reads.iter().filter_map(|r| r.at))).collect(),
@@ -84,11 +85,21 @@ impl Uses {
             }
         }
         for (i, t) in b.takes.iter().enumerate() {
-            match &t.to {
-                _ if t.laid.is_some() => note(Topic::Row(row_id(tx, place(i))), How::Add),
-                Goes::One { id } => note(account(id), How::Add),
-                Goes::Ask { index } => note(account(&thing_id(tx, *index)), How::Add),
-                Goes::Supply { .. } => {}
+            if let Some(l) = &t.laid {
+                match l.lanes {
+                    Some(k) => {
+                        for lane in 0..k.min(MAX_LANES) {
+                            note(Topic::Row(lane_row_id(tx, place(i), lane)), How::Add);
+                        }
+                    }
+                    None => note(Topic::Row(row_id(tx, place(i))), How::Add),
+                }
+            } else {
+                match &t.to {
+                    Goes::One { id } => note(account(id), How::Add),
+                    Goes::Ask { index } => note(account(&thing_id(tx, *index)), How::Add),
+                    Goes::Supply { .. } => {}
+                }
             }
         }
         for (i, x) in b.asks.iter().enumerate() {
@@ -129,6 +140,12 @@ impl Uses {
             let id = d.id();
             note(Topic::Asset(id), How::Write);
             note(Topic::Supply(id), How::Write);
+        }
+        if let Some(f) = fees {
+            match f.collector {
+                Some(collector) => note(account(&collector), How::Add),
+                None => note(Topic::Supply(f.asset), How::Write),
+            }
         }
         all
     }

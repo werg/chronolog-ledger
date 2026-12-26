@@ -1,7 +1,7 @@
 # 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
-**Status:** Active foundational specification (2026-12-23). It states what the ledger takes from Chronolog and what it still asks upstream.
-**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.7.1). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
+**Status:** Active foundational specification (2026-12-26). It states what the ledger takes from Chronolog, the clean boundary between both repositories, and what remains open upstream.
+**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.7.2). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
 **Design:** Chronolog's `docs/BATCH_PROGRAMS.md`, `docs/STATE_TREE.md`, `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design that Chronolog does not run yet are upstream asks in §5.
 
 ---
@@ -51,6 +51,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 24** | Axiom-guided agent UI schemas: `DualCheckerPolicy`, `UiAxiomBundle`, `GenerativeUiProposal`, `CheckerVerification`. |
 | **Spec 25** | Application blueprint (examples layer, `crates/examples/benchmark`): `BenchmarkHubConfig`, `BenchmarkRecord`, `EvalSubmission`, `ZkScoreStatement`, `SaltedWasiJournalBridge`, `ResearchLineageNode`, `BenchmarkWish`. |
 | **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverIntent`, `SolverOffer`, `SolverAuctionWish`. |
+| **Spec 27** | Draft, not built. Sealed entries for member consensus and private value messages between logs: `WindowSealedCommit`, `WindowSealedReveal`, `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
 
 ### 2.2 Hash preimage registry
 
@@ -170,7 +171,11 @@ No member can write a payment for somebody else on either lane, since every repl
 | **Records** | All that a log says, in one file | `exportRecord`, `replayRecord`: anybody runs a public ledger again without having been a member | `packages/runtime/src/record.test.ts` |
 | **Canonical CBOR, SHA-256, ML-DSA-65** | `@chronolog/peer-session/canonical` and the main entry | Under `encodeLedgerCbor` (§2.3); the module has its own in Rust | the golden vectors |
 
-Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplicationSpace`, `NotaryCut` / `VerifiedNotaryCut`, settlement RPCs, receipt-time order.
+Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplicationSpace`, `NotaryCut` / `VerifiedNotaryCut`, settlement RPCs, receipt-time order, legacy `chronolog/accounts`.
+
+### 4.1 What belongs where
+
+A ledger is one use of Chronolog. Whatever a log without money needs too is Chronolog's: logs and entries, order, finality, seats and their journals, identity, storage, proofs of runs, receipts of where something comes from, trees, checkpoints and cryptography. The ledger has what is about value alone: balances, rows and their terms, things and what they may give, the laws of conservation, and the contracts of the kit. If a piece of the first kind turns up here, it moves there and is used from a release.
 
 ---
 
@@ -178,16 +183,21 @@ Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplication
 
 ### 5.1 Open
 
-1. **No two batches of one time.** Two batches may carry one time, and then a vault cannot tell which of two states is later (Spec 06 §2.2).
-2. **The `optimistic` and `zk-validity` verifiers** (Chronolog's `docs/SOVEREIGN_DOMAINS.md` §3).
-3. **Replacing a lost voting key by its account** (Spec 10 §2). A step of the log replaces a device, and needs the others for it. What is missing is a recovery key for each account: it asks for the replacement, which counts after a wait, and any other device of the account can stop it meanwhile. A host's word about the account must not be enough.
-4. **What the next batch must contain** (Spec 10 §8): a member's list beside its precommit, and the rule that checks it.
-5. **Vector instructions for contracts.** Chronolog's sandbox takes no SIMD at all. The ones that aren't relaxed give the same bits everywhere once a "not a number" is made the same, so they could be let in.
-6. **Votes by tag on ordinary pages** (`docs/FINALITY.md` there): with few signers each closing still carries a signature. Put off on 2026-12-24, and open whether it matters.
+1. **Replacing a lost voting key by its account** (Spec 10 §2). A step of the log replaces a device, and needs the others for it. What is missing is a recovery key for each account: it asks for the replacement, which counts after a wait, and any other device of the account can stop it meanwhile. A host's word about the account must not be enough.
+2. **Sealed entries for member consensus,** so that nobody can act on what somebody else has written before its place is certain. The design for an ordering committee doesn't carry over; Spec 27 is a draft of another.
+3. **Vector instructions for contracts.** Chronolog's sandbox takes no SIMD at all. The ones that aren't relaxed give the same bits everywhere once a "not a number" is made the same, so they could be let in.
+4. **Votes by tag on ordinary pages** (`docs/FINALITY.md` there): with few signers each closing still carries a signature. Put off on 2026-12-24, and open whether it matters.
+5. **Entries that no carrier signs** (`NATIVE.md` row 8): allowing a batch program to authorize an entry solely from its inner multi-signer intent bytes without double-signing the outer log entry carrier.
 
 ### 5.2 Closed
 
-By 0.5.0: whose rows a domain's programs get is said in the log's authority. Until then the owner of a ledger that its voters govern could, alone, point a vault at signers of their own. By 0.4.0: programs in WebAssembly that get bytes and give bytes, and say whose fault a stop was; programs and state from linked peers; closing the authority domain while others write; changing who makes the authority final, and who votes and orders, in one step; approvers that no single one can take out; entries that nobody can withdraw from an ordered domain. By 0.3.3: the `settled-sequence` lane. By 0.3.0: domain records in the genesis, weighted anchors, `verifyMLDSA65` over raw bytes.
+* **By 0.7.2:** batches of rising times, so of two states it is always clear which is later (Spec 06 §2.2); the place of a program (log, domain, creator) told at `start` and `run`; taking over a state from an earlier program in bounded steps (`adopt`); what a domain shows to others (`exports`, `outbox`, Chronolog's `docs/CROSS_DOMAIN.md`).
+* **Written there and not released** (2026-12-26): a committee's seat in a browser, and the `optimistic` and `zk-validity` verifiers. The ledger doesn't use them. A review that day found that in the second a backdated claim is final at once and that any stranger can halt it, so it isn't fit for value as it stands.
+* **Not needed:** lists that force entries in. With all members ordering by themselves nobody can leave an entry out.
+* **By 0.5.0:** whose rows a domain's programs get is said in the log's authority. Until then the owner of a ledger that its voters govern could, alone, point a vault at signers of their own.
+* **By 0.4.0:** programs in WebAssembly that get bytes and give bytes, and say whose fault a stop was; programs and state from linked peers; closing the authority domain while others write; changing who makes the authority final, and who votes and orders, in one step; approvers that no single one can take out; entries that nobody can withdraw from an ordered domain.
+* **By 0.3.3:** the `settled-sequence` lane.
+* **By 0.3.0:** domain records in the genesis, weighted anchors, `verifyMLDSA65` over raw bytes.
 
 ---
 
@@ -201,8 +211,9 @@ Decided:
 4. A ledger is on the `authored-order` or the `settled-sequence` lane, as whoever makes its log chooses (§3.4). Replaces: authored order only, until upstream has the other lane.
 5. **One state commitment.** The ledger's state lies in Chronolog's state tree, and the root over its topics is the commitment. The ledger keeps none of its own.
 6. **Times, not heights.** Every limit in a ledger is a time in the authors' milliseconds, and a state shown of another ledger says up to which one it has everything. No ledger type has a height, an epoch or the number of a batch.
+7. **Flat member consensus.** Forced inclusion lists (FOCIL) are unnecessary under flat member consensus and are dropped; sealed entries for flat member consensus remain open (§5.1).
 
 Open:
 
 1. Which parts of the ledger domain's record may rotate once it holds value. A ledger seals none of it by itself.
-2. **What the first drafts had and no spec has taken up:** a market for fees, lists that force entries in (FOCIL), entries sealed until they are ordered, rollups, and one public main net with a constitution. The drafts lay in `docs/candidates` up to commit `498f120`. Stake was turned down (Spec 10 §1), and proof systems are Chronolog's.
+2. **What the first drafts had and no spec has taken up:** a market for fees, sealed entries for flat member consensus (§5.1), rollups, and one public main net with a constitution. The drafts lay in `docs/candidates` up to commit `498f120`. Stake was turned down (Spec 10 §1), FOCIL is unnecessary under flat member consensus, and proof systems are Chronolog's.

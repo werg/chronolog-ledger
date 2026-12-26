@@ -34,6 +34,8 @@ structure LedgerState where
   admitted : AdmittedMap := []
   /-- Phase-1 anti-copying commitments by `(admittedId, checker)`. -/
   admitCommits : List ((Digest32 × PrincipalId) × Digest32) := []
+  /-- Per-account period work counters (`Table::Work`, 16 bytes LE `[bucket, used]`). -/
+  periodWork : List (PrincipalId × PeriodWork) := []
 
 /-- What this ledger can find out itself: whether a finding holds by its evidence, in its state. -/
 structure Findings where
@@ -330,6 +332,7 @@ What the signers said and what the things answered is one deal. -/
 
 /-- The rows it takes from with what is left in each, then those that its takes leave; and the supplies that are new. -/
 structure Settled where
+  atMs : Nat
   takes : List Go
   after : Rows.State
   supply : List SupplyRecord
@@ -350,7 +353,7 @@ def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (statement
   let after ← deal c.effectiveTimeMs a.rows (b.wants ++ heard.flatMap (·.wants)) takes
   let supply ← settleSupplies (s.ledgered b) takes
   checkFindings c s statements
-  .ok ⟨takes, after, supply⟩
+  .ok ⟨c.effectiveTimeMs, takes, after, supply⟩
 
 /-! ## Stage 6: commit -/
 
@@ -370,7 +373,7 @@ def applyAdmitCommits (m : List ((Digest32 × PrincipalId) × Digest32)) : Plann
 def commit (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) (heard : List Heard) (x : Settled) : LedgerState :=
   { (marksOf b p.id x).foldl LedgerState.mark s with
     accounts := settleAccounts s.accounts b.sources a.rows x.takes
-    laid := settleRows s.laid b.sources x.takes p.id x.after
+    laid := settleRows x.atMs s.laid b.sources x.takes p.id x.after
     definitions := b.definitions ++ s.definitions
     supply := x.supply ++ s.supply.filter fun r => r.resourceId ∉ x.supply.map (·.resourceId)
     programs := p.brought.foldl (fun t (r, q) => put t r q) s.programs
@@ -419,6 +422,60 @@ def receive (c : BatchContext) (s : LedgerState) (intent : ByteArray) (whole : B
     | .ok tx, true => transition c s tx
     | _, _ => .rejected Read.invalid 0 bytes
 
+/-! ## In-kernel fee settlement (`Config.fees`) -/
+
+/-- Work already used by `who` in `bucket` (0 if absent or from an earlier bucket). -/
+def periodWorkOf (pw : List (PrincipalId × PeriodWork)) (who : PrincipalId) (bucket : Nat) : Nat :=
+  match look pw who with
+  | some w => if w.bucket = bucket then w.used else 0
+  | none => 0
+
+/-- Work exceeding `free` added by a transaction consuming `fuel` on top of `workBefore`. -/
+def chargeableWork (free workBefore fuel : Nat) : Nat :=
+  (workBefore + fuel - free) - (workBefore - free)
+
+/-- Updates supply record when a positive fee is burned (`f.collector = none`). -/
+def applyFeeSupply (f : FeeSchedule) (fee : Nat) (supply : List SupplyRecord) : Result (List SupplyRecord) :=
+  if fee = 0 ∨ f.collector.isSome then .ok supply
+  else match supplyOf supply f.asset with
+    | none => .ok supply
+    | some sr =>
+      if fee ≤ sr.circulating then
+        if sr.totalBurned + fee < 2^128 then
+          let sr' : SupplyRecord := { sr with circulating := sr.circulating - fee, totalBurned := sr.totalBurned + fee }
+          .ok (sr' :: supply.filter (·.resourceId ≠ f.asset))
+        else .error "fee:overflow"
+      else .error "fee:insufficient_balance"
+
+/-- Applies `FeeSchedule` settlement to a post-deal `LedgerState`, returning `(nextState, burnedFee)`. -/
+def applyFee (f : FeeSchedule) (payer : PrincipalId) (atMs fuel : Nat) (s : LedgerState) : Result (LedgerState × Nat) := do
+  require (f.isValid = true) "fee:overflow"
+  let bucket := atMs / f.periodMs
+  let workBefore := periodWorkOf s.periodWork payer bucket
+  let workAfter := workBefore + fuel
+  require (workAfter < 2^64) "fee:overflow"
+  let chargeable := chargeableWork f.freeWorkPerPeriod workBefore fuel
+  let fee := chargeable * f.baseFuelPrice.val
+  require (fee < 2^128) "fee:overflow"
+  let accts ← applyFeeAccounts f payer fee s.accounts
+  let sup ← applyFeeSupply f fee s.supply
+  let pw := put s.periodWork payer ⟨bucket, workAfter⟩
+  let burned := if f.collector.isNone then fee else 0
+  .ok ({ s with accounts := accts, supply := sup, periodWork := pw }, burned)
+
+/-- Transition with optional in-kernel fee schedule (`Config.fees`).
+    When `fees = none`, this is definitionally identical to `transition c s tx`. -/
+def transitionWithFees (c : BatchContext) (fees : Option FeeSchedule) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
+  match fees with
+  | none => transition c s tx
+  | some f =>
+    match transition c s tx with
+    | .rejected code stage fuel => .rejected code stage fuel
+    | .accepted a =>
+      match applyFee f tx.body.once.at_ c.effectiveTimeMs a.fuel a.next with
+      | .error code => .rejected code 5 a.fuel
+      | .ok (next', _) => .accepted { a with next := next' }
+
 /-- The state after a transition, accepted or not. -/
 def Outcome.state (s : LedgerState) : Outcome → LedgerState
   | .accepted a => a.next
@@ -461,7 +518,8 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     ← s.laid.mapM fun (id, r) => row (.row id) .rows .empty (encodeRow r),
     ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
     ← s.admitted.mapM fun (id, r) => row (.admitted id) .admitted .empty r.encode,
-    ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm)]
+    ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm),
+    s.periodWork.map fun (p, w) => (.account p, Slot.work.key .empty, .bytes (workUsageRow w))]
 
 /-- The rows by topic, each topic once. -/
 def LedgerState.tables (s : LedgerState) : Result Tables := do

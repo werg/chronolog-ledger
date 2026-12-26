@@ -34,13 +34,13 @@ When an agent holds its own balance, earns revenue from third parties, manages a
 | Runway reserve protection | None (allowance can hit 0) | Hard floor `minRunwayReserve` for non-compute spends |
 | Separate compute lane | Shares single right limit | Dedicated `maxComputePerEpoch` + provider allowlist |
 | Proof-gated subcontracting | Requires external escrow setup | Native encumbered `Subtask` + `SubtaskVerdict` settlement |
-| Emergency stop | Revoke right (`act.revokes`) | Unconditional owner `setFrozen` and `killSwitch` |
+| Emergency stop | Revoke right (`act.revokes`) | Owner's `setFrozen` and `killSwitch`; promised money after its deadline |
 
 ---
 
 ## 3. Agent Constitution Laws (`crates/contracts/runway`)
 
-Every economic decision of `agent.wasm` delegates its numerical checks to the pure `#![no_std]`, zero-dependency crate `crates/contracts/runway`. Its arithmetic is strictly whole-number (`u128` amounts, `u64` millisecond timestamps), overflow-free, and structured for Aeneas translation to Lean.
+Every economic decision of `agent.wasm` delegates its numerical checks to the pure `#![no_std]`, zero-dependency crate `crates/contracts/runway`. Its arithmetic is strictly whole-number (`u128` amounts, `u64` millisecond timestamps), overflow-free, and written so that Aeneas can translate it to Lean. **No proof over it exists yet;** tests are all there is.
 
 Let $B$ be the treasury's current free balance row for `asset` (`q.rows[q.mine(&asset)].amount`), $E$ be `state.encumbered`, and $F = B - E$ (when $B \ge E$) be the unencumbered balance.
 
@@ -76,23 +76,21 @@ Payments via `refillCompute` are restricted exclusively to principals present in
 
 $$a > 0 \;\land\; \text{comp}' + a \le \text{maxComputePerEpoch}$$
 
-### Law 4 · Proof-Gated Subcontracting
+### Law 4 · Tasks for Others
 
-An agent delegates work via `postSubtask`:
+1. **Posting (`postSubtask`)** counts as an economic spend of `budget` (Laws 1 and 2) and sets it aside. The verifier must be one of the constitution's `verifiers`, and the deadline no further away than `longestTaskMs`. Tasks are counted: each has the next number, and no number comes again.
+2. **Release (`settleSubtask`)** pays the worker if the task's verifier authorizes the transaction, or signed a `SubtaskVerdict` naming this treasury and this task's number. So one verdict pays for one task only.
+3. **Reclaim (`reclaimSubtask`)**: from the deadline on, the agent or the owner frees what was set aside.
+4. A posted task is settled even while the treasury is frozen, so a worker who has done the work is paid. A frozen treasury's owner may still reclaim what has expired.
 
-1. Posting a subtask with unique 32-byte `subtask` ID and `deadlineMs > atMs` runs Law 1 & Law 2 (`check_economic_spend`) for `budget`, increases `encumbered` by `budget`, and writes a `Subtask` record at state key `b"task/" || subtask`.
-2. **Release (`settleSubtask`):** transfers `budget` to `worker`, decrements `encumbered` by `budget`, and drops `b"task/" || subtask` **if and only if** the subtask's designated `verifier` either:
-   - authorizes the transaction directly (`contract::account::says(q, &task.verifier)` — supporting both bare keys and multi-sig `account.wasm` verifier committees), or
-   - signed a `SignedStatement` of type `chronolog-ledger/agent/subtask-verdict/v1` whose canonical CBOR payload (`SubtaskVerdict`) binds `(agent == q.me, subtask == id, artifactHash == artifact_hash)`.
-3. **Timeout Reclaim (`reclaimSubtask`):** at or after `deadlineMs` (`q.at_ms >= task.deadline_ms`), either `agent` or `owner` may drop the subtask row and decrement `encumbered` by `budget`, returning the funds to the treasury's unencumbered pool.
-4. **Solvency under freeze/kill-switch:** settling an already-posted subtask remains permitted even while `frozen == true` so honest workers cannot be rugged mid-execution; conversely, reclaiming an expired subtask remains permitted to `owner` even while `frozen == true`.
+A dishonest agent can post tasks to a worker of its own, but a verifier from the owner's list has to agree before anything is paid.
 
-### Law 5 · Unconditional Owner Freeze & Kill-Switch
+### Law 5 · Owner Freeze & Kill-Switch
 
-The designated `owner` (a human passkey key or a multi-sig/recovery `account.wasm` board, checked via `contract::account::says(q, &state.owner)`) holds unconditional override authority:
+The designated `owner` (a human passkey key or a multi-sig/recovery `account.wasm` board, checked via `contract::account::says(q, &state.owner)`) has the last word:
 
 - `setFrozen { frozen }`: immediately sets `state.frozen` regardless of current usage, balance, or epoch. While `frozen == true`, `spend`, `refillCompute`, and `postSubtask` are unconditionally refused (`FROZEN`).
-- `killSwitch { payee }`: immediately sets `state.frozen = true` and pays out `kill_switch_payout(B, E) = max(0, B - E)` to `payee`, bypassing `minRunwayReserve`, `maxPerTx`, `maxEpochDrawdown`, and `frozen`. If $B \le E$, `killSwitch` still succeeds with payout `0` and `frozen = true`. After reclaiming any expired subtasks, the owner may invoke `killSwitch` again to sweep the newly unencumbered balance.
+- `killSwitch { payee }`: immediately sets `state.frozen = true` and pays out `kill_switch_payout(B, E) = max(0, B - E)` to `payee`, bypassing `minRunwayReserve`, `maxPerTx`, `maxEpochDrawdown`, and `frozen`. If $B \le E$, `killSwitch` still succeeds with payout `0` and `frozen = true`. After reclaiming any expired subtasks, the owner may invoke `killSwitch` again to sweep the newly unencumbered balance. **So the switch is not instant for all of the money:** what is promised to workers stays for at most `longestTaskMs`.
 
 ---
 
@@ -111,85 +109,7 @@ Because `SubtaskVerdict` statements are domain-separated and bound to `(logId, d
 
 All records use canonical ledger CBOR (`00-CHRONOLOG-REFACTORS.md`, `crates/ledger/src/cbor.rs`): text map keys sorted shortest-first, then lexicographically; `Amount` encoded as 32-byte big-endian `U256` (constrained to `< 2^128` for balances and limits); `Id` as 32-byte byte strings; `u64` as minimal unsigned CBOR integers; zero floats.
 
-### 5.1 State Keys
-
-| Key | Value Schema | Description |
-|---|---|---|
-| `b"agent"` | `AgentState` | Singleton treasury state and constitution |
-| `b"task/" \|\| subtaskId` (37 bytes) | `Subtask` | Active proof-gated subtask encumbrance |
-
-### 5.2 Hash Preimage / Statement Type Tag
-
-| Purpose | Preimage / Tag | Derivation |
-|---|---|---|
-| Subtask verdict statement type | `"chronolog-ledger/agent/subtask-verdict/v1"` | `statement_type("chronolog-ledger/agent/subtask-verdict/v1")` (`SHA-256("chronolog-ledger/statement-type/v1" \|\| u32be(len) \|\| name)`) |
-
-### 5.3 Record & Choice Definitions
-
-```text
-AgentConstitution = {
-  "epochMs":            u64,
-  "maxPerTx":           Amount,
-  "maxEpochDrawdown":   Amount,
-  "minRunwayReserve":   Amount,
-  "maxComputePerEpoch": Amount
-}
-
-AgentState = {
-  "agent":            Id,
-  "asset":            Id,
-  "epoch":            u64,
-  "owner":            Id,
-  "frozen":           bool,
-  "encumbered":       Amount,
-  "computeSpent":     Amount,
-  "constitution":     AgentConstitution,
-  "economicSpent":    Amount,
-  "computeProviders": [Id]        // <= 32 unique principals
-}
-
-Subtask = {
-  "budget":     Amount,
-  "worker":     Id,
-  "verifier":   Id,
-  "deadlineMs": u64
-}
-
-SubtaskVerdict = {
-  "agent":        Id,             // treasury thing ID (q.me)
-  "subtask":      Id,             // 32-byte subtask ID
-  "artifactHash": Id              // 32-byte digest of verified output artifact
-}
-
-AgentWish =
-  | { "kind": "begin",
-      "agent": Id, "asset": Id, "owner": Id, "epochMs": u64, "maxPerTx": Amount,
-      "computeProviders": [Id], "maxEpochDrawdown": Amount,
-      "minRunwayReserve": Amount, "maxComputePerEpoch": Amount }
-  | { "kind": "fund",           "amount": Amount }
-  | { "kind": "spend",          "payee": Id, "amount": Amount }
-  | { "kind": "refillCompute",  "amount": Amount, "provider": Id }
-  | { "kind": "postSubtask",    "budget": Amount, "worker": Id, "subtask": Id, "verifier": Id, "deadlineMs": u64 }
-  | { "kind": "settleSubtask",  "subtask": Id, "artifactHash": Id }
-  | { "kind": "reclaimSubtask", "subtask": Id }
-  | { "kind": "setFrozen",      "frozen": bool }
-  | { "kind": "killSwitch",     "payee": Id }
-```
-
-### 5.4 Refusal Codes
-
-| Code | Name | Meaning |
-|---|---|---|
-| `ask:no(1)` | `NOT_NAMED` | Required state key or balance row omitted from ask |
-| `ask:no(2)` | `MALFORMED` | Invalid CBOR, zero/overflow amount, invalid deadline, duplicate/excess providers, or uninitialized treasury |
-| `ask:no(3)` | `NOT_ALLOWED` | Caller lacks required authority (`owner`, `agent`, `verifier`, or valid `SubtaskVerdict`) |
-| `ask:no(4)` | `FROZEN` | Treasury is frozen; spending, compute refills, and subtask posting are halted |
-| `ask:no(5)` | `OVER_LIMIT` | Runway reserve conservation, `maxPerTx`, `maxEpochDrawdown`, or `maxComputePerEpoch` violated |
-| `ask:no(6)` | `UNKNOWN_PROVIDER` | Compute provider is not in `computeProviders` |
-| `ask:no(7)` | `TASK_EXISTS` | Active subtask with the same `subtask` ID already exists |
-| `ask:no(8)` | `NO_TASK` | Referenced `subtask` ID does not exist (never posted or already settled/reclaimed) |
-| `ask:no(9)` | `NOT_EXPIRED` | `reclaimSubtask` attempted while `atMs < deadlineMs` |
-| `ask:no(10)` | `THERE_ALREADY` | `begin` attempted on an already-initialized treasury |
+The records, the wishes and the refusals are those of `crates/contracts/agent/src/lib.rs`; `packages/kit/src/agent.ts` has the same codecs. State: `agent` (the constitution and what is spent), and `task/` with the task's number as 8 bytes, big-endian. The verdict's statement type is `chronolog-ledger/agent/subtask-verdict/v1`.
 
 ---
 

@@ -8,7 +8,7 @@
 pub use ledger::ask::{Answer, Gets, Gives, Pays, Puts, Question, ShownAsk, ShownDefinition, ShownRow, ShownState, ShownStatement, ShownTake, StateKey};
 pub use ledger::cbor::{decode, encode, Cbor, Malformed, Read, Reader};
 pub use ledger::findings::{Claim, Finding, FINDING};
-pub use ledger::ids::{asset_principal, statement_type, Amount, DomainId, Id};
+pub use ledger::ids::{asset_principal, prefixed, sha256, statement_type, Amount, DomainId, Id};
 pub use ledger::imports::{is_state_row, parse_balance_row, parse_tree_row, PathStep, ShownEntryRow, ShownFrom, ShownPart};
 pub use ledger::rows::{Goes, Laid, Terms, Want};
 pub use ledger::types::MintedBy;

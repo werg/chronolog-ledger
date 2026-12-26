@@ -26,12 +26,25 @@ structure Cond where
   /-- Whether the owner has to wait for that day too. -/
   bound : Bool := false
 deriving DecidableEq, Repr
+/-- Periodic draw limit attached to a laid row (standing order / agent purse). -/
+structure Standing where
+  periodMs : Nat
+  perPeriod : Nat
+  nextMs : Nat
+deriving DecidableEq, Repr
+/-- Once somebody has drawn at `nowMs`: next at the start of the period after the one it is in. What wasn't drawn before doesn't add up. -/
+def Standing.after (st : Standing) (nowMs : Nat) : Standing :=
+  { st with nextMs := min (st.nextMs + st.periodMs * ((nowMs - st.nextMs) / st.periodMs + 1)) (2^64 - 1) }
 structure Row extends Cond where
   owner : Place
   what : Asset
   n : Nat
   /-- In which form the owner takes what they are paid: free, or under just this condition. A pledge arrives with "the borrower may have it back". -/
   form : Option Cond := none
+  /-- Optional standing-order periodic draw limit for non-owners. -/
+  standing : Option Standing := none
+  /-- Marker set on a take's `as_` when the take splits into multiple lanes; always `false` on stored rows. -/
+  split : Bool := false
 deriving DecidableEq, Repr
 /-- Somebody's own, with nothing attached. -/
 def plain (p : Place) (a : Asset) (n : Nat) : Row := { owner := p, what := a, n := n, by_ := some p, per := 1, until_ := 0 }
@@ -53,7 +66,7 @@ def filled (today : Nat) (me : Place) (n : Nat) (c : Cond) : Cond :=
 /-- The row that a take leaves. `src`: the row it came from. -/
 def laid (today : Nat) (t : Take) (src : Row) : Row := match t.as_ with
   | none => plain t.to src.what t.n
-  | some c => { filled today src.owner t.n c.toCond with owner := t.to, what := src.what, n := t.n, form := c.form }
+  | some c => { filled today src.owner t.n c.toCond with owner := t.to, what := src.what, n := t.n, form := c.form, standing := c.standing, split := false }
 @[simp] theorem laid_owner (today t src) : (laid today t src).owner = t.to := by unfold laid; split <;> rfl
 @[simp] theorem laid_what (today t src) : (laid today t src).what = src.what := by unfold laid; split <;> rfl
 @[simp] theorem laid_n (today t src) : (laid today t src).n = t.n := by unfold laid; split <;> rfl
@@ -61,10 +74,10 @@ abbrev State := List Row
 
 /-- The owner lets go of their own: whenever they like, or once the day has come. No condition holds them. -/
 def own (today : Nat) (r : Row) (who : Place) : Bool := who = r.owner && (!r.bound || r.until_ ≤ today)
-/-- What arrives free has the form `none`. What arrives under a condition that itself takes back something unfree has no form that anybody could write. -/
+/-- What arrives free has the form `none`. What arrives under a condition that itself takes back something unfree, splits into lanes, or carries a standing limit has no form that anybody could write. -/
 def formOf : Option Row → Option (Option Cond)
   | none => some none
-  | some c => if c.form = none then some (some c.toCond) else none
+  | some c => if c.form = none ∧ c.standing = none ∧ c.split = false then some (some c.toCond) else none
 /-- Who is named may also hand it back early. Who isn't may not, or any stranger could take down everybody's offers. -/
 def may (today : Nat) (r : Row) (t : Take) : Bool :=
   own today r t.who ||
@@ -538,5 +551,181 @@ theorem never_both {today : Nat} {r : Row} (b : r.bound = true) {who : Place} {t
   simp only [own, b, Bool.not_true, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at f
   have : ¬ today < r.until_ := by omega
   simp [may, own, o, this]
+
+/-! ## Multi-lane splitting and standing orders -/
+
+/-- How many pieces of `per` are begun in `n`. -/
+def pieces (n per : Nat) : Nat := (n + per - 1) / per
+/-- The size of a piece. 0: the whole row is one. -/
+def pieceOf (n per : Nat) : Nat := if per = 0 then max n 1 else per
+/-- How many of `p` pieces lie in the first `j` of `k` lanes: the first lanes have one more. -/
+def piecesBefore (p k j : Nat) : Nat := j * (p / k) + min j (p % k)
+/-- How much lies in the first `j` of `k` lanes. -/
+def laneEnd (n per k j : Nat) : Nat := min n (per * piecesBefore (pieces n per) k j)
+/-- What lies in lane `j`: whole pieces, but for the last one that is begun. -/
+def laneAmount (n per k j : Nat) : Nat := laneEnd n per k (j + 1) - laneEnd n per k j
+
+/-- What lies in each lane of a row of `n` with pieces of `per`. A lane without a piece isn't laid. -/
+def splitLaneAmounts (n per k : Nat) : List (Nat × Nat) :=
+  ((List.range k).map fun j => (j, laneAmount n (pieceOf n per) k j)).filter fun p => decide (0 < p.2)
+
+private theorem filter_pos_sum : ∀ (xs : List (Nat × Nat)),
+    ((xs.filter fun p => decide (0 < p.2)).map Prod.snd).sum = (xs.map Prod.snd).sum
+  | [] => rfl
+  | x :: xs => by
+    rw [List.filter_cons]
+    by_cases h : 0 < x.2
+    · simp only [h, decide_true, ↓reduceIte, List.map_cons, List.sum_cons, filter_pos_sum xs]
+    · have hz : x.2 = 0 := by omega
+      simp [hz, filter_pos_sum xs]
+
+theorem pieceOf_pos (n per : Nat) : 0 < pieceOf n per := by unfold pieceOf; split <;> omega
+theorem piecesBefore_mono (p k j : Nat) : piecesBefore p k j ≤ piecesBefore p k (j + 1) := by
+  unfold piecesBefore; rw [Nat.add_mul, Nat.one_mul]
+  generalize p / k = q; generalize p % k = m; omega
+theorem piecesBefore_all {p k : Nat} (hk : 0 < k) : piecesBefore p k k = p := by
+  unfold piecesBefore
+  rw [Nat.min_eq_right (Nat.le_of_lt (Nat.mod_lt p hk))]; exact Nat.div_add_mod p k
+theorem piecesBefore_le {p k j : Nat} (hj : j ≤ k) : piecesBefore p k j ≤ p := by
+  have h : j * (p / k) ≤ k * (p / k) := Nat.mul_le_mul_right _ hj
+  have e := Nat.div_add_mod p k
+  unfold piecesBefore
+  generalize p / k = q at *; generalize p % k = m at *; omega
+theorem laneEnd_mono (n per k j : Nat) : laneEnd n per k j ≤ laneEnd n per k (j + 1) := by
+  have := Nat.mul_le_mul_left per (piecesBefore_mono (pieces n per) k j)
+  unfold laneEnd; omega
+/-- `n` has begun its last piece and not one more. -/
+theorem pieces_spec {n per : Nat} (hp : 0 < per) : n ≤ per * pieces n per ∧ per * pieces n per < n + per := by
+  have h := Nat.div_add_mod (n + per - 1) per
+  have m := Nat.mod_lt (n + per - 1) hp
+  unfold pieces; omega
+private theorem telescope (f : Nat → Nat) (mono : ∀ j, f j ≤ f (j + 1)) : ∀ k, ((List.range k).map fun j => f (j + 1) - f j).sum = f k - f 0
+  | 0 => by simp
+  | k + 1 => by
+    have from0 : ∀ j, f 0 ≤ f j := fun j => by induction j with | zero => exact Nat.le_refl _ | succ j ih => exact Nat.le_trans ih (mono j)
+    rw [List.range_succ, List.map_append, List.sum_append, telescope f mono k]
+    have := mono k; have := from0 k
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]; omega
+
+/-- **Lanes hold what the row held.** -/
+theorem splitLaneAmounts_sum (n per k : Nat) (hk : 0 < k) :
+    ((splitLaneAmounts n per k).map Prod.snd).sum = n := by
+  unfold splitLaneAmounts
+  rw [filter_pos_sum, List.map_map]
+  change ((List.range k).map fun j => laneEnd n (pieceOf n per) k (j + 1) - laneEnd n (pieceOf n per) k j).sum = n
+  rw [telescope _ (laneEnd_mono n (pieceOf n per) k) k]
+  have := (pieces_spec (n := n) (pieceOf_pos n per)).1
+  unfold laneEnd; rw [piecesBefore_all hk]
+  simp only [piecesBefore, Nat.zero_mul, Nat.zero_min, Nat.add_zero, Nat.mul_zero, Nat.min_zero]; omega
+
+theorem splitLaneAmounts_pos (n per k : Nat) : ∀ p ∈ splitLaneAmounts n per k, 0 < p.2 := by
+  intro p hp
+  exact of_decide_eq_true (List.mem_filter.mp hp).2
+
+theorem splitLaneAmounts_lt (n per k : Nat) : ∀ p ∈ splitLaneAmounts n per k, p.1 < k := by
+  intro p hp
+  obtain ⟨j, hj, rfl⟩ := List.mem_map.mp (List.mem_filter.mp hp).1
+  exact List.mem_range.mp hj
+
+theorem splitLaneAmounts_sublist (n per k : Nat) : ((splitLaneAmounts n per k).map Prod.fst).Sublist (List.range k) := by
+  unfold splitLaneAmounts
+  have h1 : (((List.range k).map fun j => (j, laneAmount n (pieceOf n per) k j)).filter fun p => decide (0 < p.2)).Sublist
+      ((List.range k).map fun j => (j, laneAmount n (pieceOf n per) k j)) := List.filter_sublist
+  have h2 := h1.map Prod.fst
+  rw [List.map_map] at h2
+  have hid : (Prod.fst ∘ fun j => (j, laneAmount n (pieceOf n per) k j)) = id := rfl
+  simpa [hid] using h2
+
+theorem splitLaneAmounts_nodup (n per k : Nat) : ((splitLaneAmounts n per k).map Prod.fst).Nodup :=
+  (splitLaneAmounts_sublist n per k).nodup (List.pairwise_lt_range.imp Nat.ne_of_lt)
+
+/-- What is there up to the end of a piece, but for the last one, is whole pieces. -/
+private theorem pieces_between {n per c d : Nat} (hp : 0 < per) (hcd : c ≤ d) (hd : d ≤ pieces n per) :
+    pieces (min n (per * d) - min n (per * c)) per = d - c := by
+  obtain ⟨_, over⟩ := pieces_spec (n := n) hp
+  obtain ⟨x, rfl⟩ := Nat.exists_eq_add_of_le hcd
+  obtain ⟨y, hy⟩ := Nat.exists_eq_add_of_le hd
+  rw [hy] at over
+  rw [Nat.add_sub_cancel_left]
+  simp only [Nat.mul_add] at over ⊢
+  rcases Nat.eq_zero_or_pos x with rfl | hx
+  · simp only [Nat.mul_zero, Nat.add_zero, Nat.sub_self]; unfold pieces; exact Nat.div_eq_of_lt (by omega)
+  · obtain ⟨z, rfl⟩ := Nat.exists_eq_add_of_lt hx
+    simp only [Nat.zero_add, Nat.mul_add, Nat.mul_one] at over ⊢
+    unfold pieces
+    refine Nat.le_antisymm (Nat.le_of_lt_succ ((Nat.div_lt_iff_lt_mul hp).mpr ?_)) ((Nat.le_div_iff_mul_le hp).mpr ?_)
+    · simp only [Nat.succ_eq_add_one, Nat.add_mul, Nat.one_mul, Nat.mul_comm z per]; omega
+    · simp only [Nat.add_mul, Nat.one_mul, Nat.mul_comm z per]; omega
+/-- **Lanes cost what the row cost:** all of them together have as many begun pieces. -/
+theorem lanes_cost_the_same (n per k : Nat) (hp : 0 < per) (hk : 0 < k) :
+    ((List.range k).map fun j => pieces (laneAmount n per k j) per).sum = pieces n per := by
+  have each : (List.range k).map (fun j => pieces (laneAmount n per k j) per) =
+      (List.range k).map fun j => piecesBefore (pieces n per) k (j + 1) - piecesBefore (pieces n per) k j :=
+    List.map_congr_left fun j hj =>
+      pieces_between hp (piecesBefore_mono _ k j) (piecesBefore_le (List.mem_range.mp hj))
+  rw [each, telescope _ (piecesBefore_mono (pieces n per) k) k, piecesBefore_all hk]
+  simp [piecesBefore]
+
+/-- Whether a standing order permits a total non-owner draw `drawn` at `nowMs`. -/
+def standingOk (nowMs : Nat) (r : Row) (drawn : Nat) : Bool :=
+  if drawn = 0 then true
+  else match r.standing with
+    | none => true
+    | some st => decide (st.nextMs ≤ nowMs ∧ drawn ≤ st.perPeriod)
+
+/-- A row once others drew `drawn` from it at `nowMs`: the period of its standing order is used up. -/
+def advanceStanding (nowMs : Nat) (r : Row) (drawn : Nat) : Row :=
+  if drawn = 0 then r
+  else match r.standing with
+    | none => r
+    | some st => { r with standing := some (st.after nowMs) }
+
+@[simp] theorem advanceStanding_n (nowMs : Nat) (r : Row) (drawn : Nat) : (advanceStanding nowMs r drawn).n = r.n := by
+  unfold advanceStanding; split
+  · rfl
+  · split <;> rfl
+
+@[simp] theorem advanceStanding_what (nowMs : Nat) (r : Row) (drawn : Nat) : (advanceStanding nowMs r drawn).what = r.what := by
+  unfold advanceStanding; split
+  · rfl
+  · split <;> rfl
+
+@[simp] theorem advanceStanding_owner (nowMs : Nat) (r : Row) (drawn : Nat) : (advanceStanding nowMs r drawn).owner = r.owner := by
+  unfold advanceStanding; split
+  · rfl
+  · split <;> rfl
+
+/-- **Standing-order draw cap:** if a standing-order row accepts a positive non-owner draw `drawn` at `nowMs`,
+    then `nowMs ≥ st.nextMs` and `drawn ≤ st.perPeriod`. -/
+theorem standing_draw_bounded {nowMs drawn : Nat} {r : Row} {st : Standing}
+    (hs : r.standing = some st) (hpos : 0 < drawn) (hok : standingOk nowMs r drawn = true) :
+    st.nextMs ≤ nowMs ∧ drawn ≤ st.perPeriod := by
+  unfold standingOk at hok
+  have hne : drawn ≠ 0 := Nat.ne_of_gt hpos
+  simp only [hne, ↓reduceIte, hs, decide_eq_true_eq] at hok
+  exact hok
+
+theorem standing_uses_its_period {nowMs : Nat} {r : Row} {st : Standing} {drawn : Nat}
+    (hs : r.standing = some st) (hpos : 0 < drawn) :
+    (advanceStanding nowMs r drawn).standing = some (st.after nowMs) := by
+  unfold advanceStanding
+  have hne : drawn ≠ 0 := Nat.ne_of_gt hpos
+  simp [hne, hs]
+
+/-- **No second draw in one period, however long nobody drew.** The next one opens later than now and at most a period from now, whenever the first was. -/
+theorem standing_never_adds_up {st : Standing} {nowMs : Nat} (hp : 0 < st.periodMs) (due : st.nextMs ≤ nowMs) (hn : nowMs < 2^64 - 1) :
+    nowMs < (st.after nowMs).nextMs ∧ (st.after nowMs).nextMs ≤ nowMs + st.periodMs := by
+  have h := Nat.div_add_mod (nowMs - st.nextMs) st.periodMs
+  have m := Nat.mod_lt (nowMs - st.nextMs) hp
+  simp only [Standing.after, Nat.mul_add, Nat.mul_one]; omega
+/-- So whoever draws at `nowMs` is refused until then. -/
+theorem standing_once_each {r : Row} {st : Standing} {nowMs later drawn more : Nat} (hs : r.standing = some st) (hd : 0 < drawn) (hm : 0 < more)
+    (soon : later < (st.after nowMs).nextMs) : standingOk later (advanceStanding nowMs r drawn) more = false := by
+  have hne : more ≠ 0 := Nat.ne_of_gt hm
+  simp only [standingOk, hne, ↓reduceIte, standing_uses_its_period hs hd, decide_eq_false_iff_not]; omega
+
+/-- **Owner unconditional reclaim on standing-order rows:** when the owner takes back their row (`drawn = 0`),
+    `standingOk` always holds regardless of `nowMs` or `nextMs`. -/
+theorem standing_owner_always_reclaims (nowMs : Nat) (r : Row) : standingOk nowMs r 0 = true := rfl
 
 end Rows

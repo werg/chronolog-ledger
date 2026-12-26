@@ -2,7 +2,7 @@
 //!
 //! Computes the exact same `lines`, `leaves`, `arrives`, `asks` (with `forSigners` scope), and `unknownRows`
 //! as `formal/lean/ChronologLedger/Review.lean` directly from the `IntentBody` bytes and authenticated state tree.
-use crate::ask::thing_of;
+use crate::ask::{thing_of, GivesCap};
 use crate::ids::{Amount, Id};
 use crate::rows::{Goes, Laid, Lying, Source, Want};
 use crate::state::{Rule, State, Table, Topic};
@@ -32,11 +32,12 @@ record! {
 }
 
 record! {
-    /// One ask in the reviewed transaction, including whether `who`'s signature speaks to it (`forSigners`).
+    /// One ask in the reviewed transaction, including whether `who`'s signature speaks to it (`forSigners`) and any spend ceiling (`maxGives`).
     ReviewedAsk {
         thing: Id = "thing",
         begins: bool = "begins",
         program: Id = "program",
+        max_gives: Option<Vec<GivesCap>> = "maxGives",
         for_signers: Option<Vec<Id>> = "forSigners",
         speaks_to_who: bool = "speaksToWho",
     }
@@ -102,6 +103,7 @@ pub fn review_intent(state: &State, body: &IntentBody, who: &[Id]) -> Rule<Revie
             thing,
             begins: a.thing.is_none(),
             program: a.program,
+            max_gives: a.max_gives.clone(),
             for_signers: a.for_signers.clone(),
             speaks_to_who,
         });

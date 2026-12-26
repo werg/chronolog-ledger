@@ -4,8 +4,9 @@
 use crate::accounts;
 use crate::admission::{self, AdmissionPolicy};
 use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownRow, ShownStatement, ShownTake};
+use crate::fees::{self, FeeSchedule, WorkUsage};
 use crate::findings::FINDING;
-use crate::ids::{row_id, signed_payload, Id, Signature};
+use crate::ids::{lane_row_id, row_id, signed_payload, Amount, Id, Signature};
 use crate::imports::{self, ShownPart};
 use crate::state::{require, Add, Balance, Code, Fault, Host, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
@@ -57,6 +58,8 @@ pub struct Call<'a> {
     pub checkable: bool,
     /// Optional enrolled checker policy for law-governed program admission (Spec 17 §5-6).
     pub admission: Option<&'a AdmissionPolicy>,
+    /// Optional in-kernel fee schedule (`Config.fees`).
+    pub fees: Option<&'a FeeSchedule>,
 }
 
 pub struct Accepted {
@@ -209,7 +212,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let Named { tx_id, programs: brought, uses, .. } = call.named;
     let tx_id = *tx_id;
     // From here on only rows that were counted are read. So the outcome rests on nothing but the values of these rows
-    let counted = size::count(state, b, call.named, call.checkable.then(|| work::brings(b, call.bytes)))?;
+    let counted = size::count(state, b, call.named, call.checkable.then(|| work::brings(b, call.bytes)), call.fees)?;
     let state = &State { tables: &counted, ..*state };
     is_new(state, &b.once)?;
 
@@ -279,11 +282,12 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     // What the signers said and what the things answered is one deal
     let said: Vec<Go> = takes.into_iter().chain(heard.takes).collect();
     let wants: Vec<rows::Want> = b.wants.iter().cloned().chain(heard.wants).collect();
-    let rows::Dealt { left, rows: landed } = rows::deal(rows::day(call.effective_time_ms), &lying, &wants, &said)?;
+    let rows::Dealt { left, advanced, rows: landed } = rows::deal(call.effective_time_ms, &lying, &wants, &said)?;
     let supplies = supply::settle(state, &definitions, &said)?;
     let accounts = accounts::touched(state, uses, &lying, &said)?;
     let balances = accounts.iter().map(|a| a.left()).collect::<Rule<Vec<_>>>()?;
     check_findings(state, &statements, call)?;
+    let fee_settled = fees::settle(state, uses, call.fees, &b.once.at, call.effective_time_ms, fuel, &accounts, &balances, &supplies)?;
 
     *stage = 6;
     let mut writes = Writes::default();
@@ -300,14 +304,31 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             None => writes.adds.entry(topic).or_default().push(Add::Money(a.resource_id, a.paid_in)),
         }
     }
-    for ((source, r), left) in b.rows.iter().zip(&lying).zip(&left) {
-        if let (Source::Row { id }, Some(row)) = (source, r.lying(*left)) {
+    for (((source, r), left), adv) in b.rows.iter().zip(&lying).zip(&left).zip(&advanced) {
+        if let (Source::Row { id }, Some(row)) = (source, r.lying_drawn(*left, adv.then_some(call.effective_time_ms))) {
             writes.rows.insert((Topic::Row(*id), Table::Rows, Vec::new()), (*left > 0).then(|| encode(&row)));
         }
     }
     for (t, r) in said.iter().zip(&landed) {
-        if let Some(row) = r.lying(r.n) {
-            writes.adds.entry(Topic::Row(row_id(&tx_id, t.place))).or_default().push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
+        if let Some(orig) = &t.laid {
+            match orig.lanes {
+                Some(k) => {
+                    for (lane, amt) in rows::lane_amounts(r.n, orig.terms.per, k) {
+                        if let Some(row) = r.lying(amt) {
+                            writes
+                                .adds
+                                .entry(Topic::Row(lane_row_id(&tx_id, t.place, lane)))
+                                .or_default()
+                                .push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
+                        }
+                    }
+                }
+                None => {
+                    if let Some(row) = r.lying(r.n) {
+                        writes.adds.entry(Topic::Row(row_id(&tx_id, t.place))).or_default().push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
+                    }
+                }
+            }
         }
     }
     for (id, d) in definitions.brought() {
@@ -339,6 +360,39 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         for put in &said.state {
             if let Some(key) = t.ask.reads.get(put.at as usize) {
                 set(&key.key, put.value.as_ref().map(|v| v.to_vec()));
+            }
+        }
+    }
+    if let Some(fs) = fee_settled {
+        writes.rows.insert(
+            (Topic::Account(fs.payer), Table::Work, Vec::new()),
+            Some(WorkUsage { bucket: fs.bucket, used: fs.work_after }.row()),
+        );
+        if fs.fee > 0 {
+            if let Some(bal) = fs.payer_balance_after {
+                writes.rows.insert(
+                    (Topic::Account(fs.payer), Table::Balances, fs.asset.to_vec()),
+                    Balance { amount: bal }.row(),
+                );
+            }
+            if let Some(collector) = fs.collector {
+                if collector != fs.payer {
+                    if let Some(bal) = fs.collector_balance_after {
+                        writes.rows.insert(
+                            (Topic::Account(collector), Table::Balances, fs.asset.to_vec()),
+                            Balance { amount: bal }.row(),
+                        );
+                    } else {
+                        writes
+                            .adds
+                            .entry(Topic::Account(collector))
+                            .or_default()
+                            .push(Add::Money(fs.asset, Amount::from_u128(fs.fee)));
+                    }
+                }
+            }
+            if let Some(sr) = &fs.supply_after {
+                writes.put(Topic::Supply(fs.asset), Table::Supply, &[], sr);
             }
         }
     }

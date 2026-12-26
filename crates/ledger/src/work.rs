@@ -7,6 +7,7 @@
 use crate::admission::AdmissionAct;
 use crate::cbor::{decode_part, whole};
 use crate::judge::CHECKABLE_FUEL;
+use crate::rows::MAX_LANES;
 use crate::types::{IntentBody, TransitionIntent};
 use alloc::rc::Rc;
 
@@ -37,7 +38,12 @@ fn work(b: &IntentBody, bytes: usize) -> u64 {
             AdmissionAct::Convict { .. } => 1,
         })
         .sum();
-    let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + admit_rows;
+    let take_rows: usize = b
+        .takes
+        .iter()
+        .map(|t| t.laid.as_ref().and_then(|l| l.lanes).map_or(1, |k| (k as usize).min(MAX_LANES as usize)))
+        .sum();
+    let rows = b.rows.len() + take_rows + b.wants.len() + b.definitions.len() + admit_rows;
     let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64 + u64::from(x.laws.is_some()))).sum();
     asked + BYTE * u64::from(b.shows) + BYTE * brings(b, bytes) * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
 }

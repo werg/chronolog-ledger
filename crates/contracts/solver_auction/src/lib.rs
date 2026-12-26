@@ -1,16 +1,18 @@
-//! MEV-resistant commit-reveal uniform-clearing batch auction contract (Spec 26).
+//! Sealed bids for one lot, and one price for everybody who wins (Spec 26 §3).
 //!
-//! Works cleanly on both flat member consensus (Spec 10) and committee-ordered lanes.
-//! All clearing arithmetic and canonical order-independent sorting live in the pure `#![no_std]`
-//! `auction` base crate; this module only enforces lifecycle transitions, escrow accounting,
-//! and commitment verification.
-use auction::{bid_commitment, ceil_cost, clear_uniform_batch, Bid};
+//! 1. The seller lays down what is for sale and says the least price.
+//! 2. Until `commit_end_ms`, each bidder pays in a deposit and says only the hash of price and quantity.
+//! 3. Until `reveal_end_ms`, they say what the hash was of.
+//! 4. Then anybody clears the round. `auction` says what the bids come to; whoever didn't reveal or didn't win has everything back.
+//!
+//! All bids of a round stand in the round's own row. So one round never touches what was paid in for another, and what is cleared once is cleared.
+use auction::{ceil_cost, clear_uniform_batch, Bid};
 use contract::account::says;
-use contract::{choice, decode, record, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
+use contract::{choice, decode, prefixed, record, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
 
-/// Maximum bidders per round so `ClearRound` stays comfortably within `MAX_OF_ASK = 16`:
-/// reads = 1 (round) + 6 (bid slots) = 7 <= 16; pays = 2 (seller) + 12 (bidders) = 14 <= 16.
+/// One ask may name 16 rows to pay to: the seller and each bidder, in both assets. In a full round a larger deposit takes the place of the smallest.
 pub const MAX_BIDDERS: usize = 6;
+const BID_TAG: &str = "chronolog-ledger/bid-commit/v1";
 
 const NOT_AUTHORIZED: No = No(3);
 const BAD_PHASE: No = No(4);
@@ -22,40 +24,38 @@ const BAD_COMMITMENT: No = No(9);
 const INSUFFICIENT_DEPOSIT: No = No(10);
 const ALREADY_REVEALED: No = No(11);
 const ALREADY_CLEARED: No = No(12);
-const ALREADY_SETTLED: No = No(13);
+const BELOW_RESERVE: No = No(13);
+const NO_BID: No = No(14);
 
 record! {
-    /// Per-round state stored at `b"round/" || round_id`.
-    Round {
-        seller: Id = "seller",
-        supply: u64 = "supply",
-        bidders: Vec<Id> = "bidders",
-        cleared: bool = "cleared",
-        bid_count: u32 = "bidCount",
-        pay_asset: Id = "payAsset",
-        sell_asset: Id = "sellAsset",
-        commit_end_ms: u64 = "commitEndMs",
-        reveal_end_ms: u64 = "revealEndMs",
-        clearing_price: u64 = "clearingPrice",
-    }
-}
-
-record! {
-    /// Per-bidder slot stored at `b"bid/" || round_id[..16] || bidder[..16]`.
-    BidSlot {
+    /// Until it is revealed, a bid's quantity and price are 0.
+    Sealed {
+        bidder: Id = "bidder",
         deposit: Amount = "deposit",
-        settled: bool = "settled",
         quantity: u64 = "quantity",
-        revealed: bool = "revealed",
         commit_hash: Id = "commitHash",
         max_price_num: u64 = "maxPriceNum",
     }
 }
+record! {
+    /// Stands at `round/` and the round's id. Once cleared it has no bids any more, and stays, so that its id is never used again.
+    Round {
+        bids: Vec<Sealed> = "bids",
+        seller: Id = "seller",
+        supply: u64 = "supply",
+        cleared: bool = "cleared",
+        pay_asset: Id = "payAsset",
+        sell_asset: Id = "sellAsset",
+        commit_end_ms: u64 = "commitEndMs",
+        reveal_end_ms: u64 = "revealEndMs",
+        /// No bid below it counts, so nothing is ever sold for less.
+        reserve_price: u64 = "reservePrice",
+        clearing_price: u64 = "clearingPrice",
+    }
+}
 
 choice! { Wish {
-    /// Initialize a new solver-auction thing.
     Begin = "begin" {},
-    /// Seller deposits `supply` of `sell_asset` and opens a commit-reveal round.
     OpenRound = "openRound" {
         seller: Id = "seller",
         supply: u64 = "supply",
@@ -63,16 +63,15 @@ choice! { Wish {
         pay_asset: Id = "payAsset",
         sell_asset: Id = "sellAsset",
         commit_end_ms: u64 = "commitEndMs",
-        reveal_end_ms: u64 = "revealEndMs"
+        reveal_end_ms: u64 = "revealEndMs",
+        reserve_price: u64 = "reservePrice"
     },
-    /// Bidder deposits `deposit` of `pay_asset` and commits to a sealed bid hash before `commit_end_ms`.
     CommitBid = "commitBid" {
         bidder: Id = "bidder",
         deposit: Amount = "deposit",
         round_id: Id = "roundId",
         commit_hash: Id = "commitHash"
     },
-    /// Bidder reveals `(max_price_num, quantity, salt)` between `commit_end_ms` and `reveal_end_ms`.
     RevealBid = "revealBid" {
         salt: Id = "salt",
         bidder: Id = "bidder",
@@ -80,282 +79,133 @@ choice! { Wish {
         quantity: u64 = "quantity",
         max_price_num: u64 = "maxPriceNum"
     },
-    /// Permissionless uniform clearing at `q.at_ms >= reveal_end_ms`.
-    ClearRound = "clearRound" {
-        round_id: Id = "roundId"
-    },
-    /// Unconditional exit for an unrevealed bidder after `reveal_end_ms` if not yet settled.
-    ReclaimUnrevealed = "reclaimUnrevealed" {
-        bidder: Id = "bidder",
-        round_id: Id = "roundId"
-    },
+    ClearRound = "clearRound" { round_id: Id = "roundId" },
 } }
 
-fn round_key(round_id: &Id) -> [u8; 38] {
-    let mut k = [0u8; 38];
-    k[..6].copy_from_slice(b"round/");
-    k[6..].copy_from_slice(round_id);
-    k
+fn commitment(round: &Id, bidder: &Id, price: u64, quantity: u64, salt: &Id) -> Id {
+    prefixed(BID_TAG, &[&round[..], bidder, &price.to_be_bytes(), &quantity.to_be_bytes(), salt].concat())
 }
-
-fn bid_key(round_id: &Id, bidder: &Id) -> [u8; 36] {
-    let mut k = [0u8; 36];
-    k[..4].copy_from_slice(b"bid/");
-    k[4..20].copy_from_slice(&round_id[..16]);
-    k[20..36].copy_from_slice(&bidder[..16]);
-    k
+fn standing(q: &Question, id: &Id) -> Result<(u32, Option<Round>), No> {
+    q.own(&[b"round/", &id[..]].concat())
+}
+/// The round, if it still runs.
+fn running(q: &Question, id: &Id) -> Result<(u32, Round), No> {
+    let (at, round) = standing(q, id)?;
+    let round = round.ok_or(ROUND_ABSENT)?;
+    if round.cleared {
+        return Err(ALREADY_CLEARED);
+    }
+    Ok((at, round))
 }
 
 contract::program!(answer);
 fn answer(q: &Question) -> Result<Yes, No> {
     let wish: Wish = decode(q.input()).map_err(|_| MALFORMED)?;
     let mut yes = Yes::default();
-
     match wish {
         Wish::Begin {} => {
-            let (at, init) = q.own::<bool>(b"init")?;
-            if init.is_some() {
+            let (at, begun) = q.own::<bool>(b"init")?;
+            if begun.is_some() {
                 return Err(MALFORMED);
             }
             yes.put(at, &true);
-            Ok(yes)
         }
-        Wish::OpenRound {
-            seller,
-            supply,
-            round_id,
-            pay_asset,
-            sell_asset,
-            commit_end_ms,
-            reveal_end_ms,
-        } => {
+        Wish::OpenRound { seller, supply, round_id, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price } => {
             if !says(q, &seller) {
                 return Err(NOT_AUTHORIZED);
             }
             if supply == 0 || sell_asset == pay_asset || q.at_ms >= commit_end_ms || commit_end_ms >= reveal_end_ms {
                 return Err(MALFORMED);
             }
-            let rk = round_key(&round_id);
-            let (round_at, existing) = q.own::<Round>(&rk)?;
-            if existing.is_some() {
-                return Err(ROUND_EXISTS);
-            }
+            let (at, None) = standing(q, &round_id)? else { return Err(ROUND_EXISTS) };
             yes.want(sell_asset, supply as u128);
-            let round = Round {
-                seller,
-                supply,
-                bidders: Vec::new(),
-                cleared: false,
-                bid_count: 0,
-                pay_asset,
-                sell_asset,
-                commit_end_ms,
-                reveal_end_ms,
-                clearing_price: 0,
-            };
-            yes.put(round_at, &round);
-            Ok(yes)
+            yes.put(at, &Round { bids: Vec::new(), seller, supply, cleared: false, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price, clearing_price: 0 });
         }
-        Wish::CommitBid {
-            bidder,
-            deposit,
-            round_id,
-            commit_hash,
-        } => {
+        Wish::CommitBid { bidder, deposit, round_id, commit_hash } => {
             if !says(q, &bidder) {
                 return Err(NOT_AUTHORIZED);
             }
             if !deposit.is_u128() || deposit.low() == 0 {
                 return Err(MALFORMED);
             }
-            let rk = round_key(&round_id);
-            let (round_at, maybe_round) = q.own::<Round>(&rk)?;
-            let mut round = maybe_round.ok_or(ROUND_ABSENT)?;
-            if round.cleared {
-                return Err(ALREADY_CLEARED);
-            }
+            let (at, mut round) = running(q, &round_id)?;
             if q.at_ms >= round.commit_end_ms {
                 return Err(BAD_PHASE);
             }
-            if round.bidders.len() >= MAX_BIDDERS {
-                return Err(ROUND_FULL);
-            }
-            if round.bidders.contains(&bidder) {
+            if round.bids.iter().any(|b| b.bidder == bidder) {
                 return Err(ALREADY_COMMITTED);
             }
-            let bk = bid_key(&round_id, &bidder);
-            let (slot_at, existing_slot) = q.own::<BidSlot>(&bk)?;
-            if existing_slot.is_some() {
-                return Err(ALREADY_COMMITTED);
+            if round.bids.len() >= MAX_BIDDERS {
+                let least = (0..round.bids.len()).min_by_key(|i| round.bids[*i].deposit.low()).ok_or(ROUND_FULL)?;
+                if round.bids[least].deposit.low() >= deposit.low() {
+                    return Err(ROUND_FULL);
+                }
+                let gone = round.bids.remove(least);
+                yes.give(q.mine(&round.pay_asset)?, gone.deposit.low(), Goes::One { id: gone.bidder });
             }
             yes.want(round.pay_asset, deposit.low());
-            round.bidders.push(bidder);
-            round.bid_count = round.bidders.len() as u32;
-            let slot = BidSlot {
-                deposit,
-                settled: false,
-                quantity: 0,
-                revealed: false,
-                commit_hash,
-                max_price_num: 0,
-            };
-            yes.put(round_at, &round);
-            yes.put(slot_at, &slot);
-            Ok(yes)
+            round.bids.push(Sealed { bidder, deposit, quantity: 0, commit_hash, max_price_num: 0 });
+            yes.put(at, &round);
         }
-        Wish::RevealBid {
-            salt,
-            bidder,
-            round_id,
-            quantity,
-            max_price_num,
-        } => {
+        Wish::RevealBid { salt, bidder, round_id, quantity, max_price_num } => {
             if !says(q, &bidder) {
                 return Err(NOT_AUTHORIZED);
             }
             if quantity == 0 || max_price_num == 0 {
                 return Err(MALFORMED);
             }
-            let rk = round_key(&round_id);
-            let (_, maybe_round) = q.own::<Round>(&rk)?;
-            let round = maybe_round.ok_or(ROUND_ABSENT)?;
-            if round.cleared {
-                return Err(ALREADY_CLEARED);
-            }
+            let (at, mut round) = running(q, &round_id)?;
             if q.at_ms < round.commit_end_ms || q.at_ms >= round.reveal_end_ms {
                 return Err(BAD_PHASE);
             }
-            let bk = bid_key(&round_id, &bidder);
-            let (slot_at, maybe_slot) = q.own::<BidSlot>(&bk)?;
-            let mut slot = maybe_slot.ok_or(MALFORMED)?;
-            if slot.settled {
-                return Err(ALREADY_SETTLED);
+            if max_price_num < round.reserve_price {
+                return Err(BELOW_RESERVE);
             }
-            if slot.revealed {
+            let bid = round.bids.iter_mut().find(|b| b.bidder == bidder).ok_or(NO_BID)?;
+            if bid.quantity != 0 {
                 return Err(ALREADY_REVEALED);
             }
-            if !slot.deposit.is_u128() {
-                return Err(MALFORMED);
-            }
-            let expected = bid_commitment(&round_id, &bidder, max_price_num, quantity, &salt);
-            if expected != slot.commit_hash {
+            if commitment(&round_id, &bidder, max_price_num, quantity, &salt) != bid.commit_hash {
                 return Err(BAD_COMMITMENT);
             }
-            let max_cost = ceil_cost(quantity, max_price_num);
-            if slot.deposit.low() < max_cost {
+            if bid.deposit.low() < ceil_cost(quantity, max_price_num) {
                 return Err(INSUFFICIENT_DEPOSIT);
             }
-            slot.revealed = true;
-            slot.max_price_num = max_price_num;
-            slot.quantity = quantity;
-            yes.put(slot_at, &slot);
-            Ok(yes)
+            bid.quantity = quantity;
+            bid.max_price_num = max_price_num;
+            yes.put(at, &round);
         }
         Wish::ClearRound { round_id } => {
-            let rk = round_key(&round_id);
-            let (round_at, maybe_round) = q.own::<Round>(&rk)?;
-            let mut round = maybe_round.ok_or(ROUND_ABSENT)?;
-            if round.cleared {
-                return Err(ALREADY_CLEARED);
-            }
+            let (at, mut round) = running(q, &round_id)?;
             if q.at_ms < round.reveal_end_ms {
                 return Err(BAD_PHASE);
             }
+            // A sealed bid is for nothing, so it wins nothing and its whole deposit goes back
+            let bids: Vec<Bid> = round.bids.iter().map(|b| Bid { bidder_id: b.bidder, max_price_num: b.max_price_num, quantity: b.quantity }).collect();
+            let deposits: Vec<u128> = round.bids.iter().map(|b| b.deposit.low()).collect();
+            let (price, shares) = clear_uniform_batch(round.supply, &bids, &deposits);
 
-            let mut revealed_bids: Vec<Bid> = Vec::new();
-            let mut revealed_deposits: Vec<u128> = Vec::new();
-            let mut revealed_slots: Vec<(u32, BidSlot)> = Vec::new();
-            let mut unrevealed_refunds: Vec<(Id, u32, BidSlot)> = Vec::new();
-
-            for bidder in &round.bidders {
-                let bk = bid_key(&round_id, bidder);
-                let (slot_at, maybe_slot) = q.own::<BidSlot>(&bk)?;
-                let slot = maybe_slot.ok_or(MALFORMED)?;
-                if slot.settled {
-                    continue;
-                }
-                if !slot.deposit.is_u128() {
-                    return Err(MALFORMED);
-                }
-                if slot.revealed {
-                    revealed_bids.push(Bid {
-                        bidder_id: *bidder,
-                        max_price_num: slot.max_price_num,
-                        quantity: slot.quantity,
-                    });
-                    revealed_deposits.push(slot.deposit.low());
-                    revealed_slots.push((slot_at, slot));
-                } else {
-                    unrevealed_refunds.push((*bidder, slot_at, slot));
-                }
+            let lot = q.mine(&round.sell_asset)?;
+            let mut left = round.supply;
+            for share in &shares {
+                left = left.checked_sub(share.filled_qty).ok_or(MALFORMED)?;
+                yes.give(lot, share.filled_qty as u128, Goes::One { id: share.bidder_id });
             }
-
-            let (clearing_price, allocs) = clear_uniform_batch(round.supply, &revealed_bids, &revealed_deposits);
-            let sell_row = q.mine(&round.sell_asset)?;
-            let need_pay = !unrevealed_refunds.is_empty() || !revealed_deposits.is_empty();
-            let pay_row = if need_pay { Some(q.mine(&round.pay_asset)?) } else { None };
-
-            // Refund every unsettled unrevealed bidder in full.
-            for (bidder, slot_at, mut slot) in unrevealed_refunds {
-                slot.settled = true;
-                yes.put(slot_at, &slot);
-                if let Some(pr) = pay_row {
-                    yes.give(pr, slot.deposit.low(), Goes::One { id: bidder });
+            yes.give(lot, left as u128, Goes::One { id: round.seller });
+            if !shares.is_empty() {
+                let paid = q.mine(&round.pay_asset)?;
+                let mut proceeds: u128 = 0;
+                for share in &shares {
+                    proceeds = proceeds.checked_add(share.cost).ok_or(MALFORMED)?;
+                    yes.give(paid, share.refund, Goes::One { id: share.bidder_id });
                 }
+                yes.give(paid, proceeds, Goes::One { id: round.seller });
             }
-
-            // Settle revealed allocations in canonical order.
-            let mut total_sold: u64 = 0;
-            let mut total_proceeds: u128 = 0;
-            for alloc in &allocs {
-                total_sold = total_sold.checked_add(alloc.filled_qty).ok_or(MALFORMED)?;
-                total_proceeds = total_proceeds.checked_add(alloc.cost).ok_or(MALFORMED)?;
-                yes.give(sell_row, alloc.filled_qty as u128, Goes::One { id: alloc.bidder_id });
-                if let Some(pr) = pay_row {
-                    yes.give(pr, alloc.refund, Goes::One { id: alloc.bidder_id });
-                }
-            }
-            for (slot_at, mut slot) in revealed_slots {
-                slot.settled = true;
-                yes.put(slot_at, &slot);
-            }
-
-            // Pay seller total proceeds and return any unsold supply.
-            let unsold = round.supply.checked_sub(total_sold).ok_or(MALFORMED)?;
-            yes.give(sell_row, unsold as u128, Goes::One { id: round.seller });
-            if let Some(pr) = pay_row {
-                yes.give(pr, total_proceeds, Goes::One { id: round.seller });
-            }
-
+            round.bids.clear();
             round.cleared = true;
-            round.clearing_price = clearing_price;
-            yes.put(round_at, &round);
-            Ok(yes)
-        }
-        Wish::ReclaimUnrevealed { bidder, round_id } => {
-            let rk = round_key(&round_id);
-            let (_, maybe_round) = q.own::<Round>(&rk)?;
-            let round = maybe_round.ok_or(ROUND_ABSENT)?;
-            if q.at_ms < round.reveal_end_ms {
-                return Err(BAD_PHASE);
-            }
-            let bk = bid_key(&round_id, &bidder);
-            let (slot_at, maybe_slot) = q.own::<BidSlot>(&bk)?;
-            let mut slot = maybe_slot.ok_or(MALFORMED)?;
-            if slot.settled {
-                return Err(ALREADY_SETTLED);
-            }
-            if slot.revealed {
-                return Err(ALREADY_REVEALED);
-            }
-            if !slot.deposit.is_u128() {
-                return Err(MALFORMED);
-            }
-            let pay_row = q.mine(&round.pay_asset)?;
-            slot.settled = true;
-            yes.put(slot_at, &slot);
-            yes.give(pay_row, slot.deposit.low(), Goes::One { id: bidder });
-            Ok(yes)
+            round.clearing_price = price;
+            yes.put(at, &round);
         }
     }
+    Ok(yes)
 }

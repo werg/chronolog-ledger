@@ -19,7 +19,7 @@ Set by the owner: build the cleanest, most complete system. The project is not p
 
 ## Checks
 
-Nobody else runs the checks: on GitHub `release.yml` only builds the package and publishes a new version. Run `pnpm check:all` (`scripts/check-all.mjs`) before every commit that changes behavior, and record its summary in the commit or review. It fails closed: a missing tool or artifact, a skipped, todo or empty test, or any unexpected result exits non-zero.
+Nobody else runs the checks: on GitHub `release.yml` only builds the package and publishes a new version. Run `pnpm check:all` (`scripts/check-all.ts`) before every commit that changes behavior, and record its summary in the commit or review. It fails closed: a missing tool or artifact, a skipped, todo or empty test, or any unexpected result exits non-zero.
 
 | Step | What must hold |
 | :-- | :-- |

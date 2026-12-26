@@ -15,6 +15,7 @@ pub mod admission;
 pub mod ask;
 pub mod cbor;
 pub mod entry;
+pub mod fees;
 pub mod findings;
 pub mod genesis;
 pub mod held;

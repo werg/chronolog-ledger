@@ -157,15 +157,16 @@ structure Hears (a : Allowed) (t : Thing) (answer : Answer) (i : Nat) (h : Heard
   own : ∀ p ∈ h.said.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true
   becomes : ∀ id ∈ h.said.becomes, id ∈ a.brought
   takes : collect (hearTake a t i) (withLaid 0 h.said.takes) = .ok h.takes
+  maxGives : checkMaxGives a.rows t.ask.maxGives h.takes = .ok ()
 theorem hearThing_ok {a : Allowed} {x : (Thing × Answer) × Nat} {h : Heard} (ok : hearThing a x = .ok h) : Hears a x.1.1 x.1.2 x.2 h := by
   unfold hearThing at ok
   split at ok
   · cases ok
   · rename_i y e
     simp only [bind_ok, require_ok] at ok
-    obtain ⟨_, formed, _, ⟨own, becomes⟩, _, _, ts, takes, heq⟩ := ok
+    obtain ⟨_, formed, _, ⟨own, becomes⟩, _, _, ts, takes, _, mg, heq⟩ := ok
     cases heq
-    exact ⟨rfl, e, formed, own, becomes, takes⟩
+    exact ⟨rfl, e, formed, own, becomes, takes, mg⟩
 
 /-- What the answers are held against in a transition. -/
 def Accepted.allowed (a : Accepted) (s : LedgerState) (b : IntentBody) : Allowed := ⟨s.ledgered b, a.prepared.uses, b.sources, a.loaded.rows, a.prepared.brought.map Prod.fst, s.admitted⟩
@@ -218,8 +219,45 @@ theorem heard_take {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} 
 
 /-! ### Every row that is laid has a number of its own -/
 
-/-- The most rows that one transition may lay. -/
+/-- The most single-lane rows that one transition may lay. -/
 def maxLaid : Nat := maxTakes + maxOfAsk * maxAsks
+/-- Total candidate row ID slots (single-lane + multi-lane signer rows). -/
+def maxAllLaid : Nat := maxLaid + maxTakes * maxLanes
+/-- Unified candidate row ID map covering both `rowId` and `laneRowId`. -/
+def candidateRowId (tx : Digest32) (idx : Nat) : Digest32 :=
+  if idx < maxLaid then rowId tx idx
+  else laneRowId tx ((idx - maxLaid) / maxLanes) ((idx - maxLaid) % maxLanes)
+/-- Candidate slot indices `< maxAllLaid` for every row a take `t` can lay. -/
+def laidPlaces (t : Go) : List Nat :=
+  match t.laid with
+  | none => []
+  | some l => match l.lanes with
+    | none => [t.place]
+    | some k => if k = 0 then [t.place] else (List.range k).map fun lane => maxLaid + t.place * maxLanes + lane
+
+private theorem laidPlaces_ids {tx : Digest32} {t : Go} (hplace : t.laid.isSome → t.place < maxLaid)
+    (hlanes : ∀ l ∈ t.laid, ∀ k ∈ l.lanes, t.place < maxTakes ∧ k ≤ maxLanes) :
+    (laidPlaces t).map (candidateRowId tx) = laidIds tx t := by
+  unfold laidPlaces laidIds
+  cases hl : t.laid with
+  | none => rfl
+  | some l =>
+    cases hk : l.lanes with
+    | none => simp [hk, candidateRowId, hplace (by simp [hl])]
+    | some k =>
+      by_cases hz : k = 0
+      · simp [hk, hz, candidateRowId, hplace (by simp [hl])]
+      · simp only [hk, hz, ↓reduceIte, List.map_map]
+        refine List.map_congr_left fun lane hlane => ?_
+        have hlt : lane < k := List.mem_range.mp hlane
+        have hkl := (hlanes l hl k hk).2
+        have hln : lane < maxLanes := Nat.lt_of_lt_of_le hlt hkl
+        simp only [Function.comp_def, candidateRowId]
+        have hge : ¬ (maxLaid + t.place * maxLanes + lane < maxLaid) := by omega
+        rw [ite_eq_right hge]
+        have hdiv : (maxLaid + t.place * maxLanes + lane - maxLaid) / maxLanes = t.place := by unfold maxLanes at *; omega
+        have hmod : (maxLaid + t.place * maxLanes + lane - maxLaid) % maxLanes = lane := by unfold maxLanes at *; omega
+        rw [hdiv, hmod]
 
 theorem places_of {a : Allowed} {t : Thing} {i : Nat} (lays : t.ask.lays ≤ maxOfAsk) : ∀ {gives : List Gives} {n : Nat} {gs : List Go}, collect (hearTake a t i) (withLaid n gives) = .ok gs →
     ((gs.filter (·.laid.isSome)).map (·.place)).Pairwise (· < ·) ∧ ∀ g ∈ gs, g.laid.isSome → laidPlace i n ≤ g.place ∧ g.place < laidPlace (i + 1) 0
@@ -258,27 +296,93 @@ theorem places_of {a : Allowed} {t : Thing} {i : Nat} (lays : t.ask.lays ≤ max
         · have := bounds g' h l; omega
 
 theorem laid_apart {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (st : Stages c s tx a) :
-    (((a.loaded.takes ++ a.heard.flatMap (·.takes)).filter (·.laid.isSome)).map (·.place)).Nodup ∧
-    ∀ g ∈ a.loaded.takes ++ a.heard.flatMap (·.takes), g.laid.isSome → g.place < maxLaid := by
+    let ts := a.loaded.takes ++ a.heard.flatMap (·.takes)
+    (ts.flatMap laidPlaces).Nodup ∧ (∀ p ∈ ts.flatMap laidPlaces, p < maxAllLaid) ∧
+    ∀ g ∈ ts, (laidPlaces g).map (candidateRowId a.prepared.id) = laidIds a.prepared.id g := by
   have formed := syntax_ok st.syntaxOk
   have reads := read_ok st.readOk
   have few : tx.body.takes.length ≤ maxTakes := formed.bounds.2.2.2.2.2.1
+  have rshapes := formed.shapes
+  simp only [checkRowShapes, require_ok] at rshapes
+  have tshapes := rshapes.2.1
   have shapes := formed.asks
   simp only [checkAskShapes, require_ok] at shapes
   obtain ⟨asks, shape, _⟩ := shapes
   have things := collect_length reads.things
   rw [List.length_zipIdx] at things
-  have first : ∀ g ∈ a.loaded.takes, g.place < maxTakes := by
+  have first : ∀ g ∈ a.loaded.takes, g.place < maxTakes ∧ ∀ l ∈ g.laid, ∀ k ∈ l.lanes, minLanes ≤ k ∧ k ≤ maxLanes := by
     intro g hg
     rw [reads.takes] at hg
     obtain ⟨⟨t, i⟩, hi, rfl⟩ := List.mem_map.mp hg
-    have := (List.getElem?_eq_some_iff.mp (List.mk_mem_zipIdx_iff_getElem?.mp hi)).1
-    exact Nat.lt_of_lt_of_le this few
+    have hget := List.mk_mem_zipIdx_iff_getElem?.mp hi
+    have hlt := (List.getElem?_eq_some_iff.mp hget).1
+    refine ⟨Nat.lt_of_lt_of_le hlt few, fun l hl k hk => ?_⟩
+    simp only [RowTake.go, Option.mem_def, Option.map_eq_some_iff] at hl
+    obtain ⟨l0, hl0, rfl⟩ := hl
+    have hts := (tshapes t (List.mem_of_getElem? hget)).2.2.2.2 l0 hl0
+    exact hts.2.2.1 k hk
   have sorted0 : (a.loaded.takes.map (·.place)).Pairwise (· < ·) := by
     have : a.loaded.takes.map (·.place) = List.range tx.body.takes.length := by
       rw [reads.takes, IntentBody.gos, List.map_map, List.range_eq_range', ← List.zipIdx_map_snd 0 tx.body.takes]; rfl
     rw [this]; exact List.pairwise_lt_range
-  -- The answers in their order, each with a stretch of its own
+  have signer_bounds : ∀ g ∈ a.loaded.takes, ∀ p ∈ laidPlaces g,
+      (p = g.place ∧ p < maxTakes) ∨ (maxLaid + g.place * maxLanes ≤ p ∧ p < maxLaid + (g.place + 1) * maxLanes ∧ p < maxAllLaid) := by
+    intro g hg p hp
+    have ⟨hgp, hgl⟩ := first g hg
+    unfold laidPlaces at hp
+    cases hl : g.laid with
+    | none => simp [hl] at hp
+    | some l =>
+      simp only [hl] at hp
+      cases hk : l.lanes with
+      | none => simp only [hk, List.mem_singleton] at hp; exact .inl ⟨hp, hp ▸ hgp⟩
+      | some k =>
+        simp only [hk] at hp
+        have ⟨hlo, hhi⟩ := hgl l hl k hk
+        have hnz : k ≠ 0 := by unfold minLanes at hlo; omega
+        simp only [hnz, ↓reduceIte, List.mem_map] at hp
+        obtain ⟨lane, hlane, rfl⟩ := hp
+        have hlt : lane < k := List.mem_range.mp hlane
+        have hmul : (g.place + 1) * maxLanes ≤ maxTakes * maxLanes := Nat.mul_le_mul_right maxLanes (Nat.succ_le_of_lt hgp)
+        refine .inr ⟨by omega, ?_, ?_⟩
+        · rw [Nat.add_mul, Nat.one_mul]; omega
+        · unfold maxAllLaid; rw [Nat.add_mul, Nat.one_mul] at hmul; omega
+  have signer_nodup_each : ∀ g ∈ a.loaded.takes, (laidPlaces g).Nodup := by
+    intro g _
+    unfold laidPlaces
+    cases hl : g.laid with
+    | none => simp
+    | some l =>
+      cases hk : l.lanes with
+      | none => simp [hk]
+      | some k =>
+        by_cases hz : k = 0
+        · simp [hk, hz]
+        · simp only [hk, hz, ↓reduceIte]
+          rw [List.Nodup, List.pairwise_map]
+          exact List.pairwise_lt_range.imp fun h => by omega
+  have signer_nodup_aux : ∀ (xs : List Go), (xs.map (·.place)).Pairwise (· < ·) →
+      (∀ g ∈ xs, (laidPlaces g).Nodup) →
+      (∀ g ∈ xs, ∀ p ∈ laidPlaces g, (p = g.place ∧ p < maxTakes) ∨ (maxLaid + g.place * maxLanes ≤ p ∧ p < maxLaid + (g.place + 1) * maxLanes ∧ p < maxAllLaid)) →
+      (xs.flatMap laidPlaces).Nodup := by
+    intro xs
+    induction xs with
+    | nil => intro _ _ _; simp
+    | cons g gs ih =>
+      intro hpw hnd hbd
+      rw [List.map_cons, List.pairwise_cons] at hpw
+      rw [List.flatMap_cons]
+      refine List.nodup_append.mpr ⟨hnd g List.mem_cons_self,
+        ih hpw.2 (fun u hu => hnd u (List.mem_cons_of_mem _ hu)) (fun u hu => hbd u (List.mem_cons_of_mem _ hu)),
+        fun x hx y hy e => ?_⟩
+      subst e
+      obtain ⟨g', hg', hy'⟩ := List.mem_flatMap.mp hy
+      have hlt : g.place < g'.place := hpw.1 g'.place (List.mem_map_of_mem hg')
+      have h1 := hbd g List.mem_cons_self x hx
+      have h2 := hbd g' (List.mem_cons_of_mem _ hg') x hy'
+      rcases h1 with ⟨rfl, _⟩ | ⟨_, _, _⟩ <;> rcases h2 with ⟨e2, _⟩ | ⟨_, _, _⟩ <;> unfold maxLaid maxTakes maxOfAsk maxAsks maxLanes at * <;> omega
+  have signer_nodup : (a.loaded.takes.flatMap laidPlaces).Nodup := signer_nodup_aux a.loaded.takes sorted0 signer_nodup_each signer_bounds
+  -- The answers in their order, each with a stretch of its own; contract takes never split into lanes (`givesShape`).
   have all : ∀ (hs : List Heard) (k : Nat), (∀ i h, hs[i]? = some h → ∃ t, t.ask.lays ≤ maxOfAsk ∧ collect (hearTake (a.allowed s tx.body) t (k + i)) (withLaid 0 h.said.takes) = .ok h.takes) →
       (((hs.flatMap (·.takes)).filter (·.laid.isSome)).map (·.place)).Pairwise (· < ·) ∧
       ∀ g ∈ hs.flatMap (·.takes), g.laid.isSome → laidPlace k 0 ≤ g.place ∧ g.place < laidPlace (k + hs.length) 0 := by
@@ -315,21 +419,56 @@ theorem laid_apart {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} 
   simp only [laidPlace, Nat.add_zero, Nat.zero_add, Nat.mul_zero] at bounds
   rw [len, things] at bounds
   have most : maxOfAsk * tx.body.asks.length ≤ maxOfAsk * maxAsks := Nat.mul_le_mul_left _ asks
-  constructor
-  · rw [List.filter_append, List.map_append]
-    refine List.nodup_append.mpr ⟨(sorted0.sublist (List.filter_sublist.map _)).imp Nat.ne_of_lt, sorted.imp Nat.ne_of_lt, ?_⟩
-    intro x hx y hy
-    obtain ⟨g, hg, rfl⟩ := List.mem_map.mp hx
+  have heard_no_lanes : ∀ g ∈ a.heard.flatMap (·.takes), ∀ l ∈ g.laid, l.lanes = none := by
+    intro g hg l hl
+    obtain ⟨_, _, x, _, _, hx, ok, al⟩ := heard_take st hg
+    have hgs := ok.2.2.2.2.1 x.1 hx
+    rw [al.gives.2.2.1] at hl
+    exact (hgs.2.2.2 l hl).2.2.1
+  have heard_flatMap : ∀ (gs : List Go), (∀ g ∈ gs, ∀ l ∈ g.laid, l.lanes = none) →
+      gs.flatMap laidPlaces = (gs.filter (·.laid.isSome)).map (·.place) := by
+    intro gs
+    induction gs with
+    | nil => intro _; simp
+    | cons g gs ih =>
+      intro hnl
+      have ih' := ih fun u hu => hnl u (List.mem_cons_of_mem _ hu)
+      rw [List.flatMap_cons, List.filter_cons, ih']
+      cases hl : g.laid with
+      | none => simp [laidPlaces, hl]
+      | some l =>
+        have hln := hnl g List.mem_cons_self l hl
+        simp [laidPlaces, hl, hln]
+  have hflat := heard_flatMap (a.heard.flatMap (·.takes)) heard_no_lanes
+  refine ⟨?_, ?_, ?_⟩
+  · rw [List.flatMap_append, hflat]
+    refine List.nodup_append.mpr ⟨signer_nodup, sorted.imp Nat.ne_of_lt, ?_⟩
+    intro x hx y hy e
+    subst e
+    obtain ⟨g, hg, hx'⟩ := List.mem_flatMap.mp hx
     obtain ⟨g', hg', rfl⟩ := List.mem_map.mp hy
     obtain ⟨m', l'⟩ := List.mem_filter.mp hg'
-    have := first g (List.mem_filter.mp hg).1
-    have := (bounds g' m' l').1
-    omega
-  · intro g hg l
-    unfold maxLaid
+    have hb1 := signer_bounds g hg g'.place hx'
+    have hb2 := bounds g' m' l'
+    rcases hb1 with ⟨_, _⟩ | ⟨_, _, _⟩ <;> unfold maxLaid at * <;> omega
+  · intro p hp
+    rw [List.flatMap_append, hflat] at hp
+    rcases List.mem_append.mp hp with m | m
+    · obtain ⟨g, hg, hp'⟩ := List.mem_flatMap.mp m
+      rcases signer_bounds g hg p hp' with ⟨_, hlt⟩ | ⟨_, _, hlt⟩
+      · unfold maxAllLaid maxLaid; omega
+      · exact hlt
+    · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp m
+      obtain ⟨mg, lg⟩ := List.mem_filter.mp hg
+      have := (bounds g mg lg).2
+      unfold maxAllLaid maxLaid; omega
+  · intro g hg
     rcases List.mem_append.mp hg with m | m
-    · have := first g m; omega
-    · have := (bounds g m l).2; omega
+    · have ⟨hgp, hgl⟩ := first g m
+      refine laidPlaces_ids (fun _ => by unfold maxLaid; omega) (fun l hl k hk => ⟨hgp, (hgl l hl k hk).2⟩)
+    · refine laidPlaces_ids (fun hl => by have := (bounds g m hl).2; unfold maxLaid; omega) (fun l hl k hk => ?_)
+      have := heard_no_lanes g m l hl
+      rw [this] at hk; cases hk
 
 /-! ## Marks -/
 
@@ -435,27 +574,29 @@ theorem held_none {s : LedgerState} (lies : (∀ x ∈ s.accounts, ∃ y, s.know
 /-- That different things have different names. Each is a hash of what makes the thing the one it is, so two with one name are a
     collision of SHA-256. -/
 structure NoCollision (s : LedgerState) (tx : TransitionIntent) (a : Accepted) : Prop where
-  /-- The rows it can lay, among themselves and beside those there are. -/
-  rows : (∀ i j, i < maxLaid → j < maxLaid → rowId a.prepared.id i = rowId a.prepared.id j → i = j) ∧ ∀ i < maxLaid, rowId a.prepared.id i ∉ s.laid.map Prod.fst
+  /-- The rows it can lay (single-lane and multi-lane), among themselves and beside those there are. -/
+  rows : (∀ i j, i < maxAllLaid → j < maxAllLaid → candidateRowId a.prepared.id i = candidateRowId a.prepared.id j → i = j) ∧
+    ∀ i < maxAllLaid, candidateRowId a.prepared.id i ∉ s.laid.map Prod.fst
   /-- Assets and units: all that there can be here, and what the transition destroys. -/
   assets : ∀ x y, (a.next.known x ∨ ∃ t ∈ a.settled.takes, t.to_ = .supply x) → (a.next.known y ∨ ∃ t ∈ a.settled.takes, t.to_ = .supply y) → assetOf x.what = assetOf y.what → x = y
 
 /-- What the stages let through, as far as it is about rows: of the signers and of the things alike. -/
-structure Deals (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (l : Ledgered) (ts : List Go) (day : Nat) : Prop where
+structure Deals (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (l : Ledgered) (ts : List Go) (ms : Nat) : Prop where
   takes : ts = a.settled.takes
   ledgered : l = s.ledgered tx.body
   rests : Rests l s.accounts s.laid tx.body.sources a.loaded.rows ts
-  dealt : ∃ ms wants, day = ms / 86400000 ∧ deal ms a.loaded.rows wants ts = .ok a.settled.after
+  dealt : ∃ wants, deal ms a.loaded.rows wants ts = .ok a.settled.after
   supplies : settleSupplies l ts = .ok a.settled.supply
   accounts : a.next.accounts = settleAccounts s.accounts tx.body.sources a.loaded.rows ts
-  laid : a.next.laid = settleRows s.laid tx.body.sources ts a.prepared.id a.settled.after
+  laid : a.next.laid = settleRows ms s.laid tx.body.sources ts a.prepared.id a.settled.after
   definitions : a.next.definitions = tx.body.definitions ++ s.definitions
   written : a.next.supply = a.settled.supply ++ s.supply.filter fun r => r.resourceId ∉ a.settled.supply.map (·.resourceId)
   marks : ∀ t m, m.half = none → ((a.next.marked t m).isSome = true ↔ (∃ y, (t, m, y) ∈ marksOf tx.body a.prepared.id a.settled) ∨ (s.marked t m).isSome = true)
-  places : ((ts.filter (·.laid.isSome)).map (·.place)).Nodup ∧ ∀ g ∈ ts, g.laid.isSome → g.place < maxLaid
+  places : (ts.flatMap laidPlaces).Nodup ∧ (∀ p ∈ ts.flatMap laidPlaces, p < maxAllLaid) ∧
+    ∀ g ∈ ts, (laidPlaces g).map (candidateRowId a.prepared.id) = laidIds a.prepared.id g
 
 theorem accepted_deals {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) :
-    Deals s tx a (s.ledgered tx.body) a.settled.takes (c.effectiveTimeMs / 86400000) := by
+    Deals s tx a (s.ledgered tx.body) a.settled.takes c.effectiveTimeMs := by
   have st := accepted_stages h
   have formed := syntax_ok st.syntaxOk
   have reads := read_ok st.readOk
@@ -465,6 +606,7 @@ theorem accepted_deals {c : BatchContext} {s : LedgerState} {tx : TransitionInte
   have e0 : a.settled.takes = a.loaded.takes ++ a.heard.flatMap (·.takes) := by rw [← e]
   have e1 : a.settled.after = after := by rw [← e]
   have e2 : a.settled.supply = supply := by rw [← e]
+  have e3 : a.settled.atMs = c.effectiveTimeMs := by rw [← e]
   rw [← e0] at dealt supplies
   have shapes := formed.shapes
   simp only [checkRowShapes, require_ok] at shapes
@@ -493,20 +635,20 @@ theorem accepted_deals {c : BatchContext} {s : LedgerState} {tx : TransitionInte
       obtain ⟨no, what, _⟩ := al.back y e
       exact ⟨al.gives.2.2.1.trans back, no, what⟩
   refine ⟨rfl, rfl, ⟨once, length, row, fun g hg => (each_ g hg).1, fun g hg => (each_ g hg).2.1, fun g hg => (each_ g hg).2.2.1, fun g hg => (each_ g hg).2.2.2⟩,
-    ⟨_, _, rfl, e1 ▸ dealt⟩, e2 ▸ supplies, ?_, ?_, ?_, ?_, fun t m kept => ?_, e0 ▸ laid_apart st⟩
+    ⟨_, e1 ▸ dealt⟩, e2 ▸ supplies, ?_, ?_, ?_, ?_, fun t m kept => ?_, e0 ▸ laid_apart st⟩
   · rw [st.nextIs]; rfl
-  · rw [st.nextIs]; rfl
+  · rw [st.nextIs, ← e3]; rfl
   · rw [st.nextIs]; rfl
   · rw [st.nextIs]; rfl
   · rw [st.nextIs]; exact marked_next t kept
 
 /-- What was known stays known. -/
-theorem known_next {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts day} (d : Deals s tx a l ts day) {y : SupplyOf} (h : s.known y) : a.next.known y := by
+theorem known_next {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts ms} (d : Deals s tx a l ts ms) {y : SupplyOf} (h : s.known y) : a.next.known y := by
   obtain ⟨⟨x, hx, e⟩, marked⟩ := h
   exact ⟨⟨x, by rw [d.definitions]; exact List.mem_append_right _ hx, e⟩, fun u hu => (d.marks _ _ rfl).mpr (.inr (marked u hu))⟩
 
 /-- A supply that a take goes to or comes from is of an asset defined here, and of the right kind. -/
-theorem supply_defined {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts day} (d : Deals s tx a l ts day) {y : SupplyOf} {r : ResourceDescriptor}
+theorem supply_defined {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts ms} (d : Deals s tx a l ts ms) {y : SupplyOf} {r : ResourceDescriptor}
     (h : checkSupply l.definitions y = .ok r) : ∃ x ∈ a.next.definitions, x.resourceId = y.resourceId ∧ x.fungible = y.unit.isNone := by
   rw [d.ledgered] at h
   unfold checkSupply at h
@@ -522,9 +664,9 @@ theorem supply_defined {s : LedgerState} {tx : TransitionIntent} {a : Accepted} 
     cases hu : y.unit <;> cases hf : x.fungible <;> simp [hu, hf] at kind ⊢
 
 /-- **Whatever is taken is of something there can be**: it lay there, or is made now. -/
-theorem taken_known {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts day} (good : Good s) (d : Deals s tx a l ts day) {t : Go} (ht : t ∈ ts) :
+theorem taken_known {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts ms} (good : Good s) (d : Deals s tx a l ts ms) {t : Go} (ht : t ∈ ts) :
     ∃ r, a.loaded.rows[t.row]? = some r ∧ ∃ y, a.next.known y ∧ assetOf y.what = r.what ∧ ∀ z ∈ t.mints, z = y := by
-  obtain ⟨ms, _, _, dealt⟩ := d.dealt
+  obtain ⟨_, dealt⟩ := d.dealt
   have here := d.rests.small t ht
   have pos := d.rests.pos t ht
   have most := (dealt_is d.rests.small dealt).2
@@ -571,7 +713,7 @@ theorem taken_known {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l 
       rw [mints]; simp [show y.unit = some u from hu]
     · obtain ⟨n, rfl⟩ := unmade_ok load; rfl
 
-theorem taken_wide {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts day} (good : Good s) (d : Deals s tx a l ts day) :
+theorem taken_wide {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts ms} (good : Good s) (d : Deals s tx a l ts ms) :
     ∀ t ∈ ts, ∀ r ∈ a.loaded.rows[t.row]?, r.what < 2 ^ 256 := by
   intro t ht r hr
   obtain ⟨r', hr', y, hy, e, _⟩ := taken_known good d ht
@@ -580,9 +722,9 @@ theorem taken_wide {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l t
 
 /-- **Conservation of the state.** Of any assets, what lies there after an accepted transition, with what it destroyed, is what lay
     there before with what it made. -/
-theorem state_conservation {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts day} (good : Good s) (d : Deals s tx a l ts day) (P : Rows.Asset → Bool) :
+theorem state_conservation {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts ms} (good : Good s) (d : Deals s tx a l ts ms) (P : Rows.Asset → Bool) :
     a.next.held P + burnedOf P ts = s.held P + mintedOf P ts := by
-  obtain ⟨ms, _, _, dealt⟩ := d.dealt
+  obtain ⟨_, dealt⟩ := d.dealt
   have := deal_books (tx := a.prepared.id) good.accounts good.laid.1 (taken_wide good d) d.rests dealt P
   rw [LedgerState.held, d.accounts, d.laid]
   exact this
@@ -624,7 +766,7 @@ theorem settled_supply {l : Ledgered} {ts : List Go} {r : ResourceId} : ∀ {rs 
       rw [this]
       exact ⟨fun h => ih.1 fun k => h (List.mem_cons_of_mem _ k), fun h => ih.2 ((List.mem_cons.mp h).resolve_left (Ne.symm e))⟩
 
-theorem supply_next {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts day} (d : Deals s tx a l ts day) (r : ResourceId) :
+theorem supply_next {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l ts ms} (d : Deals s tx a l ts ms) (r : ResourceId) :
     (r ∉ changedSupplies l ts → a.next.supplyRecord r = s.supplyRecord r) ∧
     (r ∈ changedSupplies l ts → settleSupply l ts r = .ok (a.next.supplyRecord r)) := by
   have := settled_supply (r := r) d.supplies
@@ -671,13 +813,13 @@ theorem mem_balance {a : Accounts} (tidy : Tidy a) {x : AccountKey × Nat} (h : 
     · rw [ite_eq_right fun e : y.1 = x.1 => nodup.1 (e ▸ List.mem_map_of_mem h), ih h nodup.2]
 
 section step
-variable {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l : Ledgered} {ts : List Go} {day : Nat}
+variable {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l : Ledgered} {ts : List Go} {ms : Nat}
 
 /-- Every account moves by exactly what is taken out of it and paid into it, and what is taken out was there before. -/
-theorem accounts_step (good : Good s) (d : Deals s tx a l ts day) :
+theorem accounts_step (good : Good s) (d : Deals s tx a l ts ms) :
     Tidy a.next.accounts ∧ (∀ k, balanceOf a.next.accounts k + takenOut tx.body.sources ts k = balanceOf s.accounts k + paidIn a.loaded.rows ts k) ∧
     ∀ k, takenOut tx.body.sources ts k ≤ balanceOf s.accounts k := by
-  obtain ⟨ms, _, _, dealt⟩ := d.dealt
+  obtain ⟨_, dealt⟩ := d.dealt
   have wide := taken_wide good d
   have most := (dealt_is d.rests.small dealt).2
   obtain ⟨tidy, each_, _⟩ := accounts_books good.accounts d.rests wide most (fun _ => false)
@@ -685,19 +827,27 @@ theorem accounts_step (good : Good s) (d : Deals s tx a l ts day) :
   exact ⟨tidy, each_, takenOut_le d.rests most⟩
 
 /-- Nothing lies there afterwards but of what there can be. -/
-theorem lies_next (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollision s tx a) :
+theorem lies_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) :
     Tidy a.next.accounts ∧ ((a.next.laid.map Prod.fst).Nodup ∧ ∀ x ∈ a.next.laid, 0 < x.2.n) ∧
     (∀ x ∈ a.next.accounts, ∃ y, a.next.known y ∧ assetOf y.what = assetOf x.1.2) ∧ ∀ x ∈ a.next.laid, ∃ y, a.next.known y ∧ assetOf y.what = x.2.what := by
-  obtain ⟨ms, _, _, dealt⟩ := d.dealt
+  obtain ⟨_, dealt⟩ := d.dealt
   have wide := taken_wide good d
   obtain ⟨tidy, each_, _⟩ := accounts_step good d
-  obtain ⟨nodup, lie⟩ := rows_next (tx := a.prepared.id) good.laid.1 good.laid.2 d.rests dealt (by
-    have := d.places.1
-    rw [List.Nodup, List.pairwise_map] at this ⊢
-    refine this.imp_of_mem fun hx hy ne e => ne ?_
-    obtain ⟨mx, lx⟩ := List.mem_filter.mp hx
-    obtain ⟨my, ly⟩ := List.mem_filter.mp hy
-    exact apart.rows.1 _ _ (d.places.2 _ mx lx) (d.places.2 _ my ly) e) fun t ht l => apart.rows.2 _ (d.places.2 t ht l)
+  have mapFlat : (ts.flatMap laidPlaces).map (candidateRowId a.prepared.id) = ts.flatMap (laidIds a.prepared.id) := by
+    rw [List.map_flatMap]
+    exact flatMap_congr_mem d.places.2.2
+  have newNodup : (ts.flatMap (laidIds a.prepared.id)).Nodup := by
+    rw [← mapFlat]
+    have hnd := d.places.1
+    rw [List.Nodup] at hnd
+    rw [List.Nodup, List.pairwise_map]
+    exact hnd.imp_of_mem fun hx hy ne e => ne (apart.rows.1 _ _ (d.places.2.1 _ hx) (d.places.2.1 _ hy) e)
+  have newApart : ∀ t ∈ ts, ∀ id ∈ laidIds a.prepared.id t, id ∉ s.laid.map Prod.fst := by
+    intro t ht id hid
+    rw [← d.places.2.2 t ht] at hid
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hid
+    exact apart.rows.2 p (d.places.2.1 p (List.mem_flatMap.mpr ⟨t, ht, hp⟩))
+  obtain ⟨nodup, lie⟩ := rows_next (tx := a.prepared.id) good.laid.1 good.laid.2 d.rests dealt newNodup newApart
   rw [← d.laid] at nodup lie
   refine ⟨tidy, ⟨nodup, fun x hx => (lie x hx).1⟩, fun x hx => ?_, fun x hx => ?_⟩
   · have pos := tidy.2 x hx
@@ -725,15 +875,15 @@ theorem lies_next (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollisi
       obtain ⟨q, hq, e⟩ := this
       obtain ⟨y, hy, ey⟩ := good.lies.1 q hq
       exact ⟨y, known_next d hy, by rw [ey, e]⟩
-  · rcases (lie x hx).2 with ⟨q, hq, _, n, _, e⟩ | ⟨t, ht, r, _, hr, rfl⟩
+  · rcases (lie x hx).2 with ⟨q, hq, _, hw, _⟩ | ⟨t, ht, r, _, hr, hw⟩
     · obtain ⟨y, hy, ey⟩ := good.lies.2 q hq
-      exact ⟨y, known_next d hy, by rw [ey, e]⟩
+      exact ⟨y, known_next d hy, by rw [ey, hw]⟩
     · obtain ⟨r', hr', y, hy, ey, _⟩ := taken_known good d ht
       cases hr.symm.trans hr'
-      exact ⟨y, hy, by rw [ey]; simp only [Rows.laid]; split <;> rfl⟩
+      exact ⟨y, hy, by rw [ey, hw]⟩
 
 /-- What takes make of an asset, counted by what its rows are called or by what it is. -/
-theorem minted_is (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollision s tx a) (r : ResourceId) : mintedOf (a.next.partOf r) ts = madeOf r ts := by
+theorem minted_is (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) (r : ResourceId) : mintedOf (a.next.partOf r) ts = madeOf r ts := by
   refine sum_congr fun t ht => ?_
   cases hm : t.mints with
   | none => simp
@@ -750,10 +900,10 @@ theorem minted_is (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollisi
     simp [this]
 
 /-- The same for what they destroy: it is there, so it is of something known. -/
-theorem burned_known (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollision s tx a) {t : Go} (ht : t ∈ ts) {x : SupplyOf} (h : t.to_ = .supply x) : a.next.known x := by
+theorem burned_known (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) {t : Go} (ht : t ∈ ts) {x : SupplyOf} (h : t.to_ = .supply x) : a.next.known x := by
   obtain ⟨r, hr, y, hy, e, _⟩ := taken_known good d ht
   exact apart.assets y x (.inl hy) (.inr ⟨t, d.takes ▸ ht, h⟩) (e.trans ((d.rests.back t ht x h).2.2 r hr)) ▸ hy
-theorem burned_is (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollision s tx a) (r : ResourceId) : burnedOf (a.next.partOf r) ts = destroyedOf r ts := by
+theorem burned_is (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) (r : ResourceId) : burnedOf (a.next.partOf r) ts = destroyedOf r ts := by
   refine sum_congr fun t ht => ?_
   cases hm : t.to_ with
   | one p => rfl
@@ -769,9 +919,9 @@ theorem burned_is (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollisi
     simp [this]
 
 /-- Of a unit no more is made than one, and none if it was made before. -/
-theorem unit_made (good : Good s) (d : Deals s tx a l ts day) (apart : NoCollision s tx a) {y : SupplyOf} (hy : a.next.known y) {u : Digest32} (hu : y.unit = some u) :
+theorem unit_made (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) {y : SupplyOf} (hy : a.next.known y) {u : Digest32} (hu : y.unit = some u) :
     mintedOf (only (assetOf y.what)) ts ≤ if (s.marked (.supply y.resourceId) (.unit u)).isSome then 0 else 1 := by
-  obtain ⟨ms, _, _, dealt⟩ := d.dealt
+  obtain ⟨_, dealt⟩ := d.dealt
   have most := (dealt_is d.rests.small dealt).2
   have is : ∀ t ∈ ts, ∀ x ∈ t.mints, only (assetOf y.what) (assetOf x.what) = true → tx.body.sources[t.row]? = some (.supply y) := by
     intro t ht x hx e

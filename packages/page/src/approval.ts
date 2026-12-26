@@ -44,8 +44,8 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
   for (const ask of body.asks) {
-    // The same for each part of an ask. What it may do at most (`units`, `reads`, `pays`, `lays`) only holds its program back
-    const { thing: _thing, program, laws, instead, input: _input, units: _units, reads: _reads, pays: _pays, lays: _lays, forSigners, ...more } = ask
+    // The same for each part of an ask. What it may do at most (`units`, `reads`, `pays`, `lays`, `maxGives`) only holds its program back
+    const { thing: _thing, program, laws, instead, input: _input, units: _units, reads: _reads, pays: _pays, lays: _lays, maxGives: _maxGives, forSigners, ...more } = ask
     more satisfies Record<string, never>
     const speaksHere = forSigners === null || forSigners.some(s => equalBytes(s, who))
     if (!speaksHere) continue
@@ -79,7 +79,13 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
     t.until.kind === 'days' ? `for ${t.until.number === 1n ? '1 day' : `${t.until.number} days`}` : t.until.number === FOR_GOOD.number ? 'for good' : `until ${dayText(t.until.number)}`,
     ...t.bound ? ['and its owner can\'t have it back before'] : [],
   ].join(', ')
-  const laid = ({ terms: t, form }: Laying, layer: string) => terms(t, layer) + (form === null ? '' : `; what is paid for it comes under terms too: ${terms(form, 'whoever pays')}`)
+  // Like the parts of a transaction: what a row can have besides doesn't compile until it is said here
+  const laid = ({ terms: t, form, lanes, standing, ...more }: Laying, layer: string, of: Uint8Array): string => {
+    more satisfies Record<string, never>
+    return [terms(t, layer), ...lanes === null ? [] : [`in ${lanes} parts that can be taken apart from each other`],
+      ...standing === null ? [] : [`others get no more than ${some(standing.perPeriod, of)} of it every ${span(standing.periodMs)}, the first time from ${timeText(standing.nextMs)}`],
+      ...form === null ? [] : [`what is paid for it comes under terms too: ${terms(form, 'whoever pays')}`]].join('; ')
+  }
 
   const facts: [string, string][] = [], warnings: string[] = [], words: { who: string; text: string }[] = [], fact = (name: string, value: string) => { facts.push([name, value]) }
   const group = (g: Group) => {
@@ -130,7 +136,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   for (const w of wants) fact(isMe(w.to) ? 'You get at least' : 'An account gets at least', `${isMe(w.to) ? '' : `${toHex(w.to)}: `}${sum(w)}${w.form === null ? '' : `, under terms: ${terms(w.form, 'whoever pays')}`}`)
   for (const p of pays) fact('Goes to', `${person(p.to)}: ${sum(p)}${isMe(p.from) ? '' : p.from === null ? ', which is made here' : `, from ${person(p.from)}`}`)
   // "Whoever lays this" is whose it was, as the kernel fills it in, and not whose it is then
-  for (const l of lays) fact(!isMe(l.owner) ? `Set aside for ${person(l.owner)}` : isMe(l.from) ? 'You set aside' : 'Laid for you, under terms', `${sum(l)}: ${laid(l.laid, l.from === null ? 'the asset itself' : person(l.from))}`)
+  for (const l of lays) fact(!isMe(l.owner) ? `Set aside for ${person(l.owner)}` : isMe(l.from) ? 'You set aside' : 'Laid for you, under terms', `${sum(l)}: ${laid(l.laid, l.from === null ? 'the asset itself' : person(l.from), l.resourceId)}`)
   for (const s of makes) fact('Makes', sum(s))
   for (const s of destroys) fact('Destroys', sum(s))
   for (const d of body.definitions) {

@@ -21,6 +21,7 @@ fn who(n: usize) -> Id {
 }
 fn config() -> Map {
     Map::new()
+        .put("fees", |out| out.push(0xf6))
         .text("format", "chronolog-ledger/config/1")
         .number("maxFuel", 4_000_000)
         .text("programs", "open")
@@ -72,7 +73,7 @@ fn pay(asset: Id, from: usize, to: usize, amount: u64) -> Option<Pay> {
 }
 /// For anybody who likes, up to a day.
 fn gift(asset: Id, day: u64) -> Laid {
-    Laid { terms: Terms { by: None, of: asset, per: None, from: 0, only: None, bound: false, least: Amount::ZERO, until: Until::Day { day } }, form: None }
+    Laid { form: None, lanes: None, terms: Terms { by: None, of: asset, per: None, from: 0, only: None, bound: false, least: Amount::ZERO, until: Until::Day { day } }, standing: None }
 }
 struct Plan {
     pay: Option<Pay>,
@@ -99,7 +100,7 @@ fn put(thing: Option<Id>, rows: &[(u8, Option<usize>)]) -> Ask {
     let state = rows.iter().zip(0..).map(|((n, len), at)| Puts { at, value: len.map(|len| vec![*n; len].into()) }).collect();
     let answer = Answer::Yes { once: false, over: false, state, takes: vec![], wants: vec![], becomes: None };
     let reads = rows.iter().map(|(n, _)| StateKey { at: None, key: vec![*n].into() }).collect();
-    Ask { laws: None, instead: None, lays: 0, pays: vec![], input: encode(&answer).into(), reads, thing, units: 1_000, program: content_ref(&module("obedient")), for_signers: None }
+    Ask { laws: None, instead: None, lays: 0, pays: vec![], input: encode(&answer).into(), reads, thing, units: 1_000, program: content_ref(&module("obedient")), max_gives: None, for_signers: None }
 }
 fn transaction(place: &Place, p: Plan) -> Transaction {
     let by = who(p.signer);

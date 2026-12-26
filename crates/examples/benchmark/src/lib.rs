@@ -10,8 +10,8 @@
 mod scoring;
 
 use contract::account::says;
-use contract::{choice, decode, record, statement_type, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
-use scoring::{consume_query_budget, milestone_payout, qualifies_for_bounty, verify_key_commitment, MAX_SCORE_PPM};
+use contract::{choice, decode, record, sha256, statement_type, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
+use scoring::{consume_query_budget, milestone_payout, qualifies_for_bounty, MAX_SCORE_PPM};
 use std::rc::Rc;
 
 const NOT_AUTHORIZED: No = No(3);
@@ -281,6 +281,10 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if sub.scored {
                 return Err(ALREADY_EXISTS);
             }
+            // While a prize waits for its winner's key, no other score is taken: it would be used up without a chance at the prize
+            if b.pending_winner.is_some() {
+                return Err(LOCKED);
+            }
             let expected_type = statement_type(ZK_SCORE_STATEMENT_TYPE);
             let verified = q.statements.iter().any(|s| {
                 s.core.type_id == expected_type
@@ -301,17 +305,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             sub.scored = true;
             yes.put(sub_at, &sub);
 
-            let no_lock = b.locked_bounty == Amount::ZERO && b.pending_winner.is_none();
-            if no_lock
-                && qualifies_for_bounty(
-                    score_ppm,
-                    b.threshold_ppm,
-                    b.best_score_ppm,
-                    b.min_improvement_ppm,
-                    fuel_used,
-                    b.max_fuel,
-                )
-            {
+            if qualifies_for_bounty(score_ppm, b.threshold_ppm, b.best_score_ppm, b.min_improvement_ppm, fuel_used, b.max_fuel) {
                 let remaining = b.bounty_remaining.low();
                 let payout = milestone_payout(remaining, score_ppm, b.threshold_ppm, b.target_ppm);
                 match sub.key_commitment {
@@ -356,7 +350,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if secret_key.is_empty() || secret_key.len() > MAX_REVEAL_KEY_BYTES {
                 return Err(MALFORMED);
             }
-            if !verify_key_commitment(&secret_key, &commit) {
+            if sha256(&secret_key) != commit {
                 return Err(INVALID_KEY);
             }
             b.best_score_ppm = b.pending_score_ppm;

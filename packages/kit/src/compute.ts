@@ -6,22 +6,30 @@ import { accountOf } from './accounts.js'
 import { signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Thing } from './intent.js'
 
 /**
- * 3-Tier Verified Compute Market (`crates/contracts/compute`, Spec 23).
+ * A market for computation (`crates/contracts/compute`, Spec 23): the plans, statements and state of its contract.
  *
- * Practical, post-quantum compute settlement combining:
- * - Tier 1: Small deterministic verifiers / reward models / tool runs proven with Chronolog `wasi-proc-v3`
- *   RISC Zero STARK receipts (`chronolog-ledger/compute/zk-receipt/v1`).
- * - Tier 2: Frontier LLM inference inside off-the-shelf confidential enclaves (`nvidia-nvat`, `dstack`, `near-ai`,
- *   `tinfoil`, `chutes`) bridged across a strict PQ boundary (`chronolog-ledger/compute/tee-attestation/v1`).
- * - Tier 3: Optimistic collateral-bonded inference with open-weight activation/logit commitments (Prime Intellect
- *   `TOPLOC`, Ambient `PoL`, Hyperbolic `PoSP` sampling) and black-box statistical fingerprinting (`MET`,
- *   `single-token`, `logprob-drift`, `agent-prov`) backed by on-log provider reputation and slashing.
+ * Tiers 1 and 2 pay on a statement of the market's arbitrator that they have checked a proof of the run, or an enclave's attestation. Nothing here checks either:
+ * whoever is the arbitrator does, with the provider's own tools, before signing. Tier 3 pays unless somebody disputes the delivery in time, and the provider's
+ * bond stands for it.
  */
-const { amount, choice, flag, id, nullable, oneOf, raw, record, sized, u32, u64 } = codec
+const { amount, choice, flag, id, nullable, oneOf, record, str, u32, u64 } = codec
 
 export const MARKET_KEY = utf8('market')
 export const providerKey = (providerId: Uint8Array): Uint8Array => concatBytes(utf8('prov/'), providerId)
+export const buyerKey = (buyer: Uint8Array): Uint8Array => concatBytes(utf8('buyer/'), buyer)
 export const jobKey = (jobId: Uint8Array): Uint8Array => concatBytes(utf8('job/'), jobId)
+
+/**
+ * What a job is called: by its market, its buyer and how many jobs the buyer has opened there before. No name ever comes again, so what was signed about one job
+ * says nothing about another.
+ */
+export function computeJobId(market: Uint8Array, buyer: Uint8Array, number: bigint): Uint8Array {
+  const count = new Uint8Array(8)
+  new DataView(count.buffer).setBigUint64(0, number, false)
+  return prefixedHash('chronolog-ledger/compute/job/v1', market, buyer, count)
+}
+/** What stands at `buyerKey`: how many jobs a buyer has opened, which is the next one's number. */
+export const JobCount = u64
 
 export const ZK_RECEIPT_TYPE_NAME = 'chronolog-ledger/compute/zk-receipt/v1'
 export const TEE_ATTESTATION_TYPE_NAME = 'chronolog-ledger/compute/tee-attestation/v1'
@@ -48,12 +56,9 @@ export const COMPUTE_ERRORS: Readonly<Record<number, string>> = {
   8: 'compute:too_early',
   9: 'compute:too_late',
   10: 'compute:billing_invalid',
+  11: 'compute:not_offered',
+  12: 'compute:out_of_turn',
 }
-
-/** Off-the-shelf verified compute stacks supported by PQ attestation bridge adapters (Spec 23 §6). */
-export const PROVIDER_STACKS = ['dstack', 'nvidia-nvat', 'near-ai', 'tinfoil', 'chutes', 'risc0-wasi'] as const
-export const ProviderStack = oneOf(...PROVIDER_STACKS)
-export type ProviderStack = Of<typeof ProviderStack>
 
 /** Practical open-weight optimistic verification commitment profiles for Tier 3 (Spec 23 §6.2). */
 export const OPTIMISTIC_PROFILES = ['toploc', 'proof-of-logits', 'proof-of-sampling'] as const
@@ -69,6 +74,10 @@ export const ComputeMarketConfig = record({
   asset: id,
   arbitrator: id,
   challengeMs: u64,
+  /** How long the arbitrator has for a dispute. After that the delivery stands. */
+  disputeMs: u64,
+  /** What a challenge costs if it is wrong, as a share of the job's escrow. */
+  challengeBondBps: u64,
   bondMultiplierBps: u64,
   challengerBps: u64,
   maxFingerprintFails: u64,
@@ -80,6 +89,8 @@ export const ComputeProvider = record({
   bond: amount,
   lockedBond: amount,
   active: flag,
+  longestMs: u64,
+  leastPer1k: amount,
   completedJobs: u64,
   totalTokensServed: u64,
   slaMisses: u64,
@@ -109,6 +120,7 @@ export const ComputeJob = record({
   tokensUsed: u64,
   outputCommitment: nullable(id),
   challenger: nullable(id),
+  challengedMs: u64,
   challengeBond: amount,
 })
 export type ComputeJob = Of<typeof ComputeJob>
@@ -128,7 +140,8 @@ export const TeeComputeAttestation = record({
   seed: u64,
   tokensUsed: u64,
   modelDigest: id,
-  providerStack: ProviderStack,
+  /** Whose attestation it was that the arbitrator checked, as `dstack`. */
+  providerStack: str,
   outputCommitment: id,
   promptCommitment: id,
   enclaveMeasurement: id,
@@ -147,6 +160,9 @@ export type ComputeDisputeVerdict = Of<typeof ComputeDisputeVerdict>
  * Uses strictly integer parts-per-million (`scorePpm`, `thresholdPpm`) — zero floats in CBOR.
  */
 export const FingerprintAudit = record({
+  market: id,
+  /** How many audits of this provider the market has seen before: passes and fails together. */
+  number: u64,
   provider: id,
   modelDigest: id,
   method: FingerprintMethod,
@@ -166,29 +182,21 @@ export const PromptCommitment = record({
 })
 export type PromptCommitment = Of<typeof PromptCommitment>
 
-/** ML-KEM-768 encrypted prompt transport envelope for confidential inference (Spec 23 §5). */
-export const PromptEnvelope = record({
-  jobId: id,
-  kemAlg: oneOf('ml-kem-768'),
-  aeadAlg: oneOf('aes-256-gcm', 'chacha20-poly1305'),
-  kemCiphertext: raw,
-  nonce: sized(12),
-  ciphertext: raw,
-  promptCommitment: id,
-})
-export type PromptEnvelope = Of<typeof PromptEnvelope>
-
 export const ComputeWish = choice({
   begin: {
     asset: id,
     arbitrator: id,
     challengeMs: u64,
+    disputeMs: u64,
+    challengeBondBps: u64,
     bondMultiplierBps: u64,
     challengerBps: u64,
     maxFingerprintFails: u64,
   },
   registerProvider: {
     provider: id,
+    longestMs: u64,
+    leastPer1k: amount,
     bondDeposit: amount,
   },
   withdrawBond: {
@@ -197,7 +205,7 @@ export const ComputeWish = choice({
   },
   openJob: {
     buyer: id,
-    jobId: id,
+    number: u64,
     provider: id,
     tier: u32,
     modelDigest: id,
@@ -225,7 +233,6 @@ export const ComputeWish = choice({
   challenge: {
     jobId: id,
     challenger: id,
-    challengeBond: amount,
   },
   resolveDispute: {
     jobId: id,
@@ -364,12 +371,9 @@ export function meetsProviderPolicy(
   return true
 }
 
-/* ---- Off-the-shelf PQ attestation & statistical fingerprint adapters (Spec 23 §6) ---- */
+/* ---- What the arbitrator signs ---- */
 
-/**
- * Tier 1 adapter: binds a Chronolog `chronolog-wasi-process-run/v3` RISC Zero STARK journal
- * into a `ZkComputeReceipt` payload for small deterministic verifiers / reward models / tool runs.
- */
+/** The receipt for a run whose proof the arbitrator has checked, naming the journal that the proof is about. */
 export function fromWasiProcessJournal(params: {
   readonly jobId: Uint8Array
   readonly modelDigest: Uint8Array
@@ -389,104 +393,12 @@ export function fromWasiProcessJournal(params: {
 }
 
 /**
- * Tier 2 adapter for Phala `dstack` (`dstack-verifier`): binds Docker Compose digest,
- * Intel TDX quote digest, and GPU evidence digest into one reproducible enclave measurement.
- */
-export function fromDstackQuote(params: {
-  readonly jobId: Uint8Array
-  readonly appComposeDigest: Uint8Array
-  readonly tdxQuoteDigest: Uint8Array
-  readonly gpuEvidenceDigest: Uint8Array
-  readonly modelDigest: Uint8Array
-  readonly promptCommitment: Uint8Array
-  readonly outputCommitment: Uint8Array
-  readonly tokensUsed: bigint
-  readonly seed: bigint
-}): TeeComputeAttestation {
-  return {
-    jobId: params.jobId,
-    seed: params.seed,
-    tokensUsed: params.tokensUsed,
-    modelDigest: params.modelDigest,
-    providerStack: 'dstack',
-    outputCommitment: params.outputCommitment,
-    promptCommitment: params.promptCommitment,
-    enclaveMeasurement: prefixedHash(
-      'chronolog-ledger/compute/dstack-measurement/v1',
-      params.appComposeDigest,
-      params.tdxQuoteDigest,
-      params.gpuEvidenceDigest,
-    ),
-  }
-}
-
-/**
- * Tier 2 adapter for NVIDIA Confidential Computing (`nv-attestation-sdk` / `NVAT` + CoCo/Trustee):
- * binds CPU TEE measurement (TDX / SEV-SNP), GPU RIM digest (H100/H200/B200), and container image digest.
- */
-export function fromNvidiaNvatBundle(params: {
-  readonly jobId: Uint8Array
-  readonly cpuTeeMeasurement: Uint8Array
-  readonly gpuRimDigest: Uint8Array
-  readonly containerImageDigest: Uint8Array
-  readonly modelDigest: Uint8Array
-  readonly promptCommitment: Uint8Array
-  readonly outputCommitment: Uint8Array
-  readonly tokensUsed: bigint
-  readonly seed: bigint
-}): TeeComputeAttestation {
-  return {
-    jobId: params.jobId,
-    seed: params.seed,
-    tokensUsed: params.tokensUsed,
-    modelDigest: params.modelDigest,
-    providerStack: 'nvidia-nvat',
-    outputCommitment: params.outputCommitment,
-    promptCommitment: params.promptCommitment,
-    enclaveMeasurement: prefixedHash(
-      'chronolog-ledger/compute/nvidia-nvat-measurement/v1',
-      params.cpuTeeMeasurement,
-      params.gpuRimDigest,
-      params.containerImageDigest,
-    ),
-  }
-}
-
-/**
- * Tier 2 adapter for turnkey attested inference providers (`near-ai`, `tinfoil`, `chutes`):
- * binds the provider's verified per-request attestation / RA-TLS certificate digest into a PQ statement payload.
- */
-export function fromTurnkeyAttestation(params: {
-  readonly stack: 'near-ai' | 'tinfoil' | 'chutes'
-  readonly jobId: Uint8Array
-  readonly providerCertificateDigest: Uint8Array
-  readonly modelDigest: Uint8Array
-  readonly promptCommitment: Uint8Array
-  readonly outputCommitment: Uint8Array
-  readonly tokensUsed: bigint
-  readonly seed: bigint
-}): TeeComputeAttestation {
-  return {
-    jobId: params.jobId,
-    seed: params.seed,
-    tokensUsed: params.tokensUsed,
-    modelDigest: params.modelDigest,
-    providerStack: params.stack,
-    outputCommitment: params.outputCommitment,
-    promptCommitment: params.promptCommitment,
-    enclaveMeasurement: prefixedHash(
-      'chronolog-ledger/compute/turnkey-measurement/v1',
-      utf8(params.stack),
-      params.providerCertificateDigest,
-    ),
-  }
-}
-
-/**
  * Builds and evaluates a statistical fingerprint audit (`met`, `single-token`, `logprob-drift`, `agent-prov`)
  * using strictly integer parts-per-million divergence scores (`scorePpm <= thresholdPpm`).
  */
 export function buildFingerprintAudit(params: {
+  readonly market: Uint8Array
+  readonly number: bigint
   readonly provider: Uint8Array
   readonly modelDigest: Uint8Array
   readonly method: FingerprintMethod
@@ -497,6 +409,8 @@ export function buildFingerprintAudit(params: {
 }): FingerprintAudit {
   if (params.sampleCount <= 0n) throw new RangeError('fingerprint: sampleCount must be positive')
   return {
+    market: params.market,
+    number: params.number,
     provider: params.provider,
     modelDigest: params.modelDigest,
     method: params.method,
@@ -560,16 +474,23 @@ export const newComputeMarket = (program: Uint8Array, cfg: ComputeMarketConfig, 
   signers: [by],
 })
 
-/** Registers a compute provider or tops up its collateral bond. */
+/** What a provider takes on: no job may run longer, or pay less for a thousand tokens. A time of 0 takes no new jobs. */
+export interface ProviderOffer {
+  readonly longestMs: bigint
+  readonly leastPer1k: bigint
+}
+
+/** Registers a compute provider, or changes its offer and adds to its bond. */
 export function registerProvider(
   at: Thing,
   cfg: ComputeMarketConfig,
   provider: Party,
   bondDeposit: bigint,
+  offer: ProviderOffer,
 ): IntentPlan {
   const who = accountOf(provider)
   const auth = partyAuth(provider)
-  const ask = marketAsk(at, { kind: 'registerProvider', provider: who, bondDeposit }, {
+  const ask = marketAsk(at, { kind: 'registerProvider', provider: who, longestMs: offer.longestMs, leastPer1k: offer.leastPer1k, bondDeposit }, {
     reads: [MARKET_KEY, providerKey(who)],
     signers: bondDeposit === 0n ? auth.signers : [],
     after: auth.after,
@@ -608,7 +529,8 @@ export function openComputeJob(
   cfg: ComputeMarketConfig,
   params: {
     readonly buyer: Party
-    readonly jobId: Uint8Array
+    /** `JobCount` of the buyer as it stands, 0 for the first. The job is then called `computeJobId(at.thing, buyer, number)`. */
+    readonly number: bigint
     readonly provider: Uint8Array
     readonly tier: 1 | 2 | 3
     readonly modelDigest: Uint8Array
@@ -626,7 +548,7 @@ export function openComputeJob(
   const ask = marketAsk(at, {
     kind: 'openJob',
     buyer: buyerId,
-    jobId: params.jobId,
+    number: params.number,
     provider: params.provider,
     tier: params.tier,
     modelDigest: params.modelDigest,
@@ -638,7 +560,7 @@ export function openComputeJob(
     slaMs: params.slaMs,
     penaltyBps: params.penaltyBps,
   }, {
-    reads: [MARKET_KEY, jobKey(params.jobId), providerKey(params.provider)],
+    reads: [MARKET_KEY, buyerKey(buyerId), jobKey(computeJobId(at.thing, buyerId, params.number)), providerKey(params.provider)],
     after: auth.after,
   })
   return {
@@ -714,11 +636,11 @@ export function deliverJob(
   }
 }
 
-/** Finalizes an unchallenged delivered job after `challengeMs` has elapsed and updates provider reputation. */
+/** Pays for a delivery that nobody challenged within `challengeMs`, or about whose challenge the arbitrator said nothing within `disputeMs`. */
 export function finalizeJob(
   at: Thing,
   cfg: ComputeMarketConfig,
-  job: Pick<ComputeJob, 'buyer' | 'provider'>,
+  job: Pick<ComputeJob, 'buyer' | 'provider' | 'challenger'>,
   jobId: Uint8Array,
   submitter?: Uint8Array,
 ): IntentPlan {
@@ -726,20 +648,20 @@ export function finalizeJob(
     asks: [marketAsk(at, { kind: 'finalize', jobId }, {
       reads: [MARKET_KEY, jobKey(jobId), providerKey(job.provider)],
       rows: [{ owner: at.thing, resourceId: cfg.asset }],
-      pays: [{ of: cfg.asset, to: job.provider }, { of: cfg.asset, to: job.buyer }],
+      pays: [job.provider, job.buyer, ...(job.challenger ? [job.challenger] : [])].map(to => ({ of: cfg.asset, to })),
     })],
     signers: submitter ? [submitter] : [],
   }
 }
 
-/** Challenges a delivered job within its challenge window, posting `challengeBond`. */
+/** Disputes a delivery within `challengeMs`. The challenger puts down `challengeBondBps` of the escrow, and loses it if the arbitrator says that they were wrong. */
 export function challengeJob(
   at: Thing,
   cfg: ComputeMarketConfig,
+  job: Pick<ComputeJob, 'escrow'>,
   params: {
     readonly jobId: Uint8Array
     readonly challenger: Party
-    readonly challengeBond: bigint
   },
 ): IntentPlan {
   const challengerId = accountOf(params.challenger)
@@ -749,12 +671,11 @@ export function challengeJob(
       kind: 'challenge',
       jobId: params.jobId,
       challenger: challengerId,
-      challengeBond: params.challengeBond,
     }, {
       reads: [MARKET_KEY, jobKey(params.jobId)],
       after: auth.after,
     })],
-    takes: [{ from: { owner: challengerId, resourceId: cfg.asset }, amount: params.challengeBond, to: at.thing, by: params.challenger }],
+    takes: [{ from: { owner: challengerId, resourceId: cfg.asset }, amount: bondRequired(job.escrow, cfg.challengeBondBps), to: at.thing, by: params.challenger }],
   }
 }
 

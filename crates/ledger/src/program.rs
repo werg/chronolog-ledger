@@ -2,6 +2,7 @@
 //! new one gives the same answers.
 use crate::admission::AdmissionPolicy;
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
+use crate::fees::FeeSchedule;
 use crate::findings::{looked_up, signers, Home, Transaction};
 use crate::genesis::{start, Place};
 use crate::ids::{sha256, signed_payload, DomainId, Id};
@@ -25,16 +26,20 @@ const MAX_NEEDS: usize = 1024;
 /// Parts of all trees that an instance keeps between calls.
 const MAX_KEPT: usize = 300_000;
 const INTERFACES: [&str; 3] = [query::READ, query::ROWS, "ledger/transaction/1"];
+/// Earlier modules whose state this one adopts. Only one whose stored rows this module reads as they are may be entered here.
+pub const ADOPTS: [(Id, &str); 0] = [];
 
 names! { ConfigFormat { V1 = "chronolog-ledger/config/1", } }
 record! { Checkable { home: Home = "home", } }
 record! {
     /// What a binding says of its ledger (Spec 05 §5).
     Config {
+        /// What work costs above what everybody has free, where it costs anything.
+        fees: Option<FeeSchedule> = "fees",
         format: ConfigFormat = "format",
         max_fuel: u64 = "maxFuel",
         programs: Programs = "programs",
-        /// Optional enrolled proof-checkers and liar bound L for law-governed program admission (Spec 17 §5-6).
+        /// The proof checkers of the ledger and how many of them may lie, where programs are let in under a law (Spec 17 §5-6).
         admission: Option<AdmissionPolicy> = "admission",
         /// Whether its steps can be shown to another ledger, which holds its money.
         checkable: Option<Checkable> = "checkable",
@@ -45,6 +50,7 @@ impl Config {
         let c: Self = decode(bytes)?;
         ensure(c.max_fuel >= 1 && (c.checkable.is_none() || c.max_fuel <= CHECKABLE_FUEL))?;
         ensure(c.admission.as_ref().is_none_or(AdmissionPolicy::is_valid))?;
+        ensure(c.fees.as_ref().is_none_or(FeeSchedule::is_valid))?;
         Ok(c)
     }
 }
@@ -62,7 +68,7 @@ pub struct Brought {
     pub bytes: usize,
 }
 /// What costs too much by its bytes alone is not decoded, and what does not decode costs its bytes.
-pub fn open_payload(max_fuel: u64, payload: &[u8]) -> Result<Brought, (&'static str, u64)> {
+pub fn open_payload(max_fuel: u64, fees: Option<&FeeSchedule>, payload: &[u8]) -> Result<Brought, (&'static str, u64)> {
     let raw: Read<Payload> = decode(payload);
     let weight = raw.as_ref().map_or(work::of_bytes(payload.len(), &[]), |p| work::of_bytes(p.transaction.len(), &p.evidence));
     if weight > max_fuel {
@@ -71,7 +77,8 @@ pub fn open_payload(max_fuel: u64, payload: &[u8]) -> Result<Brought, (&'static 
     let decoded = raw.and_then(|Payload { evidence, transaction }| {
         ensure(evidence.len() <= MAX_STATEMENTS && evidence.iter().all(|e| e.len() <= MAX_PART_BYTES))?;
         let (bytes, transaction) = (transaction.len(), decode_part::<Transaction>(&transaction)?);
-        Ok(Brought { named: Named::of(&transaction.intent.body, looked_up(&transaction.intent.body, &evidence)), transaction, evidence, bytes })
+        let named = Named::of(&transaction.intent.body, looked_up(&transaction.intent.body, &evidence), fees);
+        Ok(Brought { named, transaction, evidence, bytes })
     });
     decoded.map_err(|_| ("codec:invalid_cbor", weight))
 }
@@ -86,12 +93,17 @@ pub struct Bound {
     /// Whose signatures it holds beside its author's.
     pub signers: BTreeSet<Id>,
 }
-pub fn bound(max_fuel: u64, payload: &[u8]) -> Bound {
-    match open_payload(max_fuel, payload) {
+pub fn bound(max_fuel: u64, fees: Option<&FeeSchedule>, payload: &[u8]) -> Bound {
+    match open_payload(max_fuel, fees, payload) {
         Err((_, fuel)) => Bound { fuel, room: size::room(payload.len() as u64, 0), uses: Uses::default(), signers: BTreeSet::new() },
         Ok(x) => {
             let b = &x.transaction.intent.body;
-            Bound { fuel: work::count(b, x.bytes, &x.evidence), room: size::room(work::brings(b, payload.len()), size::most_rows(b, x.named.looks.len())), uses: x.named.uses, signers: signers(&x.transaction, &x.evidence) }
+            Bound {
+                fuel: work::count(b, x.bytes, &x.evidence),
+                room: size::room(work::brings(b, payload.len()), size::most_rows(b, x.named.looks.len(), fees.is_some())),
+                uses: x.named.uses,
+                signers: signers(&x.transaction, &x.evidence),
+            }
         }
     }
 }
@@ -136,6 +148,7 @@ impl Ledger {
             bytes: x.bytes,
             checkable: self.config.checkable.is_some(),
             admission: self.config.admission.as_ref(),
+            fees: self.config.fees.as_ref(),
         }
     }
     /// Judges one fact on these tables. The same for a replica and for whoever is shown the step.
@@ -178,7 +191,7 @@ impl Ledger {
         let uses = &x.named.uses;
         let seen = Seen { topics, wanted: RefCell::new(BTreeSet::new()) };
         let state = self.state(&seen);
-        let rows = size::named_rows(&state, &t.intent.body, &x.named);
+        let rows = size::named_rows(&state, &t.intent.body, &x.named, self.config.fees.as_ref());
         // Where nobody looks what is there, nothing is needed either
         for key in rows.iter().filter(|(topic, ..)| uses.sees(topic) || topics.sees(topic)) {
             seen.there(key)?;
@@ -384,12 +397,15 @@ impl From<Stop> for No {
 }
 type Answer = Result<Vec<u8>, No>;
 
-fn place_of(f: &mut Fields) -> Read<Place> {
+fn place_and_module(f: &mut Fields) -> Read<(Place, Id)> {
     f.map("place", |p| {
         let place = Place { log_id: p.get("log")?, domain_id: p.get::<DomainId>("domain")?, creator: p.get("creator")? };
-        p.get::<Id>("module")?;
-        Ok(place)
+        let module = p.get::<Id>("module")?;
+        Ok((place, module))
     })
+}
+fn place_of(f: &mut Fields) -> Read<Place> {
+    Ok(place_and_module(f)?.0)
 }
 fn ledger_of(f: &mut Fields) -> Result<Ledger, No> {
     let place = place_of(f)?;
@@ -417,16 +433,21 @@ fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
     ensure(all.iter().map(|g| g.topic).collect::<BTreeSet<_>>().len() == all.len())?;
     Ok(all)
 }
-fn fact_of(f: &mut Fields, max_fuel: u64) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
-    let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.some("author")?, shown: read_shown_parts(f)? };
+fn fact_of(f: &mut Fields, max_fuel: u64, fees: Option<&FeeSchedule>) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
+    let fact = Fact {
+        id: f.get("id")?,
+        at_ms: f.get("atMs")?,
+        author: f.some("author")?,
+        shown: read_shown_parts(f)?,
+    };
     // What its author declares. The host gives no verdict of another module, and this program asks for what is shown and lets the host say so
     f.raw("content");
-    Ok((fact, payload_of(f, max_fuel)?))
+    Ok((fact, payload_of(f, max_fuel, fees)?))
 }
 /// Nothing that this program takes is proved beside its payload.
-fn payload_of(f: &mut Fields, max_fuel: u64) -> Read<Result<Brought, (&'static str, u64)>> {
+fn payload_of(f: &mut Fields, max_fuel: u64, fees: Option<&FeeSchedule>) -> Read<Result<Brought, (&'static str, u64)>> {
     let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
-    Ok(if seal.is_empty() { open_payload(max_fuel, payload) } else { Err(("codec:invalid_cbor", work::of_bytes(payload.len() + seal.len(), &[]))) })
+    Ok(if seal.is_empty() { open_payload(max_fuel, fees, payload) } else { Err(("codec:invalid_cbor", work::of_bytes(payload.len() + seal.len(), &[]))) })
 }
 
 fn require_time(last: u64, now: u64) -> Rule<()> {
@@ -472,15 +493,54 @@ impl Program {
             "about" => {
                 f.end()?;
                 let texts = |t: &&str, out: &mut Vec<u8>| crate::cbor::write_text(out, t);
-                Ok(Map::of("about").list("interfaces", &INTERFACES, texts).list("adopts", &[], texts).number("guard", GUARD).value("approves", &true).encode())
+                let adopt = |(module, how): &(Id, &str), out: &mut Vec<u8>| Map::new().bytes("module", module).text("how", how).write(out);
+                Ok(Map::of("about").list("interfaces", &INTERFACES, texts).list("adopts", &ADOPTS, adopt).number("guard", GUARD).value("approves", &true).encode())
+            }
+            "adopt" => {
+                let ((_place, current_module), new_config_bytes) = (place_and_module(&mut f)?, f.bytes("config")?);
+                let write = key_of(&mut f)?;
+                let from: Id = f.get("from")?;
+                let was_config_bytes = f.bytes("was")?;
+                let given = f.map("topic", |t| topic_of(t, Some(write)))?;
+                let so = f.raw("so");
+                let trace: Option<Trace> = f.some("trace")?;
+                f.end()?;
+                ensure(!given.unseen)?;
+                let adopted = from == current_module || ADOPTS.iter().any(|(m, how)| *m == from && *how == "same");
+                if !adopted || so.is_some() {
+                    return Err(Stop::Refused("PROGRAM_NOT_ADOPTED".into()).into());
+                }
+                let Ok(new_cfg) = Config::of(new_config_bytes) else {
+                    return Err(Stop::Refused("PROGRAM_NOT_ADOPTED".into()).into());
+                };
+                let Ok(was_cfg) = Config::of(was_config_bytes) else {
+                    return Err(Stop::Refused("PROGRAM_NOT_ADOPTED".into()).into());
+                };
+                if was_cfg.checkable != new_cfg.checkable {
+                    return Err(Stop::Refused("PROGRAM_NOT_ADOPTED".into()).into());
+                }
+                // For `same` adoption, the topic's state root passes through unchanged.
+                let roots = [(0usize, given.root)];
+                let answer = Map::of("done")
+                    .put("topics", |out| write_roots(&roots, out))
+                    .put("nodes", |out| write_nodes(&[], out));
+                let answer = if let Some(trace) = trace {
+                    let evidence = (trace == Trace::Evidence).then(|| write_evidence(&[(None, Vec::new())]));
+                    let one = |_: &(), out: &mut Vec<u8>| Map::new().maybe("witness", evidence.as_deref()).write(out);
+                    answer.list("trace", &[()], one)
+                } else {
+                    answer
+                };
+                Ok(answer.encode())
             }
             "bound" => {
                 let ledger = ledger_of(&mut f)?;
                 let max = ledger.config.max_fuel;
+                let fees = ledger.config.fees.as_ref();
                 let facts = f.maps("facts", |f| {
                     let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
                     let bytes = payload.len() + seal.len();
-                    Ok(if seal.is_empty() { bound(max, payload) } else { Bound { fuel: work::of_bytes(bytes, &[]), room: size::room(bytes as u64, 0), uses: Uses::default(), signers: BTreeSet::new() } })
+                    Ok(if seal.is_empty() { bound(max, fees, payload) } else { Bound { fuel: work::of_bytes(bytes, &[]), room: size::room(bytes as u64, 0), uses: Uses::default(), signers: BTreeSet::new() } })
                 })?;
                 f.end()?;
                 let one = |Bound { fuel, room, uses, signers }: &Bound, out: &mut Vec<u8>| {
@@ -520,7 +580,7 @@ impl Program {
                 let ledger = Box::new(ledger_of(&mut f)?);
                 let write = key_of(&mut f)?;
                 let given = topics_of(&mut f, Some(write))?;
-                let facts = f.maps("facts", |f| fact_of(f, ledger.config.max_fuel))?;
+                let facts = f.maps("facts", |f| fact_of(f, ledger.config.max_fuel, ledger.config.fees.as_ref()))?;
                 // Else what has run out could be used again
                 let mut last = f.get("sinceMs")?;
                 for (fact, _) in &facts {
@@ -554,7 +614,7 @@ impl Program {
             "judge" => {
                 let ledger = ledger_of(&mut f)?;
                 let given = topics_of(&mut f, None)?;
-                let (fact, brought) = f.map("fact", |f| fact_of(f, ledger.config.max_fuel))?;
+                let (fact, brought) = f.map("fact", |f| fact_of(f, ledger.config.max_fuel, ledger.config.fees.as_ref()))?;
                 let (evidence, keys, committed) = (f.bytes("evidence")?, f.maybe_bytes("editKeys")?, f.some::<Id>("committed")?);
                 f.end()?;
                 ensure(given.iter().all(|g| !g.unseen && g.keys.is_none()))?;

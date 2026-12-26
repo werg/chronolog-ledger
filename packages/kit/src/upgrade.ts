@@ -5,7 +5,7 @@ import { DAY_MS } from './rows.js'
  * Spec 12 protocol upgrades, Spec 07 §7.2 neighbor-independent static step-size bounds, and Spec 20 canonical codecs & verifiers.
  * Mirrors the pure `#![no_std]` Rust base in `crates/contracts/upgrade/src/lib.rs` with zero floats and strictly post-quantum digests.
  */
-const { amount, domainId, flag, id, list, nullable, oneOf, raw, record, str, u32, u64, upTo, where } = codec
+const { domainId, flag, id, list, nullable, oneOf, raw, record, str, u32, u64, upTo, where } = codec
 
 export const U64_MAX = (1n << 64n) - 1n
 /** Default upgrade notice for voter-governed ledgers (Spec 12 §11: 14 days). */
@@ -87,17 +87,6 @@ export const StaticStepBound = record({
   checkable: flag,
 })
 export type StaticStepBound = Of<typeof StaticStepBound>
-
-/** Canonical fee and free-allowance schedule (Spec 13 §9, Spec 15 §3, Spec 20 §2.5). */
-export const FeeSchedule = record({
-  asset: id,
-  baseFuelPrice: amount,
-  bytePrice: amount,
-  freeWorkPerPeriod: u64,
-  periodMs: u64,
-  effectiveFromMs: u64,
-})
-export type FeeSchedule = Of<typeof FeeSchedule>
 
 /** Domain-separated digest of an `UpgradeNotice` (`chronolog-ledger/upgrade-notice/v1`). */
 export const upgradeNoticeHash = (notice: UpgradeNotice): Uint8Array =>
@@ -224,8 +213,9 @@ export function checkUpgradeTransition(state: UpgradeState, action: UpgradeActio
 
 export type UpgradeAnomalyCode =
   | 'notice_truncated'
-  | 'activated_before_local_notice'
-  | 'late_observation_short_window'
+  | 'activated_before_effective'
+  | 'notice_came_late'
+  | 'seen_late'
   | 'vault_would_close'
 
 export interface UpgradeAnomaly {
@@ -240,6 +230,8 @@ export interface EarlyActivationObservation {
   readonly firstSeenLocalMs: bigint
   /** Local device clock (ms) when activation was observed. */
   readonly activatedLocalMs: bigint
+  /** Since when (ms) this device has followed the log without a break. Only one that did can say that a notice came late; for any other the lateness may be its own. */
+  readonly followedSinceLocalMs?: bigint
   /** Permitted local-clock skew tolerance in ms (default 60_000n = 1 minute). */
   readonly clockSkewToleranceMs?: bigint
   /** If a watched vault relies on this ledger, its minimum required notice (e.g. 4 days). */
@@ -255,8 +247,9 @@ export interface EarlyActivationReport {
 }
 
 /**
- * Checks whether a program upgrade activated earlier than the local device's observation of `noticeMs` allows (Spec 12 §4).
- * Detects dishonest single orderers or colluding >=2/3 committees backdating or withholding batches.
+ * What this device can say itself about an upgrade's waiting time (Spec 12 §4). Critical: the rules changed before the time that the notice names, or the
+ * notice reached a device that was following the log all along later than it is dated, so it was held back or backdated. A device that was away gets a
+ * warning: it had less time than everybody else, and can't tell whose fault that is.
  */
 export function detectEarlyActivation(obs: EarlyActivationObservation): EarlyActivationReport {
   const { notice, firstSeenLocalMs, activatedLocalMs } = obs
@@ -279,21 +272,18 @@ export function detectEarlyActivation(obs: EarlyActivationObservation): EarlyAct
   const expectedWaitMs = notice.currentNoticeMs
   const shortfallMs = observedWaitMs + skew < expectedWaitMs ? expectedWaitMs - observedWaitMs : 0n
 
-  if (activatedLocalMs < firstSeenLocalMs || shortfallMs > 0n) {
+  if (activatedLocalMs + skew < notice.effectiveMs) {
     anomalies.push({
-      code: 'activated_before_local_notice',
+      code: 'activated_before_effective',
       severity: 'critical',
-      message: `upgrade activated after ${observedWaitMs} ms locally, shorter than declared noticeMs ${expectedWaitMs} ms (skew tolerance ${skew} ms)`,
+      message: `the rules changed ${notice.effectiveMs - activatedLocalMs} ms before the time that the notice names`,
     })
-  } else if (firstSeenLocalMs > notice.announcedMs + skew && notice.effectiveMs > notice.announcedMs) {
-    const remainingAtFirstSeen = notice.effectiveMs > firstSeenLocalMs ? notice.effectiveMs - firstSeenLocalMs : 0n
-    if (remainingAtFirstSeen + skew < expectedWaitMs) {
-      anomalies.push({
-        code: 'late_observation_short_window',
-        severity: 'warning',
-        message: `notice was first seen ${firstSeenLocalMs - notice.announcedMs} ms after announcedMs, leaving ${remainingAtFirstSeen} ms before effectiveMs`,
-      })
-    }
+  }
+  if (firstSeenLocalMs > notice.announcedMs + skew) {
+    const late = firstSeenLocalMs - notice.announcedMs, followed = obs.followedSinceLocalMs !== undefined && obs.followedSinceLocalMs <= notice.announcedMs
+    anomalies.push(followed
+      ? { code: 'notice_came_late', severity: 'critical', message: `the notice came ${late} ms after its date, though this device was following the log` }
+      : { code: 'seen_late', severity: 'warning', message: `this device first saw the notice ${late} ms after its date` })
   }
 
   if (obs.vaultMinNoticeMs !== undefined && notice.currentNoticeMs < obs.vaultMinNoticeMs) {
@@ -547,7 +537,7 @@ export function describeUpgradePosture(input: UpgradePostureInput): UpgradePostu
 
   const canChangeRules = !policy.sealed
   const effectiveNoticeTrustworthy =
-    policy.sealed || (governance !== 'owner' && (ordering === 'consensus' || ordering === 'authored-order'))
+    policy.sealed || (governance !== 'owner' && ordering === 'consensus')
 
   const releaseLabel = input.knownRelease ?? 'custom rules (not a known release)'
   const governanceLabel = policy.sealed
@@ -564,8 +554,10 @@ export function describeUpgradePosture(input: UpgradePostureInput): UpgradePostu
   }
   if (canChangeRules && governance === 'owner') {
     warnings.push('Single-owner ledger: waiting time is worth no more than the owner’s word.')
-  } else if (canChangeRules && (ordering === 'ordered' || ordering === 'replicated')) {
-    warnings.push(`Ordering (${ordering}) does not prevent backdated batches from shortening the waiting time.`)
+  } else if (canChangeRules && ordering !== 'consensus') {
+    warnings.push(ordering === 'authored-order'
+      ? 'Entries carry their authors’ own times, so an upgrade can be dated earlier than it was made.'
+      : `Ordering (${ordering}) does not prevent backdated batches from shortening the waiting time.`)
   }
 
   let pendingSummary: UpgradePostureSummary['pendingSummary'] = null

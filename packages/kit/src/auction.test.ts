@@ -1,31 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { equalBytes, sha256, utf8 } from '@chronolog-ledger/core'
+import { sha256, utf8 } from '@chronolog-ledger/core'
 import {
-  AuctionRound,
-  BidSlot,
-  ConfidentialTransferEnvelope,
-  HiddenRowCommitment,
-  AUCTION_PRICE_SCALE,
-  auctionBidKey,
-  auctionRoundKey,
-  ceilBidCost,
-  clearAuctionRound,
-  commitAuctionBid,
-  commitHiddenAmount,
-  computeBidCommitment,
-  confidentialPublicInputsHash,
-  newSolverAuction,
-  openAuctionRound,
-  reclaimUnrevealedBid,
-  revealAuctionBid,
-  selectBestSolver,
-  selectBestSolverOffer,
-  solverIntentHash,
-  verifyConservationBalanceEnvelope,
-  verifyHiddenAmountOpening,
-  type SolverIntent,
-  type SolverOffer,
-} from './confidential.js'
+  AUCTION_MAX_BIDDERS, AUCTION_PRICE_SCALE, AuctionRound, auctionRoundKey, ceilBidCost, clearAuctionRound, commitAuctionBid, computeBidCommitment,
+  newSolverAuction, openAuctionRound, revealAuctionBid,
+} from './auction.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
 const [seller, alice, bob, carol, dave] = ['seller', 'alice', 'bob', 'carol', 'dave'].map(testSigner) as [
@@ -36,143 +14,7 @@ const [seller, alice, bob, carol, dave] = ['seller', 'alice', 'bob', 'carol', 'd
   ReturnType<typeof testSigner>,
 ]
 
-describe('post-quantum confidential rows & conservation envelopes (Spec 26 §2)', () => {
-  const asset = sha256(utf8('pq-usd'))
-  const otherAsset = sha256(utf8('pq-eth'))
-  const blind = (label: string) => sha256(utf8('blind/' + label))
-
-  it('commits to a 64-byte hidden row record with binding and hiding properties', () => {
-    const r1 = blind('r1')
-    const r2 = blind('r2')
-    const row1 = commitHiddenAmount(asset, 500n, r1)
-    const row2 = commitHiddenAmount(asset, 500n, r2)
-
-    // Fixed 64-byte layout: commitment (32B) || asset (32B)
-    expect(row1.recordBytes.length).toBe(64)
-    expect(equalBytes(row1.recordBytes.subarray(0, 32), row1.commitment)).toBe(true)
-    expect(equalBytes(row1.recordBytes.subarray(32, 64), asset)).toBe(true)
-
-    // Hiding: distinct blinding factors produce distinct commitments for the same amount
-    expect(equalBytes(row1.commitment, row2.commitment)).toBe(false)
-
-    // Binding: only the exact (asset, amount, blinding) opens the commitment
-    expect(verifyHiddenAmountOpening(row1, 500n, r1)).toBe(true)
-    expect(verifyHiddenAmountOpening(row1, 501n, r1)).toBe(false)
-    expect(verifyHiddenAmountOpening(row1, 500n, r2)).toBe(false)
-    expect(verifyHiddenAmountOpening({ ...row1, asset: otherAsset }, 500n, r1)).toBe(false)
-
-    // Canonical CBOR roundtrip
-    const decoded = HiddenRowCommitment.decode(HiddenRowCommitment.encode(row1))
-    expect(verifyHiddenAmountOpening(decoded, 500n, r1)).toBe(true)
-  })
-
-  it('validates confidential transfer conservation envelopes and rejects forged or unbalanced transfers', () => {
-    const in1 = commitHiddenAmount(asset, 700n, blind('in1'))
-    const in2 = commitHiddenAmount(asset, 300n, blind('in2'))
-    const out1 = commitHiddenAmount(asset, 650n, blind('out1'))
-    const out2 = commitHiddenAmount(asset, 350n, blind('out2'))
-    const nullifiers = [sha256(utf8('nf/1')), sha256(utf8('nf/2'))]
-
-    const basePublic = {
-      asset,
-      inputs: [in1, in2],
-      outputs: [out1, out2],
-      publicDelta: 0n,
-      deltaDirection: 'none' as const,
-      nullifiers,
-    }
-    const envelope: ConfidentialTransferEnvelope = {
-      ...basePublic,
-      proof: {
-        proofSystem: 'hash-stark-blake3-v1',
-        publicInputsHash: confidentialPublicInputsHash(basePublic),
-        proofBytes: sha256(utf8('stark-proof-bytes')),
-      },
-    }
-
-    // Canonical CBOR roundtrip & valid conservation check (700 + 300 == 650 + 350)
-    const decoded = ConfidentialTransferEnvelope.decode(ConfidentialTransferEnvelope.encode(envelope))
-    expect(verifyConservationBalanceEnvelope(decoded, {
-      inputs: [{ amount: 700n, blinding: blind('in1') }, { amount: 300n, blinding: blind('in2') }],
-      outputs: [{ amount: 650n, blinding: blind('out1') }, { amount: 350n, blinding: blind('out2') }],
-    })).toEqual({ ok: true })
-
-    // Unbalanced output (mints 1 unit out of thin air) is rejected
-    const forgedOut = commitHiddenAmount(asset, 351n, blind('out2-forged'))
-    const forgedPublic = { ...basePublic, outputs: [out1, forgedOut] }
-    const forgedEnvelope: ConfidentialTransferEnvelope = {
-      ...forgedPublic,
-      proof: { ...envelope.proof, publicInputsHash: confidentialPublicInputsHash(forgedPublic) },
-    }
-    expect(verifyConservationBalanceEnvelope(forgedEnvelope, {
-      inputs: [{ amount: 700n, blinding: blind('in1') }, { amount: 300n, blinding: blind('in2') }],
-      outputs: [{ amount: 650n, blinding: blind('out1') }, { amount: 351n, blinding: blind('out2-forged') }],
-    }).ok).toBe(false)
-
-    // Duplicate nullifiers are rejected
-    const dupPublic = { ...basePublic, nullifiers: [nullifiers[0]!, nullifiers[0]!] }
-    expect(verifyConservationBalanceEnvelope({
-      ...dupPublic,
-      proof: { ...envelope.proof, publicInputsHash: confidentialPublicInputsHash(dupPublic) },
-    }).ok).toBe(false)
-
-    // Unshield envelope (1000 hidden -> 600 hidden + 400 public) succeeds
-    const outRem = commitHiddenAmount(asset, 600n, blind('out-rem'))
-    const unshieldPublic = {
-      asset,
-      inputs: [in1, in2],
-      outputs: [outRem],
-      publicDelta: 400n,
-      deltaDirection: 'unshield' as const,
-      nullifiers,
-    }
-    expect(verifyConservationBalanceEnvelope({
-      ...unshieldPublic,
-      proof: {
-        proofSystem: 'hash-stark-sha256-v1',
-        publicInputsHash: confidentialPublicInputsHash(unshieldPublic),
-        proofBytes: sha256(utf8('unshield-proof')),
-      },
-    }, {
-      inputs: [{ amount: 700n, blinding: blind('in1') }, { amount: 300n, blinding: blind('in2') }],
-      outputs: [{ amount: 600n, blinding: blind('out-rem') }],
-    })).toEqual({ ok: true })
-  })
-})
-
-describe('declarative intent solver competition (Spec 26 §4)', () => {
-  it('deterministically selects the best price-improving solver regardless of offer order', () => {
-    const intent: SolverIntent = {
-      user: alice.principalId,
-      nonce: sha256(utf8('intent-nonce-1')),
-      maxIn: 1_000n,
-      minOut: 500n,
-      inputAsset: sha256(utf8('usdc')),
-      deadlineMs: 100_000n,
-      outputAsset: sha256(utf8('tok')),
-    }
-    const hash = solverIntentHash(intent)
-    const offerA: SolverOffer = { solverId: sha256(utf8('solver-a')), intentHash: hash, inAmount: 1_000n, outAmount: 620n, routeHint: utf8('pool-1') }
-    const offerB: SolverOffer = { solverId: sha256(utf8('solver-b')), intentHash: hash, inAmount: 1_000n, outAmount: 650n, routeHint: utf8('pool-2') }
-    const offerC: SolverOffer = { solverId: sha256(utf8('solver-c')), intentHash: hash, inAmount: 950n, outAmount: 650n, routeHint: utf8('split-1+2') }
-    const invalidOffer: SolverOffer = { solverId: sha256(utf8('solver-d')), intentHash: hash, inAmount: 1_100n, outAmount: 900n, routeHint: utf8('exceeds-maxIn') }
-
-    // offerC wins: highest outAmount (650) with lower inAmount (950 < 1000); invalidOffer violates maxIn
-    const order1 = selectBestSolverOffer(intent, [offerA, offerB, offerC, invalidOffer])
-    const order2 = selectBestSolverOffer(intent, [invalidOffer, offerC, offerA, offerB])
-    expect(order1).toEqual(offerC)
-    expect(order2).toEqual(offerC)
-
-    // Low-level tie-breaking by smallest solverId is also permutation-invariant
-    const s1 = new Uint8Array(32).fill(1)
-    const s2 = new Uint8Array(32).fill(2)
-    expect(selectBestSolver(500n, [[s2, 700n], [s1, 700n]])).toEqual({ solverId: s1, outAmount: 700n })
-    expect(selectBestSolver(500n, [[s1, 700n], [s2, 700n]])).toEqual({ solverId: s1, outAmount: 700n })
-    expect(selectBestSolver(800n, [[s1, 700n], [s2, 700n]])).toBeNull()
-  })
-})
-
-describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction.wasm`, Spec 26 §3)', () => {
+describe('sealed bids at one price (Spec 26 §3)', () => {
   const auctionProg = program('solver_auction')
 
   function setupLedger() {
@@ -208,6 +50,7 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
       supply: 100n,
       commitEndMs: 5_000n,
       revealEndMs: 10_000n,
+      reservePrice: 1_000_000n,
     }))
     expect(ledger.balance(seller, tok)).toBe(900n)
     expect(ledger.balance(at.thing, tok)).toBe(100n)
@@ -218,7 +61,7 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
       ledger.apply(commitAuctionBid(at, {
         roundId,
         bidder: bidder.principalId,
-        payAsset: usd.resourceId,
+        round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
         commitHash,
         deposit,
       }))
@@ -294,7 +137,7 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
     expect(forward.contractUsd).toBe(0n)
   })
 
-  it('refuses invalid reveals, refunds unrevealed and unfilled bids in full, and supports individual unrevealed reclaim', () => {
+  it('refuses invalid reveals, refunds unrevealed and unfilled bids in full, and clears once', () => {
     const { ledger, tok, usd, at } = setupLedger()
     const roundId = sha256(utf8('round-edge-cases'))
     ledger.now = 1_000n
@@ -307,6 +150,7 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
       supply: 100n,
       commitEndMs: 5_000n,
       revealEndMs: 10_000n,
+      reservePrice: 1_000_000n,
     }))
 
     const saltAlice = sha256(utf8('salt-a'))
@@ -317,7 +161,7 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
     ledger.apply(commitAuctionBid(at, {
       roundId,
       bidder: alice.principalId,
-      payAsset: usd.resourceId,
+      round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
       commitHash: computeBidCommitment(roundId, alice.principalId, 3n * AUCTION_PRICE_SCALE, 30n, saltAlice),
       deposit: 100n,
     }))
@@ -325,15 +169,15 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
     ledger.apply(commitAuctionBid(at, {
       roundId,
       bidder: bob.principalId,
-      payAsset: usd.resourceId,
+      round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
       commitHash: computeBidCommitment(roundId, bob.principalId, 2n * AUCTION_PRICE_SCALE, 50n, saltBob),
       deposit: 50n,
     }))
-    // Carol commits and never reveals (will use ReclaimUnrevealed after revealEndMs)
+    // Carol commits and never reveals 
     ledger.apply(commitAuctionBid(at, {
       roundId,
       bidder: carol.principalId,
-      payAsset: usd.resourceId,
+      round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
       commitHash: computeBidCommitment(roundId, carol.principalId, 2n * AUCTION_PRICE_SCALE, 20n, saltCarol),
       deposit: 75n,
     }))
@@ -375,20 +219,11 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
       quantity: 30n,
       salt: saltAlice,
     }))
-    const aliceSlot = BidSlot.decode(ledger.state.said(at.thing, auctionBidKey(roundId, alice.principalId))!)
-    expect(aliceSlot.revealed).toBe(true)
+    // Whoever has no bid in the round has nothing to reveal (NO_BID = 14)
+    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: dave.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 1n, salt: saltAlice }))).toBe('ask:no(14)')
 
-    // After revealEndMs: Carol reclaims her unrevealed deposit individually BEFORE ClearRound
     ledger.now = 10_000n
     const roundBefore = AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
-    ledger.apply(reclaimUnrevealedBid(at, roundId, roundBefore, carol.principalId))
-    expect(ledger.balance(carol, usd)).toBe(1_000n)
-
-    // Reclaiming twice is refused (ALREADY_SETTLED = 13)
-    expect(ledger.outcome(reclaimUnrevealedBid(at, roundId, roundBefore, carol.principalId))).toBe('ask:no(13)')
-
-    // Now ClearRound runs: Alice gets 30 TOK & 10 USD refund, Bob (unrevealed) gets 50 USD refund,
-    // Carol is skipped (already settled, no double-refund!), seller gets 90 USD proceeds & 70 unsold TOK!
     ledger.apply(clearAuctionRound(at, roundId, roundBefore, seller.principalId))
     expect(ledger.balance(alice, tok)).toBe(30n)
     expect(ledger.balance(alice, usd)).toBe(910n)
@@ -399,5 +234,49 @@ describe('anti-MEV commit-reveal uniform batch auction contract (`solver_auction
     expect(ledger.balance(seller, usd)).toBe(90n)
     expect(ledger.balance(at.thing, tok)).toBe(0n)
     expect(ledger.balance(at.thing, usd)).toBe(0n)
+    expect(ledger.outcome(clearAuctionRound(at, roundId, roundBefore, seller.principalId))).toBe('ask:no(12)')
+  })
+
+  it('sells nothing below the reserve, and a larger deposit takes the smallest one\'s place in a full round', () => {
+    const crowd = Array.from({ length: AUCTION_MAX_BIDDERS }, (_, i) => testSigner(`crowd-${i}`))
+    const signers = [seller, alice, ...crowd]
+    const seed = new TestLedger(signers)
+    const [tok, usd] = [seed.asset(seller, 'tok'), seed.asset(seller, 'usd')]
+    const ledger = new TestLedger(signers, {
+      programs: [auctionProg.bytes],
+      assets: [tok, usd],
+      accounts: [
+        { owner: seller.principalId, resourceId: tok.resourceId, amount: 1_000n },
+        ...[alice, ...crowd].map(p => ({ owner: p.principalId, resourceId: usd.resourceId, amount: 1_000n })),
+      ],
+    })
+    const [thing] = ledger.apply(newSolverAuction(auctionProg.id, seller.principalId))
+    const at = { thing: thing!, program: auctionProg.id }
+    const roundId = sha256(utf8('crowded'))
+    const round = () => AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
+    const salt = sha256(utf8('salt'))
+    const bid = (who: typeof alice, price: bigint, deposit: bigint) => commitAuctionBid(at, {
+      roundId, round: round(), bidder: who.principalId, deposit, commitHash: computeBidCommitment(roundId, who.principalId, price, 100n, salt),
+    })
+    ledger.now = 1_000n
+    ledger.apply(openAuctionRound(at, {
+      roundId, seller: seller.principalId, sellAsset: tok.resourceId, payAsset: usd.resourceId, supply: 100n, commitEndMs: 5_000n, revealEndMs: 9_000n,
+      reservePrice: 2n * AUCTION_PRICE_SCALE,
+    }))
+    crowd.forEach((who, i) => ledger.apply(bid(who, 1n, BigInt(i + 1))))
+    expect(ledger.outcome(bid(alice, 3n * AUCTION_PRICE_SCALE, 1n))).toBe('ask:no(7)')
+    ledger.apply(bid(alice, 3n * AUCTION_PRICE_SCALE, 300n))
+    expect(ledger.balance(crowd[0]!, usd)).toBe(1_000n)
+    expect(round().bids).toHaveLength(AUCTION_MAX_BIDDERS)
+
+    ledger.now = 6_000n
+    // One unit of money for the whole lot was the point of crowding the round (BELOW_RESERVE = 13)
+    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: crowd[1]!.principalId, maxPriceNum: 1n, quantity: 100n, salt }))).toBe('ask:no(13)')
+    ledger.apply(revealAuctionBid(at, { roundId, bidder: alice.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 100n, salt }))
+    ledger.now = 9_000n
+    ledger.apply(clearAuctionRound(at, roundId, round(), alice.principalId))
+    expect([ledger.balance(alice, tok), ledger.balance(seller, usd)]).toEqual([100n, 300n])
+    expect(crowd.map(who => ledger.balance(who, usd))).toEqual(crowd.map(() => 1_000n))
+    expect([ledger.balance(at.thing, tok), ledger.balance(at.thing, usd)]).toEqual([0n, 0n])
   })
 })

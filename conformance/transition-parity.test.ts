@@ -61,8 +61,9 @@ describe('the rules in Lean and in Rust', () => {
     const at = new URL('../crates/ledger/src/', import.meta.url), codes = new Set(readdirSync(at).flatMap(f =>
       [...readFileSync(new URL(f, at), 'utf8').matchAll(/"([a-z]+:[a-z0-9_]+)"/g)].map(m => m[1]!)))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
-    // Those of a genesis (`genesis.test.ts`), and of a ledger that shows its steps or is shown another's (`packages/kit/src/watch.test.ts`)
-    for (const elsewhere of ['genesis:malformed', 'thing:malformed', 'account:malformed', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
+    // Those of a genesis (`genesis.test.ts`), of a ledger that shows its steps or is shown another's (`packages/kit/src/watch.test.ts`),
+    // and of fee schedules (`conformance/fees.test.ts`)
+    for (const elsewhere of ['genesis:malformed', 'thing:malformed', 'account:malformed', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable', 'fee:insufficient_balance', 'fee:overflow']) covered.add(elsewhere)
     expect([...codes].filter(c => !covered.has(c)).sort()).toEqual([])
   })
 

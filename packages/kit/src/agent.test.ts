@@ -4,6 +4,7 @@ import { acting, group, newAccount, rules } from './account.js'
 import {
   AGENT_KEY, AGENT_REFUSAL, AgentState, AgentSubtask, agentSpend, fundAgent, killAgent, newAgent,
   postSubtask, reclaimSubtask, refillCompute, setAgentFrozen, settleSubtask, signSubtaskVerdict, taskKey,
+  type SubtaskSpec,
 } from './agent.js'
 import type { Thing } from './intent.js'
 import { program, TestLedger, testSigner } from './testing.js'
@@ -58,6 +59,8 @@ function setup(initial = 1_000n) {
     maxEpochDrawdown: 300n,
     maxComputePerEpoch: 250n,
     epochMs: EPOCH_MS,
+    verifiers: [V],
+    longestTaskMs: 5_000n,
     initialFunding: initial > 0n ? { from: O, amount: initial } : undefined,
   }))
   const at: Thing = { thing: thing!, program: agentProg.id }
@@ -91,6 +94,8 @@ describe('agent treasury contract (Spec 22)', () => {
       maxEpochDrawdown: 300n,
       maxComputePerEpoch: 250n,
       epochMs: EPOCH_MS,
+      verifiers: [V],
+      longestTaskMs: 5_000n,
       by: S,
     }))).toBe(AGENT_REFUSAL.notAllowed)
 
@@ -167,15 +172,14 @@ describe('agent treasury contract (Spec 22)', () => {
 
   it('supports proof-gated subtask posting, verifier-statement settlement, direct verifier settlement, and timeout reclaim', () => {
     const { l, usd, at, state } = setup(600n)
-    const task1 = idOf('subtask-1')
-    const task2 = idOf('subtask-2')
+    const [task1, task2] = [0n, 1n]
     const artifact1 = idOf('artifact-1')
     const artifact2 = idOf('artifact-2')
     const wrongArtifact = idOf('wrong-artifact')
 
     // Posting subtask 1 encumbers 150 (counted against economic drawdown & runway)
     l.apply(postSubtask(at, usd.resourceId, AG, {
-      id: task1,
+      number: task1,
       worker: W,
       verifier: V,
       budget: 150n,
@@ -188,17 +192,17 @@ describe('agent treasury contract (Spec 22)', () => {
       verifier: V,
     })
 
-    // Duplicate subtask ID refused
+    // A number that was there before is refused
     expect(l.outcome(postSubtask(at, usd.resourceId, AG, {
-      id: task1,
+      number: task1,
       worker: W,
       verifier: V,
       budget: 50n,
       deadlineMs: l.now + 5_000n,
-    }))).toBe(AGENT_REFUSAL.taskExists)
+    }))).toBe(AGENT_REFUSAL.outOfTurn)
 
     // Settlement without verifier signature or verdict refused
-    expect(l.outcome(settleSubtask(at, usd.resourceId, { id: task1, worker: W, artifactHash: artifact1 }, { by: W })))
+    expect(l.outcome(settleSubtask(at, usd.resourceId, { number: task1, worker: W, artifactHash: artifact1 }, { by: W })))
       .toBe(AGENT_REFUSAL.notAllowed)
 
     // Verdict for wrong artifactHash is refused
@@ -206,7 +210,7 @@ describe('agent treasury contract (Spec 22)', () => {
     expect(l.outcome(settleSubtask(
       at,
       usd.resourceId,
-      { id: task1, worker: W, artifactHash: artifact1 },
+      { number: task1, worker: W, artifactHash: artifact1 },
       { verdict: wrongVerdict, submitter: W },
     ))).toBe(AGENT_REFUSAL.notAllowed)
 
@@ -215,7 +219,7 @@ describe('agent treasury contract (Spec 22)', () => {
     l.apply(settleSubtask(
       at,
       usd.resourceId,
-      { id: task1, worker: W, artifactHash: artifact1 },
+      { number: task1, worker: W, artifactHash: artifact1 },
       { verdict: verdict1, submitter: W },
     ))
     expect(l.balance(worker, usd)).toBe(150n)
@@ -227,14 +231,14 @@ describe('agent treasury contract (Spec 22)', () => {
     expect(l.outcome(settleSubtask(
       at,
       usd.resourceId,
-      { id: task1, worker: W, artifactHash: artifact1 },
+      { number: task1, worker: W, artifactHash: artifact1 },
       { by: V },
     ))).toBe(AGENT_REFUSAL.noTask)
 
     // Post subtask 2 and test timeout reclaim + direct verifier settlement protection
     const deadline2 = l.now + 3_000n
     l.apply(postSubtask(at, usd.resourceId, AG, {
-      id: task2,
+      number: task2,
       worker: W,
       verifier: V,
       budget: 100n,
@@ -254,27 +258,27 @@ describe('agent treasury contract (Spec 22)', () => {
 
     // Direct verifier signature settlement works too
     l.now += EPOCH_MS
-    const task3 = idOf('subtask-3')
+    const task3 = 2n
     l.apply(postSubtask(at, usd.resourceId, AG, {
-      id: task3,
+      number: task3,
       worker: W,
       verifier: V,
       budget: 100n,
       deadlineMs: l.now + 5_000n,
     }))
-    l.apply(settleSubtask(at, usd.resourceId, { id: task3, worker: W, artifactHash: artifact2 }, { by: V }))
+    l.apply(settleSubtask(at, usd.resourceId, { number: task3, worker: W, artifactHash: artifact2 }, { by: V }))
     expect(l.balance(worker, usd)).toBe(250n)
     expect(state().encumbered).toBe(0n)
   })
 
   it('enforces unconditional owner freeze and kill-switch while protecting encumbered subtasks and supporting multi-sig owners', () => {
     const { l, usd, at, state } = setup(600n)
-    const activeTask = idOf('in-flight-task')
+    const activeTask = 0n
     const deadline = l.now + 4_000n
 
     // Encumber 150 for an in-flight subtask
     l.apply(postSubtask(at, usd.resourceId, AG, {
-      id: activeTask,
+      number: activeTask,
       worker: W,
       verifier: V,
       budget: 150n,
@@ -291,7 +295,7 @@ describe('agent treasury contract (Spec 22)', () => {
     expect(l.outcome(agentSpend(at, usd.resourceId, AG, M, 10n))).toBe(AGENT_REFUSAL.frozen)
     expect(l.outcome(refillCompute(at, usd.resourceId, AG, P, 10n))).toBe(AGENT_REFUSAL.frozen)
     expect(l.outcome(postSubtask(at, usd.resourceId, AG, {
-      id: idOf('blocked-task'),
+      number: 1n,
       worker: W,
       verifier: V,
       budget: 10n,
@@ -327,6 +331,8 @@ describe('agent treasury contract (Spec 22)', () => {
       maxEpochDrawdown: 200n,
       maxComputePerEpoch: 100n,
       epochMs: EPOCH_MS,
+      verifiers: [V],
+      longestTaskMs: 5_000n,
       by: { accounts: [acting(boardAt, { signers: [O, V] })] },
       initialFunding: { from: O, amount: 300n },
     }))
@@ -338,5 +344,29 @@ describe('agent treasury contract (Spec 22)', () => {
     l.apply(killAgent(boardAgentAt, usd.resourceId, { accounts: [acting(boardAt, { signers: [O, V] })] }, board!))
     expect(l.balance(board!, usd)).toBe(300n)
     expect(l.balance(boardAgent!, usd)).toBe(0n)
+  })
+  it('pays for one task with a verdict, and holds nothing longer or for others than the owner said', () => {
+    const { l, usd, at, state } = setup(1_000n)
+    const [first, second] = [0n, 1n].map(number => ({ number, worker: W, verifier: V, budget: 100n, deadlineMs: l.now + 5_000n })) as [SubtaskSpec, SubtaskSpec]
+    const artifactHash = idOf('artifact')
+
+    // Whoever may only spend can't name their own judge, or a deadline that never comes
+    expect(l.outcome(postSubtask(at, usd.resourceId, AG, { ...first, verifier: S }))).toBe(AGENT_REFUSAL.unknownVerifier)
+    expect(l.outcome(postSubtask(at, usd.resourceId, AG, { ...first, deadlineMs: (1n << 64n) - 1n }))).toBe(AGENT_REFUSAL.overLimit)
+
+    const verdict = signSubtaskVerdict(l.ref, at.thing, first.number, artifactHash, verifier)
+    l.apply(postSubtask(at, usd.resourceId, AG, first))
+    l.apply(settleSubtask(at, usd.resourceId, { ...first, artifactHash }, { verdict, submitter: W }))
+    expect(l.outcome(postSubtask(at, usd.resourceId, AG, first))).toBe(AGENT_REFUSAL.outOfTurn)
+    l.apply(postSubtask(at, usd.resourceId, AG, second))
+    expect(l.outcome(settleSubtask(at, usd.resourceId, { ...second, artifactHash }, { verdict, submitter: W }))).toBe(AGENT_REFUSAL.notAllowed)
+    expect(l.balance(worker, usd)).toBe(100n)
+
+    // All of it is back once the longest task is over
+    l.apply(killAgent(at, usd.resourceId, O, O))
+    l.now += 5_000n
+    l.apply(reclaimSubtask(at, O, second.number))
+    l.apply(killAgent(at, usd.resourceId, O, O))
+    expect([l.balance(at.thing, usd), state().encumbered]).toEqual([0n, 0n])
   })
 })

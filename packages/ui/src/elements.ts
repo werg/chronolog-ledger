@@ -121,7 +121,7 @@ export function tableOf(libraries: readonly string[] = LIBRARIES): Table {
     if (!sign) return null
     const [first, second] = sign.parameters.map(p => types.getTypeOfSymbol(p)), told = second && types.getNonNullableType(second), each = told ? (told.isUnion() ? told.types : [told]) : []
     if (prop === 'onMove') return 'moves'
-    if (name === 'RadioGroup' || name === 'SimpleTreeView') return 'picks'
+    if (name === 'RadioGroup' || name === 'SimpleTreeView' || name === 'Select' || name === 'Search' || name === 'RxSelect' || name === 'RxTabs') return 'picks'
     if (told && is(told, ts.TypeFlags.Any)) return 'picks'
     if (each.some(x => is(x, ts.TypeFlags.BooleanLike))) return 'flag'
     if (each.some(x => is(x, ts.TypeFlags.NumberLike))) return 'num'

@@ -6,16 +6,16 @@
 #   KEPT    NAME.kept, as its wasm/answers/admit.sh leaves them: the module strategy.wasm with its proof, submission.a
 # It fails if one of them doesn't pass.
 set -euo pipefail
-here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd) cli=$1/wasm/answers/cli.mjs folder=$2; shift 2
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd) cli=$1/wasm/answers/cli.ts folder=$2; shift 2
 crates=$here/../../../crates work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 "$crates/build.sh" contracts
 contracts=$crates/target/wasm32-unknown-unknown/contract shell=$contracts/fund.wasm
-node "$cli" pin "$folder" "$work/fund.law" --shell "$shell" --exit "$contracts/fund_exit.wasm" --checker "$work/checker" > "$work/spec"
+node --import tsx "$cli" pin "$folder" "$work/fund.law" --shell "$shell" --exit "$contracts/fund_exit.wasm" --checker "$work/checker" > "$work/spec"
 for kept in "$@"; do
   name=$(basename "$kept" .kept)
-  node "$cli" join "$work/fund.law" "$kept/strategy.wasm" "$kept/submission.a" "$work/$name"
+  node --import tsx "$cli" join "$work/fund.law" "$kept/strategy.wasm" "$kept/submission.a" "$work/$name"
   mv "$work/$name.wasm" "$work/fund-$name.wasm"
-  node "$cli" check "$work/fund.law" "$work/fund-$name.wasm" "$work/$name.proof" --checker "$work/checker" > "$work/$name.json" || { cat "$work/$name.json"; exit 1; }
+  node --import tsx "$cli" check "$work/fund.law" "$work/fund-$name.wasm" "$work/$name.proof" --checker "$work/checker" > "$work/$name.json" || { cat "$work/$name.json"; exit 1; }
 done
 node --input-type=module - "$shell" "$work/spec" "$work" > "$work/fund.json" << 'END'
 import { createHash } from 'node:crypto'

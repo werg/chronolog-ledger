@@ -1,14 +1,14 @@
 # What is still bolted on, and what takes its place
 
-Status: 23 December 2026. Since then done, and gone from the list: the certificate format for other ledgers (rows 3 and 4; [Spec 06 §1](specs/06-COMPOSITION-AND-MINIMAL-CORE.md)), and running any program that a log binds (row 9). A list to work from. Each part goes in the commit that brings what replaces it; nothing is kept beside it.
+Status: 26 December 2026. Since then done, and gone from the list: the certificate format for other ledgers (rows 3 and 4; [Spec 06 §1](specs/06-COMPOSITION-AND-MINIMAL-CORE.md)), and running any program that a log binds (row 9). A list to work from. Each part goes in the commit that brings what replaces it; nothing is kept beside it.
 
 The ledger is meant to be a topic of a log like any other, with rules that are content of the log. Where it has a way of its own for something every topic needs, that way goes, and what is missing is built in Chronolog or Tendriller.
 
 | | Bolted on today | Instead | Waits for |
 | :-- | :-- | :-- | :-- |
-| 1 | A page declares the ledger with `module: null`; the owner then calls `register` and `setUp` | Declared in `domain.mjs` with its genesis, like other topics (§1) | The host naming the log at `start` (§1) |
-| 2 | 14 calls of its own for a page, no live updates, an index in memory | Live queries and SQL over what the program shows; paying is a command (§2) | Batch programs, Tendriller's SDK |
-| 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§3) | Chronolog 0.4.0, and a way for the committee's frames through a page's connection |
+| 1 | A page declares the ledger with `module: null`; the owner then calls `register` and `setUp` | Declared in `domain.mjs` with its genesis, like other topics (§1) | Nothing any more: the host names the log, the domain and the creator at `start`, and a genesis can name the creator and its own things. A page still calls `setUp` |
+| 2 | 14 calls of its own for a page, no live updates, an index in memory | Live queries and SQL over what the program shows; paying is a command (§2) | Tendriller's SDK. Batch programs are there, and since Chronolog 0.7.0 joins across the domains of a page |
+| 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§3) | A release of Chronolog with its `browser-seat` module (written, not released), and a way for the committee's frames through a page's connection |
 | 6 | The members who order and the voters who govern are two lists | One vote an account ([10-MEMBER-CONSENSUS.md](specs/10-MEMBER-CONSENSUS.md) §2) | A row in Chronolog's authority |
 | 7 | Whoever ran the log could stop somebody's money by its roles and a list of revoked keys | Gone. The ledger is told nothing of the log's authority. Several devices, helpers and offices are an `account` ([Spec 04 §7](specs/04-PROGRAMS.md)); devices of one person as a row of the rules are [Spec 13](specs/13-people.md) | Nothing; for Spec 13, building it |
 | 8 | A payment is signed twice: the intent, and the fact around it | An entry that no carrier signs. The program says from its bytes which signatures make it valid | Batch programs |

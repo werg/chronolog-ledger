@@ -192,7 +192,7 @@ fn another_ledger_checks_a_step_that_asked_a_program() {
 
 /// Terms by which a row may be taken by anybody from its owner, for nothing.
 fn open_to_all(asset: Id) -> Laid {
-    Laid { terms: Terms { by: None, of: asset, per: None, from: 0, only: None, bound: false, least: Amount::ZERO, until: Until::Day { day: 90 } }, form: None }
+    Laid { form: None, lanes: None, terms: Terms { by: None, of: asset, per: None, from: 0, only: None, bound: false, least: Amount::ZERO, until: Until::Day { day: 90 } }, standing: None }
 }
 /// A program that answers what it is told to, whoever asks and whatever that does to it.
 #[test]

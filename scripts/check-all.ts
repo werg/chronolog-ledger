@@ -180,6 +180,12 @@ const TLC_MODELS: readonly TlcModel[] = [
   { spec: 'MCMessages', config: 'Messages-toosoon', expect: ['OneOfTwo'] },
   { spec: 'MCMessages', config: 'Messages-forgets', expect: ['Once'] },
   { spec: 'MCMessages', config: 'Messages-recovers', expect: ['ClearedDone'] },
+  // Protocol upgrade timelocks (Spec 12 / Spec 20): self-covering notice & irreversible seal
+  { spec: 'UpgradeTimelock', config: 'UpgradeTimelock', expect: 'ok' },
+  { spec: 'UpgradeTimelock', config: 'UpgradeTimelock-short', expect: ['NoticeHeld'] },
+  // Autonomous agent constitution & runway reserve (Spec 22)
+  { spec: 'AgentRunway', config: 'AgentRunway', expect: 'ok' },
+  { spec: 'AgentRunway', config: 'AgentRunway-norunway', expect: ['ReserveProtected'] },
 ]
 
 /** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */

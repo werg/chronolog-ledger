@@ -33,9 +33,13 @@ def AdmissionAct.rows : AdmissionAct → Nat
   | .convict .. => 1
 /-- How many rows an ask names. -/
 def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
+/-- How many rows a take lands in: `min k maxLanes` when splitting into `k` lanes, otherwise `1`. -/
+def RowTake.laidRows (t : RowTake) : Nat := match t.laid with
+  | some l => match l.lanes with | some k => min k maxLanes | none => 1
+  | none => 1
 /-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions, and admissions. -/
 def IntentBody.rows (b : IntentBody) : Nat :=
-  b.sources.length + b.takes.length + b.wants.length + b.definitions.length + (b.admissions.map (·.rows)).sum
+  b.sources.length + (b.takes.map (·.laidRows)).sum + b.wants.length + b.definitions.length + (b.admissions.map (·.rows)).sum
 /-- All that a transition brings beside evidence: its bytes, and what it says that it shows of other logs. -/
 def IntentBody.brings (b : IntentBody) (bytes : Nat) : Nat := bytes + b.shows
 /-- The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on
@@ -80,7 +84,7 @@ def IntentBody.supplied (b : IntentBody) : Nat := (b.sources.filterMap (·.suppl
     twice. -/
 def IntentBody.mostRows (b : IntentBody) (looks : Nat) : Nat :=
   -- The mark of what it carries out, and the period of the marks beside it
-  2 + looks + b.sources.length + b.takes.length +
+  2 + looks + b.sources.length + (b.takes.map (·.laidRows)).sum +
   -- Definition, supply, and that a unit was made
   3 * b.supplied + 2 * b.definitions.length + b.programs.length +
   -- Law-governed admission rows

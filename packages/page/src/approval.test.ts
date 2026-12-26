@@ -62,6 +62,10 @@ describe('a transaction in the approval window', () => {
     expect(() => shown(buy)).toThrow('no row')
     expect(shown(up, { who: bob }).all.find(x => x.startsWith('You set aside'))).toMatch(/one unit of “art” \[\d\]: anybody may take it, for at least 60 “usd” \[\d\], for 1 day/u)
     expect(shown(setAside({ from: me, sum: $(100n), by: bob, only: bob, until: forDays(3) })).all).toContain(`You set aside: 1 “usd” [1]: ${toHex(bob)} may take it, only for ${toHex(bob)}, for 3 days`)
+    const standing = { nextMs: 1_800_000_000_000n, periodMs: 86_400_000n, perPeriod: 50n }
+    expect(shown(setAside({ from: me, sum: $(1000n), by: bob, until: forDays(30), standing })).all)
+      .toContain(`You set aside: 10 “usd” [1]: ${toHex(bob)} may take it, for 30 days; others get no more than 0.5 “usd” [1] of it every day, the first time from 2027-01-15 08:00:00 UTC`)
+    expect(shown(setAside({ from: me, sum: $(1000n), by: bob, until: forDays(30), lanes: 4 })).all).toContain(`You set aside: 10 “usd” [1]: ${toHex(bob)} may take it, for 30 days; in 4 parts that can be taken apart from each other`)
   })
   it('says what goes into an account that is asked, which can be a stranger\'s', () => {
     // Mallory's account, which counts Alice among its members so that her signature is enough. The page asks it to keep a note, and puts a payment beside that

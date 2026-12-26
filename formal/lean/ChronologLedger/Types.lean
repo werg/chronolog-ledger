@@ -100,12 +100,25 @@ def encodeTerms (c : Rows.Cond) : CborVal := fields [
   ("per", if c.per = 0 then .null else amountBytes c.per), ("only", nullable encodeNamed c.only), ("from", .uint c.from_),
   ("until", if c.days = 0 then fields [("kind", .text "day"), ("number", .uint c.until_)]
     else fields [("kind", .text "days"), ("number", .uint c.days)]), ("bound", .bool c.bound)]
+def minLanes : Nat := 2
+def maxLanes : Nat := 16
+def minStandingPeriodMs : Nat := 60000
+
+def encodeStanding (s : Rows.Standing) : CborVal := fields [
+  ("nextMs", .uint s.nextMs), ("periodMs", .uint s.periodMs), ("perPeriod", amountBytes s.perPeriod)]
+
 /-- What an owner attaches to a row they lay. -/
 structure Laying where
   terms : Rows.Cond
   form : Option Rows.Cond
+  lanes : Option Nat := none
+  standing : Option Rows.Standing := none
   deriving DecidableEq
-def Laying.encode (l : Laying) : CborVal := fields [("terms", encodeTerms l.terms), ("form", nullable encodeTerms l.form)]
+def Laying.encode (l : Laying) : CborVal := fields [
+  ("form", nullable encodeTerms l.form),
+  ("lanes", nullable .uint l.lanes),
+  ("terms", encodeTerms l.terms),
+  ("standing", nullable encodeStanding l.standing)]
 
 /-- What a supply is of: an asset that is counted, or one unit of a collection. -/
 structure SupplyOf where
@@ -170,7 +183,7 @@ def RowWant.encode (w : RowWant) : CborVal := fields [("to", .bytes w.to_), ("of
   ("form", nullable encodeTerms w.form)]
 /-- A row that was laid, as its topic keeps it. -/
 def encodeRow (r : Rows.Row) : CborVal := fields [("owner", .bytes (principalOf r.owner)), ("resourceId", .bytes (resourceOf r.what)),
-  ("amount", amountBytes r.n), ("laid", (Laying.mk r.toCond r.form).encode)]
+  ("amount", amountBytes r.n), ("laid", (Laying.mk r.toCond r.form none r.standing).encode)]
 
 /-! ## Things that are asked (Spec 04) -/
 
@@ -186,6 +199,12 @@ structure Pays where
   to_ : Option PrincipalId
   deriving DecidableEq
 def Pays.encode (p : Pays) : CborVal := fields [("of", .bytes p.of_), ("to", nullable .bytes p.to_)]
+/-- Per-asset spend ceiling for an ask (Spec 18 §6). -/
+structure GivesCap where
+  of_ : ResourceId
+  max : U256
+  deriving DecidableEq
+def GivesCap.encode (c : GivesCap) : CborVal := fields [("of", .bytes c.of_), ("max", amountBytes c.max.val)]
 /-- `program`: what the thing has, which was convicted. `rest`: the hash of the laws without their way out. -/
 structure Instead where
   program : Digest32
@@ -210,6 +229,8 @@ structure Ask where
   pays : List Pays := []
   /-- How many rows its answer may lay. -/
   lays : Nat := 0
+  /-- Optional per-asset spend ceiling (Spec 18 §6). -/
+  maxGives : Option (List GivesCap) := none
   /-- Optional signer scope (Spec 18 §6): when present, only these signers are shown in `Question.signers` to this ask. -/
   forSigners : Option (List PrincipalId) := none
   deriving DecidableEq
@@ -218,7 +239,8 @@ def Ask.own (a : Ask) : Digest32 := match a.instead with | none => a.program | s
 def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program),
   ("laws", nullable .bytes a.laws), ("instead", nullable Instead.encode a.instead), ("input", .bytes a.input),
   ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
-  ("lays", .uint a.lays), ("forSigners", nullable byteStrings a.forSigners)]
+  ("lays", .uint a.lays), ("maxGives", nullable (fun cs => .array (cs.map (·.encode))) a.maxGives),
+  ("forSigners", nullable byteStrings a.forSigners)]
 
 /-! ## Law-governed program admission (Spec 17 §5–§6) -/
 
@@ -291,6 +313,41 @@ def AdmittedRecord.encode (r : AdmittedRecord) : CborVal :=
 def admitClaimType : Digest32 := statementType "chronolog-ledger/admit-claim/v1"
 def admitRefuteType : Digest32 := statementType "chronolog-ledger/admit-refute/v1"
 def admitCommitKey (checker : PrincipalId) : ByteArray := ByteArray.empty.push 1 ++ checker
+
+/-! ## In-kernel fee schedule (`Config.fees`) -/
+
+/-- Canonical per-period work allowance and fee schedule (`crates/ledger/src/fees.rs`).
+    Canonical CBOR keys: `"asset"` (5), `"periodMs"` (8), `"collector"` (9), `"baseFuelPrice"` (13), `"freeWorkPerPeriod"` (17). -/
+structure FeeSchedule where
+  asset : ResourceId
+  periodMs : Nat
+  collector : Option PrincipalId
+  baseFuelPrice : U256
+  freeWorkPerPeriod : Nat
+  deriving DecidableEq
+def FeeSchedule.encode (f : FeeSchedule) : CborVal := fields [
+  ("asset", .bytes f.asset), ("periodMs", .uint f.periodMs),
+  ("collector", nullable .bytes f.collector),
+  ("baseFuelPrice", amountBytes f.baseFuelPrice.val),
+  ("freeWorkPerPeriod", .uint f.freeWorkPerPeriod)]
+def FeeSchedule.isValid (f : FeeSchedule) : Bool :=
+  decide (0 < f.periodMs ∧ f.baseFuelPrice.val < 2^128)
+
+/-- Per-account period work counter stored at `(Topic.account who, Slot.work, .empty)`: 16 bytes LE (`bucket`, `used`). -/
+structure PeriodWork where
+  bucket : Nat
+  used : Nat
+  deriving DecidableEq
+def encodeLeU64 (n : Nat) : ByteArray :=
+  ⟨((List.range 8).map fun i => (n >>> (8 * i)).toUInt8).toArray⟩
+def decodeLeU64 (b : ByteArray) : Nat :=
+  b.data.toList.foldr (fun x acc => x.toNat + 256 * acc) 0
+def workUsageRow (w : PeriodWork) : ByteArray :=
+  encodeLeU64 w.bucket ++ encodeLeU64 w.used
+def decodeWorkUsageRow (b : ByteArray) : Option PeriodWork :=
+  if b.size = 16 then
+    some ⟨decodeLeU64 ⟨(b.data.toList.take 8).toArray⟩, decodeLeU64 ⟨(b.data.toList.drop 8).toArray⟩⟩
+  else none
 
 /-! ## The intent -/
 
@@ -470,9 +527,12 @@ def terms (v : CborVal) : Result Rows.Cond := do
   return {
     by_ := ← opt named b, pay := assetOf (← digest of_), least := (← amount l).val, per := piece.getD 0,
     only := ← opt named o, from_ := ← u64 f, until_ := if isDay then number else 0, days := if isDay then 0 else number, bound := ← flag w }
+def standingSpec (v : CborVal) : Result Rows.Standing := do
+  let [nx, pm, pp] ← record ["nextMs", "periodMs", "perPeriod"] v | throw invalid
+  return { nextMs := ← u64 nx, periodMs := ← u64 pm, perPeriod := (← amount pp).val }
 def laying (v : CborVal) : Result Laying := do
-  let [t, f] ← record ["terms", "form"] v | throw invalid
-  return ⟨← terms t, ← opt terms f⟩
+  let [f, ls, t, st] ← record ["form", "lanes", "terms", "standing"] v | throw invalid
+  return { terms := ← terms t, form := ← opt terms f, lanes := ← opt u32 ls, standing := ← opt standingSpec st }
 def supplyOf (v : CborVal) : Result SupplyOf := do
   let [_, r, u] ← record ["kind", "resourceId", "unit"] v | throw invalid
   return ⟨← digest r, ← opt digest u⟩
@@ -509,14 +569,17 @@ def stateKey (v : CborVal) : Result StateKey := do
 def pays (v : CborVal) : Result Pays := do
   let [o, t] ← record ["of", "to"] v | throw invalid
   return ⟨← digest o, ← opt digest t⟩
+def givesCap (v : CborVal) : Result GivesCap := do
+  let [o, m] ← record ["of", "max"] v | throw invalid
+  return ⟨← digest o, ← amount m⟩
 def instead (v : CborVal) : Result Instead := do
   let [p, r] ← record ["program", "rest"] v | throw invalid
   return ⟨← digest p, ← digest r⟩
 def ask (v : CborVal) : Result Ask := do
-  let [t, p, lw, n, i, u, rs, ps, l, fs] ← record ["thing", "program", "laws", "instead", "input", "units", "reads", "pays", "lays", "forSigners"] v | throw invalid
+  let [t, p, lw, n, i, u, rs, ps, l, mg, fs] ← record ["thing", "program", "laws", "instead", "input", "units", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
   return {
     thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, instead := ← opt instead n, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
-    pays := ← list pays ps, lays := ← u32 l, forSigners := ← opt (list digest) fs }
+    pays := ← list pays ps, lays := ← u32 l, maxGives := ← opt (list givesCap) mg, forSigners := ← opt (list digest) fs }
 def checkerClaim (v : CborVal) : Result CheckerClaim := do
   let [c, m, s] ← record ["checker", "marks", "statement"] v | throw invalid
   return ⟨← digest c, ← digest m, ← digest s⟩
@@ -535,6 +598,9 @@ def admissionAct (v : CborVal) : Result AdmissionAct := do
 def admissionPolicy (v : CborVal) : Result AdmissionPolicy := do
   let [l, cs] ← record ["liars", "checkers"] v | throw invalid
   return ⟨← u32 l, ← list digest cs⟩
+def feeSchedule (v : CborVal) : Result FeeSchedule := do
+  let [a, p, c, b, f] ← record ["asset", "periodMs", "collector", "baseFuelPrice", "freeWorkPerPeriod"] v | throw invalid
+  return ⟨← digest a, ← u64 p, ← opt digest c, ← amount b, ← u64 f⟩
 def admitClaimPayload (v : CborVal) : Result AdmitClaimPayload := do
   let [l, m, p, mk, ok] ← record ["laws", "module", "proof", "marks", "passed"] v | throw invalid
   return ⟨← digest l, ← digest m, ← digest p, ← digest mk, ← flag ok⟩

@@ -1,10 +1,12 @@
 # 23 — 3-Tier Verified Compute Market Protocol
 
+**Status:** Settlement contract and SDK built and tested (2026-12-26). **The contract checks no proof and no attestation itself.** For tiers 1 and 2 it believes a statement signed by the market's arbitrator, so an honest arbitrator is what those tiers rest on. No adapter to any vendor's attestation exists; §6 is what has been looked at, not what is connected. The arithmetic in `compute_sla` has tests and no proof yet.
+
 This specification defines the **3-Tier Verified LLM Compute Market** on Chronolog Ledger: a practical, post-quantum, metered compute settlement protocol combining off-the-shelf verifiable inference stacks, statistical fingerprinting for closed frontier models, and certified on-log provider reputation.
 
 - Pure `#![no_std]` settlement, slashing & reputation base: [`crates/contracts/compute_sla/src/lib.rs`](../../crates/contracts/compute_sla/src/lib.rs)
 - Zero-import Wasm market contract: [`crates/contracts/compute/src/lib.rs`](../../crates/contracts/compute/src/lib.rs)
-- TypeScript SDK, off-the-shelf attestation/fingerprint adapters & integration tests: [`packages/kit/src/compute.ts`](../../packages/kit/src/compute.ts), [`packages/kit/src/compute.test.ts`](../../packages/kit/src/compute.test.ts)
+- TypeScript SDK and integration tests: [`packages/kit/src/compute.ts`](../../packages/kit/src/compute.ts), [`packages/kit/src/compute.test.ts`](../../packages/kit/src/compute.test.ts)
 
 ---
 
@@ -28,9 +30,10 @@ stateDiagram-v2
     Open --> DeliveredPending: "deliver (Tier 2 challengeMs > 0, or Tier 3 provider)"
     Open --> ExpiredRefunded: "refundExpired (atMs >= deadlineMs, unconditional)"
     DeliveredPending --> Settled: "finalize (atMs >= deliveredMs + challengeMs + reputation)"
-    DeliveredPending --> Challenged: "challenge (challenger posts challengeBond)"
+    DeliveredPending --> Challenged: "challenge (challenger posts challengeBondBps of the escrow)"
     Challenged --> Slashed: "resolveDispute (providerCheated == true -> slash + ratchet)"
     Challenged --> Settled: "resolveDispute (providerCheated == false -> pay + reputation)"
+    Challenged --> Settled: "finalize (no word after disputeMs -> pay, challenger's bond back)"
 ```
 
 ---
@@ -128,26 +131,15 @@ Hardware TEE vendor roots (Intel TDX PCK/DCAP, AMD SEV-SNP VCEK, NVIDIA NRAS) cu
 
 ## 5. Prompt & Output Privacy
 
-Prompts never appear in plaintext on the ledger:
-
-1. **Salted Prompt Commitment:** `promptCommitment = SHA-256("chronolog-ledger/compute/prompt-commit/v1" || modelDigest || SHA-256(promptBytes) || salt)`.
-2. **ML-KEM-768 Transport (`PromptEnvelope`):** The buyer encapsulates a symmetric key to the enclave's or provider's ML-KEM-768 public key and encrypts `(promptBytes, salt)` under `aes-256-gcm` or `chacha20-poly1305`.
-3. **Salted / Optimistic Output Commitment:** Plain salted hash (`commitOutput`) or optimistic proof-bound hash (`commitOptimisticOutput` binding `TOPLOC` / `proof-of-logits` / `proof-of-sampling` artifacts alongside the output).
+Only commitments stand on the ledger: `promptCommitment = SHA-256("chronolog-ledger/compute/prompt-commit/v1" || modelDigest || SHA-256(promptBytes) || salt)`, and a salted hash of the output. How the prompt itself reaches the provider is not part of this contract. It goes over Chronolog's encrypted channels between two devices, and the ledger has no envelope of its own for it.
 
 ---
 
 ## 6. Off-the-Shelf Integration Matrix
 
-### 6.1 Hardware TEE & Deterministic Proof Stacks (Tier 1 & Tier 2)
+### 6.1 Attested inference (Tiers 1 & 2)
 
-| Stack (`providerStack`) | Runtime / Hardware | Practical Overhead & Capabilities | Enclave / Proof Measurement | SDK Adapter |
-| --- | --- | --- | --- | --- |
-| **`nvidia-nvat`** | NVIDIA H100 / H200 / B200 CC + `nv-attestation-sdk` (`NVAT` / `nvattest`) + Intel TDX / AMD SEV-SNP inside Confidential Containers (`CoCo`) + `Trustee` | ~4–8% overhead running unmodified `vLLM` or NVIDIA NIM; full GPU memory encryption | `SHA-256("chronolog-ledger/compute/nvidia-nvat-measurement/v1" \|\| cpuTeeMeasurement \|\| gpuRimDigest \|\| containerImageDigest)` | `fromNvidiaNvatBundle(...)` |
-| **`dstack`** | Phala `dstack` (`dstack-verifier`) on TDX + Confidential GPU | Open-source reproducible TEE runtime binding Docker Compose + OS image + CPU/GPU hardware quote into one app measurement | `SHA-256("chronolog-ledger/compute/dstack-measurement/v1" \|\| appComposeDigest \|\| tdxQuoteDigest \|\| gpuEvidenceDigest)` | `fromDstackQuote(...)` |
-| **`near-ai`** | NEAR AI Cloud | Turnkey attested frontier inference emitting per-request cryptographic attestation certificates | `SHA-256("chronolog-ledger/compute/turnkey-measurement/v1" \|\| "near-ai" \|\| providerCertificateDigest)` | `fromTurnkeyAttestation({ stack: 'near-ai', ... })` |
-| **`tinfoil`** | Tinfoil (`tinfoil_config.yml` + RA-TLS) | Zero-retention enclaves with reproducible container verification and RA-TLS session binding | `SHA-256("chronolog-ledger/compute/turnkey-measurement/v1" \|\| "tinfoil" \|\| providerCertificateDigest)` | `fromTurnkeyAttestation({ stack: 'tinfoil', ... })` |
-| **`chutes`** | Chutes Confidential Inference | Hardware-isolated TEE inference cluster for open-weight models | `SHA-256("chronolog-ledger/compute/turnkey-measurement/v1" \|\| "chutes" \|\| providerCertificateDigest)` | `fromTurnkeyAttestation({ stack: 'chutes', ... })` |
-| **`risc0-wasi`** | Chronolog `wasi-proc-v3` + RISC Zero STARK | Transparent hash-based STARK proof for small deterministic verifiers / reward models / tool runs | `SHA-256(journalJsonBytes)` (`chronolog-wasi-process-run/v3`) | `fromWasiProcessJournal(...)` |
+What could stand behind an arbitrator's word, none of it connected yet: NVIDIA's confidential GPUs with `nvattest`, Phala's `dstack`, NEAR AI Cloud, Tinfoil and Chutes for tier 2; Chronolog's `wasi-proc-v3` proofs for tier 1. A real adapter has to check the vendor's evidence, which is signed with classical cryptography, outside the ledger. The statement names the stack as free text (`providerStack`).
 
 ### 6.2 Practical Open-Weight Optimistic Verification (Tier 3)
 
@@ -176,183 +168,11 @@ Failed fingerprint audits both:
 
 ---
 
-## 7. Canonical Schemas
+## 7. Names, records and refusals
 
-All records use Chronolog Ledger canonical CBOR (Spec 00 §2.3: map keys sorted by byte length ascending, then lexicographically; `Amount` encoded as 32-byte big-endian `U256`, constrained to `< 2^128` for balances).
+The records, the wishes and the refusals are those of `crates/contracts/compute/src/lib.rs`; `packages/kit/src/compute.ts` has the same codecs. What they have to hold:
 
-### 7.1 State Keys
-
-| Key | Schema | Meaning |
-| --- | --- | --- |
-| `b"market"` | `ComputeMarketConfig` | Market asset, arbitrator/verifier principal, challenge window, bond multiplier, challenger bounty share, fingerprint suspension threshold |
-| `b"prov/" \|\| providerId` | `ProviderRecord` (`ComputeProvider`) | Provider ownership, bond, locked bond, active flag, and certified integer reputation counters |
-| `b"job/" \|\| jobId` | `ComputeJob` | Active job parameters, escrow, locked bond, timing, delivery metadata, and dispute state (dropped upon terminal settlement/refund) |
-
-### 7.2 Market, Provider & Job Records
-
-```ts
-interface ComputeMarketConfig {
-  asset: Bytes32
-  arbitrator: Bytes32
-  challengeMs: U64
-  bondMultiplierBps: U64
-  challengerBps: U64         // <= 10_000
-  maxFingerprintFails: U64   // 0 = no auto-suspend
-}
-
-interface ProviderRecord {   // ComputeProvider
-  owner: Bytes32
-  bond: U256
-  lockedBond: U256
-  active: boolean
-  completedJobs: U64
-  totalTokensServed: U64
-  slaMisses: U64
-  slashes: U64
-  fingerprintPasses: U64
-  fingerprintFails: U64
-  registeredMs: U64
-}
-
-interface ComputeJob {
-  buyer: Bytes32
-  provider: Bytes32
-  tier: 1 | 2 | 3
-  modelDigest: Bytes32
-  promptCommitment: Bytes32
-  maxTokens: U64
-  pricePer1k: U256
-  escrow: U256
-  bondLocked: U256
-  createdMs: U64
-  deadlineMs: U64
-  slaMs: U64
-  penaltyBps: U64            // <= 10_000
-  status: 0 | 1 | 2          // 0 = open, 1 = delivered_pending, 2 = challenged
-  deliveredMs: U64
-  tokensUsed: U64
-  outputCommitment: Bytes32 | null
-  challenger: Bytes32 | null
-  challengeBond: U256
-}
-```
-
-### 7.3 Signed Statement Payloads (`ComputeReceipt` & Audit Family)
-
-```ts
-// Statement type: "chronolog-ledger/compute/zk-receipt/v1"
-interface ZkComputeReceipt {
-  jobId: Bytes32
-  modelDigest: Bytes32
-  promptCommitment: Bytes32
-  outputCommitment: Bytes32
-  tokensUsed: U64
-  journalDigest: Bytes32     // SHA-256 of chronolog-wasi-process-run/v3 journal
-}
-
-// Statement type: "chronolog-ledger/compute/tee-attestation/v1"
-interface TeeComputeAttestation {
-  jobId: Bytes32
-  seed: U64
-  tokensUsed: U64
-  modelDigest: Bytes32
-  providerStack: 'dstack' | 'nvidia-nvat' | 'near-ai' | 'tinfoil' | 'chutes' | 'risc0-wasi'
-  outputCommitment: Bytes32
-  promptCommitment: Bytes32
-  enclaveMeasurement: Bytes32
-}
-
-// Statement type: "chronolog-ledger/compute/dispute-verdict/v1"
-interface ComputeDisputeVerdict {
-  jobId: Bytes32
-  evidenceDigest: Bytes32
-  providerCheated: boolean
-}
-
-// Statement type: "chronolog-ledger/compute/fingerprint-audit/v1"
-interface FingerprintAudit {
-  provider: Bytes32
-  modelDigest: Bytes32
-  method: 'met' | 'single-token' | 'logprob-drift' | 'agent-prov'
-  sampleCount: U64
-  scorePpm: U64              // integer divergence score in parts-per-million
-  thresholdPpm: U64          // maximum allowed divergence in ppm
-  passed: boolean            // must equal (scorePpm <= thresholdPpm)
-  evidenceDigest: Bytes32
-}
-```
-
-### 7.4 Private Prompt Envelope
-
-```ts
-interface PromptCommitment {
-  modelDigest: Bytes32
-  promptHash: Bytes32
-  salt: Bytes32
-  commitment: Bytes32
-}
-
-interface PromptEnvelope {
-  jobId: Bytes32
-  kemAlg: 'ml-kem-768'
-  aeadAlg: 'aes-256-gcm' | 'chacha20-poly1305'
-  kemCiphertext: Uint8Array
-  nonce: Bytes12
-  ciphertext: Uint8Array
-  promptCommitment: Bytes32
-}
-```
-
-### 7.5 Contract Inputs (`ComputeWish`)
-
-```ts
-type ComputeWish =
-  | {
-      kind: 'begin'
-      asset: Bytes32
-      arbitrator: Bytes32
-      challengeMs: U64
-      bondMultiplierBps: U64
-      challengerBps: U64
-      maxFingerprintFails: U64
-    }
-  | { kind: 'registerProvider'; provider: Bytes32; bondDeposit: U256 }
-  | { kind: 'withdrawBond'; provider: Bytes32; amount: U256 }
-  | {
-      kind: 'openJob'
-      buyer: Bytes32
-      jobId: Bytes32
-      provider: Bytes32
-      tier: 1 | 2 | 3
-      modelDigest: Bytes32
-      promptCommitment: Bytes32
-      maxTokens: U64
-      pricePer1k: U256
-      escrow: U256
-      deadlineMs: U64
-      slaMs: U64
-      penaltyBps: U64
-    }
-  | { kind: 'settleTier1'; jobId: Bytes32; tokensUsed: U64; outputCommitment: Bytes32 }
-  | { kind: 'deliver'; jobId: Bytes32; tokensUsed: U64; outputCommitment: Bytes32 }
-  | { kind: 'finalize'; jobId: Bytes32 }
-  | { kind: 'challenge'; jobId: Bytes32; challenger: Bytes32; challengeBond: U256 }
-  | { kind: 'resolveDispute'; jobId: Bytes32; providerCheated: boolean }
-  | { kind: 'refundExpired'; jobId: Bytes32 }
-  | { kind: 'recordFingerprintAudit'; provider: Bytes32; passed: boolean }
-```
-
-### 7.6 Refusal Codes
-
-| Code | Name | Meaning |
-| --- | --- | --- |
-| `ask:no(1)` | `NOT_NAMED` | Required state key or market balance row omitted from `Ask.reads` / `rows` |
-| `ask:no(2)` | `MALFORMED` | Invalid CBOR, out-of-range parameter, duplicate `Begin`, or overflow |
-| `ask:no(3)` | `NOT_AUTHORIZED` | Missing required signer/account approval or missing/mismatched signed statement |
-| `ask:no(4)` | `NOT_FOUND` | Market provider or job row does not exist (or provider inactive/suspended) |
-| `ask:no(5)` | `ALREADY_EXISTS` | Job ID already active |
-| `ask:no(6)` | `INSUFFICIENT_BOND` | Free provider collateral (`bond - lockedBond`) too low for withdrawal or Tier 3 effective bond lock |
-| `ask:no(7)` | `WRONG_STATE` | Job tier/status or suspended provider state disallows this transition |
-| `ask:no(8)` | `TOO_EARLY` | Challenge window or expiration deadline not yet elapsed |
-| `ask:no(9)` | `TOO_LATE` | Job deadline or challenge window has already elapsed |
-| `ask:no(10)` | `BILLING_INVALID` | `tokensUsed > maxTokens` or billed cost exceeds `escrow` |
+- **A job is named by where it stands:** `jobId = SHA-256("chronolog-ledger/compute/job/v1" || market || buyer || be_u64(number))`, where `number` is how many jobs this buyer has opened in this market before (`buyer/<id>`). So no id comes twice, and a receipt or verdict about one job says nothing about another.
+- **An audit names the market and how many came before it,** so none counts twice or in another market.
+- **A provider says what they take** (`longestMs`, `leastPer1k`). No buyer can lock a provider's bond for longer or for less.
+- **A challenge costs a share of the escrow** (`challengeBondBps`), and nobody can challenge their own delivery. If the arbitrator says nothing within `disputeMs`, the delivery stands and the challenger has their bond back.

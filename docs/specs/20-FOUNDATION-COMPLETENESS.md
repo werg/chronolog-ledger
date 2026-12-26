@@ -107,20 +107,27 @@ interface StaticStepBound {
 
 ### 2.5 `FeeSchedule`
 
-Canonical fee and free-allowance schedule ([Spec 13 §9](13-people.md), [Spec 15 §3](15-ONE-WAY-FOR-EACH-THING.md)):
+What work costs on a ledger, part of its config (`Config.fees`; none: work is free). Enforced by the kernel, `crates/ledger/src/fees.rs`:
 
 ```ts
 interface FeeSchedule {
-  asset: Bytes32          // bstr(32): ResourceId in which fees are paid
-  baseFuelPrice: U256     // bstr(32): price per unit of fuel above free allowance
-  bytePrice: U256         // bstr(32): price per byte of payload above free allowance
-  freeWorkPerPeriod: U64  // uint: free work units per account per period
-  periodMs: U64           // uint: length of the free-allowance period in ms (>= 1 when freeWorkPerPeriod > 0)
-  effectiveFromMs: U64    // uint: authoritative activation time; changes wait noticeMs (Spec 12 §4)
+  asset: Bytes32             // what fees are paid in
+  periodMs: U64              // length of a period (> 0)
+  collector: Bytes32 | null  // who is paid; with none, the fee is destroyed and the asset's supply falls
+  baseFuelPrice: U256        // for each unit of work above what is free (< 2^128)
+  freeWorkPerPeriod: U64     // what each account has free in a period
 }
 ```
 
-Any change to `FeeSchedule` is a change of config and therefore waits the full `noticeMs` in force. A transaction signed under an earlier `FeeSchedule` that remains valid after an upgrade pays the lower of its signed price and the new price ([Spec 12 §6](12-CHANGING-THE-PROGRAM.md)).
+An account's work is counted in one row of 16 bytes at its own topic, for the present period only.
+
+**Open.** This schedule does by itself what Chronolog has a way for (`docs/BATCH_PROGRAMS.md`, "Keys without a right" and "Units that are free"), and is to be replaced by that:
+
+- *A transaction that is refused pays nothing.* A stranger's never gets into the log, since every device tries it first and drops it. A member's does, and costs everybody its work.
+- *Free work goes to every key.* On an encrypted ledger only those who may write there get that far. On one that isn't, a stranger's transaction reaches the program, and one that is accepted counts: whoever makes new keys has new free work.
+- *The payer is `once.at`,* and not whoever entered the transaction.
+- *Nobody signs the most they'd pay,* so a change of config may raise the price of what is signed already ([Spec 12 §6](12-CHANGING-THE-PROGRAM.md)).
+- *With no collector* every paying transaction writes the asset's supply, so none of them can run side by side.
 
 ---
 

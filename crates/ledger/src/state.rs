@@ -148,6 +148,8 @@ tables! {
     Supply = 10, "supply",
     /// Of an `admitted/<hash>` topic: the permanent admission record (`&[]`) and per-checker commitments (`[1, ..checker]`).
     Admitted = 11, "admitted",
+    /// Of an account, its one 16-byte row (`bucket_le_8 || used_le_8`) tracking work consumed in the current fee period.
+    Work = 12, "work",
 }
 impl Table {
     /// Whether its rows are records of 64 bytes, each in one hash of its own.
@@ -156,7 +158,7 @@ impl Table {
     }
     /// Whether its rows are bytes, and no CBOR.
     pub fn has_bytes(self) -> bool {
-        matches!(self, Self::Balances | Self::Devices | Self::Programs | Self::State)
+        matches!(self, Self::Balances | Self::Devices | Self::Programs | Self::State | Self::Work)
     }
     /// Whether it is one value of its topic, so that it goes in one write.
     pub fn is_whole(self) -> bool {
@@ -307,6 +309,9 @@ impl State<'_> {
     }
     pub fn balance(&self, owner: &Id, asset: &Id) -> Rule<Balance> {
         Balance::read(self.tables.get(&(Topic::Account(*owner), Table::Balances, asset.to_vec()))?.as_deref())
+    }
+    pub fn work_usage(&self, owner: &Id) -> Rule<Option<crate::fees::WorkUsage>> {
+        crate::fees::WorkUsage::read(self.tables.get(&(Topic::Account(*owner), Table::Work, Vec::new()))?.as_deref())
     }
     pub fn row(&self, id: &Id) -> Rule<Option<Lying>> {
         self.read(Topic::Row(*id), Table::Rows, &[])

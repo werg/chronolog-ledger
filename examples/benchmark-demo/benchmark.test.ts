@@ -338,6 +338,12 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
       ledger.outcome(revealBenchmarkKey(hub, config, { benchId, secretKey: utf8('not-the-real-key'), winner: RA, caller: RA })),
     ).toBe(INVALID_KEY)
 
+    // While the prize waits for its key, a better score is refused and not used up, so whoever holds the lock can't spoil it for others
+    const rival = { subId: idOf('sub-mode-b-rival'), benchId, scorePpm: 950_000n, fuelUsed: 1_000_000n, caller: X }, rivalRef = idOf('rival-artifact')
+    ledger.apply(submitEval(hub, config, readBench(benchId), { subId: rival.subId, benchId, author: RB, candidateRef: rivalRef, keyCommitment: null }))
+    const rivalScore = recordZkScore(hub, config, { ...rival, payoutRecipient: RB, statement: signZkScoreStatement(ledger.ref, { subId: rival.subId, benchId, fuelUsed: 1_000_000n, scorePpm: 950_000n, suiteRoot, candidateRef: rivalRef, evaluatorRef }, [verifier]) })
+    expect(ledger.outcome(rivalScore)).toBe(LOCKED)
+
     // Premature forfeit before reveal window expires is refused
     expect(ledger.outcome(forfeitUnrevealed(hub, { benchId, caller: X }))).toBe(NOT_EXPIRED)
 
@@ -354,6 +360,11 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     expect(equalBytes(revealed.revealedKey!, secretKey)).toBe(true)
     expect(ledger.balance(RA, usdc)).toBe(raAfterFee + 800n)
     expect(ledger.balance(hub.thing, usdc)).toBe(200n)
+
+    // Then the rival has their turn, with what is left of the prize
+    const rbBefore = ledger.balance(RB, usdc)
+    ledger.apply(rivalScore)
+    expect(ledger.balance(RB, usdc)).toBe(rbBefore + 190n)
   })
 
   it('forfeits unrevealed Mode B lock after revealWindowMs and allows unconditional sponsor reclaim after deadlineMs', () => {

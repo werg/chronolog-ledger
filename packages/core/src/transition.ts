@@ -44,8 +44,11 @@ export const RowTerms = record({
   bound: flag,
 })
 export type RowTerms = Of<typeof RowTerms>
+/** Periodic draw allowance attached to a laid row (standing order / agent purse, Spec 17 §2 & `CORE.md`). */
+export const StandingSpec = record({ nextMs: u64, periodMs: u64, perPeriod: amount })
+export type StandingSpec = Of<typeof StandingSpec>
 /** What an owner attaches to a row they lay. `form`: under which terms they take what they are paid, as whoever pays has to write them. Null: free. */
-export const Laying = record({ terms: RowTerms, form: nullable(RowTerms) })
+export const Laying = record({ form: nullable(RowTerms), lanes: nullable(u32), terms: RowTerms, standing: nullable(StandingSpec) })
 export type Laying = Of<typeof Laying>
 /** What there is of an asset that is counted, or of one unit of a collection. What lies in rows of a unit is one of `unitAsset`. */
 const SUPPLY = { resourceId: id, unit: nullable(id) }
@@ -88,6 +91,10 @@ export const ProgramAnswer = choice({
 })
 export type ProgramAnswer = Of<typeof ProgramAnswer>
 
+/** Per-asset spend ceiling for an ask (Spec 18 §6). */
+export const GivesCap = record({ of: id, max: amount })
+export type GivesCap = Of<typeof GivesCap>
+
 /** `program`: what the thing has, which was convicted. `rest`: the hash of the laws without their way out, so that the bytes show which one they name. */
 export const Instead = record({ rest: id, program: id })
 export type Instead = Of<typeof Instead>
@@ -115,6 +122,8 @@ export const Ask = record({
   lays: u32,
   /** The most work it may take, all of which is paid for. */
   units: u32,
+  /** Optional per-asset spend ceiling (Spec 18 §6): when present, the ask's program may move at most `cap.max` of each listed asset and zero of any unlisted asset. */
+  maxGives: nullable(list(GivesCap)),
   /** Optional signer scope (Spec 18 §6): when present, only these signers (strictly sorted subset of `body.signers`) are shown in `Question.signers` to this ask. */
   forSigners: nullable(list(id)),
 })

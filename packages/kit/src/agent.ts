@@ -4,14 +4,11 @@ import { accountOf } from './accounts.js'
 import { signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Thing } from './intent.js'
 
 /**
- * Economically autonomous agent treasury (`crates/contracts/agent`, Spec 22).
+ * A purse that somebody else spends from, within limits that its owner set (`crates/contracts/agent`, Spec 22).
  *
- * Enforces five constitutional laws backed by the pure-Rust `#![no_std]` `runway` base:
- * 1. Runway reserve conservation (non-compute spends never breach `minRunwayReserve`).
- * 2. Bounded epoch drawdown (`maxPerTx` and `maxEpochDrawdown` over monotonic epochs).
- * 3. Dedicated compute lane (only allowlisted `computeProviders` may draw from compute budget / runway).
- * 4. Proof-gated subcontracting (encumbered bounty released only on verifier signature or signed `SubtaskVerdict`).
- * 5. Unconditional owner freeze & kill-switch (freezes immediately and drains all unencumbered balance).
+ * What the agent spends leaves the reserve, only named providers are paid from the lane for computation, and only named verifiers release what a task was
+ * promised. The owner can stop the agent and take back at any time what isn't promised. What is promised comes back after the task's deadline, which is never
+ * further away than `longestTaskMs`.
  */
 const { amount, choice, flag, id, list, record, u64 } = codec
 
@@ -21,6 +18,7 @@ export const AgentConstitution = record({
   maxEpochDrawdown: amount,
   minRunwayReserve: amount,
   maxComputePerEpoch: amount,
+  longestTaskMs: u64,
 })
 export type AgentConstitution = Of<typeof AgentConstitution>
 
@@ -35,6 +33,9 @@ export const AgentState = record({
   constitution: AgentConstitution,
   economicSpent: amount,
   computeProviders: list(id),
+  verifiers: list(id),
+  /** How many tasks there have been: the next one's number. */
+  tasks: u64,
 })
 export type AgentState = Of<typeof AgentState>
 
@@ -48,7 +49,7 @@ export type AgentSubtask = Of<typeof AgentSubtask>
 
 export const SubtaskVerdict = record({
   agent: id,
-  subtask: id,
+  subtask: u64,
   artifactHash: id,
 })
 export type SubtaskVerdict = Of<typeof SubtaskVerdict>
@@ -64,20 +65,26 @@ export const AgentWish = choice({
     maxEpochDrawdown: amount,
     minRunwayReserve: amount,
     maxComputePerEpoch: amount,
+    verifiers: list(id),
+    longestTaskMs: u64,
   },
   fund: { amount },
   spend: { payee: id, amount },
   refillCompute: { amount, provider: id },
-  postSubtask: { budget: amount, worker: id, subtask: id, verifier: id, deadlineMs: u64 },
-  settleSubtask: { subtask: id, artifactHash: id },
-  reclaimSubtask: { subtask: id },
+  postSubtask: { budget: amount, worker: id, subtask: u64, verifier: id, deadlineMs: u64 },
+  settleSubtask: { subtask: u64, artifactHash: id },
+  reclaimSubtask: { subtask: u64 },
   setFrozen: { frozen: flag },
   killSwitch: { payee: id },
 })
 export type AgentWish = Of<typeof AgentWish>
 
 export const AGENT_KEY = utf8('agent')
-export const taskKey = (subtaskId: Uint8Array): Uint8Array => concatBytes(utf8('task/'), subtaskId)
+export function taskKey(number: bigint): Uint8Array {
+  const count = new Uint8Array(8)
+  new DataView(count.buffer).setBigUint64(0, number, false)
+  return concatBytes(utf8('task/'), count)
+}
 export const SUBTASK_VERDICT_TYPE = statementType('chronolog-ledger/agent/subtask-verdict/v1')
 
 /** Refusal codes returned by `agent.wasm`. */
@@ -92,6 +99,8 @@ export const AGENT_REFUSAL = {
   noTask: 'ask:no(8)',
   notExpired: 'ask:no(9)',
   thereAlready: 'ask:no(10)',
+  unknownVerifier: 'ask:no(11)',
+  outOfTurn: 'ask:no(12)',
 } as const
 
 type Authority = Uint8Array | Speaking
@@ -112,6 +121,10 @@ export interface NewAgentParams {
   readonly maxEpochDrawdown: bigint
   readonly maxComputePerEpoch: bigint
   readonly epochMs: bigint
+  /** Who may say that a task is done. */
+  readonly verifiers: readonly Uint8Array[]
+  /** How far away a task's deadline may be, and so how long promised money may take to come back. */
+  readonly longestTaskMs: bigint
   /** Authority speaking for `owner` (defaults to signing directly as `owner`). */
   readonly by?: Authority
   /** Optional initial deposit into the newly created treasury in the same transaction. */
@@ -131,6 +144,8 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
     maxEpochDrawdown: params.maxEpochDrawdown,
     maxComputePerEpoch: params.maxComputePerEpoch,
     epochMs: params.epochMs,
+    verifiers: params.verifiers,
+    longestTaskMs: params.longestTaskMs,
   })
   const at: Asking = { thing: null, program, input, reads: [AGENT_KEY], ...speakingOf(params.by ?? params.owner) }
   if (!params.initialFunding) return { asks: [at] }
@@ -178,7 +193,8 @@ export function refillCompute(at: Thing, asset: Uint8Array, by: Authority, provi
 }
 
 export interface SubtaskSpec {
-  readonly id: Uint8Array
+  /** `AgentState.tasks` as it stands. */
+  readonly number: bigint
   readonly worker: Uint8Array
   readonly verifier: Uint8Array
   readonly budget: bigint
@@ -192,13 +208,13 @@ export function postSubtask(at: Thing, asset: Uint8Array, by: Authority, task: S
       ...at,
       input: AgentWish.encode({
         kind: 'postSubtask',
-        subtask: task.id,
+        subtask: task.number,
         worker: task.worker,
         verifier: task.verifier,
         budget: task.budget,
         deadlineMs: task.deadlineMs,
       }),
-      reads: [AGENT_KEY, taskKey(task.id)],
+      reads: [AGENT_KEY, taskKey(task.number)],
       rows: [{ owner: at.thing, resourceId: asset }],
       ...speakingOf(by),
     }],
@@ -209,7 +225,7 @@ export function postSubtask(at: Thing, asset: Uint8Array, by: Authority, task: S
 export function signSubtaskVerdict(
   ledger: LedgerId,
   agentThing: Uint8Array,
-  subtask: Uint8Array,
+  subtask: bigint,
   artifactHash: Uint8Array,
   verifier: Signer,
 ): SignedStatement {
@@ -229,14 +245,14 @@ export interface SettleSubtaskAuth {
 export function settleSubtask(
   at: Thing,
   asset: Uint8Array,
-  task: { readonly id: Uint8Array; readonly worker: Uint8Array; readonly artifactHash: Uint8Array },
+  task: { readonly number: bigint; readonly worker: Uint8Array; readonly artifactHash: Uint8Array },
   auth: SettleSubtaskAuth,
 ): IntentPlan {
   return {
     asks: [{
       ...at,
-      input: AgentWish.encode({ kind: 'settleSubtask', subtask: task.id, artifactHash: task.artifactHash }),
-      reads: [AGENT_KEY, taskKey(task.id)],
+      input: AgentWish.encode({ kind: 'settleSubtask', subtask: task.number, artifactHash: task.artifactHash }),
+      reads: [AGENT_KEY, taskKey(task.number)],
       rows: [{ owner: at.thing, resourceId: asset }],
       pays: [payTo(at, asset, task.worker)],
       ...speakingOf(auth.by),
@@ -247,12 +263,12 @@ export function settleSubtask(
 }
 
 /** Reclaim an expired subtask's encumbrance at or after `deadlineMs`, authorized by `agent` or `owner`. */
-export function reclaimSubtask(at: Thing, by: Authority, subtaskId: Uint8Array): IntentPlan {
+export function reclaimSubtask(at: Thing, by: Authority, number: bigint): IntentPlan {
   return {
     asks: [{
       ...at,
-      input: AgentWish.encode({ kind: 'reclaimSubtask', subtask: subtaskId }),
-      reads: [AGENT_KEY, taskKey(subtaskId)],
+      input: AgentWish.encode({ kind: 'reclaimSubtask', subtask: number }),
+      reads: [AGENT_KEY, taskKey(number)],
       ...speakingOf(by),
     }],
   }
@@ -271,7 +287,7 @@ export function setAgentFrozen(at: Thing, by: Authority, frozen: boolean): Inten
   }
 }
 
-/** Unconditional owner kill-switch: freezes the agent and drains all unencumbered balance to `to`. */
+/** Stops the agent and pays all that isn't promised for a task to `to`, whatever the reserve. An empty purse is stopped with `setAgentFrozen`. */
 export function killAgent(at: Thing, asset: Uint8Array, by: Authority, to: Uint8Array): IntentPlan {
   return {
     asks: [{

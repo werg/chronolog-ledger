@@ -13,7 +13,6 @@ import {
   DEFAULT_VOTER_NOTICE_MS,
   describeUpgradePosture,
   detectEarlyActivation,
-  FeeSchedule,
   MAX_ADOPTION_STEPS,
   MAX_CHECKABLE_STEP_BYTES,
   planChunkedAdoption,
@@ -28,7 +27,7 @@ import {
 const hash = (label: string): Uint8Array => sha256(utf8(label))
 
 describe('Spec 20 canonical CBOR codecs and preimage hashes', () => {
-  it('roundtrips UpgradeNotice, AdoptionChunk, AdoptionPlan, StaticStepBound, and FeeSchedule', () => {
+  it('roundtrips UpgradeNotice, AdoptionChunk, AdoptionPlan, and StaticStepBound', () => {
     const notice: UpgradeNotice = {
       logId: hash('log-1'),
       domainId: 'ledger',
@@ -89,16 +88,6 @@ describe('Spec 20 canonical CBOR codecs and preimage hashes', () => {
       checkable: bound.checkable,
     }
     expect(StaticStepBound.decode(StaticStepBound.encode(boundRecord))).toEqual(boundRecord)
-
-    const fees: FeeSchedule = {
-      asset: hash('usd'),
-      baseFuelPrice: 10n,
-      bytePrice: 2n,
-      freeWorkPerPeriod: 200_000n,
-      periodMs: DAY_MS,
-      effectiveFromMs: notice.effectiveMs,
-    }
-    expect(FeeSchedule.decode(FeeSchedule.encode(fees))).toEqual(fees)
   })
 
   it('rejects malformed AdoptionChunk step counts and invalid domainId', () => {
@@ -333,15 +322,22 @@ describe('Spec 12 §4 client early-activation anomaly detection', () => {
     expect(report.shortfallMs).toBe(0n)
   })
 
-  it('flags backdated or withheld activation observed shorter than noticeMs locally', () => {
-    const report = detectEarlyActivation({
-      notice: baseNotice,
-      firstSeenLocalMs: baseNotice.effectiveMs - 3_600_000n, // only seen 1h before activation
-      activatedLocalMs: baseNotice.effectiveMs,
-    })
+  it('is critical if the rules change before the time that the notice names, however long ago it was seen', () => {
+    const report = detectEarlyActivation({ notice: baseNotice, firstSeenLocalMs: baseNotice.announcedMs, activatedLocalMs: baseNotice.effectiveMs - 3_600_000n })
     expect(report.ok).toBe(false)
-    expect(report.anomalies.some(a => a.code === 'activated_before_local_notice')).toBe(true)
-    expect(report.shortfallMs).toBe(DEFAULT_VOTER_NOTICE_MS - 3_600_000n)
+    expect(report.anomalies.map(a => a.code)).toEqual(['activated_before_effective'])
+  })
+
+  it('tells a notice that was held back from a device that was away', () => {
+    const late = { notice: baseNotice, firstSeenLocalMs: baseNotice.effectiveMs - 3_600_000n, activatedLocalMs: baseNotice.effectiveMs }
+    const away = detectEarlyActivation(late)
+    expect(away.ok).toBe(true)
+    expect(away.anomalies.map(a => [a.code, a.severity])).toEqual([['seen_late', 'warning']])
+    expect(away.shortfallMs).toBe(DEFAULT_VOTER_NOTICE_MS - 3_600_000n)
+    expect(detectEarlyActivation({ ...late, followedSinceLocalMs: baseNotice.announcedMs + 1n }).ok).toBe(true)
+    const heldBack = detectEarlyActivation({ ...late, followedSinceLocalMs: baseNotice.announcedMs - DAY_MS })
+    expect(heldBack.ok).toBe(false)
+    expect(heldBack.anomalies.map(a => a.code)).toEqual(['notice_came_late'])
   })
 
   it('flags protocol-truncated effectiveMs and vault closure notice shortfall', () => {
@@ -502,6 +498,10 @@ describe('Spec 12 client upgrade posture summary', () => {
     expect(safe.vaultFollows).toBe(true)
     expect(safe.releaseLabel).toBe('ledger 1.0')
     expect(safe.warnings).toEqual([])
+
+    const authored = describeUpgradePosture({ policy: { noticeMs: DEFAULT_VOTER_NOTICE_MS, sealed: false }, governance: 'voters', ordering: 'authored-order' })
+    expect(authored.effectiveNoticeTrustworthy).toBe(false)
+    expect(authored.warnings).toHaveLength(1)
 
     const risky = describeUpgradePosture({
       policy: { noticeMs: 0n, sealed: false },

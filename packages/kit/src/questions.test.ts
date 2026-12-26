@@ -31,7 +31,7 @@ it('tells what a ledger holds, by the program every replica runs', () => {
   l.submit(laying)
   l.apply({ takes: [{ from: { rowId: row, resourceId: usd.resourceId }, by: B, amount: 5n, to: C }] })
   expect(ask({ kind: 'row', rowId: row }, { kind: 'row', rowId: nobody }, { kind: 'balance', ...mine }, { kind: 'balance', ...mine, owner: C })).toEqual([{ ...mine, amount: 20n,
-    laid: { form: null, terms: { ...terms, only: { kind: 'one', principalId: B }, until: { kind: 'day', number: l.now / 86_400_000n + 2n } } } }, null, 25n, 5n])
+    laid: { form: null, lanes: null, standing: null, terms: { ...terms, only: { kind: 'one', principalId: B }, until: { kind: 'day', number: l.now / 86_400_000n + 2n } } } }, null, 25n, 5n])
 
   // Once the marks of its time are gone, nobody can tell from the state whether it was carried out
   l.now += 70n * 24n * 60n * 60_000n

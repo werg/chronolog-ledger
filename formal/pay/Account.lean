@@ -60,10 +60,10 @@ def entry (s : State) (once : Digest32) (from_ : RowSource) (much : U256) (to : 
 def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
   | .pay to much => if h : much < 2^256 then some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ to none) else none
   | .offer give least days => if h : give < 2^256 ∧ least < 2^256 then
-      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨give, h.1⟩ s.me.key (some ⟨{ by_ := none, pay := assetOf s.quoteCurrency.asset, least, until_ := 0, days }, none⟩))
+      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨give, h.1⟩ s.me.key (some ⟨{ by_ := none, pay := assetOf s.quoteCurrency.asset, least, until_ := 0, days }, none, none, none⟩))
     else none
   | .allow to much days => if h : much < 2^256 then
-      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ s.me.key (some ⟨{ by_ := some (placeOf to), pay := assetOf s.currency.asset, until_ := 0, days }, none⟩))
+      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ s.me.key (some ⟨{ by_ := some (placeOf to), pay := assetOf s.currency.asset, until_ := 0, days }, none, none, none⟩))
     else none
   | .takeBack id => (s.byId id).bind fun a => if h : a.much < 2^256 then some (entry s once (.row a.row) ⟨a.much, h⟩ s.me.key none) else none
 

@@ -182,6 +182,9 @@ def prefixedCbor (tag : String) (v : CborVal) : Result Digest32 :=
 def thingId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-ledger/thing/v1" (tx ++ uint32be index)
 /-- The row that lies at place `index` among those a transition lays. -/
 def rowId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-ledger/row/v1" (tx ++ uint32be index)
+/-- Lane `lane` of the row that lies at place `index` among those a transition lays (`lanes = some k`). -/
+def laneRowId (tx : Digest32) (index lane : Nat) : Digest32 :=
+  prefixedHash "chronolog-ledger/lane-row/v1" (tx ++ uint32be index ++ uint32be lane)
 /-- Who an asset is where it gives and takes back what there is of it. It is never the id of a key. -/
 def assetPrincipal (resourceId : Digest32) : Digest32 := prefixedHash "chronolog-ledger/asset-principal/v2" resourceId
 /-- What a unit of a collection is called in rows: an asset of which there is one. -/

@@ -1,16 +1,46 @@
 import { equalBytes, fixedBytes, prefixedHash, sha256, utf8 } from './ids.js'
-import { choice, domainId, id, list, nullable, oneOf, raw, record, str, u32, u64, type Of } from './codec.js'
+import { amount, choice, domainId, id, list, nullable, oneOf, raw, record, str, u32, u64, type Of } from './codec.js'
 import { ShownPart } from './imports.js'
 import { AdmissionPolicy, SignedStatement, TransitionIntent } from './transition.js'
 import type { Bytes32 } from './types.js'
+import { checkedUint } from './u256.js'
 
 /**
  * What one ledger can establish itself about another by running its rules (Spec 07): that steps lead
  * from one state to another, or that a state refuses a transaction.
  */
 
+/** What work costs above what each account has free in a period. `collector`: who is paid; with none, it is destroyed. */
+export const FeeSchedule = record({
+  asset: id,
+  periodMs: u64,
+  collector: nullable(id),
+  baseFuelPrice: amount,
+  freeWorkPerPeriod: u64,
+})
+export type FeeSchedule = Of<typeof FeeSchedule>
+
+/** Encodes a per-account period work counter (`Table::Work`, 16 bytes LE: `bucket`, `used`). */
+export function encodeWorkUsage(bucket: bigint, used: bigint): Uint8Array {
+  checkedUint(bucket)
+  checkedUint(used)
+  const out = new Uint8Array(16)
+  const view = new DataView(out.buffer)
+  view.setBigUint64(0, bucket, true)
+  view.setBigUint64(8, used, true)
+  return out
+}
+
+/** Decodes a 16-byte LE per-account period work counter (`Table::Work`). */
+export function decodeWorkUsage(row: Uint8Array): { readonly bucket: bigint; readonly used: bigint } {
+  if (!(row instanceof Uint8Array) || row.length !== 16) throw new TypeError('work usage requires 16 bytes')
+  const view = new DataView(row.buffer, row.byteOffset, row.byteLength)
+  return { bucket: view.getBigUint64(0, true), used: view.getBigUint64(8, true) }
+}
+
 /** What a ledger's config says, as its binding has it. */
 export const LedgerConfig = record({
+  fees: nullable(FeeSchedule),
   format: oneOf('chronolog-ledger/config/1'),
   /** The most a transaction may count. */
   maxFuel: u64,
@@ -21,8 +51,9 @@ export const LedgerConfig = record({
   checkable: nullable(record({ home: record({ logId: id, domainId, source: nullable(str) }) })),
 })
 export type LedgerConfig = Of<typeof LedgerConfig>
-export const ledgerConfig = (c: Omit<LedgerConfig, 'format' | 'admission'> & { readonly admission?: AdmissionPolicy | null }): LedgerConfig =>
-  ({ format: 'chronolog-ledger/config/1', admission: null, ...c })
+export const ledgerConfig = (
+  c: Omit<LedgerConfig, 'format' | 'admission' | 'fees'> & Partial<Pick<LedgerConfig, 'admission' | 'fees'>>,
+): LedgerConfig => ({ format: 'chronolog-ledger/config/1', admission: null, fees: null, ...c })
 /** The most fuel the rules of such a ledger may allow (`judge.rs`): home runs a step shown to it within one fact, next to what its own contracts take. */
 export const CHECKABLE_FUEL = 4_000_000n
 /** All that decides what a transaction does on a ledger, but for the transaction and the state. `config`: the bytes of its `LedgerConfig`. `module`: the content hash of its program. */

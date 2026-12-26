@@ -1,6 +1,6 @@
 import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
 import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u64, type Codec, type Of } from './codec.js'
-import { AdmittedRecord, Definition, IntentBody, LaidRow, Laying, Mark, Marked, RowWant, SupplyRecord } from './transition.js'
+import { AdmittedRecord, Definition, GivesCap, IntentBody, LaidRow, Laying, Mark, Marked, RowWant, SupplyRecord } from './transition.js'
 
 /** What a ledger's program answers about a state, whichever replica holds it (`crates/ledger/src/query.rs`). Whoever asks brings the topics it is about; the program says which one is lacking. */
 export const LEDGER_QUESTIONS = 'ledger/read/1'
@@ -21,6 +21,7 @@ export const ReviewedAsk = record({
   thing: id,
   begins: flag,
   program: id,
+  maxGives: nullable(list(GivesCap)),
   forSigners: nullable(list(id)),
   speaksToWho: flag,
 })

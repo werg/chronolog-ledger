@@ -1,6 +1,8 @@
 # Spec 25 — ZK-Verified Auto-Research & Private-Task Benchmark Markets
 
-Status: design & reference example (`crates/examples/benchmark/`, `examples/benchmark-demo/`).
+Status: design & reference example (`crates/examples/benchmark/`, `examples/benchmark-demo/`). The contract checks no proof itself: it believes scores that the hub's `proofVerifier` signed. While a prize waits for its winner's key, no other score is recorded (`LOCKED`); it can be once the key is there or the time for it is over.
+
+**Open:** nothing on the log says that a revealed key opens the submitted artifact, only that it is the key the researcher named. The verifier has to try it before signing the score, and the statement doesn't say that they did.
 
 This specification defines a **curator-operated, zero-knowledge-verified auto-research and private-task benchmark market** built strictly **on top of** Chronolog and Chronolog Ledger's existing core primitives.
 

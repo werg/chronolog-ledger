@@ -475,7 +475,7 @@ theorem account_by_owner {t : Go} (ht : t ∈ a.settled.takes) {k : AccountKey} 
     t.by_ = k.1 ∧ Leave c s tx a t k.1 := by
   have sized := accepted_sized h
   have d := accepted_deals h
-  obtain ⟨ms, _, _, dealt⟩ := d.dealt
+  obtain ⟨_, dealt⟩ := d.dealt
   obtain ⟨_, ok⟩ := deal_is_ok dealt
   obtain ⟨_, r, hr, may⟩ := ok.allowed _ (List.mem_map_of_mem ht)
   obtain ⟨r', hr', is⟩ := d.rests.row from_

@@ -1,6 +1,6 @@
 import {
   assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
-  type AdmissionAct, type Ask, type Definition, type Gets, type Gives, type Goes, type Instead, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
+  type AdmissionAct, type Ask, type Definition, type Gets, type Gives, type GivesCap, type Goes, type Instead, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StandingSpec, type StatementCore, type SupplyOf, type TransitionIntent,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
@@ -34,6 +34,8 @@ export interface Asking {
   readonly reads?: readonly (Uint8Array | { readonly at: Uint8Array; readonly key: Uint8Array })[]
   /** Who signs for this. */
   readonly signers?: readonly Uint8Array[]
+  /** Optional per-asset spend ceiling (Spec 18 §6): caps the total outgoing gives of this ask per asset. */
+  readonly maxGives?: readonly GivesCap[] | null
   /** Optional explicit signer scope (Spec 18 §6): restrict `Question.signers` for this ask to these signers alone. */
   readonly forSigners?: readonly Uint8Array[] | null
   /** Other things that are asked before it, since it goes by their word. */
@@ -58,8 +60,10 @@ export interface Supplied { readonly supply: Uint8Array; readonly unit?: Uint8Ar
 export type RowFrom = { readonly owner: Uint8Array; readonly resourceId: Uint8Array } | { readonly rowId: Uint8Array; /** What lies in it. */ readonly resourceId: Uint8Array } | Supplied
 /** To somebody, to a thing that begins in the plan, or back to the supply. */
 export type RowTo = Uint8Array | Asking | Supplied
+/** Laying terms for a take; `lanes` and `standing` default to `null` when omitted. */
+export type LayingInput = Pick<Laying, 'terms' | 'form'> & { readonly lanes?: number | null; readonly standing?: StandingSpec | null }
 /** So much goes there on the word of `by`. What is made of an asset, on that of its issuer. */
-export interface Taking { readonly from: RowFrom; readonly amount: bigint; readonly to: RowTo; readonly by: Party; readonly laid?: Laying | null }
+export interface Taking { readonly from: RowFrom; readonly amount: bigint; readonly to: RowTo; readonly by: Party; readonly laid?: LayingInput | null }
 /** What `by` must get from others in all, beside what their rows say. */
 export interface Wanting { readonly by: Party; readonly of: Uint8Array; readonly amount: bigint; readonly form?: RowTerms | null }
 /** A finding and what convinces a ledger of it. */
@@ -126,9 +130,11 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
 
   const from = [...all.map(t => t.from), ...asked.flatMap(a => a.rows ?? [])], names = [...new Set(from.map(nameOf))], place = (f: RowFrom) => names.indexOf(nameOf(f))
   const goesTo = (to: RowTo): Goes => to instanceof Uint8Array ? { kind: 'one', principalId: to } : 'supply' in to ? supplyOf(to) : { kind: 'ask', index: placeOf(to) }
+  const normalizeLaid = (l: LayingInput | null | undefined): Laying | null =>
+    l == null ? null : { terms: l.terms, form: l.form, lanes: l.lanes ?? null, standing: l.standing ?? null }
   const asks = asked.map((a): Ask => {
     const mine = all.filter(t => !isKey(t.by) && same(t.by, a)), laid = mine.filter(t => t.laid)
-    const gives = mine.map(t => ({ row: place(t.from), amount: t.amount, to: goesTo(t.to), laid: t.laid ?? null }))
+    const gives = mine.map(t => ({ row: place(t.from), amount: t.amount, to: goesTo(t.to), laid: normalizeLaid(t.laid) }))
     const gets = wants.filter(w => !isKey(w.by) && same(w.by, a)).map(w => ({ of: w.of, amount: w.amount, form: w.form ?? null }))
     if (a.input instanceof Uint8Array && mine.length + gets.length) throw new TypeError('intent: its program decides itself what it lets go')
     const pays = mine.flatMap((t): Pays[] => {
@@ -136,9 +142,10 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
       const of = 'supply' in t.from ? suppliedAsset(supplyOf(t.from)) : t.from.resourceId
       return [{ of, to: a.thing && equalBytes(t.to, a.thing) ? null : t.to }]
     })
+    const maxGives = a.maxGives == null ? null : [...a.maxGives].sort((x, y) => compareBytes(x.of, y.of))
     const forSigners = a.forSigners == null ? null : unique(a.forSigners, toHex).sort(compareBytes)
     return { thing: a.thing, program: a.program, laws: a.laws ?? null, instead: a.instead ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
-      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS, forSigners }
+      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS, maxGives, forSigners }
   })
   const at = plan.once?.at ?? asked.find(a => a.decides)?.thing ?? signers[0] ?? enters
   if (!plan.once?.id || !at) throw new TypeError('intent: nothing says what it carries out once')
@@ -147,7 +154,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
   return {
     asks, once, logId: ledger.logId, domainId: ledger.domainId, validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n),
     signers: signers.sort(compareBytes), rows: unique(from, nameOf).map(sourceOf),
-    takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: t.laid ?? null }] : []),
+    takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: normalizeLaid(t.laid) }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
     shows: plan.shows ?? shownSize(plan.shown ?? []),
     statements: allStatements(ledger, plan).map(s => statementDigest(s.core)),

@@ -143,5 +143,19 @@ theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : 
       have ih := never_more_than_shown r more next timely' forward only.rest
       omega
 
+/-- **Ask spend ceilings hold across any history (Spec 18 §6):** in every step of a run, any heard ask
+    that declared `maxGives = some caps` moved at most `capOf caps asset` of any asset `asset`,
+    whatever its Wasm program returned. -/
+theorem ask_gives_bounded_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) :
+    ∀ st ∈ txs, ∀ x ∈ st.did.heard, ∀ caps, x.thing.ask.maxGives = some caps →
+      ∀ asset : Rows.Asset, askMoved st.did.loaded.rows x.takes asset ≤ capOf caps asset := by
+  induction run with
+  | nil => intro _ h; cases h
+  | step accepted _ _ ih =>
+    intro st hst x hx caps hc asset
+    rcases List.mem_cons.mp hst with rfl | hst
+    · exact Review.ask_gives_bounded_step accepted hx hc asset
+    · exact ih st hst x hx caps hc asset
+
 end Window
 end ChronologLedger

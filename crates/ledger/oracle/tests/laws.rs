@@ -44,7 +44,8 @@ fn law_governed_contract_admission_and_conviction() {
         let home = Map::new().bytes("logId", &[1; 32]).put("source", |out| out.push(0xf6)).text("domainId", "home");
         let checkable = Map::new().put("home", |out| home.write(out));
         let config = Map::new()
-            .text("format", "chronolog-ledger/config/1")
+            .put("fees", |out| out.push(0xf6))
+        .text("format", "chronolog-ledger/config/1")
             .number("maxFuel", 4_000_000)
             .text("programs", "open")
             .value("admission", &policy)

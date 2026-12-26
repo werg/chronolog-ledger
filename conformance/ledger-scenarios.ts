@@ -312,6 +312,7 @@ export function things(): Scenario[] {
   s.run('more than it has', pays(10n, bob), 'row:too_little@5')
   s.run('to somebody the entry does not name', pays(1n, bob), beyond, { edit: b => { b.asks[0]!.pays[0]!.to = carol.principalId } })
   s.run('in something the entry does not name', pays(1n, bob), beyond, { edit: b => { b.asks[0]!.pays[0]!.of = w.gold.resourceId } })
+  s.run('more than maxGives allows', pays(2n, bob), 'ask:exceeded_cap@4', { edit: b => { b.asks[0]!.maxGives = [{ of: w.usd.resourceId, max: 1n }] } })
   const rows = (a: Partial<typeof YES>, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, {}, { input: answer(a), pays: [{ of: w.usd.resourceId, to: bob.principalId }], ...more })] })
   const own = { owner: CHEST, resourceId: w.usd.resourceId }, gives = (more: object = {}) => ({ row: 0, amount: 1n, to: { kind: 'one' as const, principalId: bob.principalId }, laid: null, ...more })
   s.run('from a row the entry does not name', rows({ takes: [gives({ row: 1 })] }, { rows: [own] }), beyond)
@@ -327,7 +328,7 @@ export function things(): Scenario[] {
   // Rows it lays, and what it must get
   const laid = { terms: free(w.gold), form: null }
   s.run('a row more than it may lay', pays(1n, CHEST, { laid }), beyond, { edit: b => { b.asks[0]!.lays = 0 } })
-  s.run('a row whose terms name an ask', rows({ takes: [gives({ laid: { terms: free(w.gold, { by: { kind: 'ask', index: 0 } }), form: null } })] }, { rows: [own], lays: 1 }), none)
+  s.run('a row whose terms name an ask', rows({ takes: [gives({ laid: { terms: free(w.gold, { by: { kind: 'ask', index: 0 } }), form: null, lanes: null, standing: null } })] }, { rows: [own], lays: 1 }), none)
   const [, row] = s.run('a row it lays, beside one that Alice does', { takes: [give(alice, w.usd, 1n, alice, { laid }), give(chest, w.usd, 1n, CHEST, { laid })] }).rows
   if (!s.lying(row!)) throw new Error('not laid')
   s.run('Bob takes that', { takes: [{ from: { rowId: row!, resourceId: w.usd.resourceId }, amount: 1n, by: bob.principalId, to: bob.principalId }] })

@@ -1,17 +1,13 @@
-//! An economically autonomous agent treasury (Spec 22).
+//! A purse that somebody else spends from, within limits that its owner set (Spec 22). `runway` has the arithmetic.
 //!
-//! An owner (a bare key or a multi-sig `account.wasm`) capitalizes an agent treasury under a
-//! constitutional policy enforced by `runway`:
-//! 1. Runway reserve conservation: non-compute economic spends can never reduce unencumbered balance
-//!    below `min_runway_reserve`.
-//! 2. Bounded epoch drawdown: economic spends and subtask budgets are capped per transaction and per
-//!    monotonically advancing epoch.
-//! 3. Dedicated compute lane: only allowlisted `compute_providers` may draw against the compute budget
-//!    and the runway reserve.
-//! 4. Proof-gated subcontracting: the agent may encumber a bounty for a worker, released only on the
-//!    authorized verifier's signature or signed `SubtaskVerdict` statement (or reclaimed after deadline).
-//! 5. Unconditional owner kill-switch & freeze: the owner can freeze or drain all unencumbered funds
-//!    at any time regardless of agent state.
+//! 1. What the agent spends leaves the reserve untouched, and is bounded for each payment and for each epoch.
+//! 2. Only the named providers are paid out of the lane for computation, which may draw on the reserve.
+//! 3. The agent may promise a worker so much for a task. It is paid once one of the named verifiers says that the task is done, and is free again after the task's
+//!    deadline, which is never further away than the constitution allows.
+//! 4. The owner can stop the agent at any time and take back what isn't promised. What is promised stays for the worker until the deadline, so the longest task is
+//!    also how long the last of the money may take to come back.
+//!
+//! Tasks are counted and a count never comes again, so a verdict pays for one task only.
 use contract::account::says;
 use contract::{choice, decode, record, statement_type, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
 use runway::{check_compute_spend, check_economic_spend, kill_switch_payout, Constitution, Usage};
@@ -24,13 +20,18 @@ const TASK_EXISTS: No = No(7);
 const NO_TASK: No = No(8);
 const NOT_EXPIRED: No = No(9);
 const THERE_ALREADY: No = No(10);
+const UNKNOWN_VERIFIER: No = No(11);
+const OUT_OF_TURN: No = No(12);
 
-pub const MAX_PROVIDERS: usize = 32;
+pub const MAX_NAMED: usize = 32;
 const AGENT_KEY: &[u8] = b"agent";
 const VERDICT_STATEMENT: &str = "chronolog-ledger/agent/subtask-verdict/v1";
 
-fn task_key(id: &Id) -> Vec<u8> {
-    [b"task/", &id[..]].concat()
+fn task_key(number: u64) -> Vec<u8> {
+    [&b"task/"[..], &number.to_be_bytes()].concat()
+}
+fn named_twice(of: &[Id]) -> bool {
+    of.len() > MAX_NAMED || of.iter().enumerate().any(|(i, p)| of[..i].contains(p))
 }
 
 record! {
@@ -38,6 +39,7 @@ record! {
     AgentConstitution {
         epoch_ms: u64 = "epochMs",
         max_per_tx: Amount = "maxPerTx",
+        longest_task_ms: u64 = "longestTaskMs",
         max_epoch_drawdown: Amount = "maxEpochDrawdown",
         min_runway_reserve: Amount = "minRunwayReserve",
         max_compute_per_epoch: Amount = "maxComputePerEpoch",
@@ -51,7 +53,10 @@ record! {
         asset: Id = "asset",
         epoch: u64 = "epoch",
         owner: Id = "owner",
+        /// How many tasks there have been: the next one's number.
+        tasks: u64 = "tasks",
         frozen: bool = "frozen",
+        verifiers: Vec<Id> = "verifiers",
         encumbered: Amount = "encumbered",
         compute_spent: Amount = "computeSpent",
         constitution: AgentConstitution = "constitution",
@@ -61,7 +66,7 @@ record! {
 }
 
 record! {
-    /// An active proof-gated subtask stored under key `b"task/" || subtask_id`.
+    /// Stands at `task/` and the task's number until it is paid or taken back.
     Subtask {
         budget: Amount = "budget",
         worker: Id = "worker",
@@ -74,7 +79,7 @@ record! {
     /// Payload of a `chronolog-ledger/agent/subtask-verdict/v1` statement signed by `verifier`.
     SubtaskVerdict {
         agent: Id = "agent",
-        subtask: Id = "subtask",
+        subtask: u64 = "subtask",
         artifact_hash: Id = "artifactHash",
     }
 }
@@ -87,6 +92,8 @@ choice! { Wish {
         owner: Id = "owner",
         epoch_ms: u64 = "epochMs",
         max_per_tx: Amount = "maxPerTx",
+        verifiers: Vec<Id> = "verifiers",
+        longest_task_ms: u64 = "longestTaskMs",
         compute_providers: Vec<Id> = "computeProviders",
         max_epoch_drawdown: Amount = "maxEpochDrawdown",
         min_runway_reserve: Amount = "minRunwayReserve",
@@ -102,14 +109,14 @@ choice! { Wish {
     PostSubtask = "postSubtask" {
         budget: Amount = "budget",
         worker: Id = "worker",
-        id: Id = "subtask",
+        number: u64 = "subtask",
         verifier: Id = "verifier",
         deadline_ms: u64 = "deadlineMs"
     },
     /// Release a subtask's encumbered bounty to `worker` on `verifier`'s signature or signed verdict statement.
-    SettleSubtask = "settleSubtask" { id: Id = "subtask", artifact_hash: Id = "artifactHash" },
+    SettleSubtask = "settleSubtask" { number: u64 = "subtask", artifact_hash: Id = "artifactHash" },
     /// Reclaim an expired subtask's encumbrance at or after `deadline_ms` by `agent` or `owner`.
-    ReclaimSubtask = "reclaimSubtask" { id: Id = "subtask" },
+    ReclaimSubtask = "reclaimSubtask" { number: u64 = "subtask" },
     /// Freeze or unfreeze agent spending. Authorized unconditionally by `owner`.
     SetFrozen = "setFrozen" { frozen: bool = "frozen" },
     /// Unconditional owner kill-switch: freezes the agent and drains all unencumbered funds to `to`.
@@ -142,7 +149,7 @@ impl AgentState {
     }
 }
 
-fn verdict_given(q: &Question, verifier: &Id, subtask: &Id, artifact_hash: &Id) -> bool {
+fn verdict_given(q: &Question, verifier: &Id, subtask: u64, artifact_hash: &Id) -> bool {
     if says(q, verifier) {
         return true;
     }
@@ -151,7 +158,7 @@ fn verdict_given(q: &Question, verifier: &Id, subtask: &Id, artifact_hash: &Id) 
         st.core.type_id == kind
             && st.core.signers.contains(verifier)
             && decode::<SubtaskVerdict>(&st.core.payload)
-                .is_ok_and(|v| v.agent == q.me && v.subtask == *subtask && v.artifact_hash == *artifact_hash)
+                .is_ok_and(|v| v.agent == q.me && v.subtask == subtask && v.artifact_hash == *artifact_hash)
     })
 }
 
@@ -169,6 +176,8 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 owner,
                 epoch_ms,
                 max_per_tx,
+                verifiers,
+                longest_task_ms,
                 compute_providers,
                 max_epoch_drawdown,
                 min_runway_reserve,
@@ -183,8 +192,8 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 || !max_per_tx.is_u128()
                 || !max_epoch_drawdown.is_u128()
                 || !max_compute_per_epoch.is_u128()
-                || compute_providers.len() > MAX_PROVIDERS
-                || compute_providers.iter().enumerate().any(|(i, p)| compute_providers[..i].contains(p))
+                || named_twice(&compute_providers)
+                || named_twice(&verifiers)
             {
                 return Err(MALFORMED);
             }
@@ -194,12 +203,15 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 asset,
                 epoch,
                 owner,
+                tasks: 0,
                 frozen: false,
+                verifiers,
                 encumbered: Amount::ZERO,
                 compute_spent: Amount::ZERO,
                 constitution: AgentConstitution {
                     epoch_ms,
                     max_per_tx,
+                    longest_task_ms,
                     max_epoch_drawdown,
                     min_runway_reserve,
                     max_compute_per_epoch,
@@ -278,7 +290,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             yes.give(row, amount.low(), Goes::One { id: provider });
             yes.put(at, &s);
         }
-        Wish::PostSubtask { budget, worker, id, verifier, deadline_ms } => {
+        Wish::PostSubtask { budget, worker, number, verifier, deadline_ms } => {
             if !says(q, &s.agent) {
                 return Err(NOT_ALLOWED);
             }
@@ -288,10 +300,19 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if budget == Amount::ZERO || !budget.is_u128() || deadline_ms <= q.at_ms {
                 return Err(MALFORMED);
             }
-            let (task_at, existing_task) = q.own::<Subtask>(&task_key(&id))?;
-            if existing_task.is_some() {
-                return Err(TASK_EXISTS);
+            if !s.verifiers.contains(&verifier) {
+                return Err(UNKNOWN_VERIFIER);
             }
+            if deadline_ms - q.at_ms > s.constitution.longest_task_ms {
+                return Err(OVER_LIMIT);
+            }
+            if number != s.tasks {
+                return Err(OUT_OF_TURN);
+            }
+            s.tasks = number.checked_add(1).ok_or(MALFORMED)?;
+            let (task_at, None) = q.own::<Subtask>(&task_key(number))? else {
+                return Err(TASK_EXISTS);
+            };
             let row = q.mine(&s.asset)?;
             let balance = q.rows[row as usize].amount.low();
             let next = check_economic_spend(
@@ -309,10 +330,10 @@ fn answer(q: &Question) -> Result<Yes, No> {
             yes.put(task_at, &Subtask { budget, worker, verifier, deadline_ms });
             yes.put(at, &s);
         }
-        Wish::SettleSubtask { id, artifact_hash } => {
-            let (task_at, existing_task) = q.own::<Subtask>(&task_key(&id))?;
+        Wish::SettleSubtask { number, artifact_hash } => {
+            let (task_at, existing_task) = q.own::<Subtask>(&task_key(number))?;
             let task = existing_task.ok_or(NO_TASK)?;
-            if !verdict_given(q, &task.verifier, &id, &artifact_hash) {
+            if !verdict_given(q, &task.verifier, number, &artifact_hash) {
                 return Err(NOT_ALLOWED);
             }
             let row = q.mine(&s.asset)?;
@@ -322,8 +343,8 @@ fn answer(q: &Question) -> Result<Yes, No> {
             yes.drop(task_at);
             yes.put(at, &s);
         }
-        Wish::ReclaimSubtask { id } => {
-            let (task_at, existing_task) = q.own::<Subtask>(&task_key(&id))?;
+        Wish::ReclaimSubtask { number } => {
+            let (task_at, existing_task) = q.own::<Subtask>(&task_key(number))?;
             let task = existing_task.ok_or(NO_TASK)?;
             if !says(q, &s.agent) && !says(q, &s.owner) {
                 return Err(NOT_ALLOWED);

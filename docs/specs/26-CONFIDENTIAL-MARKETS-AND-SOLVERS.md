@@ -1,6 +1,6 @@
 # Spec 26: Confidential Rows, Anti-MEV Uniform Batch Auctions & Intent Solver Competition
 
-**Status:** Draft (v1)  
+**Status:** §3, the batch auction, is built and tested (`crates/contracts/auction`, `solver_auction`, `packages/kit/src/auction.ts`; no proofs in Lean yet). **§2 and §4 are design, not built.** A vault with hidden amounts was tried on 2026-12-26 and taken out: it believed one named signer instead of checking a proof, so that signer could have taken everything.  
 **Owns:** `HiddenRowCommitment`, `HiddenAmountOpening`, `ConfidentialProofEnvelope`, `ConfidentialTransferEnvelope`, `BatchRound`, `BidSlot`, `SolverAuctionWish`, `SolverIntent`, `SolverOffer`, and hash preimage tags `chronolog-ledger/{hidden-row,confidential-proof,bid-commit,solver-intent}/v1`.  
 **Depends on:** [01-COMPUTATION-AND-EVIDENCE.md](01-COMPUTATION-AND-EVIDENCE.md), [02-TEMPORAL-SEMANTICS.md](02-TEMPORAL-SEMANTICS.md), [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md), [04-PROGRAMS.md](04-PROGRAMS.md), [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md), [17-LAWS.md](17-LAWS.md), [`docs/CORE.md`](../CORE.md), and Chronolog's [`PROOFS_BY_DESIGN.md`](../../../chronolog/docs/PROOFS_BY_DESIGN.md).
 
@@ -120,33 +120,24 @@ A `ConfidentialTransferEnvelope` is valid only if ALL of the following hold:
 
 In accordance with Principle 6 (`04-PROGRAMS.md` & `17-LAWS.md`), clearing logic is split cleanly into:
 
-1. **Pure `#![no_std]` Rust base (`crates/contracts/auction`):** Zero external dependencies, Aeneas-friendly pure loops, integer-only fixed-point arithmetic (`PRICE_SCALE = 1_000_000`), and a self-contained FIPS 180-4 SHA-256 implementation.
+1. **Pure `#![no_std]` Rust base (`crates/contracts/auction`):** Zero external dependencies, Aeneas-friendly pure loops, integer-only fixed-point arithmetic (`PRICE_SCALE = 1_000_000`). Hashing is the contract library's.
 2. **Zero-import Wasm contract (`crates/contracts/solver_auction`):** Manages round lifecycle, escrows seller supply and bidder deposits via kernel `wants` / `takes`, verifies bid commitments during reveal, delegates clearing to `auction::clear_uniform_batch`, and enforces conservation on settlement.
 
 ### 3.2 Two-Phase Commit-Reveal Protocol
 
-Each auction round has a unique 32-byte `roundId`, a `sellAsset`, a distinct `payAsset`, a positive `supply: u64`, and two monotonic millisecond timestamps `commitEndMs < revealEndMs` evaluated against `Question.at_ms`:
+A round has an id, a lot of `supply` of one asset, an asset to pay in, a least price, and two times. All its bids stand in the round's own row, so no round touches what was paid in for another.
 
-1. **Open (`OpenRound`):** At `at_ms < commitEndMs`, `seller` (authorized via `says(q, &seller)`) opens `round/<roundId>` and transfers `supply` of `sellAsset` to the auction contract (`yes.want(sellAsset, supply)`).
-2. **Commit (`CommitBid`):** At `at_ms < commitEndMs`, a `bidder` (up to `MAX_BIDDERS = 6` per round, guaranteeing `ClearRound` stays comfortably within `MAX_OF_ASK = 16` reads and pays) deposits `deposit > 0` of `payAsset` and stores `BidSlot` at `bid/<roundId[..16]><bidder[..16]>` containing `commitHash`:
+1. **Open (`openRound`)**: before `commitEndMs`, the seller pays the lot in and names `reservePrice`, below which no bid counts.
+2. **Commit (`commitBid`)**: before `commitEndMs`, a bidder pays in a deposit and says only a hash, 142 bytes in:
    ```text
-   BID_COMMIT_TAG = "chronolog-ledger/bid-commit/v1" (30 B)
-   commitHash = SHA-256(
-     BID_COMMIT_TAG || roundId (32 B) || bidder (32 B)
-                    || be_u64(maxPriceNum) (8 B) || be_u64(quantity) (8 B) || salt (32 B)
-   )
+   commitHash = SHA-256("chronolog-ledger/bid-commit/v1" || roundId || bidder
+                        || be_u64(maxPriceNum) || be_u64(quantity) || salt)
    ```
-   Fixed preimage length: **142 bytes**. Bidders may over-deposit to hide their exact bid value during the commit phase.
-3. **Reveal (`RevealBid`):** At `commitEndMs <= at_ms < revealEndMs`, `bidder` submits `(maxPriceNum, quantity, salt)`. The contract verifies:
-   - `quantity > 0` and `maxPriceNum > 0`,
-   - `auction::bid_commitment(roundId, bidder, maxPriceNum, quantity, salt) == slot.commitHash`,
-   - `slot.deposit >= ceil(quantity * maxPriceNum / PRICE_SCALE)` (guaranteeing solvency at the bidder's maximum limit price).
-4. **Uniform Clear (`ClearRound`):** Permissionless at `at_ms >= revealEndMs`. The contract reads all bidder slots for `round.bidders`, passes revealed bids and deposits to `auction::clear_uniform_batch`, and atomically:
-   - Pays each filled bidder `filled_qty` of `sellAsset` and `refund = deposit - cost` of `payAsset`.
-   - Refunds `100%` of `deposit` to unfilled revealed bidders and to any unrevealed bidder whose slot was not already reclaimed.
-   - Pays `seller` total proceeds `sum(cost)` of `payAsset` plus any unsold `supply - sum(filled_qty)` of `sellAsset`.
-   - Marks every slot `settled = true` and `round.cleared = true` with `round.clearingPrice = clearing_price`.
-5. **Unconditional Unrevealed Exit (`ReclaimUnrevealed`):** At `at_ms >= revealEndMs`, an unrevealed bidder whose slot is not yet `settled` may immediately reclaim `100%` of `slot.deposit` without waiting for `ClearRound`. `ClearRound` skips already-settled slots so double-refund is impossible.
+   The deposit is public and is at least what the bid can cost, so whoever wants to hide the price pays in more. A round takes 6 bids (`MAX_BIDDERS`), since one ask may pay to 16 rows. In a full round a larger deposit takes the place of the smallest, which is paid back at once. So nobody can fill a round with empty bids for nothing.
+3. **Reveal (`revealBid`)**: until `revealEndMs`, the bidder says price, quantity and salt. The hash has to fit and the deposit has to cover it.
+4. **Clear (`clearRound`)**: from `revealEndMs` on, by anybody, once. Winners get their part and what is left of their deposit; everybody else, also who never revealed, has everything back; the seller gets the proceeds and what wasn't sold.
+
+**What it does not prevent:** not revealing costs nothing, so a bidder can still decide after the others have revealed whether to stand by a bid. A forfeit for that is open.
 
 ### 3.3 Clearing Semantics & Formal Invariants
 
@@ -158,7 +149,7 @@ Given `supply: u64` and a slice of `(Bid { bidder_id, max_price_num, quantity },
 2. **Greedy Allocation:** Walk sorted eligible bids (`quantity > 0`, `max_price_num > 0`, `deposit >= ceil_cost(quantity, max_price_num)`), assigning `filled_qty = min(bid.quantity, remaining)` and updating `clearing_price = bid.max_price_num` whenever `filled_qty > 0`.
 3. **Uniform Pricing:** Every filled bid pays `cost = ceil_cost(filled_qty, clearing_price)` and receives `refund = deposit - cost`. Every unfilled bid pays `0` and receives `refund = deposit`.
 
-**Proven / Tested Invariants:**
+**Invariants, tested and not yet proved:**
 - **`order_independence`:** For any permutation $\pi$ of input `(bids, deposits)`, `clear_uniform_batch(supply, π(bids), π(deposits)) == clear_uniform_batch(supply, bids, deposits)` (identical `clearing_price` AND identical allocation vector). Ordering bids inside a commit window yields **zero** MEV advantage.
 - **`uniform_price_improvement`:** Every filled bidder has `clearing_price <= bid.max_price_num`, so `cost <= ceil_cost(filled_qty, bid.max_price_num) <= deposit` (individual rationality and price improvement).
 - **`supply_conservation`:** $\sum_i \text{filled\_qty}_i \le \text{supply}$, with exact equality whenever total eligible demand $\ge \text{supply}$, and seller receives $\text{supply} - \sum_i \text{filled\_qty}_i$.
@@ -172,61 +163,9 @@ A natural one-round optimization is **sealed-until-ordered entries**, where bids
 
 > **Architectural note:** The committee-ordered sealed-entry construction (encrypt to a batch committee's epoch ML-KEM-768 key, decrypt once a committee-ordered `settled-sequence` batch is finalized) **does NOT carry over directly to flat member consensus (Spec 10)**. In flat member consensus, entries are ordered by authored time `(authorTime, factId)` across per-topic/per-row histories rather than finalized in a single global committee batch. Defining when a decryption threshold may release keys without leaking order across independent topic histories—or allowing late-arriving authored timestamps to undercut already-decrypted bids—remains an **open design problem**. Until a flat-consensus sealed-entry protocol is specified and model-checked in TLA+, applications targeting flat member consensus MUST use two-phase commit-reveal (§3.2).
 
-### 3.5 Contract State & Wish Schemas
+### 3.5 Records and refusals
 
-State keys (both within `MAX_KEY_BYTES = 64`):
-- Initialization marker: `"init"` (4 bytes) -> `bool`
-- Round record: `"round/" || roundId` (38 bytes) -> `BatchRound`
-- Bid slot record: `"bid/" || roundId[0..16] || bidder[0..16]` (36 bytes) -> `BidSlot`
-
-Canonical CBOR schemas (keys listed in canonical CBOR order: shorter length first, then ASCII lexicographical):
-
-```text
-BatchRound := {
-  seller:        Id,
-  supply:        u64,
-  bidders:       [Id],       // length <= 6 (MAX_BIDDERS)
-  cleared:       bool,
-  bidCount:      u32,
-  payAsset:      Id,
-  sellAsset:     Id,
-  commitEndMs:   u64,
-  revealEndMs:   u64,
-  clearingPrice: u64,
-}
-
-BidSlot := {
-  deposit:     Amount,
-  settled:     bool,
-  quantity:    u64,
-  revealed:    bool,
-  commitHash:  Id,
-  maxPriceNum: u64,
-}
-
-SolverAuctionWish :=
-  | { kind: "begin" }
-  | { kind: "openRound", seller: Id, supply: u64, roundId: Id, payAsset: Id, sellAsset: Id, commitEndMs: u64, revealEndMs: u64 }
-  | { kind: "commitBid", bidder: Id, deposit: Amount, roundId: Id, commitHash: Id }
-  | { kind: "revealBid", salt: Id, bidder: Id, roundId: Id, quantity: u64, maxPriceNum: u64 }
-  | { kind: "clearRound", roundId: Id }
-  | { kind: "reclaimUnrevealed", bidder: Id, roundId: Id }
-```
-
-Contract error codes (`Answer::No { number }`):
-- `1`: `NOT_NAMED` (missing state/balance row in ask)
-- `2`: `MALFORMED` (invalid CBOR, invalid parameters, duplicate init)
-- `3`: `NOT_AUTHORIZED` (required principal/account did not authorize)
-- `4`: `BAD_PHASE` (outside commit/reveal/clear time window)
-- `5`: `ROUND_EXISTS`
-- `6`: `ROUND_ABSENT`
-- `7`: `ROUND_FULL` (`bidders.len() >= 6`)
-- `8`: `ALREADY_COMMITTED`
-- `9`: `BAD_COMMITMENT` (preimage does not match `commitHash`)
-- `10`: `INSUFFICIENT_DEPOSIT` (`deposit < ceil_cost(quantity, maxPriceNum)`)
-- `11`: `ALREADY_REVEALED`
-- `12`: `ALREADY_CLEARED`
-- `13`: `ALREADY_SETTLED`
+Those of `crates/contracts/solver_auction/src/lib.rs`; `packages/kit/src/auction.ts` has the same codecs. State: `init`, and `round/` with the round's id.
 
 ---
 
@@ -240,7 +179,7 @@ Instead, **declarative intent rows + solver competition** resolve routing cleanl
 
 1. **User / Agent Expresses Intent:** The user lays a conditioned row (`03-RESOURCES-AND-AUTHORITY.md`) holding `maxIn` of `inputAsset` with terms requiring at least `minOut` of `outputAsset` paid back to `user` before `deadlineMs`, and publishes a signed `SolverIntent` off-log (or in a shared intent topic).
 2. **Solvers Compete Off-Log (or via Commit-Reveal Auction):** Competing solvers inspect current state trees across all available liquidity sources (AMM pools, order books, batch auctions, private inventory) and compute concrete `SolverOffer`s promising `outAmount >= minOut` for `inAmount <= maxIn`.
-3. **Deterministic Winner Selection (`select_best_solver`):**
+3. **Deterministic winner selection (design; `select_best_solver` is a function that isn't written):**
    - `SOLVER_INTENT_TAG = "chronolog-ledger/solver-intent/v1"`.
    - `intentHash = SHA-256(SOLVER_INTENT_TAG || cbor(SolverIntent))`.
    - Among all valid offers matching `intentHash` with `inAmount <= maxIn` and `outAmount >= minOut`, `select_best_solver` deterministically selects the offer with the **highest `outAmount`**, breaking ties by lowest `inAmount` (if variable) and then smallest 32-byte `solverId`.
@@ -280,5 +219,5 @@ SolverOffer := {
 | Anti-MEV order independence | Canonical `(max_price_num DESC, bidder_id ASC)` sort + commit-reveal | `auction::clear_uniform_batch` (§3.3) |
 | Exact asset & deposit conservation | Kernel atomic takes + `cost + refund == deposit` + `sold + unsold == supply` | Kernel + `auction` base (§3.3) |
 | Bounded ask footprint | `MAX_BIDDERS = 6` -> `<= 7` reads, `<= 14` pays (`<= MAX_OF_ASK = 16`) | `solver_auction` contract (§3.2) |
-| Unconditional liveness / exit | Permissionless `ClearRound` + individual `ReclaimUnrevealed` after `revealEndMs` | `solver_auction` contract (§3.2) |
-| Cross-pool routing without reentrancy | Declarative intent rows + deterministic `select_best_solver` | Kernel rows + `auction::select_best_solver` (§4) |
+| Unconditional liveness / exit | Anybody may clear from `revealEndMs` on, which pays everybody back | `solver_auction` contract (§3.2) |
+| Cross-pool routing without reentrancy | A row that says what it wants for itself; whoever fills it best takes it | Kernel rows (§4); choosing among solvers is not built |

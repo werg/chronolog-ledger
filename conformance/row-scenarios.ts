@@ -1,5 +1,5 @@
-import { fromHex, toHex, TransitionIntent, type Laying, type Named, type RowTerms } from '@chronolog-ledger/core'
-import { capture, hold, handBack, untilDay, DAY_MS, type RowFrom, type Signer, type Taking } from '@chronolog-ledger/kit'
+import { fromHex, toHex, TransitionIntent, type Named, type RowTerms } from '@chronolog-ledger/core'
+import { capture, hold, handBack, untilDay, DAY_MS, type LayingInput, type RowFrom, type Signer, type Taking } from '@chronolog-ledger/kit'
 import { world } from './ledger-scenarios.js'
 import { alice, bob, carol, dave, destroy, encode, fixed, has, make, random, Scenario, SIGNERS, tell, times, type Draft, type Of, type Plan, type Random } from './ledger-fixtures.js'
 
@@ -12,7 +12,7 @@ const terms = (of: Of, least: bigint, more: Partial<RowTerms> = {}): RowTerms =>
 /** Whoever says a take signs, but for what `signs` changes. */
 const signs = (...who: Signer[]) => ({ edit: (b: Draft) => { b.signers = who.map(x => x.principalId).sort((x, y) => Buffer.compare(x, y)) } })
 const own = (who: Signer, of: Of): RowFrom => ({ owner: who.principalId, resourceId: of.resourceId })
-const give = (from: Signer, of: Of, amount: bigint, to: Signer, laid?: Laying): Taking => ({ from: own(from, of), amount, to: to.principalId, by: from.principalId, ...(laid ? { laid } : {}) })
+const give = (from: Signer, of: Of, amount: bigint, to: Signer, laid?: LayingInput): Taking => ({ from: own(from, of), amount, to: to.principalId, by: from.principalId, ...(laid ? { laid } : {}) })
 /** What lies in a row, where only a thing would have to know it. */
 const UNSAID = fixed(0)
 const take = (row: Uint8Array, amount: bigint, by: Signer, to = by): Taking => ({ from: { rowId: row, resourceId: UNSAID }, amount, by: by.principalId, to: to.principalId })
@@ -98,7 +98,7 @@ function loan(): Scenario[] {
   // Only whoever lays the pledge may have it back, for 11, within 90 days
   const back = (more: Partial<RowTerms> = {}): RowTerms => terms(w.usd, 11n, { by: layer, only: layer, until: days(90), bound: true, ...more })
   const [offer] = s.run('Alice offers 10 for a watch', { takes: [give(alice, w.usd, 10n, alice, { terms: terms(w.gold, 1n, { per: null, until: day(50) }), form: back() })] }).rows as [Uint8Array]
-  const pledge = (laid: Laying | null, more: Partial<Taking> = {}): Plan => ({ takes: [take(offer, 10n, bob), { ...give(bob, w.gold, 1n, alice), laid, ...more }] })
+  const pledge = (laid: LayingInput | null, more: Partial<Taking> = {}): Plan => ({ takes: [take(offer, 10n, bob), { ...give(bob, w.gold, 1n, alice), laid, ...more }] })
   s.on(5).run('a watch without terms', pledge(null), little)
   s.run('on easier terms', pledge({ terms: back({ least: 1n }), form: null }), little)
   s.run('the same day, said otherwise', pledge({ terms: back({ until: day(95) }), form: null }), little)

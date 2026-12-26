@@ -80,7 +80,7 @@ def destroyed (a : Accepted) : List SupplyOf := a.settled.takes.filterMap fun t 
   | .one _ => none
 /-- What `NoCollision` asks, over what there is. -/
 abbrev Clear (s : LedgerState) (a : Accepted) : Prop :=
-  (((List.range maxLaid).map (rowId a.prepared.id)).Nodup ∧ ∀ i < maxLaid, rowId a.prepared.id i ∉ s.laid.map Prod.fst) ∧ OneName (things a.next ++ destroyed a)
+  (((List.range maxAllLaid).map (candidateRowId a.prepared.id)).Nodup ∧ ∀ i < maxAllLaid, candidateRowId a.prepared.id i ∉ s.laid.map Prod.fst) ∧ OneName (things a.next ++ destroyed a)
 
 theorem nodup_range {α : Type} {f : Nat → α} {n : Nat} (h : ((List.range n).map f).Nodup) {i j : Nat} (hi : i < n) (hj : j < n) (e : f i = f j) : i = j := by
   have at_ : ∀ {k}, k < n → ((List.range n).map f)[k]? = some (f k) := fun hk => by simp [hk]
@@ -174,7 +174,7 @@ def pays : TransitionIntent := ⟨{ body "alice" "pays" with
     { row := 0, amount := many 30, by_ := whoIs "alice", to_ := .one (whoIs "bob"), laid := none },
     { row := 0, amount := many 10, by_ := whoIs "alice", to_ := .one gate, laid := none },
     { row := 0, amount := many 5, by_ := whoIs "alice", to_ := .one (whoIs "alice"),
-      laid := some ⟨{ by_ := some (placeOf (whoIs "bob")), pay := assetOf coin.resourceId, least := 0, per := 0, until_ := 1000 }, none⟩ },
+      laid := some ⟨{ by_ := some (placeOf (whoIs "bob")), pay := assetOf coin.resourceId, least := 0, per := 0, until_ := 1000 }, none, none, none⟩ },
     { row := 0, amount := many 1, by_ := whoIs "alice", to_ := .ask 0, laid := none }]
   asks := [{ thing := none, program := programName obeys, input := yes [⟨0, some (number_ 3)⟩] [] none, units := 1000, reads := [⟨none, "note".toUTF8⟩] }] }, [none]⟩
 def paysIn : BatchContext := { context 1000 with author := some (whoIs "alice") }

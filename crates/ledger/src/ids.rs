@@ -44,6 +44,10 @@ pub fn thing_id(tx: &Id, index: u32) -> Id {
 pub fn row_id(tx: &Id, index: u32) -> Id {
     Preimage::new("chronolog-ledger/row/v1").raw(tx).index(index).hash()
 }
+/// Lane `lane` of the row that take `index` of a transition lays (`lanes = Some(k)`).
+pub fn lane_row_id(tx: &Id, index: u32, lane: u32) -> Id {
+    Preimage::new("chronolog-ledger/lane-row/v1").raw(tx).index(index).index(lane).hash()
+}
 /// What a unit of a collection is called in rows: an asset of which there is one.
 pub fn unit_id(collection: &Id, unit: &Id) -> Id {
     prefixed("chronolog-ledger/unit/v1", &[*collection, *unit].concat())

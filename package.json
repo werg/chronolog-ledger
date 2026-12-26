@@ -21,7 +21,7 @@
     "bench:fold": "node --import tsx bench/fold.ts",
     "bench:page": "node --import tsx bench/page.ts",
     "bench:transfers": "node --import tsx bench/transfers.ts",
-    "check:all": "node scripts/check-all.ts"
+    "check:all": "node --import tsx scripts/check-all.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

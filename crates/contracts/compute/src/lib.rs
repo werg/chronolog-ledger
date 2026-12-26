@@ -1,18 +1,21 @@
-//! A 3-tier verified compute market (Spec 23): settles metered compute jobs across
-//! - Tier 1: deterministic ZK-proven execution (`chronolog-ledger/compute/zk-receipt/v1`),
-//! - Tier 2: confidential enclave attested execution (`chronolog-ledger/compute/tee-attestation/v1`),
-//! - Tier 3: optimistic collateral-bonded execution with challenge window, slashing
-//!   (`chronolog-ledger/compute/dispute-verdict/v1`), and statistical fingerprint audits
-//!   (`chronolog-ledger/compute/fingerprint-audit/v1`).
+//! A market for computation (Spec 23): a buyer lays down the price, a provider delivers, and what each is owed follows from the tokens used and the time taken.
 //!
-//! Pure arithmetic, conservation, SLA penalties, slashing splits, and integer reputation live in `compute_sla`.
-//! Zero classical cryptography enters this module: all receipts, attestations, verdicts, and audits are
-//! verified by the ledger kernel as strictly post-quantum ML-DSA-65 signed statements.
+//! What makes a delivery count depends on the job's tier:
+//! 1. the arbitrator signs that it has checked a proof of the run (`zk-receipt/v1`),
+//! 2. the arbitrator signs that it has checked the enclave's attestation (`tee-attestation/v1`),
+//! 3. nobody signs, the provider's bond stands for it, and until `challenge_ms` have passed anybody may dispute it.
+//!
+//! The market checks no proof and no attestation itself: it believes its arbitrator, whom whoever begins the market names and everybody in it sees.
+//!
+//! A job is named by the market, its buyer and the buyer's own count of jobs. So no job's name ever comes again, and a word signed about one says nothing about
+//! another, here or in another market. An audit names the market and how many came before it.
+//!
+//! `compute_sla` has all the arithmetic.
 use compute_sla::{
     apply_latency_sla, bill_tokens, bond_required, can_withdraw, effective_bond_bps, lock_bond, slash_split,
 };
 use contract::account::says;
-use contract::{choice, decode, record, statement_type, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
+use contract::{choice, decode, prefixed, record, statement_type, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
 use std::rc::Rc;
 
 const STATUS_OPEN: u32 = 0;
@@ -27,6 +30,8 @@ const WRONG_STATE: No = No(7);
 const TOO_EARLY: No = No(8);
 const TOO_LATE: No = No(9);
 const BILLING_INVALID: No = No(10);
+const NOT_OFFERED: No = No(11);
+const OUT_OF_TURN: No = No(12);
 
 const ZK_RECEIPT_TYPE: &str = "chronolog-ledger/compute/zk-receipt/v1";
 const TEE_ATTESTATION_TYPE: &str = "chronolog-ledger/compute/tee-attestation/v1";
@@ -34,12 +39,17 @@ const DISPUTE_VERDICT_TYPE: &str = "chronolog-ledger/compute/dispute-verdict/v1"
 const FINGERPRINT_AUDIT_TYPE: &str = "chronolog-ledger/compute/fingerprint-audit/v1";
 
 record! {
-    /// Market-wide settlement and reputation parameters stored at key `b"market"`.
+    /// Stands at `market`.
     MarketConfig {
         asset: Id = "asset",
+        /// How long the arbitrator has for a dispute. After that the delivery stands and the challenger has their bond back.
+        dispute_ms: u64 = "disputeMs",
         arbitrator: Id = "arbitrator",
         challenge_ms: u64 = "challengeMs",
+        /// The challenger's share of a slashed bond.
         challenger_bps: u64 = "challengerBps",
+        /// What a challenge costs if it is wrong, as a share of the job's escrow.
+        challenge_bond_bps: u64 = "challengeBondBps",
         bond_multiplier_bps: u64 = "bondMultiplierBps",
         /// Maximum failed statistical fingerprint audits before automatic provider suspension (`0` = no auto-suspend).
         max_fingerprint_fails: u64 = "maxFingerprintFails",
@@ -53,7 +63,10 @@ record! {
         owner: Id = "owner",
         active: bool = "active",
         slashes: u64 = "slashes",
+        /// The provider's offer: no job runs longer, and none pays less. Whoever wants no more jobs offers no time.
+        longest_ms: u64 = "longestMs",
         sla_misses: u64 = "slaMisses",
+        least_per_1k: Amount = "leastPer1k",
         locked_bond: Amount = "lockedBond",
         registered_ms: u64 = "registeredMs",
         completed_jobs: u64 = "completedJobs",
@@ -82,6 +95,7 @@ record! {
         tokens_used: u64 = "tokensUsed",
         delivered_ms: u64 = "deliveredMs",
         model_digest: Id = "modelDigest",
+        challenged_ms: u64 = "challengedMs",
         challenge_bond: Amount = "challengeBond",
         output_commitment: Option<Id> = "outputCommitment",
         prompt_commitment: Id = "promptCommitment",
@@ -126,7 +140,10 @@ record! {
 record! {
     /// Signed statement payload for statistical fingerprint audits (`chronolog-ledger/compute/fingerprint-audit/v1`).
     FingerprintAudit {
+        market: Id = "market",
         method: Rc<str> = "method",
+        /// How many audits of this provider the market has seen before.
+        number: u64 = "number",
         passed: bool = "passed",
         provider: Id = "provider",
         score_ppm: u64 = "scorePpm",
@@ -142,14 +159,18 @@ choice! {
     Wish {
         Begin = "begin" {
             asset: Id = "asset",
+            dispute_ms: u64 = "disputeMs",
             arbitrator: Id = "arbitrator",
             challenge_ms: u64 = "challengeMs",
             challenger_bps: u64 = "challengerBps",
+            challenge_bond_bps: u64 = "challengeBondBps",
             bond_multiplier_bps: u64 = "bondMultiplierBps",
             max_fingerprint_fails: u64 = "maxFingerprintFails"
         },
         RegisterProvider = "registerProvider" {
             provider: Id = "provider",
+            longest_ms: u64 = "longestMs",
+            least_per_1k: Amount = "leastPer1k",
             bond_deposit: Amount = "bondDeposit"
         },
         WithdrawBond = "withdrawBond" {
@@ -159,9 +180,10 @@ choice! {
         OpenJob = "openJob" {
             tier: u32 = "tier",
             buyer: Id = "buyer",
-            job_id: Id = "jobId",
             sla_ms: u64 = "slaMs",
             escrow: Amount = "escrow",
+            /// How many jobs the buyer has opened in this market before.
+            number: u64 = "number",
             provider: Id = "provider",
             max_tokens: u64 = "maxTokens",
             deadline_ms: u64 = "deadlineMs",
@@ -185,8 +207,7 @@ choice! {
         },
         Challenge = "challenge" {
             job_id: Id = "jobId",
-            challenger: Id = "challenger",
-            challenge_bond: Amount = "challengeBond"
+            challenger: Id = "challenger"
         },
         ResolveDispute = "resolveDispute" {
             job_id: Id = "jobId",
@@ -208,6 +229,14 @@ fn prov_key(id: &Id) -> Vec<u8> {
 
 fn job_key(id: &Id) -> Vec<u8> {
     [b"job/", &id[..]].concat()
+}
+
+fn buyer_key(id: &Id) -> Vec<u8> {
+    [b"buyer/", &id[..]].concat()
+}
+
+fn job_id(market: &Id, buyer: &Id, number: u64) -> Id {
+    prefixed("chronolog-ledger/compute/job/v1", &[&market[..], buyer, &number.to_be_bytes()].concat())
 }
 
 fn passed(from_ms: u64, duration_ms: u64, now_ms: u64) -> bool {
@@ -270,13 +299,15 @@ fn has_dispute_verdict(q: &Question, arbitrator: &Id, job_id: &Id, provider_chea
     })
 }
 
-fn has_fingerprint_audit(q: &Question, auditor: &Id, provider: &Id, audit_passed: bool) -> bool {
+fn has_fingerprint_audit(q: &Question, auditor: &Id, provider: &Id, number: u64, audit_passed: bool) -> bool {
     let kind = statement_type(FINGERPRINT_AUDIT_TYPE);
     q.statements.iter().any(|s| {
         s.core.type_id == kind
             && s.core.signers.contains(auditor)
             && decode::<FingerprintAudit>(&s.core.payload).is_ok_and(|a| {
-                a.provider == *provider
+                a.market == q.me
+                    && a.provider == *provider
+                    && a.number == number
                     && a.passed == audit_passed
                     && !a.method.is_empty()
                     && a.sample_count > 0
@@ -294,24 +325,29 @@ fn answer(q: &Question) -> Result<Yes, No> {
         (
             Wish::Begin {
                 asset,
+                dispute_ms,
                 arbitrator,
                 challenge_ms,
                 challenger_bps,
+                challenge_bond_bps,
                 bond_multiplier_bps,
                 max_fingerprint_fails,
             },
             None,
         ) => {
-            if challenger_bps > 10_000 {
+            // Where one can challenge, that costs something and ends
+            if challenger_bps > 10_000 || (challenge_ms > 0 && (dispute_ms == 0 || challenge_bond_bps == 0)) {
                 return Err(MALFORMED);
             }
             yes.put(
                 market_at,
                 &MarketConfig {
                     asset,
+                    dispute_ms,
                     arbitrator,
                     challenge_ms,
                     challenger_bps,
+                    challenge_bond_bps,
                     bond_multiplier_bps,
                     max_fingerprint_fails,
                 },
@@ -326,7 +362,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
 fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result<(), No> {
     match wish {
         Wish::Begin { .. } => return Err(MALFORMED),
-        Wish::RegisterProvider { provider, bond_deposit } => {
+        Wish::RegisterProvider { provider, longest_ms, least_per_1k, bond_deposit } => {
             if !says(q, &provider) {
                 return Err(NOT_AUTHORIZED);
             }
@@ -341,7 +377,9 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
                     owner: provider,
                     active: true,
                     slashes: 0,
+                    longest_ms,
                     sla_misses: 0,
+                    least_per_1k,
                     locked_bond: Amount::ZERO,
                     registered_ms: q.at_ms,
                     completed_jobs: 0,
@@ -358,6 +396,8 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
                     }
                     let next_bond = p.bond.low().checked_add(deposit).ok_or(MALFORMED)?;
                     p.bond = Amount::from_u128(next_bond);
+                    p.longest_ms = longest_ms;
+                    p.least_per_1k = least_per_1k;
                     p
                 }
             };
@@ -385,9 +425,9 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
         Wish::OpenJob {
             tier,
             buyer,
-            job_id,
             sla_ms,
             escrow,
+            number,
             provider,
             max_tokens,
             deadline_ms,
@@ -411,15 +451,22 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
             if bill_tokens(max_tokens, max_tokens, price_per_1k.low(), escrow.low()).is_none() {
                 return Err(BILLING_INVALID);
             }
-            let (job_at, existing_job) = q.own::<Job>(&job_key(&job_id))?;
-            if existing_job.is_some() {
-                return Err(ALREADY_EXISTS);
+            let (count_at, count) = q.own::<u64>(&buyer_key(&buyer))?;
+            if count.unwrap_or(0) != number {
+                return Err(OUT_OF_TURN);
             }
+            yes.put(count_at, &number.checked_add(1).ok_or(MALFORMED)?);
+            let (job_at, None) = q.own::<Job>(&job_key(&job_id(&q.me, &buyer, number)))? else {
+                return Err(ALREADY_EXISTS);
+            };
             let (prov_at, Some(mut p)) = q.own::<Provider>(&prov_key(&provider))? else {
                 return Err(NOT_FOUND);
             };
             if !p.active {
                 return Err(NOT_FOUND);
+            }
+            if deadline_ms - q.at_ms > p.longest_ms || price_per_1k < p.least_per_1k {
+                return Err(NOT_OFFERED);
             }
             let bond_locked = if tier == 3 {
                 let eff_bps = effective_bond_bps(cfg.bond_multiplier_bps, p.slashes, p.fingerprint_fails);
@@ -451,6 +498,7 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
                     tokens_used: 0,
                     delivered_ms: 0,
                     model_digest,
+                    challenged_ms: 0,
                     challenge_bond: Amount::ZERO,
                     output_commitment: None,
                     prompt_commitment,
@@ -537,11 +585,17 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
             let (job_at, Some(job)) = q.own::<Job>(&job_key(&job_id))? else {
                 return Err(NOT_FOUND);
             };
-            if job.status != STATUS_DELIVERED_PENDING {
-                return Err(WRONG_STATE);
-            }
-            if !passed(job.delivered_ms, cfg.challenge_ms, q.at_ms) {
+            // A delivery stands if nobody disputed it in time, or if the arbitrator said nothing about it in theirs
+            let over = match job.status {
+                STATUS_DELIVERED_PENDING => passed(job.delivered_ms, cfg.challenge_ms, q.at_ms),
+                STATUS_CHALLENGED => passed(job.challenged_ms, cfg.dispute_ms, q.at_ms),
+                _ => return Err(WRONG_STATE),
+            };
+            if !over {
                 return Err(TOO_EARLY);
+            }
+            if let Some(challenger) = job.challenger {
+                pay(q, yes, &cfg.asset, challenger, job.challenge_bond.low())?;
             }
             let (prov_at, Some(mut p)) = q.own::<Provider>(&prov_key(&job.provider))? else {
                 return Err(NOT_FOUND);
@@ -563,16 +617,9 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
             pay(q, yes, &cfg.asset, job.buyer, buyer_refund)?;
             yes.drop(job_at);
         }
-        Wish::Challenge {
-            job_id,
-            challenger,
-            challenge_bond,
-        } => {
+        Wish::Challenge { job_id, challenger } => {
             if !says(q, &challenger) {
                 return Err(NOT_AUTHORIZED);
-            }
-            if !challenge_bond.is_u128() || challenge_bond.low() == 0 {
-                return Err(MALFORMED);
             }
             let (job_at, Some(mut job)) = q.own::<Job>(&job_key(&job_id))? else {
                 return Err(NOT_FOUND);
@@ -583,10 +630,16 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
             if passed(job.delivered_ms, cfg.challenge_ms, q.at_ms) {
                 return Err(TOO_LATE);
             }
-            yes.want(cfg.asset, challenge_bond.low());
+            // Whoever lost to their own dispute would take part of the slashed bond back
+            if challenger == job.provider {
+                return Err(NOT_AUTHORIZED);
+            }
+            let bond = bond_required(job.escrow.low(), cfg.challenge_bond_bps).ok_or(MALFORMED)?;
+            yes.want(cfg.asset, bond);
             job.status = STATUS_CHALLENGED;
             job.challenger = Some(challenger);
-            job.challenge_bond = challenge_bond;
+            job.challenged_ms = q.at_ms;
+            job.challenge_bond = Amount::from_u128(bond);
             yes.put(job_at, &job);
         }
         Wish::ResolveDispute {
@@ -671,12 +724,13 @@ fn handle(q: &Question, cfg: &MarketConfig, wish: Wish, yes: &mut Yes) -> Result
             passed: audit_passed,
             provider,
         } => {
-            if !has_fingerprint_audit(q, &cfg.arbitrator, &provider, audit_passed) {
-                return Err(NOT_AUTHORIZED);
-            }
             let (prov_at, Some(mut p)) = q.own::<Provider>(&prov_key(&provider))? else {
                 return Err(NOT_FOUND);
             };
+            let number = p.fingerprint_passes.saturating_add(p.fingerprint_fails);
+            if !has_fingerprint_audit(q, &cfg.arbitrator, &provider, number, audit_passed) {
+                return Err(NOT_AUTHORIZED);
+            }
             if audit_passed {
                 p.fingerprint_passes = p.fingerprint_passes.saturating_add(1);
             } else {

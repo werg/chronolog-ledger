@@ -66,12 +66,16 @@ def RowSource.topic : RowSource → Option Topic
   | .balance k => some (.account k.1)
   | .row id => some (.row id)
   | .supply _ => none
-/-- Where a signer's take arrives: with somebody, or as a row of its own if there are terms to it. -/
-def RowTake.lands (tx : Digest32) (t : RowTake × Nat) : Option Topic :=
-  if t.1.laid.isSome then some (.row (rowId tx t.2)) else match t.1.to_ with
-    | .one p => some (.account p)
-    | .ask i => some (.account (thingId tx i))
-    | .supply _ => none
+/-- Where a signer's take arrives: with somebody, as one row, or across `min k maxLanes` lane rows. -/
+def RowTake.landTopics (tx : Digest32) (t : RowTake × Nat) : List Topic :=
+  match t.1.laid with
+  | some l => match l.lanes with
+    | some k => (List.range (min k maxLanes)).map fun lane => .row (laneRowId tx t.2 lane)
+    | none => [.row (rowId tx t.2)]
+  | none => match t.1.to_ with
+    | .one p => [.account p]
+    | .ask i => [.account (thingId tx i)]
+    | .supply _ => []
 /-- What a transaction makes or destroys some of. -/
 def IntentBody.supplies (b : IntentBody) : List SupplyOf := b.sources.filterMap (·.supply?) ++ b.takes.filterMap (·.to_.supply?)
 
@@ -90,7 +94,7 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses 
     [(.account b.once.at_, .write)] ++
     looks.map (.account ·, .read) ++
     b.sources.filterMap (·.topic.map (·, .write)) ++
-    b.takes.zipIdx.filterMap (fun t => (RowTake.lands tx t).map (·, .add)) ++
+    (b.takes.zipIdx.flatMap (RowTake.landTopics tx)).map (·, .add) ++
     b.asks.zipIdx.flatMap (Ask.uses tx) ++
     b.asks.flatMap (fun a => match a.laws with
       | none => []
@@ -102,6 +106,15 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses 
     ((b.asks.map (·.program)).filter (· ∉ brought)).map (.program ·, .read) ++
     b.definitions.flatMap fun d => let id := d.resourceId; [(.asset id, .write), (.supply id, .write)]
   all.foldl Uses.use []
+/-- Same as `topicsOf`, also including the fee collector or fee asset supply topic when `Config.fees` is enabled. -/
+def topicsOfWithFees (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) (fees : Option FeeSchedule) : Uses :=
+  let base := topicsOf b tx looks
+  match fees with
+  | none => base
+  | some f =>
+    match f.collector with
+    | some c => base.use (.account c, .add)
+    | none => base.use (.supply f.asset, .write)
 /-- How many topics a transaction may name. What names more is refused. -/
 def maxNamed : Nat := 512
 
@@ -135,11 +148,11 @@ def toldUses (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List 
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply | admitted
+  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
   -- 3 is that of the devices of people
-  | .balances => 1 | .definitions => 2 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11
+  | .balances => 1 | .definitions => 2 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
 

@@ -1,6 +1,6 @@
 # 24 · Axiom-Guided Agent Programming & Provable UI Axiom Kit
 
-Status: authoritative specification for composable UI behavioral constitutions (`formal/ui/Ui/Axioms.lean`), proved autonomous-agent control interfaces (`formal/pay/AgentControl.lean`), Just-In-Time (JIT) generative verified UIs, dual-kernel admission (`packages/ui/src/agent-ui.ts`), and proof-carrying agent pull requests.
+Status: The axiom kit (`formal/ui/Ui/Axioms.lean`) and one interface that uses it (`formal/pay/AgentControl.lean`) are there and proved. **§3, §5 and §6 are design, not built:** the admission code for generated interfaces (`packages/ui/src/agent-ui.ts`) took a proof's verdict from whoever submitted it and was removed on 2026-12-26. `AgentControl` is proved about a state of its own, which is not the treasury of Spec 22: in it any writer may fund, cap and stop the agent. So it shows the method and does not control an agent.
 
 Builds directly on:
 - **Spec 01 (`01-COMPUTATION-AND-EVIDENCE.md`)**: relying parties bring their own pins; missing verification is refusal, never tacit acceptance.
@@ -38,7 +38,7 @@ When an autonomous coding agent generates a bespoke UI or treasury controller on
 
 A log publishes its default `UiAxiomBundle` alongside `rules` and `means`. A user's device maintains a personal `UiAxiomBundle` (for example, always requiring an unconditional kill-switch, strict quietness, and dual-kernel verification).
 
-`composeAxiomPolicy(logBundle, userBundle)` (`packages/ui/src/agent-ui.ts`) merges both bundles fail-closed:
+`composeAxiomPolicy(logBundle, userBundle)` merges both bundles fail-closed:
 - **Pin agreement:** `rulesHash` and `libraryPackHash` MUST match across both bundles; if both specify `guardWasmHash`, they MUST match (if only one pins it, the non-null pin is adopted).
 - **Axiom union:** The effective constitution requires the **union** of all log axioms and all user axioms (rejecting any conflicting `id → theorem/category` mapping).
 - **Foundational axiom intersection:** `allowedAxioms` is the **intersection** of `logBundle.checkerPolicy.allowedAxioms`, `userBundle.checkerPolicy.allowedAxioms`, and `STANDARD_LEAN_AXIOMS` (`propext`, `Classical.choice`, `Quot.sound`). Neither bundle may introduce a non-standard axiom (`sorryAx`, `Lean.ofReduceBool`, custom axioms).
@@ -137,7 +137,7 @@ Today's command-meaning and history-law TCB is documented in Spec 19 §8. The fo
 
 ---
 
-## 6. Canonical Schemas (`packages/ui/src/agent-ui.ts`)
+## 6. Canonical Schemas (design)
 
 All structures use canonical ledger CBOR (`@chronolog-ledger/core` `codec.record`), with strict field counts (unknown or missing fields are refused), UTF-8 text map keys, 32-byte SHA-256 digests (`codec.id`), unsigned 64-bit integer timestamps (`codec.u64`), and zero floating-point values.
 

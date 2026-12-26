@@ -2,4 +2,4 @@
 name = "auction"
 version = "0.1.0"
 edition = "2021"
-description = "Pure no_std base for MEV-resistant uniform-clearing batch auctions and deterministic intent solver selection"
+description = "What a batch of bids comes to: one price for everybody, whatever order the bids came in"

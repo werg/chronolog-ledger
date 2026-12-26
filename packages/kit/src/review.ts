@@ -1,4 +1,4 @@
-import { equalBytes, suppliedAsset, thingId, toHex, txId, type Goes, type IntentBody, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
+import { equalBytes, suppliedAsset, thingId, toHex, txId, type GivesCap, type Goes, type IntentBody, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
 import { AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
 
@@ -45,6 +45,8 @@ export interface AskedPart {
   readonly begins: boolean
   /** Where it is an account that several decide about. */
   readonly wish: AccountWish | null
+  /** Optional per-asset spend ceiling declared on this ask (Spec 18 §6). */
+  readonly maxGives: readonly GivesCap[] | null
   /** Explicit signer scope (Spec 18 §6), or null if all transaction signers are visible to this ask. */
   readonly forSigners: readonly Uint8Array[] | null
   /** Whether any of `who`'s signatures speak to this ask. */
@@ -116,7 +118,7 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
     if (!wish && me(thing) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
     const rights = !wish || !a.thing || !me(thing) || !speaksToMe ? [] : 'rights' in wish ? wish.rights : wish.kind === 'pass' ? [wish.right] : []
     for (const { id, terms: t } of rights) if (t.total === null && t.period === null) concerns.push({ kind: 'unlimited-right', ask: i, right: toHex(id) })
-    return { thing, program: a.program, begins: !a.thing, wish, forSigners: a.forSigners, speaksToMe }
+    return { thing, program: a.program, begins: !a.thing, wish, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe }
   })
   const lineOf = (t: { row: number; amount: bigint; to: Goes; laid: Laying | null }): Line[] => {
     const row = rows[t.row]

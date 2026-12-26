@@ -43,6 +43,7 @@ def askShape (signers : List PrincipalId) (a : Ask) : Prop :=
   a.input.size ≤ maxInputBytes ∧ a.lays ≤ maxOfAsk ∧ a.pays.length ≤ maxOfAsk ∧ a.reads.length ≤ maxOfAsk ∧ a.reads.Nodup ∧
   (∀ k ∈ a.reads, 0 < k.key.size ∧ k.key.size ≤ maxKeyBytes ∧ (k.at_.isSome → k.at_ ≠ a.thing)) ∧
   (∀ own ∈ a.instead, a.thing.isSome ∧ a.laws = some (lawsId a.program own.rest)) ∧
+  (∀ caps ∈ a.maxGives, caps.length ≤ maxOfAsk ∧ sortedIds (caps.map (·.of_)) ∧ ∀ c ∈ caps, c.max.val < 2^128) ∧
   ∀ fs ∈ a.forSigners, sortedIds fs ∧ ∀ s ∈ fs, s ∈ signers
 instance (signers : List PrincipalId) (a : Ask) : Decidable (askShape signers a) := by unfold askShape; infer_instance
 /-- Each thing is asked once. -/
@@ -119,7 +120,7 @@ def Dest.goes : Dest → Goes
   | .supply x => .supply x
 /-- A row as programs see it: with its terms, if it was laid. -/
 def shownRow (x : RowSource × Rows.Row) : CborVal := fields [
-  ("laid", match x.1 with | .row _ => (Laying.mk x.2.toCond x.2.form).encode | _ => .null),
+  ("laid", match x.1 with | .row _ => (Laying.mk x.2.toCond x.2.form none x.2.standing).encode | _ => .null),
   ("owner", .bytes (principalOf x.2.owner)), ("amount", amountBytes x.2.n), ("resourceId", .bytes (resourceOf x.2.what))]
 def shownTake (t : Go) : CborVal := fields [("by", .bytes t.by_), ("to", t.to_.goes.encode), ("row", .uint t.row),
   ("laid", nullable Laying.encode t.laid), ("amount", amountBytes t.amount.val)]
@@ -197,7 +198,8 @@ def putQuestion (answers : Answers) (q : Told) (t : Thing) : Result Answer := do
     recode "ask:no_answer" (decodeAs Read.answer raw)
 
 def givesShape (t : Gives) : Prop := 0 < t.amount.val ∧ t.amount.val < 2^128 ∧
-  (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none) ∧ ∀ l ∈ t.laid, isFixed l.terms ∧ ∀ f ∈ l.form, isFixed f
+  (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none) ∧
+  ∀ l ∈ t.laid, isFixed l.terms ∧ (∀ f ∈ l.form, isFixed f) ∧ l.lanes = none ∧ ∀ st ∈ l.standing, standingShape st
 instance (t : Gives) : Decidable (givesShape t) := by
   unfold givesShape
   have : Decidable (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none) := by split <;> infer_instance
@@ -262,6 +264,53 @@ def checkBecomes (admitted : AdmittedMap) (laws becomes : Option Digest32) : Res
   | some l, some nextProg => requireAdmitted admitted l nextProg
   | _, _ => .ok ()
 
+/-- Spend ceiling declared for asset `a` in `caps`, or `0` if unlisted (Spec 18 §6). -/
+def capOf (caps : List GivesCap) (a : Rows.Asset) : Nat :=
+  match caps.find? (fun c => assetOf c.of_ == a) with
+  | some c => c.max.val
+  | none => 0
+
+/-- Total amount of asset `a` moved by an ask's takes `takes`. -/
+def askMoved (rows : Rows.State) (takes : List Go) (a : Rows.Asset) : Nat :=
+  (takes.map fun g => match rows[g.row]? with | some r => if r.what = a then g.amount.val else 0 | none => 0).sum
+
+/-- Enforce an ask's optional per-asset spend ceiling `maxGives` (Spec 18 §6). -/
+def checkMaxGives (rows : Rows.State) (maxGives : Option (List GivesCap)) (takes : List Go) : Result Unit :=
+  match maxGives with
+  | none => .ok ()
+  | some caps =>
+    require (∀ g ∈ takes, ∀ r ∈ rows[g.row]?, (caps.any fun c => decide (assetOf c.of_ = r.what)) = true ∧ askMoved rows takes r.what ≤ capOf caps r.what)
+      "ask:exceeded_cap"
+
+/-- **Ask spend ceiling (Spec 18 §6):** when an ask declares `maxGives = some caps` and its answer passes
+    `checkMaxGives`, whatever the Wasm program returned, the total amount it moves of any asset `a` is `≤ capOf caps a`. -/
+theorem ask_gives_bounded {rows : Rows.State} {caps : List GivesCap} {takes : List Go}
+    (h : checkMaxGives rows (some caps) takes = .ok ()) (a : Rows.Asset) :
+    askMoved rows takes a ≤ capOf caps a := by
+  simp only [checkMaxGives, require_ok] at h
+  by_cases hex : ∃ g ∈ takes, ∃ r ∈ rows[g.row]?, r.what = a
+  · obtain ⟨g, hg, r, hr, rfl⟩ := hex
+    exact (h g hg r hr).2
+  · have sum_zero : ∀ {f : Go → Nat} {l : List Go}, (∀ x ∈ l, f x = 0) → (l.map f).sum = 0 := by
+      intro f l
+      induction l with
+      | nil => intro _; rfl
+      | cons g gs ih =>
+        intro hz
+        simp only [List.map_cons, List.sum_cons, hz g List.mem_cons_self, ih fun y hy => hz y (List.mem_cons_of_mem _ hy)]
+    have hz : askMoved rows takes a = 0 := by
+      unfold askMoved
+      refine sum_zero fun g hg => ?_
+      cases hr : rows[g.row]? with
+      | none => rfl
+      | some r =>
+        simp only
+        rw [ite_eq_right]
+        intro heq
+        exact hex ⟨g, hg, r, hr, heq⟩
+    rw [hz]
+    exact Nat.zero_le _
+
 def hearThing (a : Allowed) (x : (Thing × Answer) × Nat) : Result Heard :=
   match x.1.2 with
   | .no n => .error ("ask:no(" ++ toString n ++ ")")
@@ -271,6 +320,7 @@ def hearThing (a : Allowed) (x : (Thing × Answer) × Nat) : Result Heard :=
     require ((∀ p ∈ y.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true) ∧ ∀ id ∈ y.becomes, id ∈ a.brought) "ask:beyond"
     checkBecomes a.admitted t.ask.laws y.becomes
     let takes ← collect (hearTake a t x.2) (withLaid 0 y.takes)
+    checkMaxGives a.rows t.ask.maxGives takes
     .ok ⟨t, y, takes⟩
 def Heard.wants (h : Heard) : List RowWant := h.said.wants.map fun w => ⟨h.thing.id, w.of_, w.amount, w.form⟩
 
