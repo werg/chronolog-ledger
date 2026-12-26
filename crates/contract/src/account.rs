@@ -44,7 +44,17 @@ record! {
     From { id: Id = "id", tx: Id = "tx", }
 }
 record! { Taken { all: Amount = "all", latest: Amount = "latest", period: u64 = "period", } }
-record! { Right { tx: Id = "tx", from: Option<From> = "from", taken: Taken = "taken", terms: Terms = "terms", } }
+record! {
+    Right {
+        tx: Id = "tx",
+        from: Option<From> = "from",
+        taken: Taken = "taken",
+        terms: Terms = "terms",
+        /// Whether the account's members gave it, or it comes from one that they gave. Anybody can begin an account for others and write a right of
+        /// their own into it: whoever takes an account for theirs, and puts money there, goes by this.
+        agreed: bool = "agreed",
+    }
+}
 record! { NewRight { id: Id = "id", terms: Terms = "terms", } }
 record! {
     /// Something that the account keeps: a document, a list, a name. Nothing goes by it here.

@@ -1,6 +1,6 @@
 import { onceId, rowId, sha256, txId, utf8 } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
-import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, group, join, newAccount, passOn, propose, right, RULES_KEY, rules, stop } from './account.js'
+import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, group, join, newAccount, passOn, propose, Right, right, rightKey, RULES_KEY, rules, stop } from './account.js'
 import { pay } from './accounts.js'
 import { defineAsset, issue } from './assets.js'
 import { buildIntent, type IntentPlan, type Party, type Thing } from './intent.js'
@@ -92,6 +92,17 @@ it('gives rights within limits, which can be passed on and ended', () => {
   expect(l.outcome(spending(C, [part, spend], 1n))).toBe(NO_RIGHT)
   l.apply(spending(B, [spend], 50n))
   expect(l.balance(at.thing, usd)).toBe(400n)
+})
+
+it('says which rights the members gave, and which somebody else wrote in as they began it for them', () => {
+  const { l, usd, dollars, at } = shared(rules(group(1, A))), mine = name('mine'), theirs = name('theirs'), part = name('part')
+  const agreed = (thing: Uint8Array, id: Uint8Array) => Right.decode(l.state.said(thing, rightKey(id))!).agreed
+  l.apply(decide(at, { signers: [A] }, { rights: [right(mine, usd.resourceId, B, { total: 5n, depth: 1 })] }))
+  l.apply(passOn(at, { signers: [B] }, [mine], right(part, usd.resourceId, C, { total: 1n })))
+  // Alice begins one for herself, and Bob one for Alice, with a right for himself in it
+  const [own] = l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, A)), { rights: [right(mine, usd.resourceId, D, { total: 5n })] }), ...dollars(5n) }))
+  const [trap] = l.apply({ asks: [newAccount(account.id, rules(group(1, A)), { rights: [right(theirs, usd.resourceId, B)] })], signers: [B] })
+  expect([agreed(at.thing, mine), agreed(at.thing, part), agreed(own!, mine), agreed(trap!, theirs)]).toEqual([true, true, true, false])
 })
 
 it('issues an asset, and lets others make some of it', () => {

@@ -2,76 +2,140 @@ import Pay
 open Ui
 
 /-!
-# Paying small amounts at once, up to a limit (Spec 19 §4)
+# Paying small amounts at once, up to so much a day (Spec 19 §4)
 
-Somebody's money is their passkey's, and each payment of it is signed in the approval window. Out of it they can lay so much aside for one device, for some days (a `purse` of the
-kit). A payment that fits is taken out of that and signed with the device's own key; every other goes on in the window. The limit is no word of this app: the ledger has no more in
-that row, whatever the device signs (`device_reaches`). From any device with the passkey they can take it back, such as when one is lost.
+Somebody's money is their passkey's, and each payment of it is signed in the approval window. Some of it they can put into an account of theirs (`crates/contracts/account`), of which
+the passkey is the only member, and let a device pay out of that up to so much a day, for some days. A payment that fits is signed with the device's own key; every other goes on in
+the window. The limit is no word of this app: the account's program lets no more go in a day, whatever the device signs (`never_more_in_a_period`, `crates/contracts/rights/proof`).
+From any device with the passkey they can end that or take the money back, such as when one is lost.
 -/
 
 namespace Pocket
 open ChronologLedger
 
-/-- What lies on the ledger for a device. -/
-structure Aside where
-  /-- `row`, as a text. -/
+/-- That a device may pay out of the purse, as it stands on the ledger. -/
+structure Right where
+  /-- `key`, as a text. -/
   id : String
-  row : ByteArray
+  key : ByteArray
+  /-- How much a day. A day ends at midnight UTC. -/
+  each : Nat
+  /-- What of that is left today. -/
   left : Nat
   /-- For the device that shows this. -/
   here : Bool
-  /-- The last day on which the device can pay from it is not over. After that it is only the passkey's to take. -/
+  /-- It has begun and is not over. -/
   live : Bool
   /-- The day on which it ends. -/
   until_ : String
+/-- The account. It is the passkey's alone, and every right in it was given by that. -/
+structure Purse where
+  thing : ByteArray
+  has : Nat
+  rights : List Right
 structure State where
   /-- The passkey's money, and whom it can pay. -/
   pay : Pay.State
   /-- Who this device is on the ledger. -/
   device : ByteArray
-  asides : List Aside
+  /-- The program of such accounts. -/
+  program : ByteArray
+  /-- The days since 1970 that are over. -/
+  today : Nat
+  /-- None yet: then the first `allow` begins one. -/
+  purse : Option Purse
 
 inductive Command
   | pay (p : Pay.Payment)
-  /-- Lay aside for this device. -/
-  | fill (much days : Nat)
-  | back (id : String)
+  /-- Let this device pay `each` a day for so many days, in place of what it may now, and put in `much` for that. -/
+  | allow (much each days : Nat)
+  /-- A device may pay no more. -/
+  | stop (id : String)
+  /-- All that is in it goes back, and no device may pay. -/
+  | back
 
-/-- What a payment comes out of without the passkey, if it fits anywhere. -/
-def State.fits (s : State) (much : Nat) : Option Aside := s.asides.find? fun a => a.here && a.live && much ≤ a.left
-def State.byId (s : State) (id : String) : Option Aside := s.asides.find? (·.id = id)
+/-- What a payment goes by without the passkey, if it fits. -/
+def State.fits (s : State) (much : Nat) : Option (Purse × Right) := s.purse.bind fun u =>
+  if much ≤ u.has then (u.rights.find? fun r => r.here && r.live && much ≤ r.left).map (u, ·) else none
 /-- What there is for a payment of so much. -/
 def State.source (s : State) (much : Nat) : Pay.State := match s.fits much with
-  | some a => { s.pay with me := { s.pay.me with has := max a.left s.pay.me.has } }
+  | some (u, _) => { s.pay with me := { s.pay.me with has := max u.has s.pay.me.has } }
   | none => s.pay
+def State.inPurse (s : State) : Nat := (s.purse.map (·.has)).getD 0
+def State.right (s : State) (id : String) : Option (Purse × Right) := s.purse.bind fun u => (u.rights.find? (·.id = id)).map (u, ·)
 
--- ---- What it is on the ledger
+-- ---- What it is on the ledger: just what `@chronolog-ledger/kit` makes (`packages/kit/src/account.ts`)
 
-def entry (s : State) (once : Digest32) (who : PrincipalId) (from_ : RowSource) (much : U256) (to : PrincipalId) (laid : Option Laying) : IntentBody :=
-  { logId := s.pay.currency.logId, domainId := s.pay.currency.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨who, once⟩, signers := [who],
-    sources := [from_], takes := [⟨0, much, who, .one to, laid⟩] }
+def DAY_MS : Nat := 86400000
+/-- The kit's `DEFAULT_ASK_UNITS`. -/
+def ASK_UNITS : Nat := 4000
+def RULES_KEY : ByteArray := "rules".toUTF8
+def rightKey (id : ByteArray) : ByteArray := "right/".toUTF8 ++ id
+def none_ : CborVal := .array []
+
+def newRight (s : State) (id : ByteArray) (each days : Nat) : CborVal := fields [("id", .bytes id), ("terms", fields [
+  ("of", .bytes s.pay.currency.asset), ("holder", .bytes s.device), ("to", .null), ("mints", .bool false), ("total", .null), ("once", .null),
+  ("period", fields [("ms", .uint DAY_MS), ("amount", amountBytes each)]), ("fromMs", .uint 0), ("untilMs", .uint ((s.today + days) * DAY_MS)), ("depth", .uint 0)])]
+def give (much : Nat) (to : PrincipalId) : CborVal := fields [("row", .uint 0), ("amount", amountBytes much), ("to", (Goes.one to).encode), ("laid", .null)]
+def begins (s : State) (right : CborVal) : CborVal := fields [("kind", .text "begin"), ("notes", none_), ("rights", .array [right]), ("rules", fields [
+  ("own", fields [("members", .array [fields [("who", .bytes s.pay.me.key), ("weight", .uint 1)]]), ("threshold", .uint 1)]), ("waitMs", .uint 0), ("helpers", .null)])]
+/-- On the word of the passkey, its only member. -/
+def acts (gives rights : List CborVal) (ends : List ByteArray) : CborVal :=
+  fields [("kind", .text "act"), ("gives", .array gives), ("wants", none_), ("rights", .array rights), ("revokes", byteStrings ends), ("notes", none_)]
+/-- On the word of the device, by its right. -/
+def takes (s : State) (r : Right) (much : Nat) (to : PrincipalId) : CborVal :=
+  fields [("kind", .text "take"), ("asset", .bytes s.pay.currency.asset), ("right", .bytes r.key), ("uses", amountBytes 0), ("gives", .array [give much to])]
+
+def ask (s : State) (thing : Option PrincipalId) (reads : List ByteArray) (pays : List Pays) (input : ByteArray) : Ask :=
+  { thing, program := s.program, input, units := ASK_UNITS, reads := reads.map (⟨none, ·⟩), pays }
+def entry (s : State) (once : Once) (who : PrincipalId) (sources : List RowSource) (takes : List RowTake) (a : Ask) : IntentBody :=
+  { logId := s.pay.currency.logId, domainId := s.pay.currency.domainId, validUntilMs := (untilMinute once.id).map (· * 60000), once, signers := [who], sources, takes, asks := [a] }
+def written (v : CborVal) : Option ByteArray := (encodeLedgerCbor v).toOption
+
+/-- What the device's own key signs: that so much goes out of the purse, by its right. -/
+def draw (s : State) (once : Digest32) (u : Purse) (r : Right) (to : PrincipalId) (input : ByteArray) : IntentBody :=
+  entry s ⟨s.device, once⟩ s.device [.balance (u.thing, s.pay.currency.asset)] [] (ask s (some u.thing) [rightKey r.key] [⟨s.pay.currency.asset, some to⟩] input)
+
 def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
-  | .pay p => if h : p.much < 2^256 then some (match s.fits p.much with
-      | some a => entry s once s.device (.row a.row) ⟨p.much, h⟩ p.to none
-      | none => Pay.Payment.body s.pay.at_ p.to ⟨p.much, h⟩ once) else none
-  | .fill much days => if h : much < 2^256 then
-      some (entry s once s.pay.me.key (.balance (s.pay.me.key, s.pay.currency.asset)) ⟨much, h⟩ s.pay.me.key
-        (some ⟨{ by_ := some (placeOf s.device), pay := assetOf s.pay.currency.asset, until_ := 0, days }, none⟩))
+  | .pay p => if h : p.much < 2^256 then (match s.fits p.much with
+      | some (u, r) => (written (takes s r p.much p.to)).map (draw s once u r p.to)
+      | none => some (Pay.Payment.body s.pay.at_ p.to ⟨p.much, h⟩ once)) else none
+  | .allow much each days => if h : much < 2^256 then
+      let mine := RowSource.balance (s.pay.me.key, s.pay.currency.asset)
+      match s.purse with
+      | none => (written (begins s (newRight s once each days))).map fun input =>
+          entry s ⟨s.pay.me.key, once⟩ s.pay.me.key [mine] [⟨0, ⟨much, h⟩, s.pay.me.key, .ask 0, none⟩] (ask s none [RULES_KEY, rightKey once] [] input)
+      | some u =>
+          let old := (u.rights.filter (·.here)).map (·.key)
+          (written (acts [] [newRight s once each days] old)).map fun input =>
+            entry s ⟨u.thing, once⟩ s.pay.me.key (if much = 0 then [] else [mine]) (if much = 0 then [] else [⟨0, ⟨much, h⟩, s.pay.me.key, .one u.thing, none⟩])
+              (ask s (some u.thing) (RULES_KEY :: rightKey once :: old.map rightKey) [] input)
     else none
-  | .back id => (s.byId id).bind fun a => if h : a.left < 2^256 then some (entry s once s.pay.me.key (.row a.row) ⟨a.left, h⟩ s.pay.me.key none) else none
+  | .stop id => (s.right id).bind fun (u, r) => (written (acts [] [] [r.key])).map fun input =>
+      entry s ⟨u.thing, once⟩ s.pay.me.key [] [] (ask s (some u.thing) [RULES_KEY, rightKey r.key] [] input)
+  | .back => s.purse.bind fun u =>
+      let all := u.rights.map (·.key)
+      (written (acts (if u.has = 0 then [] else [give u.has s.pay.me.key]) [] all)).map fun input =>
+        entry s ⟨u.thing, once⟩ s.pay.me.key (if u.has = 0 then [] else [.balance (u.thing, s.pay.currency.asset)]) []
+          (ask s (some u.thing) (RULES_KEY :: all.map rightKey) (if u.has = 0 then [] else [⟨s.pay.currency.asset, some s.pay.me.key⟩]) input)
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.body s once).bind fun b => (encodeLedgerCbor (encodeIntentBody b)).toOption
 
 -- ---- What the owner says of it
 
-def Aside.whose (a : Aside) : String := if a.here then "This device" else "Another device"
+def Right.whose (r : Right) : String := if r.here then "This device" else "Another device"
+/-- More a day than there is in it would only look like a limit. -/
+def State.sane (s : State) (much each days : Nat) : Bool :=
+  s.pay.dispute.isNone && much ≤ s.pay.me.has && 0 < each && each ≤ s.inPurse + much && each < 2^128 && 0 < days && safeText s.pay.currency.name
 def means (s : State) (me : String) : Command → Option Sentence
   | .pay p => Pay.means (s.source p.much) me p
-  | .fill much days =>
-      if s.pay.dispute.isNone && 0 < much && much ≤ s.pay.me.has && 0 < days && safeText s.pay.currency.name then
-        some ⟨.sheet, "Pay without your passkey, up to a limit", [⟨"All that this device can pay", s.pay.money much⟩, ⟨"For so many days", days.repr⟩], some "Set it aside", "en"⟩
+  | .allow much each days =>
+      if s.sane much each days then
+        some ⟨.sheet, "Pay without your passkey, up to a limit", [⟨"This device can pay each day", s.pay.money each⟩, ⟨"You put in for that", s.pay.money much⟩, ⟨"For so many days", days.repr⟩], some "Allow it", "en"⟩
       else none
-  | .back id => (s.byId id).map fun a =>
-      ⟨.sheet, "Take back what was set aside", [⟨"How much", s.pay.money a.left⟩, ⟨"Who can pay with it now", a.whose⟩, ⟨"Its number", a.id⟩], some "Take it back", "en"⟩
+  | .stop id => (s.right id).map fun (_, r) =>
+      ⟨.sheet, "End paying without your passkey", [⟨"Who can pay now", r.whose⟩, ⟨"Each day", s.pay.money r.each⟩, ⟨"Its number", r.id⟩], some "End it", "en"⟩
+  | .back => s.purse.map fun u =>
+      ⟨.sheet, "Take back what you put in", [⟨"How much", s.pay.money u.has⟩, ⟨"What ends", "No device can pay without your passkey any more"⟩], some "Take it back", "en"⟩
 
 def rules : Signed where
   State := State
@@ -79,8 +143,6 @@ def rules : Signed where
   means := means
   bytes := Command.bytes
 
-private theorem source_same (s : State) (n : Nat) : (s.source n).others = s.pay.others ∧ (s.source n).currency = s.pay.currency := by
-  unfold State.source; split <;> exact ⟨rfl, rfl⟩
 private theorem money_inj {s : Pay.State} {a b : Nat} (h : s.money a = s.money b) : a = b :=
   (Pay.amount_then (by simpa only [Pay.State.money, String.append_assoc] using h)).1
 
@@ -99,74 +161,115 @@ theorem same_effect : rules.SameEffect := by
       have hd : Pay.means (s.source q.much) me q = some w := hd
       rw [← much] at hd
       rw [Pay.same_payment (me := me) hc hd]
-    | fill | back =>
+    | allow | stop | back =>
       obtain ⟨_, _, _, rfl, _⟩ := Pay.means_sound (me := me) hc
       simp only [rules, means] at hd
       first | (split at hd <;> simp at hd) | simp at hd
-  | fill n k =>
+  | allow n e k =>
     simp only [rules, means] at hc
     split at hc <;> cases hc
     cases d with
     | pay q => obtain ⟨_, _, _, e, _⟩ := Pay.means_sound (me := me) hd; simp at e
-    | fill n' k' =>
+    | allow n' e' k' =>
       simp only [rules, means] at hd
       split at hd <;> simp at hd
-      rw [money_inj hd.1, hd.2]
-    | back => simp [rules, means] at hd
-  | back i =>
+      rw [money_inj hd.1, money_inj hd.2.1, hd.2.2]
+    | stop | back => simp [rules, means] at hd
+  | stop i =>
     simp only [rules, means, Option.map_eq_some_iff] at hc
-    obtain ⟨a, ha, rfl⟩ := hc
+    obtain ⟨⟨u, r⟩, hr, rfl⟩ := hc
     cases d with
     | pay q => obtain ⟨_, _, _, e, _⟩ := Pay.means_sound (me := me) hd; simp at e
-    | fill => simp only [rules, means] at hd; split at hd <;> simp at hd
-    | back j =>
+    | allow => simp only [rules, means] at hd; split at hd <;> simp at hd
+    | back => simp [rules, means] at hd
+    | stop j =>
       simp only [rules, means, Option.map_eq_some_iff, Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, true_and, and_true] at hd
-      obtain ⟨b, hb, _, _, e⟩ := hd
-      have ia : a.id = i := by simpa using List.find?_some ha
-      have ib : b.id = j := by simpa using List.find?_some hb
-      rw [← ia, ← ib, e]
+      obtain ⟨⟨u', r'⟩, hr', _, _, e⟩ := hd
+      have named {i : String} {x : Purse × Right} (h : s.right i = some x) : x.2.id = i := by
+        simp only [State.right, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+        obtain ⟨_, _, _, found, rfl⟩ := h
+        simpa using List.find?_some found
+      rw [← named hr, ← named hr', e]
+  | back =>
+    simp only [rules, means, Option.map_eq_some_iff] at hc
+    obtain ⟨u, _, rfl⟩ := hc
+    cases d with
+    | pay q => obtain ⟨_, _, _, e, _⟩ := Pay.means_sound (me := me) hd; simp at e
+    | allow => simp only [rules, means] at hd; split at hd <;> simp at hd
+    | stop => simp [rules, means] at hd
+    | back => rfl
 
-/-- **What the device's own key can do:** pay out of what was laid aside for it, and no more than there is. All else is the passkey's to sign. -/
+theorem fits_ok {s : State} {n : Nat} {u : Purse} {r : Right} (h : s.fits n = some (u, r)) :
+    s.purse = some u ∧ r ∈ u.rights ∧ r.here = true ∧ r.live = true ∧ n ≤ r.left ∧ n ≤ u.has := by
+  simp only [State.fits, Option.bind_eq_some_iff] at h
+  obtain ⟨v, there, h⟩ := h
+  split at h
+  · rename_i enough
+    obtain ⟨x, found, e⟩ := Option.map_eq_some_iff.mp h
+    cases e
+    have ok := List.find?_some found
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+    exact ⟨there, List.mem_of_find?_eq_some found, ok.1.1, ok.1.2, ok.2, enough⟩
+  · cases h
+
+/-- **What the device's own key can do:** pay out of the purse, by a right that it has there, and no more than that has left today. All else is the passkey's to sign. -/
 theorem device_reaches {s : State} {c : Command} {once : Digest32} {b : IntentBody} (h : c.body s once = some b) :
-    b.signers = [s.pay.me.key] ∨ ∃ a ∈ s.asides, a.here = true ∧ a.live = true ∧ ∃ (much : U256) (to : PrincipalId),
-      much.val ≤ a.left ∧ b = entry s once s.device (.row a.row) much to none := by
+    b.signers = [s.pay.me.key] ∨ ∃ u r much to input, s.purse = some u ∧ r ∈ u.rights ∧ r.here = true ∧ r.live = true ∧ much ≤ r.left ∧ much ≤ u.has ∧
+      written (takes s r much to) = some input ∧ b = draw s once u r to input := by
   cases c with
   | pay p =>
     simp only [Command.body] at h
-    split at h <;> cases h
-    rename_i small
-    split
-    · rename_i a found
-      have ok := List.find?_some found
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
-      exact .inr ⟨a, List.mem_of_find?_eq_some found, ok.1.1, ok.1.2, ⟨p.much, small⟩, p.to, ok.2, rfl⟩
-    · exact .inl rfl
-  | fill => simp only [Command.body] at h; split at h <;> cases h; exact .inl rfl
+    split at h
+    · split at h
+      · rename_i u r found
+        obtain ⟨input, is, rfl⟩ := Option.map_eq_some_iff.mp h
+        obtain ⟨there, mem, here, live, left, enough⟩ := fits_ok found
+        exact .inr ⟨u, r, p.much, p.to, input, there, mem, here, live, left, enough, is, rfl⟩
+      · cases h; exact .inl rfl
+    · cases h
+  | allow =>
+    simp only [Command.body] at h
+    split at h
+    · split at h <;> (obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl rfl)
+    · cases h
+  | stop =>
+    simp only [Command.body, Option.bind_eq_some_iff] at h
+    obtain ⟨_, _, h⟩ := h
+    obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl rfl
   | back =>
     simp only [Command.body, Option.bind_eq_some_iff] at h
-    obtain ⟨a, _, h⟩ := h
-    split at h <;> cases h; exact .inl rfl
+    obtain ⟨_, _, h⟩ := h
+    obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl rfl
+
+/-- **Nothing that the device signs takes from the passkey's own balance**, or from anybody else's: it has no take of its own in it, only what the account's program lets go. -/
+theorem device_takes_nothing {s : State} {once : Digest32} {u : Purse} {r : Right} {to : PrincipalId} {input : ByteArray} :
+    (draw s once u r to input).takes = [] ∧ (draw s once u r to input).signers = [s.device] := ⟨rfl, rfl⟩
 
 /-- **There is enough for each payment** that has words, wherever it comes from. -/
 theorem covered {s : State} {me : String} {p : Pay.Payment} {w : Sentence} (h : means s me (.pay p) = some w) :
-    (∃ a, s.fits p.much = some a ∧ p.much ≤ a.left) ∨ (s.fits p.much = none ∧ p.much ≤ s.pay.me.has) := by
+    (∃ u r, s.fits p.much = some (u, r) ∧ p.much ≤ r.left ∧ p.much ≤ u.has) ∨ (s.fits p.much = none ∧ p.much ≤ s.pay.me.has) := by
   obtain ⟨_, _, _, _, _, enough, _⟩ := Pay.means_sound (me := me) h
   cases found : s.fits p.much with
-  | some a =>
-    have ok := List.find?_some found
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
-    exact .inl ⟨a, rfl, ok.2⟩
+  | some x => have ok := fits_ok (u := x.1) (r := x.2) found; exact .inl ⟨x.1, x.2, rfl, ok.2.2.2.2.1, ok.2.2.2.2.2⟩
   | none => exact .inr ⟨rfl, by simpa [State.source, found] using enough⟩
+
+/-- **They can always end it and have their money back**, whatever else goes on, also while the ledger's signers are in dispute. -/
+theorem always_back {s : State} {me : String} : (s.purse.isSome → (means s me .back).isSome) ∧ ∀ u r, s.right r = some u → (means s me (.stop r)).isSome := by
+  refine ⟨fun h => by simpa [means] using h, fun u r h => by simp [means, h]⟩
 
 -- ---- What somebody has before them
 
+/-- What they typed: how much a day, and how much to put in for that. -/
+structure Limit where
+  day : String := ""
+  put : String := ""
 structure Model where
   pay : Pay.Model := {}
-  /-- What they typed for a limit. `none`: they aren't setting one. -/
-  limit : Option String := none
+  /-- `none`: they aren't setting one. -/
+  limit : Option Limit := none
 inductive Happens
   | pay (e : Pay.Happens)
-  | limit (typed : Option String)
+  | limit (is : Option Limit)
 abbrev V := View Happens Command
 def DAYS : Nat := 30
 
@@ -175,28 +278,42 @@ def State.seen (s : State) (m : Pay.Model) : Pay.State := match m.step with
   | .much _ => s.source ((Pay.typed m.typed).getD 0)
   | _ => s.pay
 
-def limitView (s : State) (typed : String) : V :=
+/-- Nothing typed to put in is nothing, once there is a purse. -/
+def Limit.command (s : State) (l : Limit) : Option Command :=
+  (Pay.typed l.day).bind fun each => (if l.put = "" then some 0 else Pay.typed l.put).bind fun much => if s.sane much each DAYS then some (.allow much each DAYS) else none
+def limitView (s : State) (l : Limit) : V :=
   <Card variant="outlined">
-    <CardHeader title="Pay without your passkey, up to a limit" subheader={"What you set aside can be paid from this device for " ++ DAYS.repr ++ " days. It stays yours, and you can take it back."}/>
-    <CardContent><TextField fullWidth label="Limit" value={typed} onChange={fun t => .limit (some t)}/></CardContent>
+    <CardHeader title="Pay without your passkey, up to a limit" subheader={"This device can then pay up to that much a day, for " ++ DAYS.repr ++ " days. A day ends at midnight UTC. What you put in stays yours, and you can take it back."}/>
+    <CardContent><Stack spacing={2}>
+      <TextField fullWidth label="A day" value={l.day} onChange={fun t => .limit (some { l with day := t })}/>
+      <TextField fullWidth label="Put in" value={l.put} onChange={fun t => .limit (some { l with put := t })} helperText={"In it now: " ++ s.pay.money s.inPurse}/>
+    </Stack></CardContent>
     <CardActions>
       <Button onClick={.limit none}>Back</Button>
-      {match Pay.typed typed with
-        | some n => <Button variant="contained" disabled={n == 0 || s.pay.me.has < n} sendSheet={Command.fill n DAYS} after={.pay (.sending ("Set aside " ++ s.pay.money n))}>Go on</Button>
+      {match l.command s with
+        | some c => <Button variant="contained" sendSheet={c} after={.pay (.sending "Pay without your passkey")}>Go on</Button>
         | none => <Button variant="contained" disabled>Go on</Button>}
     </CardActions>
   </Card>
-def asidesView (s : State) : V :=
-  <Card variant="outlined">
-    <CardHeader title="Without your passkey" subheader={if s.asides.isEmpty then "Each payment asks for your passkey. You can set some aside for small ones." else "Payments that fit go out at once."}/>
-    <List>{.each s.asides (·.id) fun a =>
-      <ListItem><ListItemText primary={a.whose ++ ": " ++ s.pay.money a.left} secondary={if a.live then "Until " ++ a.until_ else "Over since " ++ a.until_}/>
-        <Button size="small" sendSheet={Command.back a.id} after={.pay (.sending ("Take back " ++ s.pay.money a.left))}>Take back</Button></ListItem>}</List>
-    <CardActions><Button onClick={.limit (some "")}>Set some aside</Button></CardActions>
-  </Card>
+def rightView (s : State) (r : Right) : V :=
+  <ListItem><ListItemText primary={r.whose ++ ": " ++ s.pay.money r.each ++ " a day"} secondary={if r.live then s.pay.money r.left ++ " left today, until " ++ r.until_ else "Over since " ++ r.until_}/>
+    <Button size="small" sendSheet={Command.stop r.id} after={.pay (.sending "End paying without your passkey")}>End</Button></ListItem>
+def purseView (s : State) : V := match s.purse with
+  | none => <Card variant="outlined">
+      <CardHeader title="Without your passkey" subheader="Each payment asks for your passkey. You can let this device make small ones by itself."/>
+      <CardActions><Button onClick={.limit (some {})}>Set a daily limit</Button></CardActions>
+    </Card>
+  | some u => <Card variant="outlined">
+      <CardHeader title={"Without your passkey: " ++ s.pay.money u.has} subheader={if u.rights.isEmpty then "Each payment asks for your passkey." else "Payments that fit go out at once."}/>
+      <List>{.each u.rights (·.id) (rightView s)}</List>
+      <CardActions>
+        <Button onClick={.limit (some {})}>Set a daily limit</Button>
+        <Button disabled={u.has == 0 && u.rights.isEmpty} sendSheet={Command.back} after={.pay (.sending "Take back what you put in")}>Take back</Button>
+      </CardActions>
+    </Card>
 /-- What belongs below the screen for payments. -/
 def below (s : State) (m : Model) : V := match m.pay.last, m.pay.step with
-  | none, .home => <Container maxWidth="sm">{match m.limit with | some typed => limitView s typed | none => asidesView s}</Container>
+  | none, .home => <Container maxWidth="sm">{match m.limit with | some l => limitView s l | none => purseView s}</Container>
   | none, .much _ => match Pay.typed m.pay.typed with
     | some n => <Container maxWidth="sm"><Typography color="textSecondary">{if (s.fits n).isSome then "This goes out at once." else "Your passkey is asked for this."}</Typography></Container>
     | none => .nothing
@@ -206,7 +323,7 @@ def view (k : Known rules) (m : Model) : V :=
   .both ((Pay.view ⟨k.state.seen m.pay, k.me⟩ m.pay).map .pay .pay) (below k.state m)
 def next (k : Known rules) (m : Model) : Happens → Model
   | .pay e => { pay := Pay.next ⟨k.state.pay, k.me⟩ m.pay e }
-  | .limit typed => { m with limit := typed }
+  | .limit is => { m with limit := is }
 
 def app : App rules where
   Model := Model
@@ -222,15 +339,15 @@ theorem silent : app.Quiet := fun k m => by
     unfold below
     split
     · cases m.limit with
-      | some t => dsimp only; unfold limitView; cases Pay.typed t <;> simp [ui]
-      | none => dsimp only; unfold asidesView; simp [ui, View.each]
+      | some l => dsimp only; unfold limitView; cases l.command k.state <;> simp [ui]
+      | none => dsimp only; unfold purseView; cases k.state.purse <;> simp [ui, View.each, rightView]
     · cases Pay.typed m.pay.typed <;> simp [ui]
     · simp [ui]
   exact ⟨List.append_eq_nil_iff.mpr ⟨(View.map_links _).trans p.1, b.1⟩, List.append_eq_nil_iff.mpr ⟨(View.map_fetches _).trans p.2, b.2⟩⟩
 def promise : HistoryLaw rules := quiet rules
 theorem keeps : app.KeepsHistory promise := silent.keeps
 
-/-- **Pressing twice pays once**, and sets aside once. -/
+/-- **Pressing twice pays once**, and allows once. -/
 theorem no_second {k : Known rules} {m : Model} {words : List String} {kind : PlaceKind} {c : Command} {after : Option Happens}
     (was : m.pay.last ≠ none) (did : (view k m).Did words (.send kind c after)) : False := by
   rcases did with ⟨did, _⟩ | ⟨did, _⟩
@@ -241,15 +358,16 @@ theorem no_second {k : Known rules} {m : Model} {words : List String} {kind : Pl
     | none => exact was h
     | some l => simp [below, h, ui] at did
 
-/-! It says something: what fits is the device's to sign, what doesn't is the passkey's, and one for another device or that is over is no help. -/
+/-! It says something: what fits is the device's to sign, what doesn't is the passkey's, and a right for another device or that is over is no help. -/
 section
 private def bea : Pay.Person := { key := ⟨#[2]⟩, id := "02", name := "Bea", source := .directory, has := 0, final := 0 }
-private def s (a : Aside) : State := { pay := { me := { bea with key := ⟨#[1]⟩, has := 100 }, others := [bea], currency := ⟨"points", ⟨#[]⟩, "d", ⟨#[]⟩⟩ }, device := ⟨#[9]⟩, asides := [a] }
-private def a : Aside := ⟨"07", ⟨#[7]⟩, 50, true, true, "day"⟩
-private def signs (s : State) (n : Nat) : Option (List PrincipalId) := (Command.body s ⟨#[]⟩ (.pay ⟨⟨#[2]⟩, n⟩)).map (·.signers)
-example : [signs (s a) 50, signs (s a) 51, signs (s { a with here := false }) 5, signs (s { a with live := false }) 5]
-    = [some [⟨#[9]⟩], some [⟨#[1]⟩], some [⟨#[1]⟩], some [⟨#[1]⟩]] := by decide +kernel
-example : ((means (s a) "me" (.pay ⟨⟨#[2]⟩, 50⟩)).isSome, (means (s a) "me" (.pay ⟨⟨#[2]⟩, 101⟩)).isSome, (means (s a) "me" (.fill 101 30)).isSome) = (true, false, false) := by decide +kernel
+private def r : Right := ⟨"07", ⟨#[7]⟩, 50, 50, true, true, "day"⟩
+private def s (r : Right) (has : Nat := 80) : State := { pay := { me := { bea with key := ⟨#[1]⟩, has := 100 }, others := [bea], currency := ⟨"points", ⟨#[]⟩, "d", ⟨#[]⟩⟩ }, device := ⟨#[9]⟩, program := ⟨#[8]⟩, today := 3, purse := some ⟨⟨#[5]⟩, has, [r]⟩ }
+example : [(s r).fits 50, (s r).fits 51, (s r 40).fits 50, (s { r with left := 4 }).fits 5, (s { r with here := false }).fits 5, (s { r with live := false }).fits 5].map (·.isSome)
+    = [true, false, false, false, false, false] := by decide +kernel
+example : [means (s r) "me" (.pay ⟨⟨#[2]⟩, 50⟩), means (s r) "me" (.allow 0 80 30), means (s r) "me" .back, means (s r) "me" (.stop "07")].map (·.isSome) = [true, true, true, true] := by decide +kernel
+example : [means (s r) "me" (.pay ⟨⟨#[2]⟩, 101⟩), means (s r) "me" (.allow 0 81 30), means (s r) "me" (.allow 101 1 30), means (s r) "me" (.allow 1 0 30), means (s r) "me" (.allow 1 1 0), means (s r) "me" (.stop "08")].map (·.isSome)
+    = [false, false, false, false, false, false] := by decide +kernel
 end
 
 end Pocket

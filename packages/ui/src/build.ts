@@ -45,14 +45,15 @@ async function inTab(entryPoints: Readonly<Record<string, string>>, end: '.js' |
 }
 /** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
 export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
-  const program = await (await import('../../runtime/src/index.js')).loadLedgerProgram(), ref = casRef((await putBlobDag(new ContentAddressedStore({ store: new MemoryBytesStore() }), program, 'public')).hash)
+  const runtime = await import('../../runtime/src/index.js'), program = await runtime.loadLedgerProgram(), account = runtime.loadContract('account').bytes
+  const refOf = async (bytes: Uint8Array) => casRef((await putBlobDag(new ContentAddressedStore({ store: new MemoryBytesStore() }), bytes, 'public')).hash)
   const [made, tab] = await Promise.all([build({
     entryPoints: { worker: here('./tendriller/worker.ts'), owner: here('../../page/src/tendriller/owner.ts'), approve: here('../../page/src/tendriller/approve.ts'), money: here('../../page/src/tendriller/money.ts') }, absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
-    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"', LEDGER_PROGRAM: JSON.stringify(ref) }, external: ['@chronolog/*'],
+    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"', LEDGER_PROGRAM: JSON.stringify(await refOf(program)), ACCOUNT_PROGRAM: JSON.stringify(await refOf(account)) }, external: ['@chronolog/*'],
   }), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
   const types = await Promise.all(['worker', 'owner', 'tab', 'approve', 'money'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
   const guardWasm = await readFile(here('../wasm/guard.wasm'))
-  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'ledger.wasm': program, 'guard.wasm': new Uint8Array(guardWasm) }
+  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'ledger.wasm': program, 'account.wasm': account, 'guard.wasm': new Uint8Array(guardWasm) }
 }
 
 /** The app by itself (`tryApp`): two people's screens on one page, on a log that is only there. Any server of files will do. */

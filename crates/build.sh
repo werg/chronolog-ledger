@@ -6,6 +6,8 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 export PATH=$HOME/.cargo/bin:$PATH
 wasm=wasm32-unknown-unknown
+# Cargo names each crate by what `rustc -vV` says, the kind of computer among it, and by those names the compiler puts functions in order. So it is told the same of each.
+export RUSTC_WRAPPER=$PWD/one-host.sh
 packages=$(cargo metadata --format-version 1 --locked --filter-platform $wasm | grep -o '"manifest_path":"[^"]*"' | sed 's/.*:"//; s/\/Cargo.toml"$//' | sort -u)
 flags=$(while read -r dir; do printf "'--remap-path-prefix=%s=%s'," "$dir" "$(basename "$dir")"; done <<< "$packages")
 case ${1:?rules or contracts} in

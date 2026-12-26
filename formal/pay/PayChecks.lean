@@ -61,5 +61,7 @@ end PayChecks
 #guard_msgs in #print axioms Pool.always_can_leave
 /-- info: 'Pool.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pool.keeps
+/-- info: 'Pocket.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pocket.from_press_to_ledger
 /-- info: 'Pool.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pool.from_press_to_ledger

@@ -10,6 +10,8 @@ export const MarketWish = choice({ begin: {}, open: { payee: id, assets: list(id
 export const PoolBook = record({ of: list(id), has: list(u64), share: id, shares: u64 })
 export type PoolBook = Of<typeof PoolBook>
 export const BOOK_KEY = utf8('book')
+/** A pool goes by what comes in and not by who signs, so nobody's signature speaks to it. An approval window needs no word about it then. */
+const noWord = { forSigners: [] } as const
 const asked = (at: Thing | { readonly thing: null; readonly program: Uint8Array }, wish: Of<typeof MarketWish>, more: Partial<Asking> = {}): Asking => ({ ...at, input: MarketWish.encode(wish), reads: [BOOK_KEY], ...more })
 
 /** Its account, which has to be there before an asset can name it as its issuer. */
@@ -22,12 +24,12 @@ export function openPool(at: Thing, share: Asset, by: Party, puts: readonly [Sum
 /** Bring `brings` of one asset for at least `least` of the other. */
 export function trade(at: Thing, book: PoolBook, by: Party, side: 0 | 1, brings: bigint, least: bigint): IntentPlan {
   const who = accountOf(by), given = book.of[side]!, got = book.of[1 - side]!
-  return { asks: [asked(at, { kind: 'swap', payee: who, side, least, brings }, { rows: [{ owner: at.thing, resourceId: got }], pays: [{ of: got, to: who }] })],
+  return { asks: [asked(at, { kind: 'swap', payee: who, side, least, brings }, { ...noWord, rows: [{ owner: at.thing, resourceId: got }], pays: [{ of: got, to: who }] })],
     takes: [{ from: { owner: who, resourceId: given }, amount: brings, to: at.thing, by }], wants: [{ by, of: got, amount: least }] }
 }
 /** Give shares back for that part of all that lies there. */
 export function leavePool(at: Thing, book: PoolBook, by: Party, shares: bigint): IntentPlan {
   const who = accountOf(by)
-  return { asks: [asked(at, { kind: 'leave', payee: who, shares }, { rows: book.of.map(resourceId => ({ owner: at.thing, resourceId })), pays: book.of.map(of => ({ of, to: who })) })],
+  return { asks: [asked(at, { kind: 'leave', payee: who, shares }, { ...noWord, rows: book.of.map(resourceId => ({ owner: at.thing, resourceId })), pays: book.of.map(of => ({ of, to: who })) })],
     takes: [{ from: { owner: who, resourceId: book.share }, amount: shares, to: { supply: book.share }, by }] }
 }

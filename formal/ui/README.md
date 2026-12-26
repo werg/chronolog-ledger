@@ -5,7 +5,7 @@ lets a command through only if just these words stood where somebody acted. That
 trusts: [Spec 19](../../docs/specs/19-PROVABLE-UI.md).
 
 `Board.lean` is a whole app over a topic of its own, and `Stars.lean` the smallest one. [`../pay/Pay.lean`](../pay/Pay.lean) and [`../pay/Account.lean`](../pay/Account.lean) are over a ledger, where the device's key
-signs what the app sends. [`../pay/Money.lean`](../pay/Money.lean) is over a ledger and a topic at once: a page with money of its own, which passkeys pay. What its owner does to the page itself is in [`../pay/Keeper.lean`](../pay/Keeper.lean), of which `Members.lean`, removing somebody, fits any app over a log. `Gallery.lean` has nearly every element.
+signs what the app sends. [`../pay/Money.lean`](../pay/Money.lean) is over a ledger and a topic at once: a page with money of its own, which passkeys pay. Within a daily limit that a passkey set, this device pays alone ([`../pay/Pocket.lean`](../pay/Pocket.lean)). What its owner does to the page itself is in [`../pay/Keeper.lean`](../pay/Keeper.lean), of which `Members.lean`, removing somebody, fits any app over a log. `Gallery.lean` has nearly every element.
 
 ## A module
 

@@ -348,6 +348,11 @@ export class LedgerSession {
     const about = named && new Set((await of({ thing, named })).map(({ key }) => toHex(key[0]!)))
     return new Map(begun.map(({ key, row }) => [toHex(key[0]!), toHex(row)] as const).filter(([id]) => !about || about.has(id)))
   }
+  /** All that stands in a thing's state, by its key (hex), as this replica has folded it (provisional). */
+  async stateOf(thing: Uint8Array): Promise<Map<string, Uint8Array>> {
+    void this.inForce
+    return new Map((await this.tables.find('state', { thing })).flatMap(({ key, row }) => key.length === 2 ? [[toHex(key[1]!), row] as const] : []))
+  }
   /** A row that was laid, by id (hex), as long as something is left in it. */
   async row(id: string): Promise<LaidRow | null> { return (await this.read({ kind: 'row', rowId: fromHex(id) }))[0] }
   /** The rows that somebody laid, or that their terms name them in, by id (hex). */

@@ -81,7 +81,7 @@ impl Account<'_> {
     fn need(&self, ok: bool) -> Result<(), No> {
         if ok { Ok(()) } else { Err(NOT_DECIDED) }
     }
-    fn give(&mut self, id: &Id, terms: Terms, from: Option<From>) -> Result<(), No> {
+    fn give(&mut self, id: &Id, terms: Terms, from: Option<From>, agreed: bool) -> Result<(), No> {
         let (at, there) = self.q.own::<Right>(&right_key(id))?;
         if there.is_some() {
             return Err(THERE_ALREADY);
@@ -91,7 +91,7 @@ impl Account<'_> {
             return Err(MALFORMED);
         }
         let taken = Taken { all: Amount::ZERO, latest: Amount::ZERO, period: 0 };
-        self.yes.put(at, &Right { tx: self.q.tx, from, taken, terms });
+        self.yes.put(at, &Right { tx: self.q.tx, from, taken, terms, agreed });
         Ok(())
     }
     fn end(&mut self, id: &Id) -> Result<(), No> {
@@ -169,8 +169,8 @@ pub fn answer(q: &Question) -> Result<Yes, No> {
             if t.of != p.of || t.mints != p.mints || t.depth >= p.depth || line.len() >= MAX_LINE {
                 return Err(NO_RIGHT);
             }
-            let from = Some(From { id: *id, tx: parent.tx });
-            a.give(&right.id, right.terms, from)?;
+            let (from, agreed) = (Some(From { id: *id, tx: parent.tx }), parent.agreed);
+            a.give(&right.id, right.terms, from, agreed)?;
         }
         Wish::End { by, id } => {
             let line = a.line(&id)?;
@@ -189,9 +189,11 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
     let (at, there) = a.q.own::<Rules>(b"rules")?;
     let rules = match (wish, there) {
         (Wish::Begin { notes, rules, rights }, None) => {
-            a.yes.put(at, &checked(rules)?);
+            let rules = checked(rules)?;
+            let agreed = a.said.group(&rules.own);
+            a.yes.put(at, &rules);
             for r in rights {
-                a.give(&r.id, r.terms, None)?;
+                a.give(&r.id, r.terms, None, agreed)?;
             }
             return a.keep(notes);
         }
@@ -210,7 +212,7 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
                 a.end(&id)?;
             }
             for r in rights {
-                a.give(&r.id, r.terms, None)?;
+                a.give(&r.id, r.terms, None, true)?;
             }
             a.yes.takes = gives;
             a.yes.wants = wants;

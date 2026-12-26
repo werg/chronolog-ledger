@@ -22,6 +22,8 @@ export interface MoneyAbout {
   readonly topic: string
   /** The ledger's program, which only the device that begins it needs. */
   readonly program: (app: LogApplicationSession) => Promise<Uint8Array>
+  /** The program of the accounts out of which a device pays up to so much a day (`account.wasm`), by its id, and for the device that begins the ledger. */
+  readonly accounts: { readonly id: Uint8Array; readonly program: (app: LogApplicationSession) => Promise<Uint8Array> }
   readonly members: Members
 }
 
@@ -31,9 +33,9 @@ export const currencyOf = (app: LogApplicationSession, name: string): Uint8Array
 interface Person { readonly who: string; readonly key: string; readonly name: string }
 const peopleOf = async (app: LogApplicationSession, topic: string): Promise<readonly Person[]> => (await app.query<{ readonly people: readonly Person[] }>(topic, null)).people
 
-export const ofMoney = ({ currency, topic, program, members }: MoneyAbout, passkey?: Passkey): MakeWorld<WorkerContext> => {
+export const ofMoney = ({ currency, topic, program, accounts, members }: MoneyAbout, passkey?: Passkey): MakeWorld<WorkerContext> => {
   const mine = ({ identity }: WorkerContext): string => { const key = passkey ? passkey.key : identity.publicKey; return key ? toHex(principalId(key)) : '' }
-  const ledger = ofPocket(async app => isBound(app, topic) ? { currency: { name: currency, asset: currencyOf(app, currency) }, people: (await peopleOf(app, topic)).map(({ key, name }) => ({ key: fromHex(key), name })) } : null, passkey, { early: true })
+  const ledger = ofPocket(async app => isBound(app, topic) ? { currency: { name: currency, asset: currencyOf(app, currency) }, people: (await peopleOf(app, topic)).map(({ key, name }) => ({ key: fromHex(key), name })) } : null, accounts.id, passkey, { early: true })
   const people: MakeWorld<WorkerContext> = async (context, later) => {
     const world = await ofTopic(topic)(context, later)
     return { ...world, async known() { const is = await world.known(); return is && { ...is, state: { ...is.state as object, mine: mine(context) } } } }
@@ -60,6 +62,7 @@ export const ofMoney = ({ currency, topic, program, members }: MoneyAbout, passk
         if (ledger.binding) return 'This page has its money already'
         const digest = sha256(utf8(name))
         await ledger.bind(await program(app), {
+          programs: [await accounts.program(app)],
           resources: [{ kind: 'fungible', displayDecimals: 2, maxSupply: null, mintedBy: 'nobody', issuer: GenesisName.creator, salt: digest, metadataDigest: digest }],
           accounts: [{ owner: fromHex(to), resourceId: GenesisName.resource(0), amount: BigInt(much) }],
         })

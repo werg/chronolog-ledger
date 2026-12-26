@@ -117,7 +117,7 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 
 | Program | What it is for |
 |---|---|
-| `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. It keeps notes |
+| `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. Each right says whether the members gave it (`agreed`): anybody can begin an account for somebody and put a right for themselves in it, so whoever takes an account for a person's own looks at that. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. It keeps notes |
 | `vesting` | Something that becomes somebody's over time, or is locked until a day. Somebody may be able to stop it |
 | `market` | A pool of two assets, with shares |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |

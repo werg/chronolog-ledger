@@ -42,7 +42,8 @@ export const RightTerms = record({
   depth: u32,
 })
 export type RightTerms = Of<typeof RightTerms>
-export const Right = record({ tx: id, from: nullable(record({ id, tx: id })), terms: RightTerms, taken: record({ all: amount, period: u64, latest: amount }) })
+/** `agreed`: whether the account's members gave it. Anybody can begin an account for others and write a right of their own into it, so who puts money into one goes by this. */
+export const Right = record({ tx: id, from: nullable(record({ id, tx: id })), terms: RightTerms, taken: record({ all: amount, period: u64, latest: amount }), agreed: flag })
 export type Right = Of<typeof Right>
 const NewRight = record({ id, terms: RightTerms })
 export type NewRight = Of<typeof NewRight>
