@@ -60,6 +60,11 @@ try {
     await one('lists')
     // Each takes up to 2 GB, so there are no more at a time than there is free memory for
     const left = [...APPS], lanes = Math.max(1, Math.min(left.length, Math.floor(process.availableMemory() / 3e9)))
+    // One Lake for all apps of a package: two at a time would write the same files
+    for (const name of await readdir(formal)) {
+      const here = APPS.filter(app => existsSync(`${formal}${name}/${app}.lean`))
+      if (here.length > 0) await run('lake', ['build', ...here], { cwd: `${formal}${name}`, maxBuffer: 2 ** 30, env: { ...process.env, LEAN_NUM_THREADS: String(lanes) } })
+    }
     await Promise.all(Array.from({ length: lanes }, async () => { for (let name; (name = left.shift()) !== undefined;) for (const step of ['spec', 'take', 'release']) await one(step, name) }))
   } else if (command === 'take') {
     const program = await take(module)

@@ -148,9 +148,8 @@ theorem means_sound {s : State} {me : String} {p : Payment} {w : Sentence} (h : 
       exact of_decide_eq_true (List.all_eq_true.mp ok.1.1.2 q hq) e
     · cases h
 
-/-- **Same words, same bytes:** what stands on the button says whom it pays, and how much. -/
-theorem same_effect : rules.SameEffect := by
-  intro s me p q w hp hq once
+/-- **Same words, same payment:** what stands on the button says whom it pays, and how much. -/
+theorem same_payment {s : State} {me : String} {p q : Payment} {w : Sentence} (hp : means s me p = some w) (hq : means s me q = some w) : p = q := by
   obtain ⟨a, _, ka, wa, _, _, only⟩ := means_sound (me := me) hp
   obtain ⟨b, hb, kb, wb, _⟩ := means_sound (me := me) hq
   have title := after ((Sentence.mk.injEq .. ▸ wa.symm.trans wb).2.1)
@@ -158,6 +157,8 @@ theorem same_effect : rules.SameEffect := by
   have key := only b hb (after (after rest)).symm
   obtain ⟨to, n⟩ := p; obtain ⟨to', n'⟩ := q
   simp only at ka kb much; subst much; subst ka; subst kb; rw [key]
+/-- So the key signs the same bytes. -/
+theorem same_effect : rules.SameEffect := fun _ me _ _ _ hp hq _ => by rw [same_payment (me := me) hp hq]
 
 -- ---- What somebody has before them
 

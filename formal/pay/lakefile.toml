@@ -17,6 +17,9 @@ name = "Pay"
 name = "Begin"
 
 [[lean_lib]]
+name = "Pocket"
+
+[[lean_lib]]
 name = "Money"
 
 # What a payment does once it is sent is said over the model of the ledger

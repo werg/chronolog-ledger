@@ -9,7 +9,7 @@
  *   contrast/font-size/opacity, and scoped dwell stability (exempting dragging).
  */
 import * as material from '@mui/material'
-import { createElement, isValidElement, useEffect, useRef, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { createElement, isValidElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import table from '../../../../formal/ui/Ui/elements.json' with { type: 'json' }
 import type { HandlerKind, Inside, Node, PlaceKind, Read, SentenceField, Val } from '../app.js'
@@ -111,6 +111,8 @@ export class Screen {
 
   constructor(cb: ScreenCallbacks) { this.#cb = cb }
 
+  /** Nothing was drawn yet. */
+  get empty(): boolean { return this.#top.length === 0 }
   show({ drawn, answered, top, changed, gone, sheet, trouble, newer }: Omit<Shown, 'tab'>): void {
     this.#drawn = drawn; this.#top = top; this.sheet = sheet ?? null; this.trouble = trouble; this.newer = newer
     if (this.sheet?.id !== this.#sheetId) {
@@ -359,6 +361,13 @@ function GuardSheet({ sheet, screen }: { readonly sheet: PendingSheet | null; re
 
 const LOOKS: material.ThemeOptions = { colorSchemes: { light: true, dark: true }, typography: { button: { textTransform: 'none' }, overline: { textTransform: 'none' } } }
 
+/** Until there is something to show. The first time a device also checks the app's proof, which takes a while. */
+function Waiting(): ReactNode {
+  const [long, setLong] = useState(false)
+  useEffect(() => { const timer = setTimeout(() => { setLong(true) }, 1000); return () => { clearTimeout(timer) } }, [])
+  return long ? createElement('p', { role: 'status', style: { margin: '3rem 1.5rem', textAlign: 'center' } }, 'There is nothing to show yet. This device gets the app from the page\u2019s log, and the first time it also checks its proof.') : null
+}
+
 function Whole({ screen, theme, pictures, again }: { readonly screen: Screen; readonly theme: material.Theme; readonly pictures: Pictures; readonly again: () => void }): ReactNode {
   const all = useSyncExternalStore(screen.on, screen.whole)
   useEffect(() => { screen.observeDwell() }, [all, screen])
@@ -375,6 +384,7 @@ function Whole({ screen, theme, pictures, again }: { readonly screen: Screen; re
     }
   }, [screen])
   return createElement(material.ThemeProvider, { theme }, createElement(PicturesOf.Provider, { value: pictures }, all),
+    screen.empty && screen.trouble === null && createElement(Waiting),
     createElement(GuardSheet, { sheet: screen.sheet, screen }),
     screen.trouble !== null && createElement(material.Snackbar, { open: true }, createElement(material.Alert, { severity: 'error' }, screen.trouble)),
     screen.newer && createElement(material.Snackbar, { open: true, anchorOrigin: { vertical: 'bottom', horizontal: 'right' }, message: 'There is a newer version.', action: createElement(material.Button, { size: 'small', color: 'inherit', onClick: again }, 'Use it') }))

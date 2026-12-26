@@ -5,7 +5,7 @@ lets a command through only if just these words stood where somebody acted. That
 trusts: [Spec 19](../../docs/specs/19-PROVABLE-UI.md).
 
 `Board.lean` is a whole app over a topic of its own, and `Stars.lean` the smallest one. [`../pay/Pay.lean`](../pay/Pay.lean) and [`../pay/Account.lean`](../pay/Account.lean) are over a ledger, where the device's key
-signs what the app sends. `Gallery.lean` has nearly every element.
+signs what the app sends. [`../pay/Money.lean`](../pay/Money.lean) is over a ledger and a topic at once: a page with money of its own, which passkeys pay. `Gallery.lean` has nearly every element.
 
 ## A module
 
@@ -13,11 +13,13 @@ A module `Board` has these names:
 
 | Name | What it is | Whose it is |
 |---|---|---|
-| `Board.rules` | `Rules`: the state, the commands, what they do (`apply`) and what they mean (`means`). Or `Signed`: `means`, and which bytes a command is, for a program of another kind | the log's owner's |
+| `Board.rules` | `Rules`: the state, the commands, what they do (`apply`) and what they mean (`means`). Or `Signed`: `means`, and which bytes a command is, for a program of another kind. Or `Together`: one of each, and `Acts`, what an owner does to the log itself | the log's owner's |
 | `Board.same_effect` | The proof of `rules.SameEffect`: the same words always do the same. `ui spec` doesn't go on without it | the log's owner's |
 | `Board.promise` | A law over everything that an app sends, links to and shows pictures of, from its start on (`HistoryLaw`) | the log's owner's |
 | `Board.app` | The model, the view, and what comes of each event | the author's, new in each release |
 | `Board.keeps` | The proof of `app.KeepsHistory promise` | the author's, new in each release |
+
+For `Together`, `App.together` makes one app of three, and what is proved of each holds for the whole (`App.together_did`, `App.Quiet.together`).
 
 State and commands are plain data: structures, inductive types, lists, options, numbers, texts and bytes, without functions or proofs in them.
 
@@ -74,4 +76,4 @@ Lean's `String.toNat?`, `String.contains` and a few others can't be computed on 
 
 ## Tests
 
-`pnpm ui all` makes what the tests read. `packages/ui/test/{board,gallery,pay,apart}.ts` run in Chromium, Firefox and WebKit. In a test without a browser, `Trial` (`@chronolog-ledger/ui/testing`) acts as a tab does.
+`pnpm ui all` makes what the tests read. `packages/ui/test/{board,gallery,pay,passkey,apart}.ts` run in Chromium, Firefox and WebKit. In a test without a browser, `Trial` (`@chronolog-ledger/ui/testing`) acts as a tab does.

@@ -15,6 +15,8 @@ import type { Signature, WorkerContext } from './worker.js'
 export interface About {
   readonly currency: { readonly name: string; readonly asset: Uint8Array }
   readonly people: readonly { readonly key: Uint8Array; readonly name: string }[]
+  /** What else has a name in the approval window, by its principal in hex. */
+  readonly names?: Readonly<Record<string, string>>
 }
 
 /** For the app that also sets money aside (`formal/pay/Account.lean`). */
@@ -102,11 +104,13 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
     async send(id, _, sign, ask) {
       const once = newOnce(), bytes = sign(once)
       if (bytes === null) return 'This can\'t be written as a ledger transaction'
-      const body = IntentBody.decode(bytes), key = payer()
+      const body = IntentBody.decode(bytes)
+      // Beside a passkey this device has its own key, for what was laid aside for it. That needs no window
+      const own = body.signers.every(s => equalBytes(s, principalId(identity.publicKey))), key = own ? identity.publicKey : payer()
       if (key === null || !body.signers.every(s => equalBytes(s, principalId(key)))) return 'This is to be paid by another key than the one in use here'
       let signature: Uint8Array | null = null
-      if (passkey) {
-        const of = await about(app), names = Object.fromEntries([...of?.people ?? []].map(p => [toHex(p.key), p.name]))
+      if (passkey && !own) {
+        const of = await about(app), names = { ...Object.fromEntries([...of?.people ?? []].map(p => [toHex(p.key), p.name])), ...of?.names }
         let answer: Signature
         try { answer = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(key), { names: { ...names, ...of && { [toHex(of.currency.asset)]: of.currency.name } } })) as Signature }
         catch (error) { return `It was not approved. ${error instanceof Error ? error.message : String(error)}` }
@@ -147,5 +151,24 @@ export const ofAccount = (about: (app: LogApplicationSession) => Promise<Account
       return use === null || bound ? [] : [{ id, row: id, much: nat(amount), use, until_: day && !Number.isNaN(day.getTime()) ? day.toISOString().slice(0, 10) : 'you take it back' }]
     })
     return { me: is.me, state: { ...state, everyday: nat(everyday), quoteCurrency: { ...state.currency, name: quote.name, asset: toHex(quote.asset) }, asides } }
+  } }
+}
+
+/** For an app over `Pocket.rules`: somebody's passkey has the money, and what they laid aside for this device it pays by itself. */
+export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey, options: { readonly early?: boolean } = {}): MakeWorld<WorkerContext> => async (context, later) => {
+  const { app, identity } = context, device = principalId(identity.publicKey), ledger = LedgerSession.on(app)
+  const world = await ofLedger(async app => { const of = await about(app); return of && { ...of, names: { ...of.names, [toHex(device)]: 'The device you are at' } } }, passkey, options)(context, later)
+  return { ...world, async known() {
+    const is = await world.known()
+    if (!is) return null
+    const pay = is.state as { readonly currency: { readonly asset: string } }, today = Math.floor(Date.now() / DAY_MS)
+    const rows = ledger.binding === null ? [] : [...await ledger.rows({ owner: fromHex(is.me), asset: fromHex(pay.currency.asset) })]
+    const asides = rows.flatMap(([id, { amount, laid: { terms: { by, least, only, from, until } } }]) => {
+      // For somebody by name, for nothing and wherever it goes: what `Pocket` lays
+      if (by?.kind !== 'one' || least !== 0n || only !== null || until.kind !== 'day') return []
+      const ends = Number(until.number), day = new Date(ends * DAY_MS)
+      return [{ id, row: id, left: nat(amount), here: equalBytes(by.principalId, device), live: from <= BigInt(today) && today < ends, until_: Number.isNaN(day.getTime()) ? 'it is taken back' : day.toISOString().slice(0, 10) }]
+    })
+    return { me: is.me, state: { pay: is.state, device: toHex(device), asides } }
   } }
 }

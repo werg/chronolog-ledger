@@ -4,7 +4,7 @@ import { fromHex, GenesisName, principalId, sha256, toHex, utf8 } from '@chronol
 import { asset } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LedgerSession } from '@chronolog-ledger/runtime/page'
 import { ofTopic, together, type MakeWorld } from '@chronolog-ledger/ui/device'
-import { ofLedger, type Passkey } from './app.js'
+import { ofPocket, type Passkey } from './app.js'
 import type { WorkerContext } from './worker.js'
 
 export interface MoneyAbout {
@@ -24,7 +24,7 @@ const peopleOf = async (app: LogApplicationSession, topic: string): Promise<read
 
 export const ofMoney = ({ currency, topic, program }: MoneyAbout, passkey?: Passkey): MakeWorld<WorkerContext> => {
   const mine = ({ identity }: WorkerContext): string => { const key = passkey ? passkey.key : identity.publicKey; return key ? toHex(principalId(key)) : '' }
-  const ledger = ofLedger(async app => ({ currency: { name: currency, asset: currencyOf(app, currency) }, people: (await peopleOf(app, topic)).map(({ key, name }) => ({ key: fromHex(key), name })) }), passkey, { early: true })
+  const ledger = ofPocket(async app => ({ currency: { name: currency, asset: currencyOf(app, currency) }, people: (await peopleOf(app, topic)).map(({ key, name }) => ({ key: fromHex(key), name })) }), passkey, { early: true })
   const people: MakeWorld<WorkerContext> = async (context, later) => {
     const world = await ofTopic(topic)(context, later)
     return { ...world, async known() { const is = await world.known(); return is && { ...is, state: { ...is.state as object, mine: mine(context) } } } }
