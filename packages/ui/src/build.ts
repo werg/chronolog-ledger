@@ -49,7 +49,7 @@ export async function buildForTendriller(): Promise<Readonly<Record<string, stri
     entryPoints: { ...Object.fromEntries(FOR_TENDRILLER.map(name => [name, here(`./tendriller/${name}.ts`)])), approve: here('../../page/src/tendriller/approve.ts') }, absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
     platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, external: ['@chronolog/*'],
   }), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
-  const types = await Promise.all([...FOR_TENDRILLER, 'tab'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
+  const types = await Promise.all([...FOR_TENDRILLER, 'tab', 'approve'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
   const guardWasm = await readFile(here('../wasm/guard.wasm'))
   return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'guard.wasm': new Uint8Array(guardWasm) }
 }
