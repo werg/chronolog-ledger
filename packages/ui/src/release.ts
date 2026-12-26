@@ -6,6 +6,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { casRef, type ContentAddressedStore, parseCasRef, putBlobDag, putTreeDag, putWasiProcV3Descriptor, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel'
 import { makeApp, type AppModule } from './app.js'
+import { isBound } from './bind.js'
 import type { Loaded, Source } from './device.js'
 
 /**
@@ -22,7 +23,7 @@ export function released(topic: string, module: string, load: (code: string) => 
     return { lean: await load(code), code }
   }
   return { topic, async get(app) {
-    const bound = app.session.bindings().some(b => b.topics.includes(topic)), is = bound ? await app.query(topic, null) as unknown as Released | null : null
+    const is = isBound(app, topic) ? await app.query(topic, null) as unknown as Released | null : null
     if (!is) return null
     if (last?.program !== is.program) last = { program: is.program, made: make(app, is.program) }
     const { made } = last
@@ -66,7 +67,7 @@ export async function putChecker(cas: ContentAddressedStore, checker: Uint8Array
 export async function bindReleases(app: LogApplicationSession, topic: string, checker: Uint8Array, spec: Uint8Array): Promise<void> {
   const descriptor = await putChecker(app.cas, checker, spec)
   const module = casRef(await app.cas.put(new TextEncoder().encode(RELEASE_REDUCER), [], 'public')), bound = { topic, module, config: { derive: { descriptors: [descriptor] } } }
-  if (app.session.bindings().some(b => b.topics.includes(topic))) await app.rebindTopic(bound)
+  if (isBound(app, topic)) await app.rebindTopic(bound)
   else await app.bindTopic(bound)
 }
 

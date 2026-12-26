@@ -4,6 +4,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import type { AppModule, Node, Read } from './app.js'
 import { AppHost, type Apart, type Loaded } from './apart.js'
+import { isBound } from './bind.js'
 import { sameData, type Known, type PendingSheet, type Refusal, type Sign } from './guard.js'
 import type { Data } from './translate.js'
 import { GuardWorkerController, type Did, type GuardFrame, type GuardStepResult } from './workers.js'
@@ -77,7 +78,7 @@ export const ofTopic = (topic: string): MakeWorld => ({ app }, later) => {
   const refused = async (id: string, code: string): Promise<string> => { await app.acknowledgeRefusal(id); return why(code) }
   const deaf = app.onRefusal(({ operationId, code, withdrawn }) => { if (!withdrawn && mine.has(operationId)) refused(operationId, code).then(said => later(operationId, said)).catch(() => {}) }), mine = new Set<string>()
   return {
-    known: async () => ({ state: await app.query<Data>(topic, null), me: app.members().find(m => m.principalHex === app.identity.id)?.accountId ?? app.identity.id }),
+    known: async () => isBound(app, topic) ? { state: await app.query<Data>(topic, null), me: app.members().find(m => m.principalHex === app.identity.id)?.accountId ?? app.identity.id } : null,
     concerns: topics => topics.includes(topic),
     async send(id, command) {
       mine.add(id)

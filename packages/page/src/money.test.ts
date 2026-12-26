@@ -97,6 +97,22 @@ it('goes the whole way: the owner begins, both say where they are paid, and one 
   expect(await Promise.all([a, b].map(async x => (await b.ledger.balances(x.who)).get(asset)))).toEqual([98750n, 1250n])
 }, 90_000)
 
+it('waits, and says nothing is wrong, on a device that has yet to get the page from its log', async () => {
+  const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
+  const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'),
+    domains: [{ domain: 'app', topics: ['money'], isDefaultDomain: true }, { domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), isDefaultDomain: false, factFuel: LEDGER_FACT_FUEL }] })
+  const [owner, friend] = await Promise.all([ada, bea].map(identity => LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })))
+  closing.push(() => owner!.close(), () => friend!.close())
+  const served = await provedApp(bundled(lean), ofMoney({ currency: 'points', topic: 'money', program: loadLedgerProgram }, { key: null }))({ app: friend!, identity: bea }), told: Shown[] = []
+  closing.push(() => { served.close() })
+  served.subscribe(m => told.push(m as Shown))
+  await served.methods['app.open']('tab')
+  await served.methods['app.usePasskey']('tab', mldsa65PublicKeyFromSeedSync(await testPasskey(2).derive(approvalPurpose(ada.id))))
+  expect(told).toEqual([])
+  await owner!.sync(); await bindRules(owner!, 'money', made.reducer!); await owner!.sync(); await friend!.sync()
+  await expect.poll(() => JSON.stringify(told), { timeout: 15_000 }).toContain('Its owner has yet to begin.')
+}, 60_000)
+
 it('pays small amounts without the passkey, up to what was set aside, and never more', async () => {
   const { a, b, sync } = await page()
   await a.open(); await b.open(); await a.type('How much', '1000'); await a.click('Go on'); await a.yes(); await a.sees('1000.00 points'); await sync()
