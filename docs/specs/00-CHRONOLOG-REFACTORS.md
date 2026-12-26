@@ -1,7 +1,7 @@
 # 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
 **Status:** Active foundational specification (2026-12-23). It states what the ledger takes from Chronolog and what it still asks upstream.
-**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.7.0). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
+**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.7.1). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
 **Design:** Chronolog's `docs/BATCH_PROGRAMS.md`, `docs/STATE_TREE.md`, `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design that Chronolog does not run yet are upstream asks in §5.
 
 ---

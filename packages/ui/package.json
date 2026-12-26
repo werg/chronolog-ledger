@@ -27,7 +27,7 @@
     "./tendriller-owner": "./src/tendriller/owner.ts"
   },
   "dependencies": {
-    "@chronolog/peer-session": "0.7.0",
+    "@chronolog/peer-session": "0.7.1",
     "@codemirror/lang-javascript": "^6.2.5",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-markdown": "^6.5.3",
