@@ -205,8 +205,14 @@ export function typeOf(text: string, name: string): string | null {
   const at = rows.find(r => r.def && names[r.def.name] === name)?.def.type, of = rows.find(r => r.ie !== undefined && r.ie === at)?.const?.name
   return of === undefined ? null : names[of]!
 }
+/** The constant that a term comes down to, such as the rules of the topic in an app's `Ui.Together`. */
+export function constantOf(text: string, term: Term): string {
+  let is = ''
+  translate(text, { roots: [], types: [] }, { constant: { term, tell: name => { is = name } } })
+  return is
+}
 /** `quick`: false computes texts, bytes and lists as Lean's library says, one by one. */
-export function translate(text: string, asked: Asked, { quick = true }: { readonly quick?: boolean } = {}): { readonly code: string; readonly forms: Forms } {
+export function translate(text: string, asked: Asked, { quick = true, constant }: { readonly quick?: boolean; readonly constant?: { readonly term: Term; readonly tell: (name: string) => void } } = {}): { readonly code: string; readonly forms: Forms } {
   const { roots, types } = asked
   const names = [''], exprs: any[] = [], decls = new Map<number, Decl>(), ctors = new Map<number, Ctor>(), recs = new Map<number, Rec>(), kinds = new Map<number, Type>()
   for (const line of text.split('\n')) {
@@ -273,6 +279,12 @@ export function translate(text: string, asked: Asked, { quick = true }: { readon
     }
   }
   const term = (t: Term): number => (typeof t === 'string' ? add({ const: { name: idOf(t), us: [] } }) : t.slice(1).reduce((f: number, x) => add({ app: { fn: f, arg: term(x) } }), term(t[0])))
+  if (constant) {
+    const [f, args] = head(term(constant.term), () => true), id = exprs[f].const?.name
+    if (id === undefined || args.length > 0) throw new Error(`${JSON.stringify(constant.term)} has to be a definition by itself`)
+    constant.tell(names[id]!)
+    return { code: '', forms: { kinds: {}, named: {} } }
+  }
   /** The names of a structure's fields are those of its projections. */
   const projections = new Map<number, string[]>()
   for (const [id, d] of decls) {

@@ -47,9 +47,9 @@ export class CommandGuard {
   #sheet = 0
 
   constructor(private readonly lean: AppModule, private readonly wasm: ProvedGuardWasm = defaultProvedGuardWasm()) {
-    const { read, roots, rulesName, signed } = lean
-    this.#means = read('Ui.World', read(signed !== null ? 'Ui.Signed' : 'Ui.Rules', roots[rulesName])[1])[3]
-    this.#bytes = signed !== null ? read('Ui.Signed', roots[signed])[2]! : null
+    const { call, read, roots, rulesName, kind } = lean, rules = roots[rulesName], both = kind === 'Ui.Together'
+    this.#means = read('Ui.World', both ? call(roots['Ui.Together.toWorld'], rules) : read(kind, rules)[1])[3]
+    this.#bytes = kind === 'Ui.Rules' ? null : read('Ui.Signed', both ? read(kind, rules)[1] : rules)[2]!
   }
 
   #state(known: Known): Value {
@@ -82,7 +82,15 @@ export class CommandGuard {
   #sign(known: Known, command: Data): Sign {
     return once => {
       if (this.#bytes === null) return null
-      const { call, read, into, bytesOf } = this.lean, [is, made] = read('Option', call(this.#bytes, this.#state(known), into('command', command), once))
+      const { call, read, into, bytesOf, kind } = this.lean
+      let state = this.#state(known), what = into('command', command)
+      if (kind === 'Ui.Together') {
+        // Only what goes to the ledger is signed
+        const [to, it] = read('Ui.One', what)
+        if (to !== 'ledger') return null
+        what = it!; state = read('Ui.Each', state)[1]!
+      }
+      const [is, made] = read('Option', call(this.#bytes, state, what, once))
       return is === 'some' ? bytesOf(made) : null
     }
   }

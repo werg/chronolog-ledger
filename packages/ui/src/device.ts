@@ -89,21 +89,22 @@ export const ofTopic = (topic: string): MakeWorld => ({ app }, later) => {
   }
 }
 
-/** Combine two Worlds into one composable World (Spec 19 §7, `World.combine`). */
-export function combineWorlds<C extends WorkerContext>(a: MakeWorld<C>, b: MakeWorld<C>): MakeWorld<C> {
+/** For an app over all three (`Ui.Together`). Who somebody is, the topic says: that is the one of the three that goes by it. */
+export function together<C extends WorkerContext>(ledger: MakeWorld<C>, topic: MakeWorld<C>, log: MakeWorld<C>): MakeWorld<C> {
   return async (context, later) => {
-    const wa = await a(context, later), wb = await b(context, later)
+    const worlds = { ledger: await ledger(context, later), topic: await topic(context, later), log: await log(context, later) }, all = Object.values(worlds)
     return {
+      ...worlds.ledger.passkey && { passkey: worlds.ledger.passkey },
       async known() {
-        const [ka, kb] = await Promise.all([wa.known(), wb.known()])
-        return ka && kb ? { me: ka.me, state: [ka.state, kb.state] } : null
+        const [ledger, topic, log] = await Promise.all(all.map(w => w.known()))
+        return ledger && topic && log ? { me: topic.me, state: { ledger: ledger.state, topic: topic.state, log: log.state } } : null
       },
-      concerns: topics => wa.concerns(topics) || wb.concerns(topics),
+      concerns: topics => all.some(w => w.concerns(topics)),
       async send(id, command, sign, ask) {
-        if (!Array.isArray(command) || command.length !== 2) throw new Error('Combined command must be ["inl", c] or ["inr", c]')
-        return command[0] === 'inl' ? wa.send(id, command[1] as Data, sign, ask) : wb.send(id, command[1] as Data, sign, ask)
+        const [to, it] = command as readonly [keyof typeof worlds, Data]
+        return await worlds[to].send(id, it, sign, ask)
       },
-      close() { wa.close(); wb.close() },
+      close() { for (const w of all) w.close() },
     }
   }
 }

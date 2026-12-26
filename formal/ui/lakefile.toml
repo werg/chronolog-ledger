@@ -22,4 +22,7 @@ name = "Checks"
 name = "Stars"
 
 [[lean_lib]]
+name = "People"
+
+[[lean_lib]]
 name = "Gallery"

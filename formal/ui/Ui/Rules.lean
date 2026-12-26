@@ -8,7 +8,7 @@ import Ui.Read
 2. The owner proves `SameEffect`, which `ui spec` asks for: the same words have the same effect (`Rules`) or are the same bytes for the key (`Signed`).
 3. The Guard enforces `means` and one-gesture-one-command for **every** app, with zero proof required from its author (`Guard.always_means`, `Guard.on_the_log`).
 4. Authors' proofs are freed for whole-history laws (`HistoryLaw`), liveness (`Liveness`), and 2-run leak-freedom (`NoLeak`) covering commands, links, and CAS image fetches.
-5. `World.combine` lets custom/alternative UIs span multiple topics, ledgers, and contracts.
+5. `Together` lets one app span a ledger, a topic and the owner's acts, and `App.together` makes it of three apps, with what is proved of each.
 -/
 
 namespace Ui
@@ -75,20 +75,42 @@ theorem Rules.always {r : Rules} (Good : r.State → Prop) (start : Good r.start
     · exact keeps _ _ _ _ h (by assumption)
     · exact h
 
-/-- Composable worlds for custom and alternative multi-topic/multi-ledger UIs (Spec 19 §7). -/
-def World.combine (a b : World) : World where
-  State := a.State × b.State
-  Command := Sum a.Command b.Command
-  means s me
-    | .inl c => a.means s.1 me c
-    | .inr c => b.means s.2 me c
+/-- What an owner does to the log itself, such as giving it a ledger. No topic's rules carry it out, and no bytes are signed for it but the log's own: the device does it, all of it as the command has it. -/
+structure Acts extends World
 
-def Rules.combine (a b : Rules) : Rules where
-  toWorld := World.combine a b
-  start := (a.start, b.start)
-  apply s tx
-    | .inl c => (a.apply s.1 tx c).map (·, s.2)
-    | .inr c => (b.apply s.2 tx c).map (s.1, ·)
+instance : CoeOut Acts World := ⟨Acts.toWorld⟩
+
+/-- **Same words, same act:** nothing in the command that the words don't say. -/
+def Acts.SameEffect (r : Acts) : Prop :=
+  ∀ s me c₁ c₂ w, r.means s me c₁ = some w → r.means s me c₂ = some w → c₁ = c₂
+
+/-- One of each. -/
+structure Each (A B C : Type) where
+  ledger : A
+  topic : B
+  log : C
+/-- One of them. -/
+inductive One (A B C : Type)
+  | ledger (it : A)
+  | topic (it : B)
+  | log (it : C)
+
+/-- What one app is about that pays from a ledger, writes to a topic beside it, and has owner's acts (Spec 19 §7). Each command is one of them, with the words of its own owner. -/
+structure Together where
+  ledger : Signed
+  topic : Rules
+  log : Acts
+def Together.toWorld (t : Together) : World where
+  State := Each t.ledger.State t.topic.State t.log.State
+  Command := One t.ledger.Command t.topic.Command t.log.Command
+  means s me
+    | .ledger c => t.ledger.means s.ledger me c
+    | .topic c => t.topic.means s.topic me c
+    | .log c => t.log.means s.log me c
+
+instance : CoeOut Together World := ⟨Together.toWorld⟩
+
+def Together.SameEffect (t : Together) : Prop := t.ledger.SameEffect ∧ t.topic.SameEffect ∧ t.log.SameEffect
 
 /-- What the device knows: the state (authenticated by Chronolog), and whose device it is (`Tx.who`). -/
 structure Known (w : World) where
@@ -203,6 +225,23 @@ theorem Guard.same_words_same_bytes {r : Signed} {p : App (r : World)} (same : r
     r.bytes x.known.state x.command once = r.bytes x.known.state c' once :=
   same _ _ _ _ _ (Guard.always_means run x hx) h' once
 
+/-- **From gesture to log, for an app over more than one:** what this device has in the topic, the topic's owner has words for, and those were read. -/
+theorem Guard.on_the_topic {t : Together} {p : App (t : World)} {tr sent k m} (run : Guard.Run p tr sent k m) {device : String} {log : List (Entry t.topic)}
+    (only : ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = .topic e.command) :
+    ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, t.topic.means x.known.state.topic x.known.me e.command = some x.sentence ∧ x.sentence.unread x.read = [] := fun e h mine => by
+  obtain ⟨x, hx, is⟩ := only e h mine
+  have ok := Guard.always_means run x hx
+  rw [is] at ok
+  exact ⟨x, hx, ok, Guard.always_read run x hx⟩
+
+/-- **The key signs what the words say, there too.** -/
+theorem Guard.same_bytes_together {t : Together} {p : App (t : World)} (same : t.SameEffect) {tr sent k m} (run : Guard.Run p tr sent k m)
+    {x : Sent t} (hx : x ∈ sent) {c c' : t.ledger.Command} (is : x.command = .ledger c) (h' : t.ledger.means x.known.state.ledger x.known.me c' = some x.sentence) (once : ByteArray) :
+    t.ledger.bytes x.known.state.ledger c once = t.ledger.bytes x.known.state.ledger c' once := by
+  have ok := Guard.always_means run x hx
+  rw [is] at ok
+  exact same.1 _ _ _ _ _ ok h' once
+
 -- ---- Whole-history laws, liveness, and 2-run non-interference (Spec 19 §5)
 
 /-- A law over an app's full trace (commands, links, and CAS image fetches). -/
@@ -229,5 +268,164 @@ def App.NoViewLeak (p : App w) (LowEq : Known w → Known w → Prop) : Prop :=
 def App.CanSend (p : App w) (Ready : Known w → p.Model → Prop) (Target : w.Command → Prop) : Prop :=
   ∀ tr sent k m, Guard.Run p tr sent k m → Ready k m →
     ∃ words kind c after sentence read, (p.view k m).Did words (.send kind c after) ∧ w.means k.state k.me c = some sentence ∧ sentence.unread read = [] ∧ Target c
+
+-- ---- Apps made of apps
+
+/-- Nothing on its screen goes out by itself: no links, and no images that it fetches. -/
+def App.Quiet (p : App w) : Prop := ∀ k m, (p.view k m).links = [] ∧ (p.view k m).fetches = []
+def quiet (w : World) : HistoryLaw w := fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []
+/-- Then nothing ever did. -/
+theorem App.Quiet.keeps {p : App w} (is : p.Quiet) : p.KeepsHistory (quiet w) := by
+  intro tr sent k m run
+  induction run with
+  | start => intro e he; cases List.mem_singleton.mp he; exact is _ _
+  | told _ _ ih | answered _ _ _ ih | didLocal _ _ ih | didSend _ _ _ _ ih =>
+    intro e he
+    rcases List.mem_append.mp he with h | h
+    · exact ih e h
+    · cases List.mem_singleton.mp h; exact is _ _
+
+variable {E' C' : Type}
+def On.map (f : E → E') (g : C → C') : On E C → On E' C'
+  | .here n e => .here n (f e)
+  | .tells n h => .tells n fun v => (h v).map f
+  | .picks n h => .picks n fun k => (h k).map f
+  | .moves n h => .moves n fun a b => (h a b).map f
+  | .sendHere n k c after => .sendHere n k (g c) (after.map f)
+  | .sendTells n k h after => .sendTells n k (fun v => (h v).map g) fun v => (after v).map f
+  | .sendPicks n k h after => .sendPicks n k (fun x => (h x).map g) fun x => (after x).map f
+  | .sendMoves n k h after => .sendMoves n k (fun a b => (h a b).map g) fun a b => (after a b).map f
+/-- The same screen, with other names for what happens on it and for its commands. -/
+def View.map (f : E → E') (g : C → C') : View E C → View E' C'
+  | .nothing => .nothing
+  | .text s => .text s
+  | .both a b => .both (a.map f g) (b.map f g)
+  | .named k a => .named k (a.map f g)
+  | .slot n a => .slot n (a.map f g)
+  | .el n is on i => .el n is (on.map (On.map f g)) (i.map f g)
+
+@[ui] theorem View.map_links {f : E → E'} {g : C → C'} : ∀ v : View E C, (v.map f g).links = v.links
+  | .nothing | .text _ => rfl
+  | .both a b => by simp only [View.map, View.links, map_links a, map_links b]
+  | .named _ a | .slot _ a => by simp only [View.map, View.links, map_links a]
+  | .el _ _ _ i => by simp only [View.map, View.links, map_links i]
+@[ui] theorem View.map_fetches {f : E → E'} {g : C → C'} : ∀ v : View E C, (v.map f g).fetches = v.fetches
+  | .nothing | .text _ => rfl
+  | .both a b => by simp only [View.map, View.fetches, map_fetches a, map_fetches b]
+  | .named _ a | .slot _ a => by simp only [View.map, View.fetches, map_fetches a]
+  | .el _ _ _ i => by simp only [View.map, View.fetches, map_fetches i]
+
+def Outcome.map (f : E → E') (g : C → C') : Outcome E C → Outcome E' C'
+  | .local_ e => .local_ (f e)
+  | .send k c after => .send k (g c) (after.map f)
+
+section
+variable {f : E → E'} {g : C → C'}
+theorem View.map_hasModal : ∀ v : View E C, (v.map f g).hasModal = v.hasModal
+  | .nothing | .text _ => rfl
+  | .both a b => by simp only [View.map, View.hasModal, map_hasModal a, map_hasModal b]
+  | .named _ a | .slot _ a => by simp only [View.map, View.hasModal, map_hasModal a]
+  | .el _ _ _ i => by simp only [View.map, View.hasModal, map_hasModal i]
+theorem View.map_words : ∀ v : View E C, (v.map f g).words = v.words
+  | .nothing | .text _ => rfl
+  | .both a b => by simp only [View.map, View.words, map_words a, map_words b]
+  | .named _ a | .slot _ a => by simp only [View.map, View.words, map_words a]
+  | .el _ _ _ i => by simp only [View.map, View.words, map_words i]
+theorem Is.map_reads {is : Is} {v : View E C} : is.reads (v.map f g) = is.reads v := by simp only [Is.reads, View.map_words]
+theorem View.map_picks {k w} : ∀ v : View E C, (v.map f g).Picks k w ↔ v.Picks k w
+  | .nothing | .text _ => .rfl
+  | .both a b => by simp only [View.map, View.Picks, map_picks a, map_picks b]
+  | .named _ a | .slot _ a => by simp only [View.map, View.Picks, map_picks a]
+  | .el _ _ _ i => by simp only [View.map, View.Picks, map_picks i, Is.map_reads]
+theorem View.map_calls {k w} : ∀ v : View E C, (v.map f g).Calls k w ↔ v.Calls k w
+  | .nothing | .text _ => .rfl
+  | .both a b => by simp only [View.map, View.Calls, map_calls a, map_calls b]
+  | .named _ a | .slot _ a => by simp only [View.map, View.Calls, map_calls a]
+  | .el _ _ _ i => by simp only [View.map, View.Calls, map_calls i, Is.called, Is.map_reads]
+
+theorem On.map_comes {is : Is} {i : View E C} {words} {out : Outcome E' C'} {o : On E C} (h : (o.map f g).Comes is (i.map f g) words out) :
+    ∃ was, o.Comes is i words was ∧ out = was.map f g := by
+  cases o <;> simp only [On.map, On.Comes, Is.map_reads, View.map_picks, View.map_calls, Option.map_eq_some_iff] at h ⊢
+  · obtain ⟨r, rfl⟩ := h; exact ⟨_, ⟨r, rfl⟩, rfl⟩
+  · obtain ⟨r, v, _, ⟨e, he, rfl⟩, rfl⟩ := h; exact ⟨_, ⟨r, v, e, he, rfl⟩, rfl⟩
+  · obtain ⟨k, w, _, p, r, ⟨e, he, rfl⟩, rfl⟩ := h; exact ⟨_, ⟨k, w, e, p, r, he, rfl⟩, rfl⟩
+  · obtain ⟨a, b, w, x, _, p, q, r, ⟨e, he, rfl⟩, rfl⟩ := h; exact ⟨_, ⟨a, b, w, x, e, p, q, r, he, rfl⟩, rfl⟩
+  · obtain ⟨r, rfl⟩ := h; exact ⟨_, ⟨r, rfl⟩, rfl⟩
+  · obtain ⟨r, v, _, ⟨c, hc, rfl⟩, rfl⟩ := h; exact ⟨_, ⟨r, v, c, hc, rfl⟩, rfl⟩
+  · obtain ⟨k, w, _, p, r, ⟨c, hc, rfl⟩, rfl⟩ := h; exact ⟨_, ⟨k, w, c, p, r, hc, rfl⟩, rfl⟩
+  · obtain ⟨a, b, w, x, _, p, q, r, ⟨c, hc, rfl⟩, rfl⟩ := h; exact ⟨_, ⟨a, b, w, x, c, p, q, r, hc, rfl⟩, rfl⟩
+/-- **What somebody did on a part of a screen, they did on that part:** with the same words, and all that comes of it is the part's own. -/
+theorem View.map_did {words} {out : Outcome E' C'} : ∀ {v : View E C}, (v.map f g).Did words out → ∃ was, v.Did words was ∧ out = was.map f g
+  | .both a b, h => by
+    simp only [View.map, View.Did, map_hasModal] at h
+    rcases h with ⟨h, m⟩ | ⟨h, m⟩
+    · obtain ⟨was, d, e⟩ := map_did h; exact ⟨was, .inl ⟨d, m⟩, e⟩
+    · obtain ⟨was, d, e⟩ := map_did h; exact ⟨was, .inr ⟨d, m⟩, e⟩
+  | .named _ a, h => map_did (v := a) h
+  | .slot _ a, h => map_did (v := a) h
+  | .el _ is on i, h => by
+    simp only [View.map, View.Did, List.mem_map] at h
+    rcases h with ⟨off, _, ⟨o, ho, rfl⟩, c⟩ | ⟨shut, h⟩
+    · obtain ⟨was, c, e⟩ := On.map_comes c; exact ⟨was, .inl ⟨off, o, ho, c⟩, e⟩
+    · obtain ⟨was, d, e⟩ := map_did h; exact ⟨was, .inr ⟨shut, d⟩, e⟩
+end
+
+inductive Part | ledger | topic | log
+/-- Three apps as one. Each has its own model and hears only of its own. `shows`: which of them can be seen now, from the top. -/
+def App.together {t : Together} (l : App (t.ledger : World)) (p : App (t.topic : World)) (a : App (t.log : World))
+    (shows : Known (t : World) → Each l.Model p.Model a.Model → List Part) : App (t : World) where
+  Model := Each l.Model p.Model a.Model
+  Happens := One l.Happens p.Happens a.Happens
+  start := ⟨l.start, p.start, a.start⟩
+  next k m
+    | .ledger e => { m with ledger := l.next ⟨k.state.ledger, k.me⟩ m.ledger e }
+    | .topic e => { m with topic := p.next ⟨k.state.topic, k.me⟩ m.topic e }
+    | .log e => { m with log := a.next ⟨k.state.log, k.me⟩ m.log e }
+  answered m c why := match c with
+    | .ledger c => { m with ledger := l.answered m.ledger c why }
+    | .topic c => { m with topic := p.answered m.topic c why }
+    | .log c => { m with log := a.answered m.log c why }
+  view k m := .all ((shows k m).map fun
+    | .ledger => .named "ledger" ((l.view ⟨k.state.ledger, k.me⟩ m.ledger).map .ledger .ledger)
+    | .topic => .named "topic" ((p.view ⟨k.state.topic, k.me⟩ m.topic).map .topic .topic)
+    | .log => .named "log" ((a.view ⟨k.state.log, k.me⟩ m.log).map .log .log))
+
+private theorem did_all {words : List String} {out : Outcome E C} : ∀ {vs : List (View E C)}, (View.all vs).Did words out → ∃ v ∈ vs, v.Did words out
+  | v :: vs, h => by
+    rcases h with ⟨h, _⟩ | ⟨h, _⟩
+    · exact ⟨v, List.mem_cons_self, h⟩
+    · obtain ⟨u, hu, d⟩ := did_all (vs := vs) h; exact ⟨u, List.mem_cons_of_mem _ hu, d⟩
+/-- **Each command comes of its own part, and only while that can be seen.** So what is proved of the screen of a part holds for the whole. -/
+theorem App.together_did {t : Together} {l : App (t.ledger : World)} {p : App (t.topic : World)} {a : App (t.log : World)} {shows}
+    {k : Known (t : World)} {m : (App.together l p a shows).Model} {words : List String} {kind : PlaceKind} {c : (t : World).Command} {after}
+    (did : ((App.together l p a shows).view k m).Did words (.send kind c after)) : match c with
+      | .ledger c => .ledger ∈ shows k m ∧ ∃ after, (l.view ⟨k.state.ledger, k.me⟩ m.ledger).Did words (.send kind c after)
+      | .topic c => .topic ∈ shows k m ∧ ∃ after, (p.view ⟨k.state.topic, k.me⟩ m.topic).Did words (.send kind c after)
+      | .log c => .log ∈ shows k m ∧ ∃ after, (a.view ⟨k.state.log, k.me⟩ m.log).Did words (.send kind c after) := by
+  obtain ⟨_, hv, did⟩ := did_all did
+  obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hv
+  cases x
+  · obtain ⟨was, d, e⟩ := View.map_did (v := l.view ⟨k.state.ledger, k.me⟩ m.ledger) did
+    cases was <;> cases e
+    exact ⟨hx, _, d⟩
+  · obtain ⟨was, d, e⟩ := View.map_did (v := p.view ⟨k.state.topic, k.me⟩ m.topic) did
+    cases was <;> cases e
+    exact ⟨hx, _, d⟩
+  · obtain ⟨was, d, e⟩ := View.map_did (v := a.view ⟨k.state.log, k.me⟩ m.log) did
+    cases was <;> cases e
+    exact ⟨hx, _, d⟩
+
+/-- **Of quiet apps comes a quiet one.** -/
+theorem App.Quiet.together {t : Together} {l : App (t.ledger : World)} {p : App (t.topic : World)} {a : App (t.log : World)} {shows}
+    (hl : l.Quiet) (hp : p.Quiet) (ha : a.Quiet) : (App.together l p a shows).Quiet := by
+  intro k m
+  simp only [App.together, View.links_all, View.fetches_all, List.flatMap_eq_nil_iff, List.mem_map]
+  constructor <;> (rintro _ ⟨x, _, rfl⟩; cases x)
+  · exact (View.map_links _).trans (hl _ _).1
+  · exact (View.map_links _).trans (hp _ _).1
+  · exact (View.map_links _).trans (ha _ _).1
+  · exact (View.map_fetches _).trans (hl _ _).2
+  · exact (View.map_fetches _).trans (hp _ _).2
+  · exact (View.map_fetches _).trans (ha _ _).2
 
 end Ui

@@ -251,14 +251,15 @@ def app : App rules where
   view := view
 
 /-- Whole-history law: the app leaks no links or CAS fetches (command meaning holds for *every* app via `Guard.always_means`). -/
-def promise : HistoryLaw rules := fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []
+def promise : HistoryLaw rules := quiet rules
 
 private theorem list_flatMap_nil {A : Type} {xs : List A} {f : A → List String} (h : ∀ x ∈ xs, f x = []) : xs.flatMap f = [] := by
   induction xs with
   | nil => rfl
   | cons x xs ih => simp [h x List.mem_cons_self, ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
 
-private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
+theorem silent : app.Quiet := fun k m => by
+  show (view k m).links = [] ∧ (view k m).fetches = []
   unfold view
   cases hlast : m.last with
   | some l =>
@@ -274,14 +275,7 @@ private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = []
       cases ho : offer k.state to m.typed <;> simp [ho, ui]
 
 /-- **The app keeps the whole-history law.** -/
-theorem keeps : app.KeepsHistory promise := by
-  intro tr sent k m run
-  induction run with
-  | start k => intro e he; cases List.mem_singleton.mp he; exact view_quiet k app.start
-  | told l _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet l _
-  | answered _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
-  | didLocal _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
-  | didSend _ _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact view_quiet _ _
+theorem keeps : app.KeepsHistory promise := silent.keeps
 
 /-- **Pressing twice pays once:** once a payment is in flight (`m.last ≠ none`), nothing on the screen sends another until they press OK and enter it anew. -/
 theorem no_second {k : Known rules} {m : Model} {words : List String} {kind : PlaceKind} {p : Payment} {after : Option Happens}

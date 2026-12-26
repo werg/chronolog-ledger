@@ -1,10 +1,10 @@
 /**
- * What is made of an app in Lean (`Ui.App`) and its rules (`Ui.Rules` / `Ui.Signed`):
+ * What is made of an app in Lean (`Ui.App`) and its rules (`Ui.Rules`, `Ui.Signed`, or `Ui.Together` for an app over a ledger, a topic and the owner's acts):
  * - `device`: ES module (`AppModule`) for the App Worker (`app`, `COMES`, `STATIC_SEND`)
  * - `guard`: ES module (`GuardModule`) for the separate Guard Worker (`rules` / `means` / `signed`)
- * - `reducer`: topic reducer for `Ui.Rules` (null for `Ui.Signed`)
+ * - `reducer`: topic reducer for `Ui.Rules` and for the topic of `Ui.Together` (null for `Ui.Signed`)
  */
-import { translate, typeOf, type Forms, type Lean, type Term } from './translate.js'
+import { constantOf, translate, typeOf, type Forms, type Lean, type Term } from './translate.js'
 
 /** `Ui.Val` as plain data. */
 export type Val = readonly ['flag', boolean] | readonly ['num', n: number | string, places: number | string] | readonly ['text', string] | readonly ['list', readonly Val[]] | readonly ['fields', readonly (readonly [name: string, is: Val])[]]
@@ -51,7 +51,9 @@ export type Read = readonly ['place', words: readonly string[]] | readonly ['con
 /** `Ui.Event` as plain data: what a tab says of a gesture. */
 export type Event = readonly ['here'] | readonly ['tells', Val] | readonly ['picks', string] | readonly ['moves', what: string, onto: string]
 
+export type RulesKind = 'Ui.Rules' | 'Ui.Signed' | 'Ui.Together'
 export interface AppMade {
+  readonly kind: RulesKind
   /** An ES module (`AppModule`) for the App Worker & Guard Worker. */
   readonly device: string
   /** The source of the reducer, whole. Null for an app over a program of another kind (`Ui.Signed`). */
@@ -59,7 +61,7 @@ export interface AppMade {
   readonly forms: Forms
 }
 
-const TYPES = ['Ui.App', 'Ui.World', 'Ui.Rules', 'Ui.Signed', 'Ui.Known', 'Ui.View', 'Ui.On', 'Ui.Outcome', 'Ui.PlaceKind', 'Ui.Sentence', 'Ui.Field', 'Ui.Tx', 'Option', 'Prod', 'Except']
+const TYPES = ['Ui.App', 'Ui.World', 'Ui.Rules', 'Ui.Signed', 'Ui.Together', 'Ui.Each', 'Ui.One', 'Ui.Known', 'Ui.View', 'Ui.On', 'Ui.Outcome', 'Ui.PlaceKind', 'Ui.Sentence', 'Ui.Field', 'Ui.Tx', 'Option', 'Prod', 'Except']
 /** What says of a gesture whether it counts, and what comes of it (`Ui.View.comes`). */
 export const COMES = 'Ui.View.comes'
 /** Extracts a static `sendHere` command from a view element so the Guard can pre-render `means`. */
@@ -72,31 +74,32 @@ export const namesOf = (module: string) => ({ app: `${module}.app`, rules: `${mo
 /** What of it a program has to hold (`lean-program`), the app first. */
 export const programOf = (module: string): readonly string[] => {
   const { app, rules } = namesOf(module)
-  return [app, rules, ...ASKED, ...TYPES, 'Ui.Is', 'Ui.Read', 'Ui.Event', 'Ui.App.Happens', 'Ui.World.State', 'Ui.World.Command', 'Ui.World.means', 'Ui.Rules.toWorld', 'Ui.Signed.toWorld']
+  return [app, rules, ...ASKED, ...TYPES, 'Ui.Is', 'Ui.Read', 'Ui.Event', 'Ui.App.Happens', 'Ui.World.State', 'Ui.World.Command', 'Ui.World.means', 'Ui.Rules.toWorld', 'Ui.Signed.toWorld', 'Ui.Together.toWorld', 'Ui.Together.topic']
 }
 
 /** `text`: what `lean-program` gave for the app of this module. `quick`: see `translate`. */
 export function makeApp(text: string, module: string, { quick = true }: { readonly quick?: boolean } = {}): AppMade {
   const { app, rules } = namesOf(module), kind = typeOf(text, rules)
-  if (kind !== 'Ui.Rules' && kind !== 'Ui.Signed') throw new Error(`${rules} is neither Ui.Rules nor Ui.Signed`)
-  const signs = kind === 'Ui.Signed', world: Term = [`${kind}.toWorld`, rules], forms: Record<string, Term> = { state: ['Ui.World.State', world], command: ['Ui.World.Command', world] }
+  if (kind !== 'Ui.Rules' && kind !== 'Ui.Signed' && kind !== 'Ui.Together') throw new Error(`${rules} is neither Ui.Rules nor Ui.Signed nor Ui.Together`)
+  const world: Term = [`${kind}.toWorld`, rules], formsOf = (world: Term): Record<string, Term> => ({ state: ['Ui.World.State', world], command: ['Ui.World.Command', world] }), forms = formsOf(world)
+  // The log runs the topic's rules, and nothing of what goes elsewhere
+  const topic = kind === 'Ui.Signed' ? null : kind === 'Ui.Rules' ? rules : constantOf(text, ['Ui.Together.topic', rules])
   const { code, forms: all } = translate(text, {
-    roots: [app, rules, ...ASKED], types: TYPES,
+    roots: [app, rules, 'Ui.Together.toWorld', ...ASKED], types: TYPES,
     forms: { ...forms, happens: ['Ui.App.Happens', world, app], is: 'Ui.Is', event: 'Ui.Event', sentence: 'Ui.Sentence', placeKind: 'Ui.PlaceKind', read: 'Ui.Read', texts: ['List', 'String'], yes: 'Bool' },
   }, { quick })
   const missing = [...new Set([...code.matchAll(/new Error\("([^"]+) can't be computed"\)/gu)].map(m => m[1]))]
   if (missing.length > 0) throw new Error(`What the app does rests on what can't be computed: ${missing.join(', ')}. Some of Lean's own functions do, such as String.toNat?`)
   return {
-    device: `${code}export const app = ${JSON.stringify(app)}, rulesName = ${JSON.stringify(rules)}, signed = ${JSON.stringify(signs ? rules : null)};\n`, forms: all,
-    reducer: signs ? null : reducerOf(translate(text, { roots: [rules], types: ['Ui.Rules', 'Ui.World', 'Ui.Tx', 'Except'], forms }, { quick }).code, rules),
+    device: `${code}export const app = ${JSON.stringify(app)}, rulesName = ${JSON.stringify(rules)}, kind = ${JSON.stringify(kind)};\n`, forms: all, kind,
+    reducer: topic === null ? null : reducerOf(translate(text, { roots: [topic], types: ['Ui.Rules', 'Ui.World', 'Ui.Tx', 'Except'], forms: formsOf(['Ui.Rules.toWorld', topic]) }, { quick }).code, topic),
   }
 }
 /** The module of an app and its owner rules/means, as the App Worker and Guard Worker have it. */
 export type AppModule = Lean & {
   readonly app: string
   readonly rulesName: string
-  /** The name of what gives a command's bytes (`Ui.Signed`), or null where the app's topic takes the command itself. */
-  readonly signed: string | null
+  readonly kind: RulesKind
 }
 
 const reducerOf = (code: string, rules: string) => `${code.replace(/^export /gmu, '')}

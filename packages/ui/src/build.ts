@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { casRef, ContentAddressedStore, MemoryBytesStore, putBlobDag } from '@chronolog/peer-session/kernel'
 import { makeApp } from './app.js'
 import { checker } from './lean.js'
 
@@ -42,16 +43,16 @@ async function inTab(entryPoints: Readonly<Record<string, string>>, end: '.js' |
   })
   return Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text]))
 }
-const FOR_TENDRILLER = ['worker', 'owner']
 /** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
 export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
+  const program = await (await import('../../runtime/src/index.js')).loadLedgerProgram(), ref = casRef((await putBlobDag(new ContentAddressedStore({ store: new MemoryBytesStore() }), program, 'public')).hash)
   const [made, tab] = await Promise.all([build({
-    entryPoints: { ...Object.fromEntries(FOR_TENDRILLER.map(name => [name, here(`./tendriller/${name}.ts`)])), approve: here('../../page/src/tendriller/approve.ts') }, absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
-    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, external: ['@chronolog/*'],
+    entryPoints: { worker: here('./tendriller/worker.ts'), owner: here('../../page/src/tendriller/owner.ts'), approve: here('../../page/src/tendriller/approve.ts'), money: here('../../page/src/tendriller/money.ts') }, absWorkingDir: here('../../..'), outdir: '/', bundle: true, write: false, format: 'esm',
+    platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', charset: 'utf8', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"', LEDGER_PROGRAM: JSON.stringify(ref) }, external: ['@chronolog/*'],
   }), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
-  const types = await Promise.all([...FOR_TENDRILLER, 'tab', 'approve'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
+  const types = await Promise.all(['worker', 'owner', 'tab', 'approve', 'money'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
   const guardWasm = await readFile(here('../wasm/guard.wasm'))
-  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'guard.wasm': new Uint8Array(guardWasm) }
+  return { ...Object.fromEntries(made.outputFiles.map(f => [f.path.slice(f.path.lastIndexOf('/') + 1), f.text])), ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'ledger.wasm': program, 'guard.wasm': new Uint8Array(guardWasm) }
 }
 
 /** The app by itself (`tryApp`): two people's screens on one page, on a log that is only there. Any server of files will do. */

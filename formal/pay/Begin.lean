@@ -1,0 +1,100 @@
+import Pay
+open Ui
+
+/-! # The owner gives a page its money: one currency, all of it theirs at first (Spec 19 §4) -/
+
+namespace Begin
+
+structure State where
+  /-- Whoever looks at it may give the log a ledger. -/
+  owner : Bool
+  /-- There is one already. -/
+  begun : Bool
+  /-- The principal of the passkey in use here, in hex. -/
+  mine : String
+  currency : String
+structure Command where
+  /-- Whose it all is at first. -/
+  to : String
+  much : Nat
+  currency : String
+  deriving DecidableEq
+
+def means (s : State) (_ : String) (c : Command) : Option Sentence :=
+  if s.owner = true ∧ s.begun = false ∧ c.to = s.mine ∧ c.currency = s.currency ∧ 0 < c.much ∧ c.much < 2^128 ∧ safeText c.currency = true then
+    some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount c.much ++ " " ++ c.currency⟩, ⟨"It goes to your passkey, number", c.to⟩], some "Begin", "en"⟩
+  else none
+
+def acts : Acts where
+  State := State
+  Command := Command
+  means := means
+
+/-- **Same words, same act:** the sheet has all of the command on it. -/
+theorem same_effect : acts.SameEffect := by
+  intro s me c₁ c₂ w h₁ h₂
+  simp only [acts, means] at h₁ h₂
+  split at h₁ <;> try cases h₁
+  split at h₂ <;> try cases h₂
+  simp only [Option.some.injEq, Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, true_and, and_true] at h₂
+  obtain ⟨t₁, m₁, u₁⟩ := c₁; obtain ⟨t₂, m₂, u₂⟩ := c₂
+  simp only at h₂
+  obtain ⟨sums, rfl⟩ := h₂
+  obtain ⟨rfl, rfl⟩ := Pay.amount_then (by simpa only [String.append_assoc] using sums)
+  rfl
+
+/-- **Only an owner, only once, and only to their own passkey.** -/
+theorem only_owner {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) : s.owner = true ∧ s.begun = false ∧ c.to = s.mine := by
+  simp only [means] at h
+  split at h
+  · rename_i ok; exact ⟨ok.1, ok.2.1, ok.2.2.1⟩
+  · cases h
+
+structure Model where
+  typed : String := ""
+  busy : Bool := false
+  trouble : Option String := none
+inductive Happens
+  | type (s : String)
+  | sending
+
+def next (_ : Known acts) (m : Model) : Happens → Model
+  | .type s => { typed := s }
+  | .sending => { m with busy := true, trouble := none }
+
+def view (k : Known acts) (m : Model) : View Happens Command :=
+  <Container maxWidth="sm" sx={{py: 3}}>
+    <Card variant="outlined">
+      <CardHeader title={"This page has no " ++ k.state.currency ++ " yet"} subheader={if k.state.owner then "Say how much there is to be. That stays so for good." else "Its owner has yet to begin."}/>
+      {.when k.state.owner <CardContent>
+        <TextField label="How much" value={m.typed} onChange={.type} fullWidth={true}/>
+        {.when m.trouble.isSome <Alert severity="error"><AlertTitle>Not done</AlertTitle>{m.trouble.getD ""}</Alert>}
+      </CardContent>}
+      {.when k.state.owner <CardActions>{match Pay.typed m.typed with
+        | some n => <Button variant="contained" disabled={m.busy || n == 0} sendSheet={Command.mk k.state.mine n k.state.currency} after={.sending}>Go on</Button>
+        | none => <Button variant="contained" disabled>Go on</Button>}</CardActions>}
+    </Card>
+  </Container>
+
+def app : App acts where
+  Model := Model
+  Happens := Happens
+  start := {}
+  next := next
+  answered m _ why := { m with busy := false, trouble := why }
+  view := view
+
+theorem silent : app.Quiet := fun k m => by
+  show (view k m).links = [] ∧ (view k m).fetches = []
+  unfold view
+  cases k.state.owner <;> cases m.trouble <;> cases Pay.typed m.typed <;> simp [ui, View.when]
+
+/-! It says something: an owner can begin, and each kind that doesn't fit is refused. -/
+section
+private def s : State := ⟨true, false, "aa", "points"⟩
+example : (means s "ann" ⟨"aa", 100000, "points"⟩).map (·.fields.map (·.value)) = some ["1000.00 points", "aa"] := by decide +kernel
+example : [means s "ann" ⟨"bb", 1, "points"⟩, means s "ann" ⟨"aa", 0, "points"⟩, means s "ann" ⟨"aa", 1, "gold"⟩, means { s with begun := true } "ann" ⟨"aa", 1, "points"⟩, means { s with owner := false } "ann" ⟨"aa", 1, "points"⟩]
+    = [none, none, none, none, none] := by decide +kernel
+end
+
+end Begin

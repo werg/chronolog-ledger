@@ -45,7 +45,7 @@ const WORDS: Readonly<Record<string, string>> = { 'row:too_little': 'The account
 const nat = (n: bigint) => (n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n))
 
 /** For an app over `Pay.rules`: `export default provedApp(released(…), ofLedger(…))` is a whole `worker-extensions.mjs`. `about`: null as long as there is no money here. */
-export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey): MakeWorld<WorkerContext> => ({ app, identity }, later) => {
+export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey, { early = false }: { /** The app can be seen before anybody has begun the ledger. Nobody has anything then. */ readonly early?: boolean } = {}): MakeWorld<WorkerContext> => ({ app, identity }, later) => {
   let checked: string | null = null
   const ledger = LedgerSession.on(app), payer = () => (passkey ? passkey.key : identity.publicKey), sent = new Map<string, Sent>()
 
@@ -81,20 +81,20 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
       },
     } },
     async known() {
-      const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
+      const begun = ledger.binding !== null, of = (begun ? await ledger.refusal() === null : early) ? await about(app) : null, key = payer()
       if (!of || !key) return null
       const me = principalId(key)
       // A definition is what its id is the hash of, so once is enough
-      if (checked !== toHex(of.currency.asset)) { await hasOurDecimals(ledger, of.currency); checked = toHex(of.currency.asset) }
-      const { asset, name } = of.currency, { logId, domainId } = await ledger.terms()
+      if (begun && checked !== toHex(of.currency.asset)) { await hasOurDecimals(ledger, of.currency); checked = toHex(of.currency.asset) }
+      const { asset, name } = of.currency
       const others = of.people.filter(p => !equalBytes(p.key, me)), keys = [me, ...others.map(p => p.key)], asked = keys.map(owner => ({ kind: 'balance' as const, owner, resourceId: asset }))
-      const has = await ledger.read(...asked), final = await ledger.readFinal(...asked)
-      const person = (i: number, called: string) => ({ key: toHex(keys[i]!), id: toHex(keys[i]!), name: called, source: ['directory'] as const, has: nat(has[i]!), final: nat(final.kind === 'final' ? final.answers[i]! : 0n) })
+      const has = begun ? await ledger.read(...asked) : asked.map(() => 0n), final = begun ? await ledger.readFinal(...asked) : null
+      const person = (i: number, called: string) => ({ key: toHex(keys[i]!), id: toHex(keys[i]!), name: called, source: ['directory'] as const, has: nat(has[i]!), final: nat(final?.kind === 'final' ? final.answers[i]! : 0n) })
       // Who shares a name with somebody is told apart here. The promise lets nobody be paid whose name says less than who it is
       const calls = (p: { key: Uint8Array; name: string }) => (others.some(q => q !== p && q.name === p.name) ? `${p.name} (${toHex(p.key).slice(0, 8)})` : p.name)
       return { me: toHex(me), state: {
         me: person(0, of.people.find(p => equalBytes(p.key, me))?.name ?? 'You'), others: others.map((p, i) => person(i + 1, calls(p))),
-        currency: { name, logId: toHex(logId), domainId, asset: toHex(asset) },
+        currency: { name, logId: app.session.logId, domainId: ledger.domain, asset: toHex(asset) },
       } }
     },
     // The names that people have are the app's to know, and may come from any topic
