@@ -253,6 +253,8 @@ export class Screen {
       })
     }
     if (held) props[held.prop] = held.value
+    // Material UI puts it on the box around the field, where nobody hears it
+    if ((node.el === 'TextField' || node.el === 'Select') && props['aria-label'] !== undefined) { props['slotProps'] = { htmlInput: { 'aria-label': props['aria-label'] } }; delete props['aria-label'] }
     const lay = (all: readonly Inside[]): ReactNode[] => all.flatMap((x): ReactNode[] => {
       if (typeof x === 'string') return [this.#make(x)]
       if ('text' in x) return [x.text]

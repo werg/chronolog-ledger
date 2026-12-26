@@ -16,12 +16,12 @@ const MOST = 200
 export interface SelectProps { label?: ReactNode; helperText?: ReactNode; value?: string; disabled?: boolean; error?: boolean; required?: boolean; size?: 'small' | 'medium'; variant?: 'outlined' | 'filled' | 'standard'; fullWidth?: boolean; sx?: Record<string, unknown>; children?: ReactNode; onChange?: (event: unknown, value: any) => void }
 export const Select = ({ value = '', onChange, children, ...rest }: SelectProps) => <TextField {...rest} select value={value} onChange={event => onChange?.(event, event.target.value)}>{children}</TextField>
 
-export interface SearchProps { label?: ReactNode; helperText?: ReactNode; value?: string; placeholder?: string; disabled?: boolean; error?: boolean; size?: 'small' | 'medium'; variant?: 'outlined' | 'filled' | 'standard'; fullWidth?: boolean; sx?: Record<string, unknown>; children?: ReactNode; onChange?: (event: unknown, value: any) => void }
-export function Search({ label, helperText, value, placeholder, error = false, children, onChange, ...rest }: SearchProps) {
+export interface SearchProps { 'aria-label'?: string; label?: ReactNode; helperText?: ReactNode; value?: string; placeholder?: string; disabled?: boolean; error?: boolean; size?: 'small' | 'medium'; variant?: 'outlined' | 'filled' | 'standard'; fullWidth?: boolean; sx?: Record<string, unknown>; children?: ReactNode; onChange?: (event: unknown, value: any) => void }
+export function Search({ 'aria-label': called, label, helperText, value, placeholder, error = false, children, onChange, ...rest }: SearchProps) {
   const options = Children.toArray(children).filter((c): c is Option => isValidElement(c))
   return <Autocomplete {...rest} options={options} value={options.find(o => o.props.value === value) ?? null} getOptionLabel={o => textOf(o.props.children)} getOptionKey={o => String(o.props.value)} isOptionEqualToValue={(a, b) => a.props.value === b.props.value}
     filterOptions={(all, { inputValue, getOptionLabel }) => all.filter(o => getOptionLabel(o).toLowerCase().includes(inputValue.trim().toLowerCase())).slice(0, MOST)} onChange={(event, o) => { if (o) onChange?.(event, o.props.value) }}
-    renderOption={({ key, ...props }, o) => <li key={key} {...props} data-ui={o.props['data-ui']}>{o.props.children}</li>} renderInput={params => <TextField {...params} label={label} helperText={helperText} error={error} {...(placeholder === undefined ? {} : { placeholder })} />} />
+    renderOption={({ key, ...props }, o) => <li key={key} {...props} data-ui={o.props['data-ui']}>{o.props.children}</li>} renderInput={params => <TextField {...params} {...(called === undefined ? {} : { slotProps: { ...params.slotProps, htmlInput: { ...params.slotProps.htmlInput, 'aria-label': called } } })} label={label} helperText={helperText} error={error} {...(placeholder === undefined ? {} : { placeholder })} />} />
 }
 
 const Dragging = createContext<{ from: string | null; drop(onto: string): void }>({ from: null, drop() {} })
