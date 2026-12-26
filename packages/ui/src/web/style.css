@@ -11,10 +11,11 @@
 .ui-editor .cm-gutters { background: var(--wash); color: var(--quiet); border: 0; } .ui-editor :is(.cm-activeLine, .cm-activeLineGutter) { background: color-mix(in srgb, var(--wash) 60%, transparent); } .ui-editor .cm-cursor { border-color: var(--ink); }
 .ui-guard-sheet { max-width: min(480px, 92vw); width: 100%; padding: 24px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; box-shadow: 0 12px 40px rgb(0 0 0 / 28%); }
 .ui-guard-sheet::backdrop { background: rgb(0 0 0 / 55%); }
+.ui-guard-said { max-height: 60vh; overflow: auto; }
 .ui-guard-title { margin: 0 0 14px; font-size: 19px; font-weight: 600; color: var(--ink); }
 .ui-guard-fields { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0 0 20px; }
 .ui-guard-fields dt { font-weight: 600; color: var(--quiet); }
-.ui-guard-fields dd { margin: 0; overflow-wrap: anywhere; color: var(--ink); }
+.ui-guard-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ink); }
 .ui-guard-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .ui-guard-cancel, .ui-guard-confirm { padding: 8px 16px; border-radius: 8px; font: 600 14px/1.2 system-ui, sans-serif; cursor: pointer; }
 .ui-guard-cancel { background: transparent; color: var(--ink); border: 1px solid var(--line); }

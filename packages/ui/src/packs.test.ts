@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
+import elementsJson from '../../../formal/ui/Ui/elements.json' with { type: 'json' }
 import { makeApp, type AppModule } from './app.js'
-import { LiveApp } from './device.js'
 import { verifyAlternativeUi } from './local-verify.js'
 import { LIBRARY_PACKS, verifyPackPin } from './packs.js'
+import { Trial } from './testing.js'
 import { Screen } from './web/screen.js'
 import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, hexContrast, themeCssVars, validateTheme, type UiTheme } from './web/theme.js'
 
@@ -34,7 +36,12 @@ describe('validated themes & design tokens (Spec 19 §6)', () => {
 })
 
 describe('pluggable Library Packs & alternative UIs (Spec 19 §6–§7)', () => {
-  it('pins deterministic SHA-256 hashes for MUI, Radix+Tailwind, and Safe Mode packs', () => {
+  it('pins deterministic SHA-256 hashes matching elements.json for MUI, Radix+Tailwind, and Safe Mode packs', () => {
+    const hashOf = (id: string, names: readonly string[], extra: string) =>
+      createHash('sha256').update(`${id}\0${[...names].sort().join(',')}\0${extra}`).digest('hex')
+    expect(LIBRARY_PACKS.mui.sha256).toBe(hashOf('mui', LIBRARY_PACKS.mui.elements, JSON.stringify(elementsJson)))
+    expect(LIBRARY_PACKS['radix-tailwind'].sha256).toBe(hashOf('radix-tailwind', LIBRARY_PACKS['radix-tailwind'].elements, 'radix-tailwind/v1'))
+    expect(LIBRARY_PACKS['safe-mode'].sha256).toBe(hashOf('safe-mode', [], 'safe-mode/v1'))
     for (const id of ['mui', 'radix-tailwind', 'safe-mode'] as const) {
       const pack = LIBRARY_PACKS[id]
       expect(pack.sha256).toMatch(/^[0-9a-f]{64}$/u)
@@ -58,7 +65,7 @@ describe('pluggable Library Packs & alternative UIs (Spec 19 §6–§7)', () => 
     const hex = (n: number) => '0'.repeat(62) + n.toString(16).padStart(2, '0')
     const person = (n: number, name: string, has: number) => ({ key: hex(n), id: hex(n), name, source: ['directory'] as const, has, final: has })
     const currency = (n: number, name: string) => ({ name, logId: hex(9), domainId: 'ledger', asset: hex(n) })
-    const live = new LiveApp(app, {
+    const live = await Trial.of(app, {
       me: hex(1),
       state: {
         me: person(1, 'Ada', 5000),
@@ -71,7 +78,7 @@ describe('pluggable Library Packs & alternative UIs (Spec 19 §6–§7)', () => 
         offers: [{ rowId: 'r1', give: 500, wantMin: 100, days: 7 }],
       },
     })
-    const drawn = live.draw()
+    const drawn = live.frame
     // Render the exact same verified Lean View under both Radix+Tailwind and Safe Mode packs
     for (const pack of ['radix-tailwind', 'safe-mode'] as const) {
       const screen = new Screen(() => {}, { pack, theme: DEFAULT_DARK_THEME })
@@ -79,15 +86,10 @@ describe('pluggable Library Packs & alternative UIs (Spec 19 §6–§7)', () => 
       expect(screen.trouble).toBeNull()
       expect(screen.whole()).not.toBeNull()
     }
-    // Verify allowance-tab sendSheet produces a Guard Top-Layer sheet with forSigners scope
-    const offersTabAt = [...drawn.places].find(([, n]) => n.el === 'Tabs')![0]
-    live.did({ at: offersTabAt, name: 'onChange', event: ['picks', 'allowance'], drawn: drawn.drawn, seen: ['Allowance'] })
-    const d2 = live.draw()
-    const inputAt = [...d2.places].find(([, n]) => n.el === 'TextField')![0]
-    live.did({ at: inputAt, name: 'onChange', event: ['tells', ['text', '15']], drawn: d2.drawn, seen: [] })
-    const d3 = live.draw()
-    const btnAt = [...d3.places].find(([, n]) => n.el === 'Button' && !n.is.off)![0]
-    const step = live.did({ at: btnAt, name: 'onClick', event: ['here'], drawn: d3.drawn, seen: ['Change account allowance'] })
+    await live.did('Tabs', 'onChange', ['picks', 'allowance'])
+    await live.did('TextField', 'onChange', ['tells', ['text', '15']])
+    const step = await live.click('Change account allowance')
+    live.close()
     expect(step?.kind).toBe('sheet')
     if (step?.kind === 'sheet') {
       expect(step.sheet.sentence.title).toBe('Change account allowance')

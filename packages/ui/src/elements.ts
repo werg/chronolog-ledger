@@ -132,7 +132,7 @@ export function tableOf(): Table {
     const all = types.getTypeOfSymbol(types.getExportsOfModule(types.getSymbolAtLocation(source)!).find(s => s.name === `l${i}`)!)
     for (const c of types.getPropertiesOfType(all)) {
       const name = c.name, props = types.getTypeOfSymbol(c)
-      if (!/^[A-Z]/u.test(name) || OUT.test(name) || Object.hasOwn(out, name) || (from === '@mui/x-charts' && !CHARTS.test(name)) || is(props, ts.TypeFlags.Never | ts.TypeFlags.Any)) continue
+      if (!/^[A-Z]/u.test(name) || (from !== './extra.js' && OUT.test(name)) || Object.hasOwn(out, name) || (from === '@mui/x-charts' && !CHARTS.test(name)) || is(props, ts.TypeFlags.Never | ts.TypeFlags.Any)) continue
       const looks: Record<string, Shape> = {}, slots: string[] = [], on: Record<string, Says> = {}, list = types.getPropertiesOfType(props), has = (n: string) => list.some(p => p.name === n)
       const known = KNOWN[name], place = PLACE[name], pressed = list.some(p => p.name === 'focusRipple' || (p.name === 'onDelete' && own(p)))
       let short = ''

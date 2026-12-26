@@ -12,12 +12,13 @@ import * as material from '@mui/material'
 import { createElement, isValidElement, useEffect, useRef, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import table from '../../../../formal/ui/Ui/elements.json' with { type: 'json' }
-import type { HandlerKind, Inside, Node, PlaceKind, Val } from '../app.js'
+import type { HandlerKind, Inside, Node, PlaceKind, Read, SentenceField, Val } from '../app.js'
 import type { Did, PendingSheet, Shown } from '../device.js'
 import type { Kind, Shape, Table } from '../elements.js'
+import { verifyPackPin } from '../packs.js'
 import * as extra from './extra.js'
 import { RADIX_PACK_COMPONENTS } from './radix-pack.js'
-import { byHand, DwellTracker, readable } from './seen.js'
+import { byHand, DwellTracker, press, readable, watchPresses } from './seen.js'
 import { DEFAULT_LIGHT_THEME, themeCssVars, type UiTheme } from './theme.js'
 
 const { elements, styles } = table as unknown as Table
@@ -66,6 +67,9 @@ function told(x: unknown): Val | null {
   return digits ? ['num', Number(digits[1] + (digits[2] ?? '')), digits[2]?.length ?? 0] : null
 }
 
+/** What a control is set to, as an owner's sentence says it. */
+const valued = (v: Val): string => (v[0] === 'flag' ? (v[1] ? 'on' : 'off') : v[0] === 'text' ? v[1] : String(plain(v)))
+
 const isSendHandler = (h: HandlerKind): boolean => h.startsWith('send')
 const baseHandler = (h: HandlerKind): 'here' | 'tells' | 'picks' | 'moves' =>
   h === 'sendHere' ? 'here' : h === 'sendTells' ? 'tells' : h === 'sendPicks' ? 'picks' : h === 'sendMoves' ? 'moves' : h
@@ -74,13 +78,15 @@ interface Held { readonly prop: string; readonly value: unknown; readonly after:
 
 export interface ScreenCallbacks {
   readonly did: (count: number, did: Did) => void
-  readonly confirm?: (count: number, sheetId: string, seen: readonly string[]) => void
+  readonly confirm?: (count: number, sheetId: string, press: number, read: Read) => void
   readonly cancel?: (sheetId: string) => void
 }
 
 export interface ScreenOptions {
   /** Select which hash-pinned Library Pack renders the verified Lean `View` (`mui`, `radix-tailwind`, or zero-library `safe-mode`). */
   readonly pack?: 'mui' | 'radix-tailwind' | 'safe-mode'
+  /** Optional expected Library Pack SHA-256 pin; fails closed if the installed pack does not match. */
+  readonly packSha256?: string
   /** Optional validated `UiTheme` overriding shell design tokens (contrast/font checked once at load). */
   readonly theme?: UiTheme
 }
@@ -101,6 +107,8 @@ export class Screen {
   #count = 0
   #last: Element | null = null
   #whole: ReactNode = null
+  #sheetOpenedAt = 0
+  #sheetId: string | null = null
   sheet: PendingSheet | null = null
   trouble: string | null = null
   newer = false
@@ -109,11 +117,18 @@ export class Screen {
   constructor(cb: ScreenCallbacks | ((count: number, did: Did) => void), options: ScreenOptions = {}) {
     this.#cb = typeof cb === 'function' ? { did: cb } : cb
     this.pack = options.pack ?? 'mui'
+    if (options.packSha256 !== undefined && !verifyPackPin(this.pack, options.packSha256)) {
+      throw new Error(`Library Pack "${this.pack}" failed SHA-256 pin check`)
+    }
     this.themeVars = themeCssVars(options.theme ?? DEFAULT_LIGHT_THEME)
   }
 
   show({ drawn, answered, top, changed, gone, sheet, trouble, newer }: Omit<Shown, 'tab'>): void {
     this.#drawn = drawn; this.#top = top; this.sheet = sheet ?? null; this.trouble = trouble; this.newer = newer
+    if (this.sheet?.id !== this.#sheetId) {
+      this.#sheetId = this.sheet?.id ?? null
+      this.#sheetOpenedAt = this.sheet ? performance.now() : 0
+    }
     for (const at of gone) { this.#stale(at); this.#places.delete(at); this.#around.delete(at); this.#held.delete(at); this.#dwell.forget(at) }
     for (const [at, node] of Object.entries(changed)) {
       this.#places.set(at, node); this.#stale(at)
@@ -129,19 +144,23 @@ export class Screen {
     try { this.#whole = this.#top.map(at => this.#make(at)) } catch (error) { this.trouble = error instanceof Error ? error.message : String(error); this.#whole = null }
     for (const tell of this.#hear) tell()
   }
-  /** Observe sending places after React commits to the DOM so the dwell clock tracks actual screen changes. */
+  /** What sends when it is pressed, and so has the owner's words on it. */
+  #sends(node: Node): boolean { return node.on.some(([name, how]) => how === 'sendHere' && name === 'onClick') }
+  /** Observe sending places after React commits to the DOM so the dwell clock tracks actual screen changes and dynamic mounts. */
   observeDwell(): void {
-    for (const [at, node] of this.#places) if (node.sending || node.on.some(([, h]) => isSendHandler(h))) this.#dwell.observe(at, this.#at(at))
+    for (const [at, node] of this.#places) if (node.on.some(([, h]) => isSendHandler(h))) this.#dwell.observe(at, this.#at(at))
   }
   whole = (): ReactNode => this.#whole
   on = (tell: () => void): (() => void) => { this.#hear.add(tell); return () => { this.#hear.delete(tell) } }
 
-  /** Confirm the Guard's Top-Layer confirmation sheet after verifying a real hand gesture and readable sheet text. */
+  /** Confirm the Guard's Top-Layer confirmation sheet after verifying real hand gesture, Top Layer (`:modal`), dwell stability, and readable sheet text. */
   confirmSheet(sheetId: string, dialogEl: Element | null): void {
     if (!byHand(false) || !dialogEl) return
-    const seen = readable(dialogEl, true, true)
-    const count = ++this.#count
-    this.#cb.confirm?.(count, sheetId, seen)
+    if (dialogEl instanceof HTMLDialogElement && (!dialogEl.open || !dialogEl.matches(':modal'))) return
+    if (this.#sheetOpenedAt > 0 && (performance.now() - this.#sheetOpenedAt) < 200) return
+    const words = [dialogEl.querySelector('.ui-guard-said'), dialogEl.querySelector('.ui-guard-confirm')].map(el => (el ? readable(el, true, true) : []))
+    // Neither part may be empty, and nothing else lies in a sheet
+    this.#cb.confirm?.(++this.#count, sheetId, press(), ['sheet', words.every(w => w.length > 0) ? words.flat() : []])
   }
 
   cancelSheet(sheetId: string): void { this.#cb.cancel?.(sheetId) }
@@ -163,7 +182,9 @@ export class Screen {
     if (is.looks.some(([n, v]) => n === 'type' && v[1] === 'password') && is.says.some(([n]) => n === 'value')) no('a secret that is said')
     if (is.value !== null) put(kind.known ?? no(`${node.el} with a value`), is.value)
     if (is.place !== null) put(kind.place ?? no(`${node.el} as a place`), is.place)
-    if (is.off) put(kind.off ? 'disabled' : no(`${node.el} that is off`), true)
+    // What the owner lets nobody send can't be pressed either
+    const barred = node.sending === null && this.#sends(node) && kind.off === true
+    if (is.off || barred) put(kind.off ? 'disabled' : no(`${node.el} that is off`), true)
     if (kind.opens) put(kind.opens, !is.shut); else if (is.shut !== (kind.closed ?? false)) no(`${node.el} that is ${is.shut ? 'shut' : 'open'}`)
     if (Object.hasOwn(kind.looks, 'anchorOrigin') && kind.opens && node.el !== 'Snackbar') put('anchorEl', () => (this.#last?.isConnected ? this.#last : document.body))
     for (const [name, rawHow, sendKind] of node.on) {
@@ -192,25 +213,38 @@ export class Screen {
       return []
     })
 
-    // Spec 19 §3: for a static sending place filled by `means`, the renderer owns its exact text!
+    // Only pinned `<Icon>` elements are permitted inside slots/children of a sending place (no text, no `<Img>`, no other elements)
+    const layIconsOnly = (all: readonly Inside[]): ReactNode[] => all.flatMap((x): ReactNode[] => {
+      if (typeof x === 'string') {
+        const child = this.#places.get(x)
+        if (!child || child.el !== 'Icon') no(`sending place ${node.el} may not contain ${child?.el ?? 'unknown'} inside an icon slot`)
+        return [this.#make(x)]
+      }
+      if ('text' in x) { no(`sending place ${node.el} may not contain untrusted text in an icon slot`) }
+      if (!('slot' in x)) return []
+      if (x.slot !== 'startIcon' && x.slot !== 'endIcon') no(`sending place ${node.el} may not populate slot ${x.slot}`)
+      const icons = layIconsOnly(x.inside)
+      put(x.slot, icons.length === 1 && isValidElement(icons[0]) ? icons[0] : icons)
+      return []
+    })
+
+    // Spec 19 §3: for ANY static sending place filled by `means`, the renderer owns its exact text!
     let inside: ReactNode[]
-    if (node.sending && (node.sending.kind === 'action' || node.sending.kind === 'form')) {
+    if (node.sending && node.sending.kind !== 'sheet' && this.#sends(node)) {
       const label = node.sending.kind === 'form' ? (node.sending.sentence.confirm ?? node.sending.sentence.title) : node.sending.sentence.title
+      props['data-sending'] = node.sending.kind
       if (node.el === 'IconButton') {
-        props['data-sending'] = node.sending.kind
         props['aria-label'] = label
-        inside = lay(node.inside)
+        inside = layIconsOnly(node.inside)
       } else if (node.el === 'Chip') {
-        props['data-sending'] = node.sending.kind
         props['label'] = label
         inside = []
       } else if (node.el === 'Button' || node.el === 'Fab') {
-        props['data-sending'] = node.sending.kind
-        // Keep only pinned icon slots (startIcon/endIcon); fill exact text from `means`
-        lay(node.inside.filter(x => typeof x === 'object' && 'slot' in x))
+        layIconsOnly(node.inside.filter(x => typeof x === 'object' && 'slot' in x))
         inside = [label]
       } else {
-        inside = lay(node.inside)
+        // Any other static sending element (e.g. CardActionArea, MenuItem, ListItemButton) gets exact `means` text only
+        inside = [label]
       }
     } else {
       inside = lay(node.inside)
@@ -255,28 +289,68 @@ export class Screen {
 
   #say(at: string, name: string, event: Did['event'], sending: boolean, sendKind?: PlaceKind, hold: readonly [prop: string, value: unknown] | null = null): void {
     // Spec 19 §3: NEVER allow deferred `userActivation` fallback for anything that sends a command
-    if (!byHand(!sending && event[0] === 'tells', event[0] === 'moves')) return
+    if (!byHand(!sending && event[0] === 'tells', event[0] === 'moves', event[0] === 'tells' && elements[this.#places.get(at)!.el]!.typed === true)) return
     const root = this.#at(at)
     // Scoped dwell check: only on click/pointer sending places (exempting dragging, direct inputs, and Enter-to-submit while typing)
     if (sending && event[0] !== 'moves' && sendKind !== 'input' && name !== 'onEnter' && !this.#dwell.isStable(at, root)) return
-    const read = (place: string | null, clear: boolean, strict: boolean): string[] => { const el = place === null ? null : this.#at(place); return el ? readable(el, clear, strict) : [] }
-    let seen: string[]
-    if (event[0] === 'picks') {
-      seen = [...read(at, false, false), ...read(this.#find(at, 'value', event[1]), true, sending)]
-    } else if (event[0] === 'moves') {
-      seen = [...read(this.#find(at, 'value', event[1]), false, false), ...read(this.#find(at, 'place', event[2]), false, false)]
-    } else if (sending && sendKind === 'form' && name === 'onEnter' && root) {
-      // Whole-form Enter submission: read the form/dialog container and strictly check its form submit button
-      const form = root.closest('[role="dialog"], form') ?? root
-      const submit = form.querySelector('[data-sending="form"]')
-      seen = [...readable(form, false, false), ...(submit ? readable(submit, true, true) : [])]
-    } else {
-      seen = read(at, true, sending)
-    }
     if (event[0] === 'here' && root) this.#last = root
     const count = ++this.#count, { is } = this.#places.get(at)!
     if (hold && [...is.says, ...is.looks].some(([n]) => n === hold[0])) { this.#held.set(at, { prop: hold[0], value: hold[1], after: count }); this.#stale(at); this.#draw() }
-    this.#cb.did(count, { at, name, event, drawn: this.#drawn, seen })
+    this.#cb.did(count, { at, name, event, drawn: this.#drawn, press: press(), read: sending && root ? this.#read(at, name, event, root) : null })
+  }
+
+  /** What stood where somebody acted, in the form that the Guard asks for (`Ui.Read`). */
+  #read(at: string, name: string, event: Did['event'], root: Element): Read {
+    const texts = (place: string | null, clear: boolean, strict = false): string[] => { const el = place === null ? null : this.#at(place); return el ? readable(el, clear, strict) : [] }
+    if (event[0] === 'moves') {
+      const onto = this.#find(at, 'place', event[2]), called = onto === null ? [] : this.#places.get(onto)!.is.says.map(([, text]) => text).filter(text => text !== ''), there = texts(onto, false)
+      return ['drag', texts(this.#find(at, 'value', event[1]), false), called.length > 0 ? called.filter(text => there.includes(text)) : there]
+    }
+    if (event[0] === 'picks') return ['control', this.#called(at, texts(at, false)), texts(this.#find(at, 'value', event[1]), true).join(' ')]
+    if (event[0] === 'tells') return ['control', this.#called(at, texts(at, true)), valued(event[1])]
+    if (this.#places.get(at)!.sending?.kind !== 'form') return ['place', readable(root, true, true)]
+    // The smallest part of the page that has all of the form in it
+    const { title, fields } = this.#places.get(at)!.sending!.sentence, BUTTON = '[data-sending="form"]'
+    let form = root
+    for (let el: Element | null = root; el && !el.classList.contains('ui'); el = el.parentElement) {
+      form = el
+      const there = el.textContent ?? ''
+      if ((name !== 'onEnter' || el.querySelector(BUTTON)) && there.includes(title) && fields.every(f => there.includes(f.label) || el!.querySelector(`[aria-label="${CSS.escape(f.label)}"]`))) break
+    }
+    const button = name === 'onEnter' ? form.querySelector(BUTTON) : root
+    return ['form', button ? readable(button, true, true) : [], this.#controls(form), readable(form, false)]
+  }
+
+  /** What a control is called, if that can be read. */
+  #called(at: string, there: readonly string[]): string {
+    const { is } = this.#places.get(at)!, called = is.says.find(([name]) => name === 'label')?.[1] ?? is.looks.find(([name]) => name === 'aria-label')?.[1][1]
+    return typeof called === 'string' && there.includes(called) ? called : ''
+  }
+
+  /** The controls in a part of the page, and what each is set to. */
+  #controls(within: Element): SentenceField[] {
+    // A checkbox that a label holds is that label's
+    const held = new Set([...this.#places.values()].flatMap(({ inside }) => inside.flatMap(x => (typeof x === 'object' && 'slot' in x && x.slot === 'control' ? x.inside.filter(y => typeof y === 'string') : []))))
+    return [...this.#places].flatMap(([at, node]) => {
+      if (held.has(at)) return []
+      const kind = elements[node.el]!, how = kind.on['onChange']
+      if (how === undefined || how === 'here' || how === 'moves') return []
+      const el = this.#at(at)
+      if (!el || !within.contains(el)) return []
+      const now = this.#held.get(at)?.value, look = (name: string) => node.is.looks.find(([n]) => n === name)?.[1]
+      let value: string
+      if (kind.typed) value = el.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea:not([aria-hidden])')?.value ?? String(now ?? node.is.says.find(([n]) => n === 'value')?.[1] ?? '')
+      else if (how === 'picks') { const key = typeof now === 'string' ? now : node.is.value, option = key === null ? null : this.#find(at, 'value', key); value = option === null ? '' : this.#words(option) }
+      else if (how === 'flag') value = valued(['flag', el.querySelector<HTMLInputElement>('input[type=checkbox], input[type=radio]')?.checked ?? (typeof now === 'boolean' ? now : look('checked')?.[1] === true)])
+      else value = now !== undefined ? String(now) : (v => (v ? valued(v) : ''))(look('value'))
+      return [{ label: this.#called(at, readable(el, false)), value }]
+    })
+  }
+  /** What an app says on an element, which needn't be on the screen, such as the options of a closed list. */
+  #words(place: string): string {
+    const all = (at: string): string[] => { const { is, inside } = this.#places.get(at)!; return [...is.says.map(([, text]) => text), ...lies(inside)] }
+    const lies = (xs: readonly Inside[]): string[] => xs.flatMap(x => (typeof x === 'string' ? all(x) : 'text' in x ? [x.text] : lies(x.inside)))
+    return all(place).filter(text => text !== '').join(' ')
   }
 }
 
@@ -302,13 +376,10 @@ function GuardSheet({ sheet, screen }: { readonly sheet: PendingSheet | null; re
     'data-guard-sheet': sheet.id,
     onCancel: (e: Event) => { e.preventDefault(); screen.cancelSheet(sheet.id) },
   },
-    createElement('h2', { className: 'ui-guard-title' }, sentence.title),
-    sentence.fields.length > 0 && createElement('dl', { className: 'ui-guard-fields' },
-      ...sentence.fields.flatMap((f, i) => [
-        createElement('dt', { key: `dt-${i}` }, f.label),
-        createElement('dd', { key: `dd-${i}` }, f.value),
-      ]),
-    ),
+    createElement('div', { className: 'ui-guard-said' },
+      createElement('h2', { className: 'ui-guard-title' }, sentence.title),
+      sentence.fields.length > 0 && createElement('dl', { className: 'ui-guard-fields' },
+        ...sentence.fields.flatMap((f, i) => [createElement('dt', { key: `dt-${i}` }, f.label), createElement('dd', { key: `dd-${i}` }, f.value)]))),
     createElement('div', { className: 'ui-guard-actions' },
       createElement('button', { type: 'button', className: 'ui-guard-cancel', onClick: () => screen.cancelSheet(sheet.id) }, 'Cancel'),
       createElement('button', { type: 'button', className: 'ui-guard-confirm', onClick: () => screen.confirmSheet(sheet.id, ref.current) }, sentence.confirm ?? sentence.title),
@@ -321,6 +392,18 @@ const theme = material.createTheme({ colorSchemes: { light: true, dark: true }, 
 function Whole({ screen, again }: { readonly screen: Screen; readonly again: () => void }): ReactNode {
   const all = useSyncExternalStore(screen.on, screen.whole)
   useEffect(() => { screen.observeDwell() }, [all, screen])
+  useEffect(() => {
+    const settle = () => { screen.observeDwell() }
+    const mo = new MutationObserver(settle)
+    mo.observe(document.body, { childList: true, characterData: true, subtree: true })
+    document.addEventListener('transitionend', settle, { capture: true, passive: true })
+    document.addEventListener('animationend', settle, { capture: true, passive: true })
+    return () => {
+      mo.disconnect()
+      document.removeEventListener('transitionend', settle, true)
+      document.removeEventListener('animationend', settle, true)
+    }
+  }, [screen])
   return createElement(material.ThemeProvider, { theme }, all,
     createElement(GuardSheet, { sheet: screen.sheet, screen }),
     screen.trouble !== null && createElement(material.Snackbar, { open: true }, createElement(material.Alert, { severity: 'error' }, screen.trouble)),
@@ -331,11 +414,12 @@ export interface Session { readonly extensions: { call(name: string, args: unkno
 
 /** Show the app that the page's Guard Worker serves (`provedApp`) in an element. */
 export async function show(element: Element, session: Session, options: ScreenOptions = {}): Promise<() => void> {
+  watchPresses()
   let close = await start()
   async function start(): Promise<() => void> {
     const tab = crypto.randomUUID(), screen = new Screen({
       did: (count, did) => { session.extensions.call('app.did', [tab, count, did]).catch((error: unknown) => console.error(error)) },
-      confirm: (count, sheetId, seen) => { session.extensions.call('app.confirm', [tab, count, sheetId, seen]).catch((error: unknown) => console.error(error)) },
+      confirm: (count, sheetId, press, read) => { session.extensions.call('app.confirm', [tab, count, sheetId, press, read]).catch((error: unknown) => console.error(error)) },
       cancel: sheetId => { session.extensions.call('app.cancel', [tab, sheetId]).catch((error: unknown) => console.error(error)) },
     }, options), root = createRoot(element)
     if (element instanceof HTMLElement) for (const [k, v] of Object.entries(screen.themeVars)) element.style.setProperty(k, v)

@@ -8,7 +8,7 @@ import { Children, createContext, isValidElement, useContext, useId, useRef, typ
 import { useButton, useDrag, useDrop, useFocusRing } from 'react-aria'
 import { markTrustedDrop } from './seen.js'
 
-type Option = ReactElement<{ readonly value?: unknown; readonly children?: ReactNode }>
+type Option = ReactElement<{ readonly 'data-ui'?: string; readonly value?: unknown; readonly children?: ReactNode }>
 const textOf = (node: ReactNode): string => Children.toArray(node).map(n => (isValidElement<{ children?: ReactNode }>(n) ? textOf(n.props.children) : String(n))).join('')
 const MOST = 200
 
@@ -20,7 +20,7 @@ export function Search({ label, helperText, value, placeholder, error = false, c
   const options = Children.toArray(children).filter((c): c is Option => isValidElement(c))
   return <Autocomplete {...rest} options={options} value={options.find(o => o.props.value === value) ?? null} getOptionLabel={o => textOf(o.props.children)} getOptionKey={o => String(o.props.value)} isOptionEqualToValue={(a, b) => a.props.value === b.props.value}
     filterOptions={(all, { inputValue, getOptionLabel }) => all.filter(o => getOptionLabel(o).toLowerCase().includes(inputValue.trim().toLowerCase())).slice(0, MOST)} onChange={(event, o) => { if (o) onChange?.(event, o.props.value) }}
-    renderOption={({ key, ...props }, o) => <li key={key} {...props}>{o.props.children}</li>} renderInput={params => <TextField {...params} label={label} helperText={helperText} error={error} {...(placeholder === undefined ? {} : { placeholder })} />} />
+    renderOption={({ key, ...props }, o) => <li key={key} {...props} data-ui={o.props['data-ui']}>{o.props.children}</li>} renderInput={params => <TextField {...params} label={label} helperText={helperText} error={error} {...(placeholder === undefined ? {} : { placeholder })} />} />
 }
 
 const Dragging = createContext<{ from: string | null; drop(onto: string): void }>({ from: null, drop() {} })
@@ -63,9 +63,9 @@ const ICONS: Readonly<Record<string, string>> = {
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   warning: 'M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z',
 }
-export interface IconProps { name: 'add' | 'check' | 'close' | 'delete' | 'edit' | 'refresh' | 'search' | 'send' | 'shield' | 'warning'; size?: number }
-export function Icon({ name, size = 18 }: IconProps) {
-  const d = ICONS[name] ?? ICONS['shield']!
+export interface IconProps { symbol: 'add' | 'check' | 'close' | 'delete' | 'edit' | 'refresh' | 'search' | 'send' | 'shield' | 'warning'; size?: number }
+export function Icon({ symbol, size = 18 }: IconProps) {
+  const d = ICONS[symbol] ?? ICONS['shield']!
   return <svg aria-hidden width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
 }
 

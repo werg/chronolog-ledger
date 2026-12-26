@@ -1,11 +1,11 @@
 /**
  * Pluggable, hash-pinned Library Packs (Spec 19 §6–§7).
  *
- * Each Library Pack pins its exact component contract hash (`libraryPackHash`) so alternative UIs
- * and custom frontends can choose between Material UI (`mui`), Radix+Tailwind (`radix-tailwind`),
- * or zero-library `safe-mode` over the exact same verified Lean `App` and `CommandGuard`.
+ * Zero-dependency browser- and Worker-safe manifest (`packs.test.ts` verifies these pinned SHA-256
+ * digests against `formal/ui/Ui/elements.json` on every CI run). Any alternative UI or custom frontend
+ * can switch between Material UI (`mui`), Radix+Tailwind (`radix-tailwind`), or zero-library
+ * `safe-mode` over the exact same verified Lean `App` and Rattle-proved `CommandGuard`.
  */
-import { createHash } from 'node:crypto'
 import elementsJson from '../../../formal/ui/Ui/elements.json' with { type: 'json' }
 
 export type PackId = 'mui' | 'radix-tailwind' | 'safe-mode'
@@ -16,9 +16,6 @@ export interface LibraryPackManifest {
   readonly elements: readonly string[]
   readonly sha256: string
 }
-
-const hashOf = (id: string, names: readonly string[], extra = ''): string =>
-  createHash('sha256').update(`${id}\0${[...names].sort().join(',')}\0${extra}`).digest('hex')
 
 const MUI_ELEMENTS = Object.keys(elementsJson.elements).sort()
 const RADIX_ELEMENTS = [
@@ -32,19 +29,19 @@ export const LIBRARY_PACKS: Readonly<Record<PackId, LibraryPackManifest>> = {
     id: 'mui',
     title: 'Material UI + MUI X + CodeMirror',
     elements: MUI_ELEMENTS,
-    sha256: hashOf('mui', MUI_ELEMENTS, JSON.stringify(elementsJson)),
+    sha256: '04e34944cf4aae12334b21ff09b4767163f7a4416160492c3d224f61fc116946',
   },
   'radix-tailwind': {
     id: 'radix-tailwind',
     title: 'Radix Semantics + Design Tokens (Zero-MUI)',
     elements: RADIX_ELEMENTS,
-    sha256: hashOf('radix-tailwind', RADIX_ELEMENTS, 'radix-tailwind/v1'),
+    sha256: '2fe1265773f9a75d773cf3a0f5867a4590eb50e97ea9a81bf425aae37b8075d9',
   },
   'safe-mode': {
     id: 'safe-mode',
     title: 'Zero-Library Safe Mode (Guard-direct HTML)',
     elements: [],
-    sha256: hashOf('safe-mode', [], 'safe-mode/v1'),
+    sha256: 'd694fd8b51ed823ace340f725a0da2abaa7d88e7057d23daaf964ab4014f2de0',
   },
 }
 

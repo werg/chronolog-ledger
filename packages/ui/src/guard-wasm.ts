@@ -3,12 +3,16 @@
  *
  * Runs the zero-import, zero-axiom WebAssembly module compiled & proved directly over its `.wasm`
  * bytes by Chronolog's Rattle fork (`chronolog-rattle/chronolog/guard/`, `Wasm.Promise.FileKeeps Passes`).
- * Verifies the module's pinned SHA-256 before instantiating.
+ * Verifies the module's pinned SHA-256 and Chronolog CAS hash before instantiating.
  */
-import type { PlaceKind } from './app.js'
+import { computeCasHash } from '@chronolog/peer-session/kernel'
+import type { PlaceKind, Sentence } from './app.js'
+import { embeddedGuardWasmBytes } from './guard-wasm-bytes.js'
 
-/** Pinned SHA-256 of the zero-import linked `packages/ui/wasm/guard.wasm` module. */
+/** Pinned raw SHA-256 of the zero-import linked `packages/ui/wasm/guard.wasm` module. */
 export const GUARD_WASM_SHA256 = '357409a15db216d32a955158a48a364200f6956b06408542f639b19d9ec401ca'
+/** Pinned Chronolog CAS SHA-256 (`computeCasHash(bytes, [])`) for synchronous verification in Workers and Node. */
+export const GUARD_WASM_CAS_SHA256 = '7eef3dcfe85ccefc24a24f029619dcf42ef4fa89ff66e7d1a42cec54efa1c7e9'
 
 export type GuardWasmVerdict = 'permit' | 'sheet' | 'deny'
 
@@ -27,6 +31,21 @@ export interface GuardWasmInput {
 }
 
 const KIND_CODE: Readonly<Record<PlaceKind, bigint>> = { action: 0n, input: 1n, form: 2n, sheet: 3n }
+const ZERO_DIGEST = new Uint8Array(32)
+const encoder = new TextEncoder()
+
+function hexTo32(hex: string): Uint8Array {
+  const out = new Uint8Array(32)
+  for (let i = 0; i < 32; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return out
+}
+
+/** Canonical 32-byte digest of a `Sentence` (or 32 zero bytes if null) using Chronolog's `computeCasHash`. */
+export function sentenceDigest(s: Sentence | null): Uint8Array {
+  if (!s) return ZERO_DIGEST
+  const canonical = JSON.stringify([s.kind, s.title, s.fields.map(f => [f.label, f.value]), s.confirm, s.lang])
+  return hexTo32(computeCasHash(encoder.encode(canonical), []))
+}
 
 function writeDigest(dv: DataView, wordOffset: number, bytes: Uint8Array): void {
   if (bytes.length !== 32) throw new Error(`Guard Wasm digest must be 32 bytes, got ${bytes.length}`)
@@ -42,7 +61,18 @@ export class ProvedGuardWasm {
     const hashBuf = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
     const hex = Array.from(new Uint8Array(hashBuf), b => b.toString(16).padStart(2, '0')).join('')
     if (hex !== GUARD_WASM_SHA256) throw new Error(`Guard Wasm SHA-256 mismatch: expected ${GUARD_WASM_SHA256}, got ${hex}`)
+    const casHex = computeCasHash(bytes, [])
+    if (casHex !== GUARD_WASM_CAS_SHA256) throw new Error(`Guard Wasm CAS hash mismatch: expected ${GUARD_WASM_CAS_SHA256}, got ${casHex}`)
     const module = await WebAssembly.compile(bytes as BufferSource)
+    if (WebAssembly.Module.imports(module).length !== 0) throw new Error('Guard Wasm must have zero imports')
+    return new ProvedGuardWasm(module)
+  }
+
+  /** Synchronous verifier & compiler for Workers and Node (verifies Chronolog CAS SHA-256 pin + zero imports). */
+  static fromBytesSync(bytes: Uint8Array): ProvedGuardWasm {
+    const casHex = computeCasHash(bytes, [])
+    if (casHex !== GUARD_WASM_CAS_SHA256) throw new Error(`Guard Wasm CAS hash mismatch: expected ${GUARD_WASM_CAS_SHA256}, got ${casHex}`)
+    const module = new WebAssembly.Module(bytes as BufferSource)
     if (WebAssembly.Module.imports(module).length !== 0) throw new Error('Guard Wasm must have zero imports')
     return new ProvedGuardWasm(module)
   }
@@ -73,4 +103,11 @@ export class ProvedGuardWasm {
     const code = new Uint8Array(memory.buffer, outPtr, 1)[0]
     return code === 1 ? 'permit' : code === 2 ? 'sheet' : 'deny'
   }
+}
+
+let cachedDefaultGuard: ProvedGuardWasm | null = null
+
+/** Cached singleton of the pinned, Rattle-proved Guard Wasm module for use in every `CommandGuard`. */
+export function defaultProvedGuardWasm(): ProvedGuardWasm {
+  return (cachedDefaultGuard ??= ProvedGuardWasm.fromBytesSync(embeddedGuardWasmBytes()))
 }

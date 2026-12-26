@@ -4,12 +4,14 @@
  * What was before somebody's eyes as they acted on a sending place (Spec 19 §3).
  *
  * - Keeps `window.event?.isTrusted` (verified across Chromium, Firefox, Safari including MUI cloned events).
- * - NEVER falls back to `navigator.userActivation.isActive` for commands (`forSend = true`).
- * - Closes `pointer-events: none` opaque overlays during the covering check.
+ * - NEVER falls back to `navigator.userActivation.isActive` for commands (`allowDeferred = false`).
+ * - Closes `pointer-events: none` opaque overlays — including `<svg>`, `<canvas>`, and `<img>` overlays — during the covering check.
+ * - Rejects off-viewport sending places when `clear = true`.
  * - Samples 5 points per text range rect (4 inset corners + center) to prevent partial occlusion.
  * - Rejects CSS-generated text (`::before`/`::after` `content`), untrusted images inside sending places,
- *   insufficient effective opacity, unreadable font size (< 10px), and low foreground/background contrast.
- * - Scoped dwell window: tracks each sending place's own text and position (exempting dragging).
+ *   `clip-path`, `filter`, `mix-blend-mode`, transparent `-webkit-text-fill-color`, insufficient effective
+ *   opacity, unreadable font size (< 10px), and low foreground/background contrast.
+ * - Scoped dwell window: tracks each sending place's own text, position, and dynamic mount time (exempting dragging).
  */
 
 /** Events that somebody's hand makes. Others (focus, hover, scroll) come by themselves. */
@@ -30,13 +32,43 @@ function consumeTrustedDrop(): boolean {
  * Whether a genuine hand gesture is happening right now.
  * `allowDeferred`: true ONLY for non-sending local events (e.g. deferred CodeMirror typing);
  * for anything that sends a command, `allowDeferred` MUST be false (never accepts `userActivation`).
+ * `isTyped`: true only for a control that somebody types in.
  * `isDrop`: true ONLY for `moves` (drag-and-drop) where `react-aria` resolves `DataTransfer` in a microtask after a genuine `isTrusted` drop event.
  */
-export function byHand(allowDeferred = false, isDrop = false): boolean {
+export function byHand(allowDeferred = false, isDrop = false, isTyped = false): boolean {
   const { event } = window
   if (event?.isTrusted && (HAND.has(event.type) || ((event.type === 'mousemove' || event.type === 'pointermove') && (event as MouseEvent).buttons > 0))) return true
   if (isDrop && consumeTrustedDrop()) return true
+  // An editor says what somebody typed a moment after the browser did
+  if (isTyped && typedAt >= 0 && performance.now() - typedAt < SOON) { typedAt = -1; return true }
   return allowDeferred && navigator.userActivation.isActive
+}
+
+/**
+ * Which press of somebody's hand this is, counted up: a pointer or a key that goes down, with the click that follows as it comes up. A click without either, as from a screen
+ * reader or a voice, is a press of its own, and so is a text that comes without a key, as from dictation, a menu or a keyboard for another script. The Guard sends one command for
+ * each, however many handlers hear of it.
+ */
+let presses = 0, clicked = -1, up = -1, wrote = true, watched = false, typedAt = -1
+/** Longer than a browser takes from one event of a press to the next, such as from a label's click to that of its control. */
+const SOON = 50, AFTER = 500
+export const press = (): number => presses
+export function watchPresses(): void {
+  if (watched) return
+  watched = true
+  const down = (e: UIEvent) => { if (e.isTrusted && !(e instanceof KeyboardEvent && e.repeat)) { presses++; clicked = up = -1; wrote = false } }
+  const rises = (e: UIEvent) => { if (e.isTrusted) up = e.timeStamp }
+  addEventListener('pointerdown', down, true); addEventListener('keydown', down, true); addEventListener('pointerup', rises, true); addEventListener('keyup', rises, true)
+  addEventListener('click', e => {
+    if (!e.isTrusted) return
+    if (clicked >= 0 ? e.timeStamp - clicked > SOON : presses === 0 || (up >= 0 && e.timeStamp - up > AFTER)) { presses++; wrote = false }
+    clicked = e.timeStamp
+  }, true)
+  addEventListener('input', e => {
+    if (!e.isTrusted) return
+    if (wrote) presses++
+    wrote = true; typedAt = performance.now()
+  }, true)
 }
 
 const plain = (text: string): string => text.replace(/\s+/gu, ' ').trim()
@@ -94,6 +126,17 @@ function effectiveOpacity(el: Element, style: (e: Element) => CSSStyleDeclaratio
   return op
 }
 
+/** Reject CSS visual obfuscation (`clip-path`, `filter`, `mix-blend-mode`) on `el` or any ancestor. */
+function hasVisualObfuscation(el: Element, style: (e: Element) => CSSStyleDeclaration): boolean {
+  for (let at: Element | null = el; at && at !== document.documentElement; at = at.parentElement) {
+    const st = style(at)
+    if (st.clipPath && st.clipPath !== 'none') return true
+    if (st.filter && st.filter !== 'none') return true
+    if (st.mixBlendMode && st.mixBlendMode !== 'normal') return true
+  }
+  return false
+}
+
 /** Check whether an element or any descendant has visible CSS-generated `::before`/`::after` text content. */
 export function hasCssText(root: Element): boolean {
   const check = (el: Element): boolean => {
@@ -110,18 +153,21 @@ export function hasCssText(root: Element): boolean {
   return false
 }
 
+const OPAQUE_MEDIA_TAGS = new Set(['SVG', 'CANVAS', 'IMG', 'VIDEO'])
+
 /**
- * Temporarily force `pointer-events: auto` on any fixed/absolute/sticky/high-z overlay elements
- * that currently have `pointer-events: none` so opaque pass-through overlays cannot hide from `elementFromPoint`.
+ * Temporarily force `pointer-events: auto` on any overlay elements (`HTMLElement` OR `SVGElement`,
+ * including `<svg>`, `<canvas>`, `<img>`) that currently have `pointer-events: none` so opaque
+ * pass-through overlays cannot hide from `elementFromPoint`.
  */
 function withPointerOverlaysActive<T>(root: Element, fn: () => T): T {
-  const restored: Array<{ readonly el: HTMLElement; readonly prev: string; readonly prio: string }> = []
+  const restored: Array<{ readonly el: HTMLElement | SVGElement; readonly prev: string; readonly prio: string }> = []
   for (const node of document.querySelectorAll('*')) {
-    if (!(node instanceof HTMLElement) || root.contains(node) || node.contains(root)) continue
+    if ((!(node instanceof HTMLElement) && !(node instanceof SVGElement)) || root.contains(node) || node.contains(root)) continue
     const st = getComputedStyle(node)
     if (st.pointerEvents === 'none' && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity || '1') > 0.05) {
       const bg = parseColor(st.backgroundColor)
-      const opaque = (bg !== null && bg.a > 0.1) || st.backgroundImage !== 'none'
+      const opaque = (bg !== null && bg.a > 0.1) || st.backgroundImage !== 'none' || OPAQUE_MEDIA_TAGS.has(node.tagName.toUpperCase())
       if (opaque) {
         restored.push({ el: node, prev: node.style.getPropertyValue('pointer-events'), prio: node.style.getPropertyPriority('pointer-events') })
         node.style.setProperty('pointer-events', 'auto', 'important')
@@ -137,42 +183,51 @@ function withPointerOverlaysActive<T>(root: Element, fn: () => T): T {
 }
 
 /**
- * All texts inside `root` that can genuinely be read by a human right now:
+ * All texts inside `root` that somebody can read now, as they are and in their order. `strict`: none of them if somebody can see but not read another one there.
  * - Rejects CSS `::before`/`::after` spoof text and arbitrary `<img>` inside a sending place (`strict = true`).
- * - Rejects low opacity, tiny font (< 10px), low foreground/background contrast, overflow clipping.
+ * - Rejects low opacity, CSS `clip-path`/`filter`/`mix-blend-mode`, tiny font (< 10px), low foreground/background
+ *   contrast (including `-webkit-text-fill-color`), overflow clipping, and off-viewport text (`clear = true`).
  * - When `clear = true`, checks 5 sample points (4 inset corners + center) per text box against overlays,
- *   including `pointer-events: none` opaque overlays.
+ *   including `pointer-events: none` HTML and SVG overlays.
  */
 export function readable(root: Element, clear: boolean, strict = false): string[] {
   if (strict) {
     if (hasCssText(root)) return []
     if (root.querySelector('img')) return []
   }
-  return withPointerOverlaysActive(root, () => {
-    const out = new Set<string>(), styles = new Map<Element, CSSStyleDeclaration>(), style = (el: Element) => styles.get(el) ?? styles.set(el, getComputedStyle(el)).get(el)!
+  // Only what lies over it asks for that
+  return (clear ? withPointerOverlaysActive : <T>(_: Element, fn: () => T): T => fn())(root, () => {
+    const out: string[] = [], styles = new Map<Element, CSSStyleDeclaration>(), style = (el: Element) => styles.get(el) ?? styles.set(el, getComputedStyle(el)).get(el)!
     const shown = (el: Element, box: DOMRect, textStyle = true): boolean => {
       if (box.width <= 1 || box.height <= 1 || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
       if (effectiveOpacity(el, style) < MIN_OPACITY) return false
+      if (strict && hasVisualObfuscation(el, style)) return false
       const st = style(el)
       if (textStyle) {
         const fontPx = Number.parseFloat(st.fontSize)
         if (!Number.isFinite(fontPx) || fontPx < MIN_FONT_PX) return false
-        const fg = parseColor(st.color)
+        const fillCss = st.getPropertyValue('-webkit-text-fill-color')
+        const fg = parseColor(fillCss || st.color) ?? parseColor(st.color)
         if (fg) {
           const bg = effectiveBg(el, style)
           if (contrast(compositeOver(fg, bg), bg) < MIN_CONTRAST) return false
         }
       }
+      // Not in sight now, but whoever scrolls there sees it
+      let away = false
       const middle = { x: box.left + box.width / 2, y: box.top + box.height / 2 }
       for (let at: Element | null = el; at && at !== document.documentElement; at = at.parentElement) {
-        const { overflowX, overflowY, position } = style(at), cuts = (o: string) => o === 'hidden' || o === 'clip'
+        const { overflowX, overflowY, position } = style(at), cuts = (o: string) => o === 'hidden' || o === 'clip', scrolls = (o: string) => o === 'auto' || o === 'scroll'
+        if (root.contains(at) && scrolls(overflowY)) { const edge = at.getBoundingClientRect(); if (middle.y < edge.top || middle.y > edge.bottom) away = true }
         if (cuts(overflowX) || cuts(overflowY)) {
           const edge = at.getBoundingClientRect()
           if ((cuts(overflowX) && (box.left < edge.left - EDGE || box.right > edge.right + EDGE)) || (cuts(overflowY) && (middle.y < edge.top || middle.y > edge.bottom))) return false
         }
         if (position === 'fixed') break
       }
-      if (!clear || middle.x < 0 || middle.y < 0 || middle.x >= innerWidth || middle.y >= innerHeight) return true
+      if (!clear || away) return true
+      // When `clear = true`, off-viewport text is NOT readable!
+      if (box.left < -EDGE || box.top < -EDGE || box.right > innerWidth + EDGE || box.bottom > innerHeight + EDGE) return false
       // Sample 5 points (center + 4 inset corners) so partial covering (e.g. hiding "1" in "100.00") is caught
       const dx = Math.min(2, box.width / 4), dy = Math.min(2, box.height / 4)
       const pts: readonly [number, number][] = [
@@ -183,54 +238,46 @@ export function readable(root: Element, clear: boolean, strict = false): string[
         [box.right - dx, box.bottom - dy],
       ]
       for (const [px, py] of pts) {
-        if (px < 0 || py < 0 || px >= innerWidth || py >= innerHeight) continue
         const over = document.elementFromPoint(px, py)
         if (over !== null && !root.contains(over) && !over.contains(el)) return false
       }
       return true
     }
+    // Exactly means exactly: if somebody may have seen a part of a text there, then what stood there isn't known
+    let half = false
+    const read = (text: string, can: boolean): void => { if (text.trim() !== '') { if (can) out.push(text); else half = true } }
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
     for (let node: Node | null = root; node; node = walk.nextNode()) {
-      if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) {
-        const text = plain(node.value)
-        if (text !== '' && (node instanceof HTMLTextAreaElement || !['password', 'hidden', 'checkbox', 'radio', 'range'].includes(node.type)) && shown(node, node.getBoundingClientRect())) out.add(text)
+      if ((node instanceof HTMLInputElement && !['password', 'hidden', 'checkbox', 'radio', 'range'].includes(node.type)) || node instanceof HTMLTextAreaElement) {
+        // MUI measures its texts in a copy that is hidden from everybody
+        if (node.getAttribute('aria-hidden') !== 'true') read(node.value, shown(node, node.getBoundingClientRect()))
       }
-      if (node instanceof HTMLElement) {
-        const aria = node.getAttribute('aria-label')
-        if (aria && plain(aria) !== '' && shown(node, node.getBoundingClientRect(), false)) out.add(plain(aria))
-      } else if (node.nodeType === Node.TEXT_NODE) {
-        const text = plain(node.nodeValue ?? '')
-        if (text === '' || out.has(text)) continue
+      if (node instanceof HTMLElement) { const name = node.getAttribute('aria-label'); if (name) read(name, shown(node, node.getBoundingClientRect(), false)) } else if (node.nodeType === Node.TEXT_NODE) {
         const range = document.createRange()
         range.selectNodeContents(node)
-        if (shown(node.parentElement!, range.getBoundingClientRect())) out.add(text)
+        read(node.nodeValue ?? '', shown(node.parentElement!, range.getBoundingClientRect()))
       }
     }
-    return [...out]
+    return strict && half ? [] : out
   })
 }
 
-/** Scoped dwell tracker: blocks clicks only if THAT sending place's own words or document position changed within `ms`. */
+/**
+ * Since when each place that sends has been where it is, with what is on it. A press counts only if that was a while before, so nothing can come up under a finger that is on its way down.
+ */
 export class DwellTracker {
-  readonly #state = new Map<string, { text: string; x: number; y: number; changedAt: number }>()
-  constructor(private readonly dwellMs = 250) {}
+  readonly #since = new Map<string, { readonly text: string; readonly x: number; readonly y: number; readonly at: number }>()
+  constructor(private readonly dwellMs = 200) {}
 
   observe(place: string, el: Element | null, now = performance.now()): void {
-    if (!el) return
-    const text = plain(el.textContent ?? ''), r = el.getBoundingClientRect()
-    const x = r.left + window.scrollX, y = r.top + window.scrollY
-    const prev = this.#state.get(place)
-    if (!prev) { this.#state.set(place, { text, x, y, changedAt: 0 }); return }
-    if (prev.text !== text || Math.abs(prev.x - x) > 4 || Math.abs(prev.y - y) > 4) {
-      this.#state.set(place, { text, x, y, changedAt: now })
-    }
+    if (!el) { this.#since.delete(place); return }
+    const text = plain(el.textContent ?? ''), r = el.getBoundingClientRect(), x = r.left + window.scrollX, y = r.top + window.scrollY, was = this.#since.get(place)
+    if (!was || was.text !== text || Math.abs(was.x - x) > 4 || Math.abs(was.y - y) > 4) this.#since.set(place, { text, x, y, at: now })
   }
-
   isStable(place: string, el: Element | null, now = performance.now()): boolean {
     this.observe(place, el, now)
-    const st = this.#state.get(place)
-    return !st || st.changedAt === 0 || (now - st.changedAt) >= this.dwellMs
+    const since = this.#since.get(place)
+    return since !== undefined && now - since.at >= this.dwellMs
   }
-
-  forget(place: string): void { this.#state.delete(place) }
+  forget(place: string): void { this.#since.delete(place) }
 }

@@ -120,7 +120,7 @@ theorem keeps : app.KeepsHistory promise := by
 /-- **Liveness:** whenever a user has picked 1..5 stars, the Give button can be pressed and accepted by the Guard. -/
 theorem can_give : app.CanSend (fun _ m => 1 ≤ m.chosen ∧ m.chosen ≤ 5) (fun c => 1 ≤ c.stars ∧ c.stars ≤ 5) := by
   intro tr sent k m _ ⟨lo, hi⟩
-  refine ⟨[words m.chosen], .action, ⟨m.chosen⟩, some .cleared, ⟨.action, words m.chosen, [], none, "en"⟩, ?_, ?_, rfl, ⟨lo, hi⟩⟩
+  refine ⟨[words m.chosen], .action, ⟨m.chosen⟩, some .cleared, ⟨.action, words m.chosen, [], none, "en"⟩, .place [words m.chosen], ?_, ?_, by simp [Sentence.unread], ⟨lo, hi⟩⟩
   · have nz : (m.chosen == 0) = false := by simp; omega
     simp only [app]
     unfold view
@@ -135,7 +135,7 @@ theorem no_view_leak (LowEq : Known rules → Known rules → Prop) : app.NoView
   exact ⟨(view_quiet k₁ m).1.trans (view_quiet k₂ m).1.symm, (view_quiet k₁ m).2.trans (view_quiet k₂ m).2.symm⟩
 
 end Stars
-/-- info: 'Stars.keeps' depends on axioms: [propext] -/
+/-- info: 'Stars.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Stars.keeps
 /-- info: 'Stars.same_effect' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Stars.same_effect

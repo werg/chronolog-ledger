@@ -31,15 +31,21 @@ const TRIES: readonly (readonly [heard: string, did: () => Promise<unknown>])[] 
   ['CardActionArea: pressed', press('A card to press')],
   ['TextField: Ünal', () => field('Name').pressSequentially('Ünal')], ['Long: one two', async () => { await field('Long').pressSequentially('one'); await field('Long').press('Enter'); await field('Long').pressSequentially('two') }],
   ['Day: 2027-01-02', async () => { await field('Day').focus(); if (engine === 'webkit') { await page.keyboard.type('01'); await page.keyboard.press('ArrowRight'); await page.keyboard.type('02'); await page.keyboard.press('ArrowRight'); await page.keyboard.type('2027') } else { await page.keyboard.type('01022027') } }], ['Secret: abc', () => field('Secret').pressSequentially('abc')],
+  ['Editor: # Start of it', async () => { await a.locator('.cm-content').click(); await page.keyboard.press('Control+End'); await page.keyboard.type(' of it') }],
   ['Tabs: b', press('Banana', 'tab')], ['Select: c', async () => { await a.getByRole('combobox', { name: 'Fruit' }).click(); await page.waitForTimeout(300); await page.getByRole('option', { name: 'Cherry' }).click() }],
   ['Search: b', async () => { await a.getByRole('combobox', { name: 'Find' }).pressSequentially('nan'); await page.getByText('Banana', { exact: true }).last().click() }],
   ['RadioGroup: b', () => a.getByText('Take Banana').click()], ['ToggleButtonGroup: c', press('Only Cherry')], ['Checkbox: yes', () => a.getByText('Agreed').click()], ['Switch: yes', () => a.getByText('Awake').click()],
   ['Rating: 4', () => a.locator('.MuiRating-root label').nth(3).click()], ['Slider: 31', async () => { await a.getByRole('slider', { name: 'Volume' }).focus(); await page.keyboard.press('ArrowRight') }],
   ['DragArea: it onto right', () => drag(a.locator('.ui-draggable'), a.getByRole('group', { name: 'Right' }))],
+  ['Form: Main Street 1', async () => { await field('Street').pressSequentially('Main Street 1'); await a.getByText('By post').click(); await press('Keep it')() }],
   ['Sheet: confirmed', async () => {
     await press('Confirm sheet')()
     const sheet = page.locator('dialog.ui-guard-sheet[open]')
     await sheet.waitFor()
+    // Dwell protection: an immediate click (<200ms after sheet opens) must be ignored
+    await sheet.getByRole('button', { name: 'Confirm sheet', exact: true }).click()
+    assert.equal(await sheet.count(), 1, 'GuardSheet confirmed before dwell window elapsed')
+    await page.waitForTimeout(260)
     await sheet.getByRole('button', { name: 'Confirm sheet', exact: true }).click()
     await sheet.waitFor({ state: 'detached' })
   }],

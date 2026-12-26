@@ -41,9 +41,13 @@ export interface Node {
   readonly is: Is
   readonly on: readonly (readonly [name: string, how: HandlerKind, kind?: PlaceKind])[]
   readonly inside: readonly Inside[]
-  /** Filled by the Guard from `means` when this element has a static sending command (`sendHere`). */
-  readonly sending?: { readonly kind: PlaceKind; readonly sentence: Sentence }
+  /** From the Guard, for an element that sends one command (`sendHere`): what the owner says of it. Null: the owner lets nobody send that now. */
+  readonly sending?: { readonly kind: PlaceKind; readonly sentence: Sentence } | null
 }
+/** `Ui.Read` as plain data: what stood where somebody acted. */
+export type Read = readonly ['place', words: readonly string[]] | readonly ['control', name: string, value: string]
+  | readonly ['form', button: readonly string[], controls: readonly SentenceField[], around: readonly string[]]
+  | readonly ['drag', what: readonly string[], onto: readonly string[]] | readonly ['sheet', words: readonly string[]]
 /** `Ui.Event` as plain data: what a tab says of a gesture. */
 export type Event = readonly ['here'] | readonly ['tells', Val] | readonly ['picks', string] | readonly ['moves', what: string, onto: string]
 
@@ -60,12 +64,15 @@ const TYPES = ['Ui.App', 'Ui.World', 'Ui.Rules', 'Ui.Signed', 'Ui.Known', 'Ui.Vi
 export const COMES = 'Ui.View.comes'
 /** Extracts a static `sendHere` command from a view element so the Guard can pre-render `means`. */
 export const STATIC_SEND = 'Ui.View.staticSend'
+/** What the Guard asks of a sentence: what of it wasn't read, whether it is safe to show, and what it is as a sheet. */
+export const UNREAD = 'Ui.Sentence.unread', SAFE = 'Ui.Sentence.safe', AS_SHEET = 'Ui.Sentence.asSheet'
+const ASKED = [COMES, STATIC_SEND, UNREAD, SAFE, AS_SHEET]
 /** By what names an app is known in Lean: those of its module. A log fixes `rules` (including `means`) and `promise` (history law), and a release has `app` and `keeps`. */
 export const namesOf = (module: string) => ({ app: `${module}.app`, rules: `${module}.rules`, promise: `${module}.promise`, keeps: `${module}.keeps` })
 /** What of it a program has to hold (`lean-program`), the app first. */
 export const programOf = (module: string): readonly string[] => {
   const { app, rules } = namesOf(module)
-  return [app, rules, COMES, STATIC_SEND, ...TYPES, 'Ui.Is', 'Ui.Event', 'Ui.App.Happens', 'Ui.World.State', 'Ui.World.Command', 'Ui.World.means', 'Ui.Rules.toWorld', 'Ui.Signed.toWorld']
+  return [app, rules, ...ASKED, ...TYPES, 'Ui.Is', 'Ui.Read', 'Ui.Event', 'Ui.App.Happens', 'Ui.World.State', 'Ui.World.Command', 'Ui.World.means', 'Ui.Rules.toWorld', 'Ui.Signed.toWorld']
 }
 
 /** `text`: what `lean-program` gave for the app of this module. `quick`: see `translate`. */
@@ -74,8 +81,8 @@ export function makeApp(text: string, module: string, { quick = true }: { readon
   if (kind !== 'Ui.Rules' && kind !== 'Ui.Signed') throw new Error(`${rules} is neither Ui.Rules nor Ui.Signed`)
   const signs = kind === 'Ui.Signed', world: Term = [`${kind}.toWorld`, rules], forms: Record<string, Term> = { state: ['Ui.World.State', world], command: ['Ui.World.Command', world] }
   const { code, forms: all } = translate(text, {
-    roots: [app, rules, COMES, STATIC_SEND], types: TYPES,
-    forms: { ...forms, happens: ['Ui.App.Happens', world, app], is: 'Ui.Is', event: 'Ui.Event', sentence: 'Ui.Sentence', placeKind: 'Ui.PlaceKind' },
+    roots: [app, rules, ...ASKED], types: TYPES,
+    forms: { ...forms, happens: ['Ui.App.Happens', world, app], is: 'Ui.Is', event: 'Ui.Event', sentence: 'Ui.Sentence', placeKind: 'Ui.PlaceKind', read: 'Ui.Read', texts: ['List', 'String'], yes: 'Bool' },
   }, { quick })
   const missing = [...new Set([...code.matchAll(/new Error\("([^"]+) can't be computed"\)/gu)].map(m => m[1]))]
   if (missing.length > 0) throw new Error(`What the app does rests on what can't be computed: ${missing.join(', ')}. Some of Lean's own functions do, such as String.toNat?`)

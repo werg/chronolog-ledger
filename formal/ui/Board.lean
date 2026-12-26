@@ -17,12 +17,12 @@ structure State where
   tasks : List Task
   deriving DecidableEq, BEq
 
-/-- Every command that changes or removes an existing card carries the `expectedTitle` the user acted on,
-    so a concurrent rewrite before the entry reaches the log causes `apply` to refuse it (Spec 19 §2). -/
+/-- What changes or removes a card says what somebody saw of it, and is refused if that isn't so any more when it reaches the log:
+    `write` replaces title and notes, so it goes by both, and the others by the title. -/
 inductive Command
   | add (title lane : String)
   | move (task expectedTitle lane : String)
-  | write (task expectedTitle title notes : String)
+  | write (task expectedTitle expectedNotes title notes : String)
   | remove (task expectedTitle : String)
   deriving DecidableEq, BEq
 
@@ -34,31 +34,40 @@ def lanes : List Lane := [⟨"todo", "To do"⟩, ⟨"doing", "Doing"⟩, ⟨"rev
 def isLane (l : String) : Bool := lanes.any (·.key = l)
 def laneLabel (l : String) : Option String := (lanes.find? (·.key = l)).map (·.label)
 def State.find (s : State) (key : String) : Option Task := s.tasks.find? (·.key = key)
-def change (s : State) (key expectedTitle : String) (f : Task → Task) : Except String State :=
+/-- No other card is called that. -/
+def State.only (s : State) (key title : String) : Bool := s.tasks.all fun t => decide (t.title = title → t.key = key)
+def changed : String := "This card was changed before your edit arrived"
+def change (s : State) (key : String) (as_ : Task → Bool) (f : Task → Task) : Except String State :=
   match s.find key with
   | none => .error "There is no such card"
-  | some t => if t.title ≠ expectedTitle then .error "This card was changed before your edit arrived"
+  | some t => if !as_ t then .error changed
       else .ok { s with tasks := s.tasks.map fun x => if x.key = key then f x else x }
 
-/-- Owner's structured `means` for every board command, using the appropriate sending place (`form` or `action`). -/
+/-- Which card it is, where another one has the same name: all that somebody can tell them apart by. -/
+def Task.which (t : Task) : List Field := [⟨"Card", t.title⟩, ⟨"In", (laneLabel t.lane).getD t.lane⟩, ⟨"Its notes", t.notes⟩, ⟨"Its number", t.key⟩]
+
+/-- What each command says. A card is known by its title. If two have the same, a sheet says more of the one that is meant. -/
 def means (s : State) (me : String) : Command → Option Sentence
-  | .add title l =>
-      match laneLabel l with
-      | some ln => if title ≠ "" && safeText title then some ⟨.form, "New card", [⟨"Title", title⟩, ⟨"Lane", ln⟩], some ("Add to " ++ ln), "en"⟩ else none
+  | .add title l => match laneLabel l with
+      | some ln => if title ≠ "" then some { kind := .form, title := "New card", fields := [⟨"Title", title⟩], confirm := some ("Add to " ++ ln) } else none
       | none => none
-  | .move k expectedTitle l =>
-      match s.find k, laneLabel l with
-      | some t, some ln => if t.title == expectedTitle then some ⟨.action, "Move card", [⟨"Card", expectedTitle⟩, ⟨"ID", k⟩, ⟨"To lane", ln⟩], none, "en"⟩ else none
+  | .move k expected l => match s.find k, laneLabel l with
+      | some t, some ln =>
+          if t.title ≠ expected then none
+          else if s.only k expected then some { title := "Move card", fields := [⟨"Card", expected⟩, ⟨"To", ln⟩] }
+          else some { kind := .sheet, title := "Move card", fields := ⟨"To", ln⟩ :: t.which, confirm := some "Move" }
       | _, _ => none
-  | .write k expectedTitle title notes =>
-      match s.find k with
-      | some t => if t.title == expectedTitle && title ≠ "" && safeText title && safeText notes then
-          some ⟨.form, "Edit card: " ++ expectedTitle, [⟨"ID", k⟩, ⟨"Title", title⟩, ⟨"Notes", notes⟩], some "Save", "en"⟩
-        else none
+  | .write k expected expectedNotes title notes => match s.find k with
+      | some t =>
+          if t.title ≠ expected ∨ t.notes ≠ expectedNotes ∨ title = "" then none
+          else if s.only k expected then some { kind := .form, title := "Edit card: " ++ expected, fields := [⟨"Title", title⟩, ⟨"Notes", notes⟩], confirm := some "Save" }
+          else some { kind := .sheet, title := "Edit card", fields := ⟨"New title", title⟩ :: ⟨"New notes", notes⟩ :: t.which, confirm := some "Save" }
       | none => none
-  | .remove k expectedTitle =>
-      match s.find k with
-      | some t => if t.title == expectedTitle && t.by_ == me then some ⟨.action, "Remove " ++ expectedTitle, [⟨"ID", k⟩], none, "en"⟩ else none
+  | .remove k expected => match s.find k with
+      | some t =>
+          if t.title ≠ expected ∨ t.by_ ≠ me then none
+          else if s.only k expected then some { title := "Remove " ++ expected }
+          else some { kind := .sheet, title := "Remove card", fields := t.which, confirm := some "Remove" }
       | none => none
 
 def rules : Rules where
@@ -69,18 +78,19 @@ def rules : Rules where
   apply s tx
     | .add title l => if title = "" then .error "A card needs a title" else if !isLane l then .error "There is no such lane"
         else if (s.find tx.id).isSome then .error "That card is there" else .ok { s with tasks := s.tasks ++ [⟨tx.id, title, "", l, tx.who⟩] }
-    | .move k expectedTitle l => if isLane l then change s k expectedTitle ({ · with lane := l }) else .error "There is no such lane"
-    | .write k expectedTitle title notes => if title = "" then .error "A card needs a title" else change s k expectedTitle ({ · with title, notes })
+    | .move k expectedTitle l => if isLane l then change s k (·.title == expectedTitle) ({ · with lane := l }) else .error "There is no such lane"
+    | .write k expectedTitle expectedNotes title notes =>
+        if title = "" then .error "A card needs a title" else change s k (fun t => t.title == expectedTitle && t.notes == expectedNotes) ({ · with title, notes })
     | .remove k expectedTitle => match s.find k with
         | none => .error "There is no such card"
-        | some t => if t.title ≠ expectedTitle then .error "This card was changed before your edit arrived"
+        | some t => if t.title ≠ expectedTitle then .error changed
             else if t.by_ = tx.who then .ok { s with tasks := s.tasks.filter (·.key ≠ k) } else .error "Only whoever wrote a card can remove it"
 
 /-- **On any log, whoever wrote what, every card is in a lane that there is and has a title.** -/
 theorem in_order (log : List (Entry rules)) : ∀ t ∈ (rules.after log).tasks, isLane t.lane = true ∧ t.title ≠ "" := by
-  have changed : ∀ {s : State} {k exp f t}, change s k exp f = .ok t → (∀ x ∈ s.tasks, isLane x.lane = true ∧ x.title ≠ "") →
+  have changed : ∀ {s : State} {k as_ f t}, change s k as_ f = .ok t → (∀ x ∈ s.tasks, isLane x.lane = true ∧ x.title ≠ "") →
       (∀ x : Task, isLane x.lane = true ∧ x.title ≠ "" → isLane (f x).lane = true ∧ (f x).title ≠ "") → ∀ x ∈ t.tasks, isLane x.lane = true ∧ x.title ≠ "" := by
-    intro s k exp f t h good keep x hx
+    intro s k as_ f t h good keep x hx
     unfold change at h
     split at h
     · cases h
@@ -107,7 +117,7 @@ theorem in_order (log : List (Entry rules)) : ∀ t ∈ (rules.after log).tasks,
     split at h
     · rename_i lane; exact changed h good fun x hx => ⟨lane, hx.2⟩
     · cases h
-  | write k exp title notes =>
+  | write k exp expNotes title notes =>
     simp only [rules] at h
     split at h
     · cases h
@@ -142,44 +152,85 @@ private theorem str_append_left_inj {p a b : String} (h : p ++ a = p ++ b) : a =
   rw [String.toList_append, String.toList_append] at hl
   simpa using congrArg String.ofList (List.append_cancel_left hl)
 
-/-- **Same words, same effect (Spec 19 §2):** `means` leaves no doubt which card, lane, or content is changed. -/
+private theorem find_key {s : State} {k : String} {t : Task} (h : s.find k = some t) : t ∈ s.tasks ∧ t.key = k :=
+  ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
+
+/-- Of cards that nobody shares a title with, the title says which one it is. -/
+private theorem only_one {s : State} {k₁ k₂ title : String} {t₂ : Task} (h₁ : s.only k₁ title = true) (h₂ : s.find k₂ = some t₂) (is : t₂.title = title) : k₁ = k₂ := by
+  have := List.all_eq_true.mp h₁ t₂ (find_key h₂).1
+  simp only [decide_eq_true_eq] at this
+  exact (this is).symm.trans (find_key h₂).2
+
+/-- **Same words, same effect:** what a command says leaves no doubt which card, lane, title and notes it is about. -/
 theorem same_effect : rules.SameEffect := by
   intro s tx c₁ c₂ w h₁ h₂
-  cases c₁ <;> cases c₂ <;> simp only [rules, means] at h₁ h₂
+  have key : ∀ {k t}, s.find k = some t → t.key = k := fun h => (find_key h).2
+  have was : ∀ {k e n t m}, rules.means s tx.who (.write k e n t m) = some w → ∃ x, s.find k = some x ∧ e = x.title ∧ n = x.notes := by
+    intro k e n t m h
+    simp only [rules, means] at h
+    repeat' (split at h <;> try cases h)
+    all_goals (rename_i x is ok _; simp only [not_or, Decidable.not_not] at ok; exact ⟨x, is, ok.1.symm, ok.2.1.symm⟩)
+  cases c₁ <;> cases c₂
+  case write.write k₁ e₁ n₁ _ _ k₂ e₂ n₂ _ _ =>
+    obtain ⟨x₁, f₁, rfl, rfl⟩ := was h₁
+    obtain ⟨x₂, f₂, rfl, rfl⟩ := was h₂
+    have k : k₁ = k₂ := by
+      simp only [rules, means, Task.which, f₁, f₂] at h₁ h₂
+      repeat' (split at h₁ <;> try cases h₁)
+      all_goals repeat' (split at h₂ <;> try cases h₂)
+      all_goals simp only [Option.some.injEq, Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, true_and, and_true] at h₂
+      · rename_i only₁ _ _
+        exact only_one only₁ f₂ (str_append_left_inj h₂.1)
+      · rw [← key f₁, ← key f₂, h₂.2.2.2.2.2]
+    subst k
+    cases f₁.symm.trans f₂
+    simp only [rules, means, Task.which, f₁] at h₁ h₂
+    repeat' (split at h₁ <;> try cases h₁)
+    all_goals repeat' (split at h₂ <;> try cases h₂)
+    all_goals simp_all
+  all_goals simp only [rules, means, Task.which] at h₁ h₂
   all_goals repeat' (split at h₁ <;> try cases h₁)
   all_goals repeat' (split at h₂ <;> try cases h₂)
-  all_goals try rfl
-  all_goals try (simp only [Option.some.injEq, Sentence.mk.injEq] at h₂; first
-    | exact absurd h₂.1 (by decide)
-    | exact absurd h₂.2.1 (by decide)
-    | exact absurd h₂.2.2.2.1 (by decide)
-    | (have hf := congrArg List.length h₂.2.2.1; simp at hf))
-  · rename_i heq₁ _ _ _ heq₂; have hl := laneLabel_inj heq₁ heq₂; subst hl; rfl
-  · rename_i heq₁ _ _ _ _ _ _ heq₂; have hl := laneLabel_inj heq₁ heq₂; subst hl; rfl
-  · rename_i k₁ e₁ t₁ n₁ k₂ e₂ t₂ n₂ _ _ _ _
-    simp only [List.cons.injEq, Field.mk.injEq] at h₂
-    obtain ⟨-, htitle, ⟨⟨_, hk⟩, ⟨_, ht⟩, ⟨_, hn⟩, -⟩, -⟩ := h₂
-    have he := str_append_left_inj htitle
-    subst hk; subst ht; subst hn; subst he; rfl
-  · rename_i k₁ e₁ k₂ e₂ _ _ _ _
-    simp only [List.cons.injEq, Field.mk.injEq] at h₂
-    obtain ⟨-, htitle, ⟨⟨_, hk⟩, -⟩, -⟩ := h₂
-    have he := str_append_left_inj htitle
-    subst hk; subst he; rfl
+  all_goals simp_all only [Option.some.injEq, Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, not_or, Decidable.not_not, reduceCtorEq, false_and, and_false, true_and, and_true]
+  · rename_i l₁ _ _ _ _ is₁ _ _ _ is₂ _
+    have ln := str_append_left_inj h₂.2
+    subst ln; rw [laneLabel_inj is₁ is₂]
+  · rename_i k₁ e l₁ k₂ l₂ _ _ _ _ _ is₁ _ _ t₂ _ only₁ f₂ is _ is₂
+    rw [only_one only₁ f₂ is, laneLabel_inj is₁ is₂]
+  · rename_i f₁ is₁ _ _ _ _ _ _ f₂ is₂ _
+    rw [← key f₁, ← key f₂, h₂.2.2.2.2, laneLabel_inj is₁ is₂]
+  · rename_i only₁ f₂ is₂ _
+    have e := str_append_left_inj h₂
+    subst e
+    rw [only_one only₁ f₂ is₂.1]
+  · rename_i f₁ _ _ _ _ f₂ _
+    rw [← key f₁, ← key f₂, h₂.2.2.2]
 
-/-- **Truthfulness:** if `means` allows removing a card, `apply` removes that card when its title still matches,
-    and refuses if somebody rewrote its title in the meantime (the "Old draft" race). -/
-theorem remove_precondition (s : State) (tx : Tx) (k expected : String) (t : Task)
-    (found : s.find k = some t) (changed : t.title ≠ expected) :
-    (rules.apply s tx (.remove k expected)).isOk = false := by
+/-- **What can be sent in this state is done in this state**, and refused if what they saw of the card isn't so any more. -/
+theorem means_true {s : State} {tx : Tx} {c : Command} {w : Sentence} (h : means s tx.who c = some w) (new : s.find tx.id = none) : (rules.apply s tx c).isOk = true := by
+  have lane : ∀ {l ln}, laneLabel l = some ln → isLane l = true := fun h => by rcases laneLabel_is h with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide
+  cases c <;> simp only [means] at h
+  all_goals repeat' (split at h <;> try cases h)
+  all_goals first
+    | simp_all [rules, change, lane ‹_›, Except.isOk, Except.toBool]
+    | simp_all [rules, change, Except.isOk, Except.toBool]
+
+theorem refused_if_changed (s : State) (tx : Tx) (k title notes title' notes' : String) (t : Task) (found : s.find k = some t) (changed : t.title ≠ title ∨ t.notes ≠ notes) :
+    (rules.apply s tx (.write k title notes title' notes')).isOk = false := by
+  simp only [rules]
+  split
+  · rfl
+  · rcases changed with h | h <;> simp [change, found, h, Except.isOk, Except.toBool]
+theorem not_removed_if_changed (s : State) (tx : Tx) (k title : String) (t : Task) (found : s.find k = some t) (changed : t.title ≠ title) :
+    (rules.apply s tx (.remove k title)).isOk = false := by
   simp [rules, found, changed, Except.isOk, Except.toBool]
 
 -- ---- What somebody has before them
 
 inductive Tab | board | table | numbers
 structure Draft where
-  task : String
-  originalTitle : String
+  /-- The card as they saw it when they began. -/
+  was : Task
   title : String
   notes : String
 structure Sorting where
@@ -204,6 +255,8 @@ inductive Happens
   | adding (title : Option String)
   | noted
   | cleared
+  /-- They have seen what somebody else made of the card meanwhile, and go on from there. -/
+  | seen (now_ : Task)
 
 def Tab.key : Tab → String | .board => "board" | .table => "table" | .numbers => "numbers"
 def Tab.of (k : String) : Tab := if k = "table" then .table else if k = "numbers" then .numbers else .board
@@ -242,19 +295,24 @@ def tableView (s : State) (m : Model) : V :=
 def numbersView (s : State) (m : Model) : V :=
   <BarChart height={280} xAxis={[{scaleType: "band", data: lanes.map (·.label)}]} series={[{label: "Cards", data: lanes.map fun l => ((m.found s).filter (·.lane = l.key)).length}]}/>
 
+/-- The card is still as they saw it. -/
+def Draft.fresh (d : Draft) (s : State) : Bool := (s.find d.was.key).any fun t => t.title == d.was.title && t.notes == d.was.notes
 def editView (k : Known rules) (d : Draft) : V :=
   <Drawer anchor="right" open onClose={.noted}>
-    <DialogTitle>{((k.state.find d.task).map (·.title)).getD "Card"}</DialogTitle>
+    <DialogTitle>{"Edit card: " ++ d.was.title}</DialogTitle>
     <DialogContent>
       <Stack spacing={2} sx={{pt: 1, width: "min(400px, 80vw)"}}>
+        {match k.state.find d.was.key with
+          | none => <Alert severity="warning">Somebody removed this card meanwhile</Alert>
+          | some t => .when (!d.fresh k.state) <Alert severity="warning"><AlertTitle>Somebody changed this card meanwhile</AlertTitle><Typography>{t.title}</Typography><Typography>{t.notes}</Typography><Button color="inherit" size="small" onClick={.seen t}>Replace it with mine</Button></Alert>}
         <TextField label="Title" value={d.title} error={d.title == ""} helperText={if d.title = "" then "A card needs a title" else ""} onChange={fun t => .draft { d with title := t }}/>
         <TextField label="Notes" multiline minRows={5} value={d.notes} onChange={fun t => .draft { d with notes := t }}/>
       </Stack>
     </DialogContent>
     <DialogActions>
-      <Button color="error" disabled={!(k.state.find d.task).any (fun x => x.by_ == k.me && x.title == d.originalTitle)} send={Command.remove d.task d.originalTitle} after={.noted}>{"Remove " ++ d.originalTitle}</Button>
+      <Button color="error" disabled={!(d.fresh k.state && (k.state.find d.was.key).any (·.by_ == k.me))} send={Command.remove d.was.key d.was.title} after={.noted}>Remove</Button>
       <Button onClick={.noted}>Close</Button>
-      <Button variant="contained" disabled={d.title == ""} sendForm={Command.write d.task d.originalTitle d.title d.notes} after={.noted}>Save</Button>
+      <Button variant="contained" disabled={d.title == "" || !d.fresh k.state} sendForm={Command.write d.was.key d.was.title d.was.notes d.title d.notes} after={.noted}>Save</Button>
     </DialogActions>
   </Drawer>
 def addView (title : String) : V :=
@@ -289,18 +347,27 @@ def next (k : Known rules) (m : Model) : Happens → Model
   | .show_ t => { m with tab := t }
   | .search s => { m with search := s }
   | .sort c => { m with sort := ⟨c, m.sort.column = c && !m.sort.down⟩ }
-  | .open_ t => { m with editing := (k.state.find t).map fun x => ⟨x.key, x.title, x.title, x.notes⟩, refused := none }
+  | .open_ t => { m with editing := (k.state.find t).map fun x => ⟨x, x.title, x.notes⟩, refused := none }
   | .draft d => { m with editing := some d }
   | .adding t => { m with adding := t, refused := none }
   | .noted => { m with editing := none }
   | .cleared => { m with refused := none }
+  | .seen now_ => { m with editing := m.editing.map fun d => { d with was := now_ } }
+
+/-- What was refused is there again to go on with, unless they have begun something else. -/
+def answered (m : Model) (c : Command) : Option String → Model
+  | none => { m with refused := none }
+  | some why => match c with
+    | .add title _ => { m with refused := some why, adding := m.adding <|> some title }
+    | .write k title notes title' notes' => { m with refused := some why, editing := m.editing <|> some ⟨⟨k, title, notes, "", ""⟩, title', notes'⟩ }
+    | _ => { m with refused := some why }
 
 def app : App rules where
   Model := Model
   Happens := Happens
   start := {}
   next := next
-  answered m _ why := { m with refused := why }
+  answered := answered
   view := view
 
 /-- Whole-history law: the board app never leaks drafts via links or CAS image fetches. -/
@@ -323,7 +390,8 @@ private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = []
     exact ⟨list_flatMap_nil fun _ _ => by simp [ui], list_flatMap_nil fun _ _ => by simp [ui]⟩
   have hn : (numbersView k.state m).links = [] ∧ (numbersView k.state m).fetches = [] := by
     unfold numbersView; simp [ui]
-  have he : ∀ d, (editView k d).links = [] ∧ (editView k d).fetches = [] := fun d => by unfold editView; simp [ui]
+  have he : ∀ d, (editView k d).links = [] ∧ (editView k d).fetches = [] := fun d => by
+    unfold editView; cases k.state.find d.was.key <;> cases d.fresh k.state <;> simp [ui, View.when]
   have ha : ∀ t, (addView t).links = [] ∧ (addView t).fetches = [] := fun t => by unfold addView; simp [ui]
   unfold view
   cases m.refused <;> cases m.tab <;> cases m.editing <;> cases m.adding <;>

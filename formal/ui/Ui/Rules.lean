@@ -1,4 +1,5 @@
 import Ui.Core
+import Ui.Read
 
 /-!
 # Worlds, truthful `means`, the Guard, composable worlds, and whole-history laws (Spec 19 §1–§7)
@@ -102,11 +103,12 @@ structure App (w : World) where
 
 variable {w : World} {r : Rules}
 
-/-- A command permitted by the Guard: exact structured `sentence` from `w.means`, rendered in the sending place of kind `kind`. -/
+/-- A command that the Guard let out: what the owner says of it, and what stood where somebody acted. -/
 structure Sent (w : World) where
   known : Known w
   sentence : Sentence
   command : w.Command
+  read : Read
 
 /-- Observable trace of one step, for whole-history and 2-run non-interference laws (Spec 19 §5). -/
 structure TraceEvent (w : World) where
@@ -114,7 +116,8 @@ structure TraceEvent (w : World) where
   links : List String
   fetches : List String
 
-/-- Any course of an app under the Guard. One gesture emits at most one command, and only when `w.means` permits it and matches the sending place's kind. -/
+/-- Any course of an app under the Guard. One gesture emits at most one command, and only if the owner's `means` has a sentence for it in this state and
+    all of that was read (`Sentence.unread`). If the owner wants a sheet, the Guard shows one, whatever place the app has for the command: then `read` is what stood on the sheet. -/
 inductive Guard.Run (p : App w) : List (TraceEvent w) → List (Sent w) → Known w → p.Model → Prop
   | start (k) : Guard.Run p [⟨none, (p.view k p.start).links, (p.view k p.start).fetches⟩] [] k p.start
   | told {tr sent k m} (l : Known w) : Guard.Run p tr sent k m →
@@ -124,13 +127,13 @@ inductive Guard.Run (p : App w) : List (TraceEvent w) → List (Sent w) → Know
   | didLocal {tr sent k m words e} : Guard.Run p tr sent k m →
       (p.view k m).Did words (.local_ e) →
       Guard.Run p (tr ++ [⟨none, (p.view k (p.next k m e)).links, (p.view k (p.next k m e)).fetches⟩]) sent k (p.next k m e)
-  | didSend {tr sent k m words kind c after sentence} : Guard.Run p tr sent k m →
+  | didSend {tr sent k m words kind c after sentence read} : Guard.Run p tr sent k m →
       (p.view k m).Did words (.send kind c after) →
       w.means k.state k.me c = some sentence →
-      sentence.kind = kind →
+      sentence.unread read = [] →
       Guard.Run p
-        (tr ++ [⟨some ⟨k, sentence, c⟩, (p.view k (match after with | some e => p.next k m e | none => m)).links, (p.view k (match after with | some e => p.next k m e | none => m)).fetches⟩])
-        (sent ++ [⟨k, sentence, c⟩]) k (match after with | some e => p.next k m e | none => m)
+        (tr ++ [⟨some ⟨k, sentence, c, read⟩, (p.view k (match after with | some e => p.next k m e | none => m)).links, (p.view k (match after with | some e => p.next k m e | none => m)).fetches⟩])
+        (sent ++ [⟨k, sentence, c, read⟩]) k (match after with | some e => p.next k m e | none => m)
 
 /-- **Every app is safe on command meaning, with zero proof from its author.**
     Whatever the app, every command that passed the Guard was allowed in that state and matched the owner's exact structured `means`. -/
@@ -141,11 +144,25 @@ theorem Guard.always_means {p : App w} {tr sent k m} (run : Guard.Run p tr sent 
   | told _ _ ih => exact ih
   | answered _ _ _ ih => exact ih
   | didLocal _ _ ih => exact ih
-  | @didSend _ _ _ _ _ _ _ _ sentence _ _ ok _ ih =>
+  | didSend _ _ ok _ ih =>
     intro x h
     rcases List.mem_append.mp h with h | h
     · exact ih x h
     · cases List.mem_singleton.mp h; exact ok
+
+/-- **Every command that went out was read**, whatever the app: all that the owner says of it stood there, and `Sentence.read_place`, `read_form` and
+    the others say what that comes to for each kind of place. -/
+theorem Guard.always_read {p : App w} {tr sent k m} (run : Guard.Run p tr sent k m) : ∀ x ∈ sent, x.sentence.unread x.read = [] := by
+  induction run with
+  | start => intro x h; cases h
+  | told _ _ ih => exact ih
+  | answered _ _ _ ih => exact ih
+  | didLocal _ _ ih => exact ih
+  | didSend _ _ _ all ih =>
+    intro x h
+    rcases List.mem_append.mp h with h | h
+    · exact ih x h
+    · cases List.mem_singleton.mp h; exact all
 
 /-- **One gesture, one command:** every step in a Guard run emits at most one command. -/
 theorem Guard.at_most_one_per_step {p : App w} {tr sent k m} (run : Guard.Run p tr sent k m) :
@@ -198,9 +215,9 @@ def App.NoViewLeak (p : App w) (LowEq : Known w → Known w → Prop) : Prop :=
   ∀ k₁ k₂ m, LowEq k₁ k₂ →
     (p.view k₁ m).links = (p.view k₂ m).links ∧ (p.view k₁ m).fetches = (p.view k₂ m).fetches
 
-/-- **Liveness (Spec 19 §5):** from any reachable `(k, m)` satisfying `Ready`, there is a valid Guard-accepted sending gesture producing a command satisfying `Target`. -/
+/-- **Liveness (Spec 19 §5):** wherever `Ready` holds, somebody can do something that the Guard sends once it is read, and that is a `Target`. -/
 def App.CanSend (p : App w) (Ready : Known w → p.Model → Prop) (Target : w.Command → Prop) : Prop :=
   ∀ tr sent k m, Guard.Run p tr sent k m → Ready k m →
-    ∃ words kind c after sentence, (p.view k m).Did words (.send kind c after) ∧ w.means k.state k.me c = some sentence ∧ sentence.kind = kind ∧ Target c
+    ∃ words kind c after sentence read, (p.view k m).Did words (.send kind c after) ∧ w.means k.state k.me c = some sentence ∧ sentence.unread read = [] ∧ Target c
 
 end Ui

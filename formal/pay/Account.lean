@@ -205,9 +205,9 @@ theorem account_from_press_to_ledger {p : App rules} {tr : List (TraceEvent rule
   have hm := Guard.always_means run x hx
   have hs := means_sound (me := x.known.me) hm
   match x, hm, hs with
-  | ⟨xk, xs, .pay to much⟩, _, hs => exact hs
-  | ⟨xk, xs, .layOffer give wantMin days⟩, _, hs => exact hs
-  | ⟨xk, xs, .setAllowance newLimit⟩, _, hs =>
+  | ⟨xk, xs, .pay to much, _⟩, _, hs => exact hs
+  | ⟨xk, xs, .layOffer give wantMin days, _⟩, _, hs => exact hs
+  | ⟨xk, xs, .setAllowance newLimit, _⟩, _, hs =>
     exact ⟨hs, fun once b hb other hne => setAllowance_scoped hb hne⟩
 
 -- ---- Expressive UI for the flagship Account + Rows app
@@ -415,7 +415,7 @@ theorem keeps : app.KeepsHistory promise := by
     · exact ih ev h
     · simp only [List.mem_singleton] at h; subst h
       exact ⟨(view_no_links k (app.next k m e)).1, (view_no_links k (app.next k m e)).2, fun _ h => by cases h⟩
-  | @didSend _ _ k m _ _ c after sentence _ _ ok _ ih =>
+  | @didSend _ _ k m _ _ c after sentence _ _ _ ok _ ih =>
     intro ev hev
     rcases List.mem_append.mp hev with h | h
     · exact ih ev h

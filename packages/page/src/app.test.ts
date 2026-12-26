@@ -9,13 +9,14 @@ import { fromHex, IntentBody, principalId, toHex, topic, txId } from '@chronolog
 import { asset, drawUp, newOnce, pay } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
-import { makeApp, type AppModule, type Event, type Inside, type Node } from '@chronolog-ledger/ui/app'
-import { bundled, LiveApp, provedApp, type Known, type Shown } from '@chronolog-ledger/ui/device'
+import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
+import { bundled, provedApp, type Known, type Shown } from '@chronolog-ledger/ui/device'
 import { checker } from '@chronolog-ledger/ui/lean'
 import { bindReleases, release, released } from '@chronolog-ledger/ui/release'
 import { serveApp } from '@chronolog-ledger/ui/serve'
+import { find, readOf, textsOf, Trial, type Places, type Which } from '@chronolog-ledger/ui/testing'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { ofLedger, type About } from './app.js'
+import { ofAccount, ofLedger, type About } from './app.js'
 
 let text: string, lean: AppModule, slow: AppModule
 beforeAll(async () => {
@@ -37,99 +38,69 @@ const key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHe
 const person = (n: number, name: string, has: number, final = has, source: readonly ['directory'] | readonly ['selfDeclared', string] = ['directory']) => ({ key: hex(n), id: hex(n), name, source, has, final })
 const known = (has = 5000, others = [person(2, 'Bea', 700)]): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) } } })
 
-type Places = ReadonlyMap<string, Node>
-const textsOf = (places: Places, at: string): string[] => {
-  const node = places.get(at)
-  if (!node) return []
-  const out = node.is.says.map(([, t]) => t)
-  const walk = (xs: readonly Inside[]) => {
-    for (const x of xs) {
-      if (typeof x === 'string') out.push(...textsOf(places, x))
-      else if ('text' in x) out.push(x.text)
-      else walk(x.inside)
-    }
-  }
-  walk(node.inside)
-  if (node.sending) out.push(node.sending.sentence.title)
-  return out
-}
-const find = (places: Places, el: string, by: (n: Node, txt: string[]) => boolean = () => true): string => {
-  const at = [...places].find(([p, n]) => n.el === el && by(n, textsOf(places, p)))?.[0]
-  if (at === undefined) throw new Error(`no ${el}`)
-  return at
-}
-const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending !== undefined).map(n => n.sending!.sentence.title)
+const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending).map(n => n.sending!.sentence.title)
 const PAY = 'Pay 12.50 points to Bea (directory)'
 
-const paying = (by: AppModule, typed: string, of = known()) => {
-  const app = new LiveApp(by, of)
-  const did = (el: string, name: string, event: Event, which?: (n: Node, txt: string[]) => boolean, seen?: string[]) => {
-    const { drawn, places } = app.draw(), at = find(places, el, which)
-    return app.did({ at, name, event, drawn, seen: seen ?? textsOf(places, at) })
-  }
-  did('Button', 'onClick', ['here'], (_, t) => t.includes('Bea'))
-  did('TextField', 'onChange', ['tells', ['text', typed]])
-  return { app, did, places: () => app.draw().places }
+const paying = async (by: AppModule, typed: string, of = known()): Promise<Trial> => {
+  const it = await Trial.of(by, of)
+  closing.push(() => it.close())
+  await it.click('Bea'); await it.type('Amount', typed)
+  return it
 }
+const offers = async (...of: Parameters<typeof paying>) => offered((await paying(...of)).places)
 
 describe('the app', () => {
-  it('sends what the Guard fills on the button (with name provenance), as the exact bytes the kit makes', () => {
+  it('sends what the owner says on the button (with who gave the name), as the exact bytes the kit makes', async () => {
     for (const once of [newOnce(2), key(255)]) for (const by of [lean, slow]) {
       const { body } = drawUp({ logId: key(3), domainId: 'ledger', author: key(1) }, { ...pay({ from: key(1), to: key(2), resourceId: key(4), amount: 1250n }), once: { id: once } })
-      const { did, places } = paying(by, '12.5')
-      expect(offered(places())).toEqual([PAY])
-      const sent = did('Button', 'onClick', ['here'], n => n.sending?.sentence.title === PAY, [PAY])!
-      expect(sent.kind).toBe('send')
-      if (sent.kind === 'send') {
-        expect(sent.command).toEqual({ to: hex(2), much: 1250 })
-        expect(toHex(sent.sign(once)!)).toBe(toHex(IntentBody.encode(body)))
-      }
+      const it = await paying(by, '12.5')
+      expect(offered(it.places)).toEqual([PAY])
+      const sent = await it.click(PAY)
+      expect(sent).toMatchObject({ kind: 'send', command: { to: hex(2), much: 1250 } })
+      if (sent?.kind === 'send') expect(toHex(sent.sign(once)!)).toBe(toHex(IntentBody.encode(body)))
     }
   }, 60_000)
 
-  it('sends once, however often somebody presses, and says what became of it', () => {
-    const { app, did } = paying(lean, '12.5'), { drawn, places } = app.draw(), at = find(places, 'Button', n => n.sending?.sentence.title === PAY)
-    const twice = { at, name: 'onClick', event: ['here'] as Event, drawn, seen: [PAY] }
-    const first = app.did(twice)!
-    expect(first.kind).toBe('send')
-    if (first.kind !== 'send') return
+  it('sends once, however often somebody presses, and says what became of it', async () => {
+    const it = await paying(lean, '12.5'), press = it.gesture('Button', 'onClick', ['here'], (_, t) => t.includes(PAY)), first = await it.say(press)
+    expect(first?.kind).toBe('send')
     for (const [why, title] of [[undefined, 'Sending'], [null, 'Done'], ['Too little', `Not done: ${PAY}`]] as const) {
-      if (why !== undefined) app.answered(first.command, why)
-      const now = app.draw().places
-      expect([...now.keys()].some(p => now.get(p)!.el === 'AlertTitle' && textsOf(now, p).includes(title))).toBe(true)
-      expect(offered(now)).toEqual([])
-      expect(app.did(twice)).toBeNull()
+      if (why !== undefined && first?.kind === 'send') it.frame = await it.guard.answered(first.command, why)
+      expect(textsOf(it.places, find(it.places, 'AlertTitle'))).toEqual([title])
+      expect(offered(it.places)).toEqual([])
+      // What stood there is gone, so also another press on it does nothing
+      expect(await it.say({ ...press, press: ++it.press })).toBeNull()
     }
-    did('Button', 'onClick', ['here'], (_, t) => t.includes('OK'))
-    expect([...app.draw().places.keys()].some(p => textsOf(app.draw().places, p).includes('Pay someone'))).toBe(true)
+    await it.click('OK')
+    expect(find(it.places, 'Button', (_, t) => t.includes('Pay someone'))).toBeTruthy()
   })
 
-  it('offers nothing when balance is insufficient or two people share name+provenance, and distinguishes self-declared names', () => {
-    expect(offered(paying(lean, '50.01').places())).toEqual([])
-    expect(offered(paying(lean, '0').places())).toEqual([])
-    expect(offered(paying(lean, '12.5', known(5000, [person(2, 'Bea', 0), person(5, 'Bea', 0)])).places())).toEqual([])
+  it('offers nothing when balance is insufficient or two people share name+provenance, and distinguishes self-declared names', async () => {
+    expect(await offers(lean, '50.01')).toEqual([])
+    expect(await offers(lean, '0')).toEqual([])
+    expect(await offers(lean, '12.5', known(5000, [person(2, 'Bea', 0), person(5, 'Bea', 0)]))).toEqual([])
     // Self-declared Bea is distinct from directory Bea and clearly labelled with provenance
-    expect(offered(paying(lean, '12.5', known(5000, [person(2, 'Bea', 0, 0, ['selfDeclared', '0202'])])).places())).toEqual(['Pay 12.50 points to Bea (self-declared 0202)'])
+    expect(await offers(lean, '12.5', known(5000, [person(2, 'Bea', 0, 0, ['selfDeclared', '0202'])]))).toEqual(['Pay 12.50 points to Bea (self-declared 0202)'])
   })
 
-  it('reads and writes amounts of any size, with either way to compute them', () => {
+  it('reads and writes amounts of any size, with either way to compute them', async () => {
     for (const by of [lean, slow]) {
       const rich = known('123456789012345678901' as never)
-      for (const [typed, words] of [['12', '12.00'], ['12.5', '12.50'], ['0.07', '0.07'], ['1234567890123456789.01', '1234567890123456789.01']] as const) {
-        expect(offered(paying(by, typed, rich).places())).toEqual([`Pay ${words} points to Bea (directory)`])
-      }
-      for (const typed of ['', '.5', '12.', '12.505', '1x', '-1', '1,5', ' 1', '٣']) expect(offered(paying(by, typed, rich).places())).toEqual([])
+      for (const [typed, words] of [['12', '12.00'], ['12.5', '12.50'], ['0.07', '0.07'], ['1234567890123456789.01', '1234567890123456789.01']] as const) expect(await offers(by, typed, rich)).toEqual([`Pay ${words} points to Bea (directory)`])
+      for (const typed of ['', '.5', '12.', '12.505', '1x', '-1', '1,5', ' 1', '٣']) expect(await offers(by, typed, rich)).toEqual([])
     }
   }, 60_000)
 
-  it('does nothing for a press on what means something else by now', () => {
+  it('does nothing for a press on what means something else by now', async () => {
     for (const then of [known(1000), known(5000, [person(2, 'Bo', 0)]), known(5000, [person(5, 'Bea', 0)])]) {
-      const { app } = paying(lean, '12.5'), { drawn, places } = app.draw(), at = find(places, 'Button', n => n.sending?.sentence.title === PAY)
-      app.told(then)
-      expect(app.did({ at, name: 'onClick', event: ['here'], drawn, seen: [PAY] })).toBeNull()
+      const it = await paying(lean, '12.5'), press = it.gesture('Button', 'onClick', ['here'], (_, t) => t.includes(PAY))
+      await it.told(then)
+      expect((await it.say(press))?.kind ?? 'nothing').not.toBe('send')
     }
   })
 })
+/** What stands on the Guard's sheet. */
+const onSheet = (s: Sentence): string[] => [s.title, ...s.fields.flatMap(f => [f.label, f.value]), s.confirm ?? s.title].filter(text => text !== '')
 
 const made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/pay/out/${name}`, import.meta.url)))
 async function devices(onLog = false) {
@@ -155,9 +126,9 @@ async function devices(onLog = false) {
       for (const [at, n] of Object.entries(s.changed)) places.set(at, n)
       drawn = s.drawn; texts.push(JSON.stringify([...places.keys()].flatMap(p => textsOf(places, p))))
     })
-    const did = (el: string, name: string, event: Event, which?: (n: Node, txt: string[]) => boolean, seen?: string[]) => {
+    const did = (el: string, name: string, event: Event, which?: Which) => {
       const at = find(places, el, which)
-      return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn, seen: seen ?? textsOf(places, at) }])
+      return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn, press: count, read: readOf(places, at, event) }])
     }
     const sees = (what: string) => expect.poll(() => texts.at(-1), { timeout: 20_000 }).toContain(what)
     return { app, tab, ledger: LedgerSession.on(app), texts, places, identity, did, sees, open: () => tab.extensions.call('app.open', ['tab']),
@@ -176,8 +147,8 @@ describe('on a ledger', () => {
     const { a, b, has, sync } = await devices(true)
     await a.open(); await b.open(); await a.sees('50.00 points')
     await a.goPay('12.5', PAY)
-    const first = a.did('Button', 'onClick', ['here'], n => n.sending?.sentence.title === PAY, [PAY])
-    const second = a.did('Button', 'onClick', ['here'], n => n.sending?.sentence.title === PAY, [PAY])
+    const first = a.did('Button', 'onClick', ['here'], (_, t) => t.includes(PAY))
+    const second = a.did('Button', 'onClick', ['here'], (_, t) => t.includes(PAY))
     expect([await first, await second]).toEqual([true, false])
     await a.sees('Done')
     expect(a.texts.some(t => t.includes('Sending'))).toBe(true)
@@ -192,7 +163,7 @@ describe('on a ledger', () => {
     await a.open(); await a.sees('50.00 points'); await a.goPay('40', words)
     const release = hold(), drawn = drawUp(await a.ledger.terms(), { ...pay({ from: who[0], to: who[1], resourceId: points.resourceId, amount: 2000n }), once: { id: newOnce() } })
     expect((await a.ledger.submit({ intent: { body: drawn.body, signatures: [null] } }, { commandId: 'other', keys: [a.identity.publicKey], approved: txId(drawn.body) })).outcome).toBe('accepted')
-    expect(await a.did('Button', 'onClick', ['here'], n => n.sending?.sentence.title === words, [words])).toBe(true)
+    expect(await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(words))).toBe(true)
     release()
     await a.sees(`Not done: ${words}`); await a.sees('The account does not hold that much')
     expect(await has(a)).toEqual([3000n, 2000n])
@@ -205,7 +176,82 @@ describe('on a ledger', () => {
     const write = { updates: [{ topic: topic('account', who[0]), command: 'transition', input: transitionPayload({ intent: { body, signatures: [null] } }) }], operationId: 'theirs' }
     await expect(a.tab.submit({ ...write, approved: true })).rejects.toMatchObject({ code: 'LOG_OWNER_METHOD_REFUSED' })
     await expect(a.tab.submit(write)).rejects.toMatchObject({ code: 'LOG_OWNER_METHOD_REFUSED' })
-    expect(await a.tab.extensions.call('app.did', ['tab', 1, { at: '/9', name: 'onClick', event: ['here'], drawn: 1, seen: [] }])).toBe(false)
+    expect(await a.tab.extensions.call('app.did', ['tab', 1, { at: '/9', name: 'onClick', event: ['here'], drawn: 1, press: 1, read: ['place', []] }])).toBe(false)
     expect(await has(a)).toEqual([5000n, 0n])
+  }, 60_000)
+
+  it('runs flagship Account.lean over a real ledger: pays within allowance, lays RowTerms offers via Top-Layer sheet, and escalates forSigners asks', async () => {
+    const accountText = await readFile(new URL('../../../formal/pay/out/Account.program', import.meta.url), 'utf8')
+    const dir = await mkdtemp(join(tmpdir(), 'acct-'))
+    let accountLean: AppModule
+    try {
+      const madeAcct = makeApp(accountText, 'Account')
+      await writeFile(join(dir, 'account.mjs'), madeAcct.device)
+      accountLean = await import(/* @vite-ignore */ join(dir, 'account.mjs')) as AppModule
+    } finally { await rm(dir, { recursive: true }) }
+
+    const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array]
+    const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
+    const domains: DomainOptions[] = [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }]
+    const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), domains })
+    const ledgerRef = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
+    const usd = asset(ledgerRef, who[0], { name: 'USD', supply: 'fixed' })
+    const gold = asset(ledgerRef, who[0], { name: 'GOLD', supply: 'fixed' })
+    const escalatedBodies: IntentBody[] = []
+
+    const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
+    await app.sync()
+    const ledger = LedgerSession.on(app)
+    await ledger.bind(await loadLedgerProgram(), genesisOf({ assets: [usd, gold], accounts: [{ owner: who[0], resourceId: usd.resourceId, amount: 5000n }] }))
+    await app.sync()
+
+    const { port1, port2 } = new MessageChannel()
+    const served = await provedApp(bundled(accountLean), ofAccount(async () => ({
+      currency: { name: 'USD', asset: usd.resourceId },
+      quoteCurrency: { name: 'GOLD', asset: gold.resourceId },
+      people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }],
+      allowanceLimit: 2000n,
+      escalate: async body => { escalatedBodies.push(body); return null },
+    })))({ app, identity: ada })
+    const stop = serveApp(app, port1 as unknown as LogOwnerPort, served)
+    const tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
+    closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
+
+    const places = new Map<string, Node>()
+    let last: Shown | null = null, count = 0
+    tab.extensions.subscribe(m => { last = m as Shown; for (const p of last.gone) places.delete(p); for (const [p, n] of Object.entries(last.changed)) places.set(p, n) })
+    await tab.extensions.call('app.open', ['tab'])
+    await expect.poll(() => [...places.values()].some(n => n.el === 'Tabs')).toBe(true)
+
+    const did = (el: string, name: string, event: Event, which?: Which) => {
+      const at = find(places, el, which)
+      return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn: last!.drawn, press: count, read: readOf(places, at, event) }])
+    }
+
+    // 1. Switch to Offers tab, fill an offer, trigger Guard Top-Layer sheet, confirm -> lays real RowTerms row on the ledger!
+    await did('Tabs', 'onChange', ['picks', 'offers'])
+    await expect.poll(() => [...places.values()].filter(n => n.el === 'TextField').length).toBeGreaterThanOrEqual(3)
+    await did('TextField', 'onChange', ['tells', ['text', '5']], n => n.is.says.some(([k, v]) => k === 'label' && v.startsWith('Sell')))
+    await did('TextField', 'onChange', ['tells', ['text', '1']], n => n.is.says.some(([k, v]) => k === 'label' && v.startsWith('Minimum')))
+    await did('TextField', 'onChange', ['tells', ['text', '7']], n => n.is.says.some(([k, v]) => k === 'label' && v === 'Days'))
+    await expect.poll(() => [...places.values()].some(n => n.el === 'Button' && !n.is.off && textsOf(places, find(places, 'Button', x => x === n)).includes('Create offer'))).toBe(true)
+    await did('Button', 'onClick', ['here'], (_, t) => t.includes('Create offer'))
+    await expect.poll(() => last?.sheet?.sentence.title).toBe('Create offer')
+    const sheet = last!.sheet!
+    expect(await tab.extensions.call('app.confirm', ['tab', ++count, sheet.id, count, ['sheet', onSheet(sheet.sentence)]])).toBe(true)
+    await expect.poll(async () => (await ledger.rows({ owner: who[0], asset: usd.resourceId })).size, { timeout: 15_000 }).toBe(1)
+    expect((await ledger.balances(who[0])).get(toHex(usd.resourceId))).toBe(4500n)
+
+    // 2. Switch to Allowance tab, trigger setAllowance Top-Layer sheet, confirm -> escalates to approval window with forSigners = [me]!
+    await did('Tabs', 'onChange', ['picks', 'allowance'])
+    await expect.poll(() => [...places.values()].some(n => n.el === 'TextField' && n.is.says.some(([k, v]) => k === 'label' && v.startsWith('New allowance')))).toBe(true)
+    await did('TextField', 'onChange', ['tells', ['text', '15']], n => n.is.says.some(([k, v]) => k === 'label' && v.startsWith('New allowance')))
+    await did('Button', 'onClick', ['here'], (_, t) => t.includes('Change account allowance'))
+    await expect.poll(() => last?.sheet?.sentence.title).toBe('Change account allowance')
+    const aSheet = last!.sheet!
+    expect(await tab.extensions.call('app.confirm', ['tab', ++count, aSheet.id, count, ['sheet', onSheet(aSheet.sentence)]])).toBe(true)
+    await expect.poll(() => escalatedBodies.length, { timeout: 10_000 }).toBe(1)
+    expect(escalatedBodies[0]!.asks).toHaveLength(1)
+    expect(escalatedBodies[0]!.asks[0]!.forSigners?.map(toHex)).toEqual([toHex(who[0])])
   }, 60_000)
 })

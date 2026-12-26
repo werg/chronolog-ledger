@@ -21,7 +21,8 @@
     "./release": "./src/release.ts",
     "./lean": "./src/lean.ts",
     "./build": "./src/build.ts",
-    "./try": "./src/try.ts"
+    "./try": "./src/try.ts",
+    "./testing": "./src/testing.ts"
   },
   "dependencies": {
     "@chronolog/peer-session": "0.5.0",

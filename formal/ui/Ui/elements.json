@@ -4,6 +4,7 @@
 "DragArea": {"from":"./extra.js","looks":{"aria-label":"text"},"slots":[],"on":{"onMove":"moves"}},
 "Draggable": {"from":"./extra.js","looks":{"aria-label":"text"},"slots":[],"on":{},"off":true,"known":"value"},
 "Droppable": {"from":"./extra.js","looks":{"aria-label":"text"},"slots":["label"],"on":{},"off":true,"place":"value"},
+"Icon": {"from":"./extra.js","looks":{"aria-label":"text","size":"num","symbol":{"one":["add","check","close","delete","edit","refresh","search","send","shield","warning"]}},"slots":[],"on":{}},
 "Img": {"from":"./extra.js","looks":{"alt":"text","aria-label":"text","cas":"text","height":"num","width":"num"},"slots":[],"on":{}},
 "Select": {"from":"./extra.js","looks":{"aria-label":"text","error":"flag","fullWidth":"flag","required":"flag","size":{"one":["medium","small"]},"sx":"style","value":"text","variant":{"one":["filled","outlined","standard"]}},"slots":["label","helperText"],"on":{"onChange":"picks"},"off":true,"closed":true},
 "Editor": {"from":"./editor.js","looks":{"aria-label":"text","language":{"one":["javascript","json","markdown","text","typescript"]},"type":{"one":["text","search","email","url","tel","number","date","time","datetime-local","month","week","password"]}},"slots":["label"],"on":{"onChange":"text","onEnter":"here"},"off":true,"typed":true},

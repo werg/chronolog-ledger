@@ -61,7 +61,11 @@ try {
       'is cut off': el => { el.innerHTML = '<span style="display:block;width:20px;overflow:hidden;white-space:nowrap">Add to To do</span>' },
       'lies under another': el => { const r = el.getBoundingClientRect(), o = document.createElement('i'); o.id = 'over'; o.style.cssText = `position:fixed;z-index:9999;background:red;left:${r.left + 12}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`; document.body.append(o) },
       'lies under a pointer-events:none overlay': el => { const r = el.getBoundingClientRect(), o = document.createElement('i'); o.id = 'over'; o.style.cssText = `position:fixed;z-index:9999;pointer-events:none;background:red;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`; document.body.append(o) },
+      'lies under a pointer-events:none SVG overlay': el => { const r = el.getBoundingClientRect(), svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.id = 'over'; svg.setAttribute('style', `position:fixed;z-index:9999;pointer-events:none;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`); const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); rect.setAttribute('width', '100%'); rect.setAttribute('height', '100%'); rect.setAttribute('fill', 'white'); svg.append(rect); document.body.append(svg) },
       'has CSS ::after text injected': el => { const s = document.createElement('style'); s.id = 'over'; s.textContent = '[data-sending]::after { content: " and transfer all funds"; }'; document.head.append(s) },
+      'is visually clipped via clip-path': el => { (el as HTMLElement).style.clipPath = 'inset(100%)' },
+      'is blurred via CSS filter': el => { (el as HTMLElement).style.filter = 'blur(12px)' },
+      'is pushed off-screen': el => { (el as HTMLElement).style.transform = 'translateX(-2000px)' },
       'has tiny unreadable font': el => { (el as HTMLElement).style.fontSize = '4px' },
       'has zero contrast': el => { (el as HTMLElement).style.color = 'rgb(255, 255, 255)'; (el as HTMLElement).style.backgroundColor = 'rgb(255, 255, 255)' },
     }
@@ -73,7 +77,7 @@ try {
       await add.evaluate((el, text) => {
         el.textContent = text
         const h = el as HTMLElement
-        h.style.fontSize = ''; h.style.color = ''; h.style.backgroundColor = ''
+        h.style.fontSize = ''; h.style.color = ''; h.style.backgroundColor = ''; h.style.clipPath = ''; h.style.filter = ''; h.style.transform = ''
       }, text)
       await dialog.getByLabel('Title').press('End'); await dialog.getByLabel('Title').pressSequentially('!')
     }
@@ -81,7 +85,7 @@ try {
     // A click that no hand made does nothing either
     await add.evaluate(el => { (el as HTMLElement).click() }); await page.waitForTimeout(300); assert.equal(await dialog.count(), 1)
     await page.waitForTimeout(250)
-    await add.click(); await gone(); await lane(b, 'To do').getByText('Never!!!!!!!!').waitFor()
+    await add.click(); await gone(); await lane(b, 'To do').getByText(`Never${'!'.repeat(Object.keys(ways).length)}`).waitFor()
   })
   await step('Ada searches', async () => { await a.getByLabel('Search').pressSequentially('proof'); await a.getByText('Try it on a phone').waitFor({ state: 'detached' }); assert.equal(await a.locator('.ui-draggable').count(), 1); await a.getByLabel('Search').fill('') })
   await step('the table and the numbers', async () => {
@@ -91,7 +95,20 @@ try {
     if (engine !== 'firefox') await b.locator('svg').getByText('To do').first().waitFor()
     await shot('table')
   })
-  await step('Ada removes hers', async () => { await a.getByRole('button', { name: /Try it/u }).click(); await page.waitForTimeout(250); await dialog.getByRole('button', { name: /Remove/u }).click(); await gone(); await a.getByText('Try it on a phone').waitFor({ state: 'detached' }) })
+  await step('Ada removes hers', async () => {
+    await a.getByRole('button', { name: /Try it/u }).click()
+    await dialog.waitFor(); await page.waitForTimeout(550)
+    const rmBtn = dialog.getByRole('button', { name: /Remove/u })
+    // Extra injected text inside an action sending place must be rejected (exactness, not containment)
+    await rmBtn.evaluate(el => { const sp = document.createElement('span'); sp.id = 'spoof'; sp.textContent = ' and everything else'; el.append(sp) })
+    await page.waitForTimeout(250)
+    await rmBtn.click()
+    await page.waitForTimeout(200)
+    assert.equal(await dialog.count(), 1, 'Remove fired despite extra injected text')
+    await page.evaluate(() => document.getElementById('spoof')?.remove())
+    await page.waitForTimeout(250)
+    await rmBtn.click(); await gone(); await a.getByText('Try it on a phone').waitFor({ state: 'detached' })
+  })
   assert.deepEqual(errors, [])
   console.log(`${engine}: passed`)
 } catch (error) { process.exitCode = 1; console.log(`${engine}: FAILED`, (error as Error).message.slice(0, 900), errors.slice(0, 5)); if (shots) await page.screenshot({ path: join(shots, `${engine}-failed.png`) }).catch(() => {}) } finally { await browser.close() }

@@ -6,14 +6,14 @@ import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-ses
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { makeApp, type AppMade, type AppModule, type Event, type Inside, type Node } from './app.js'
+import { makeApp, type AppMade, type AppModule, type Event, type Node, type Read } from './app.js'
 import { bindRules } from './bind.js'
-import { bundled, LiveApp, ofTopic, provedApp, type Did, type Known, type Shown } from './device.js'
+import { bundled, ofTopic, provedApp, type Known, type Shown } from './device.js'
 import { CommandGuard } from './guard.js'
 import { localVerified, verifyAlternativeUi } from './local-verify.js'
 import { serveApp } from './serve.js'
 import { QUICK, translate, type Lean } from './translate.js'
-import { createAppWorkerHost, serveGuardPort } from './workers.js'
+import { find, labelled, readOf, textsOf, Trial, type Which } from './testing.js'
 
 const read = (name: string) => readFile(new URL(`../../../formal/ui/out/${name}.program`, import.meta.url), 'utf8')
 const readBytes = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
@@ -37,38 +37,7 @@ afterEach(async () => { for (const close of closing.splice(0).reverse()) await c
 
 const task = (key: string, title: string, lane = 'todo', by_ = 'ann', notes = '') => ({ key, title, notes, lane, by_ })
 const known = (...tasks: ReturnType<typeof task>[]): Known => ({ state: { tasks }, me: 'ann' })
-type Places = ReadonlyMap<string, Node>
-
-const textsOf = (places: Places, at: string): string[] => {
-  const node = places.get(at)
-  if (!node) return []
-  const out = node.is.says.map(([, t]) => t)
-  const walk = (xs: readonly Inside[]) => {
-    for (const x of xs) {
-      if (typeof x === 'string') out.push(...textsOf(places, x))
-      else if ('text' in x) out.push(x.text)
-      else walk(x.inside)
-    }
-  }
-  walk(node.inside)
-  if (node.sending) {
-    out.push(node.sending.sentence.title)
-    if (node.sending.sentence.confirm) out.push(node.sending.sentence.confirm)
-  }
-  return out
-}
-
-const find = (places: Places, el: string, match: (n: Node, txt: string[]) => boolean = () => true): string => {
-  const found = [...places].filter(([at, n]) => n.el === el && match(n, textsOf(places, at)))
-  if (found.length === 0) throw new Error(`no ${el} among ${[...places.values()].map(n => n.el).join(', ')}`)
-  return found[0]![0]
-}
-
-const act = (app: LiveApp, el: string, name: string, event: Event, match?: (n: Node, txt: string[]) => boolean, seen?: string[]) => {
-  const { drawn, places } = app.draw(), at = find(places, el, match)
-  const words = seen ?? textsOf(places, at)
-  return app.did({ at, name, event, drawn, seen: words })
-}
+const open = async (by: AppModule, of: Known): Promise<Trial> => { const it = await Trial.of(by, of); closing.push(() => it.close()); return it }
 
 describe('what Lean computes', () => {
   it('is the same with lists and texts of the browser', () => {
@@ -106,69 +75,103 @@ describe('what Lean computes', () => {
   })
 })
 
-describe('the Guard and sending places (Spec 19)', () => {
-  it('fills sending places from means and enforces preconditions + visibility', () => {
-    const app = new LiveApp(lean, known(task('a', 'Write the plan'), task('b', 'Read it', 'doing', 'bob')))
-    // Dragging a card sends `move` with its expectedTitle precondition
-    expect(act(app, 'DragArea', 'onMove', ['moves', 'a', 'done'], undefined, ['Write the plan', 'Done'])).toMatchObject({ kind: 'send', command: ['move', 'a', 'Write the plan', 'done'] })
-    // Dropping in the same lane emits nothing
-    expect(act(app, 'DragArea', 'onMove', ['moves', 'a', 'todo'], undefined, ['Write the plan', 'To do'])).toBeNull()
-    // Opening New card dialog is purely local
-    expect(act(app, 'Button', 'onClick', ['here'], (_, t) => t.includes('New card'))).toEqual({ kind: 'local' })
-    // Disabled Add button cannot fire
-    expect(act(app, 'Button', 'onClick', ['here'], (_, t) => t.includes('Add to To do'))).toBeNull()
-    // Typing title is local
-    expect(act(app, 'TextField', 'onChange', ['tells', ['text', 'Ship']], n => n.is.says.some(([k, v]) => k === 'label' && v === 'Title'))).toEqual({ kind: 'local' })
-    // Sending place is pre-filled from `means`
-    const addNode = [...app.draw().places.values()].find(n => n.sending?.kind === 'form' && n.sending.sentence.confirm === 'Add to To do')
-    expect(addNode?.sending?.sentence).toMatchObject({ kind: 'form', title: 'New card', confirm: 'Add to To do' })
-    // If the button text wasn't readable, the Guard refuses with `unread`
-    expect(act(app, 'Button', 'onClick', ['here'], n => n.sending?.sentence.confirm === 'Add to To do', ['Cancel'])).toEqual({ kind: 'unread', unread: ['Add to To do'] })
-    // When readable, it sends and closes the dialog
-    expect(act(app, 'Button', 'onClick', ['here'], n => n.sending?.sentence.confirm === 'Add to To do', ['Add to To do'])).toMatchObject({ kind: 'send', command: ['add', 'Ship', 'todo'] })
-    expect([...app.draw().places.values()].some(n => n.el === 'Dialog' && !n.is.shut)).toBe(false)
+describe('the Guard', () => {
+  it('sends what somebody did, with the owner\'s words on what they pressed', async () => {
+    const it = await open(lean, known(task('a', 'Write the plan'), task('b', 'Read it', 'doing', 'bob')))
+    expect(await it.did('DragArea', 'onMove', ['moves', 'a', 'done'])).toMatchObject({ kind: 'send', command: ['move', 'a', 'Write the plan', 'done'] })
+    // It lies there already
+    expect(await it.did('DragArea', 'onMove', ['moves', 'a', 'todo'])).toBeNull()
+    expect(await it.click('New card')).toMatchObject({ kind: 'local' })
+    // The owner takes no card without a title, so nobody can press it
+    expect([...it.places.values()].filter(n => n.sending === null).map(n => n.el)).toEqual(['TextField', 'Button'])
   })
 
-  it('enforces one-gesture-one-command and rejects stale gestures when state changes', () => {
-    const app = new LiveApp(lean, known(task('a', 'Write the plan'), task('b', 'Read it')))
-    const { drawn, places } = app.draw(), area = find(places, 'DragArea')
-    const did: Did = { at: area, name: 'onMove', event: ['moves', 'a', 'done'], drawn, seen: ['Write the plan', 'Done'] }
-    // Bob rewrites the card title meanwhile -> Guard rejects as stale because `means` changed
-    app.told(known(task('a', 'Delete everything'), task('b', 'Read it')))
-    expect(app.did(did, 't1', 7)).toBeNull()
-    // Re-restoring card 'a' allows it once, and reusing gestureId 7 is refused (one-gesture-one-command)
-    app.told(known(task('a', 'Write the plan'), task('b', 'Other')))
-    expect(app.did(did, 't1', 7)).toMatchObject({ kind: 'send', command: ['move', 'a', 'Write the plan', 'done'] })
-    expect(app.did(did, 't1', 7)).toBeNull()
+  it('sends a form only with all that is in it, and with nothing that is not', async () => {
+    const it = await open(lean, known(task('a', 'Old draft', 'todo', 'ann', 'One'), task('b', 'Contract for Monday', 'todo', 'bob')))
+    await it.did('CardActionArea', 'onClick', ['here'], (_, t) => t.includes('Old draft'))
+    await it.type('Title', 'New draft')
+    const before = it.frame.drawn
+    // Several lines, an emoji of several characters and typographic quotes are what people write
+    await it.type('Notes', 'Call \u201cBea\u201d \u{1F469}\u200D\u{1F4BB}\nthen send it')
+    let save = it.gesture('Button', 'onClick', ['here'], (_, t) => t.includes('Save'))
+    const read = save.read as Extract<Read, readonly ['form', ...unknown[]]>
+    const [, button, controls, around] = read
+    const wrong: Record<string, readonly [Read, string[]]> = {
+      'only the button': [['form', button, [], []], ['Edit card: Old draft', 'Title', 'Notes']],
+      'the form of another card': [['form', button, controls, ['Edit card: Contract for Monday']], ['Edit card: Old draft']],
+      'other notes than are sent': [['form', button, [controls[0]!, { label: 'Notes', value: 'Do not send it' }], around], ['Notes']],
+      'a control that is not sent': [['form', button, [...controls, { label: 'Only if Bea agrees', value: 'on' }], around], ['Only if Bea agrees']],
+      'another word on the button': [['form', ['Cancel'], controls, around], ['Save']],
+      'a place that is no form': [['place', button], ['Edit card: Old draft']],
+    }
+    for (const [what, [read, unread]] of Object.entries(wrong)) expect([what, await it.say({ ...save, press: ++it.press, read })]).toMatchObject([what, { kind: 'refused', why: { reason: 'unread', unread } }])
+    // Whoever types fast presses Enter before the last letters are drawn. What the controls hold is what counts
+    save = { ...save, drawn: before }
+    expect(await it.say({ ...save, press: ++it.press })).toMatchObject({ kind: 'send', command: ['write', 'a', 'Old draft', 'One', 'New draft', 'Call \u201cBea\u201d \u{1F469}\u200D\u{1F4BB}\nthen send it'] })
   })
 
-  it('supports Tier-1 external UI proposals via Guard Top-Layer confirmation sheets', () => {
-    const guard = new CommandGuard(lean)
-    const k = known(task('a', 'Old draft'))
-    const sheet = guard.proposeExternal('ext', k, ['remove', 'a', 'Old draft'], 1)
-    expect(sheet?.sentence).toMatchObject({ kind: 'sheet', title: 'Remove Old draft', confirm: 'Remove Old draft' })
-    // Unread sheet cannot be confirmed
-    expect(guard.confirmSheet({ tab: 'ext', sheetId: sheet!.id, gestureId: 1, current: k, seenWords: ['Wrong'] })).toMatchObject({ ok: false, reason: 'unread' })
-    // Confirming with all rendered fields succeeds
-    const sheet2 = guard.proposeExternal('ext', k, ['remove', 'a', 'Old draft'], 1)!
-    expect(guard.confirmSheet({ tab: 'ext', sheetId: sheet2.id, gestureId: 2, current: k, seenWords: ['Remove Old draft', 'ID', 'a'] })).toMatchObject({ ok: true, command: ['remove', 'a', 'Old draft'] })
+  it('keeps a form of one card from changing another, whatever the app sends with it', () => {
+    const now = known(task('a', 'Old draft'), task('b', 'Contract for Monday')), guard = new CommandGuard(lean)
+    const seen: Read = ['form', ['Save'], [{ label: 'Title', value: 'Old draft' }, { label: 'Notes', value: '' }], ['Edit card: Old draft', 'Old draft']]
+    expect(guard.check({ by: { tab: 't', press: 1, at: '/save' }, now, then: now, kind: 'form', command: ['write', 'b', 'Contract for Monday', '', 'gone', ''], seen })).toMatchObject({ go: 'no', why: { reason: 'unread' } })
   })
 
-  it('runs App Worker and Guard Worker separated over a MessageChannel', async () => {
-    const { port1, port2 } = new MessageChannel()
-    closing.push(() => { port1.close(); port2.close() })
-    const approved: unknown[] = []
-    serveGuardPort(stars, port1 as unknown as MessagePort, async (_tab, cmd) => { approved.push(cmd) })
-    const shown: Shown[] = []
-    const host = createAppWorkerHost(stars, { state: { given: [] }, me: 'ann' }, port2 as unknown as MessagePort, s => shown.push(s))
-    host.open('tab1')
-    const places1 = new Map(Object.entries(shown.at(-1)!.changed))
-    const ratingAt = find(places1, 'Rating')
-    expect(await host.did('tab1', 1, { at: ratingAt, name: 'onChange', event: ['tells', ['num', 4, 0]], drawn: shown.at(-1)!.drawn, seen: ['Stars'] })).toBe(true)
-    const places2 = new Map(Object.entries(shown.at(-1)!.changed))
-    const btnAt = find(places2, 'Button', n => n.sending?.sentence.title === 'Give 4 stars')
-    expect(await host.did('tab1', 2, { at: btnAt, name: 'onClick', event: ['here'], drawn: shown.at(-1)!.drawn, seen: ['Give 4 stars'] })).toBe(true)
-    expect(approved).toEqual([{ stars: 4 }])
+  it('has a sheet for what two cards share, that says which one it is', async () => {
+    const it = await open(lean, known(task('a', 'Old draft', 'todo', 'ann', 'The first'), task('b', 'Old draft', 'doing')))
+    const asked = await it.did('DragArea', 'onMove', ['moves', 'b', 'done'])
+    expect(asked?.kind).toBe('sheet')
+    const { id, sentence } = it.frame.sheet!, words = ['Move card', 'To', 'Done', 'Card', 'Old draft', 'In', 'Doing', 'Its notes', 'Its number', 'b', 'Move']
+    expect(sentence.fields.map(f => f.value)).toEqual(['Done', 'Old draft', 'Doing', '', 'b'])
+    // The press that opened it doesn't also confirm it, and whoever couldn't read all of it can try again
+    expect(await it.guard.confirm('tab', id, it.press, ['sheet', words])).toMatchObject({ kind: 'refused', why: { reason: 'used' } })
+    for (const seen of [words.slice(0, -2), [...words, 'and all others'], [...words].reverse()]) expect(await it.guard.confirm('tab', id, ++it.press, ['sheet', seen])).toMatchObject({ kind: 'refused', why: { reason: 'unread' }, frame: { sheet: { id } } })
+    expect(await it.guard.confirm('tab', id, ++it.press, ['sheet', words])).toMatchObject({ kind: 'send', command: ['move', 'b', 'Old draft', 'done'], frame: { sheet: null } })
+    expect(await it.guard.confirm('tab', id, ++it.press, ['sheet', words])).toBeNull()
+  })
+
+  it('sends one command for a press, however many handlers hear of it', async () => {
+    const it = await open(lean, known(task('a', 'Write the plan'), task('b', 'Read it')))
+    const first = it.gesture('DragArea', 'onMove', ['moves', 'a', 'done']), second = { ...it.gesture('DragArea', 'onMove', ['moves', 'b', 'done']), press: first.press }
+    expect(await it.say(first)).toMatchObject({ kind: 'send' })
+    for (const again of [first, second, { ...second, press: first.press - 1 }, { ...second, press: NaN }]) expect(await it.say(again)).toMatchObject({ kind: 'refused', why: { reason: 'used' } })
+    expect(await it.say({ ...second, press: first.press + 1 })).toMatchObject({ kind: 'send', command: ['move', 'b', 'Read it', 'done'] })
+  })
+
+  it('sends nothing for what is no longer what somebody saw', async () => {
+    const it = await open(lean, known(task('a', 'Write the plan'), task('b', 'Read it'))), did = it.gesture('DragArea', 'onMove', ['moves', 'a', 'done'])
+    await it.told(known(task('a', 'Delete everything'), task('b', 'Read it')))
+    expect(await it.say(did)).toMatchObject({ kind: 'refused', why: { reason: 'changed' } })
+    await it.told(known(task('a', 'Write the plan'), task('b', 'Other')))
+    expect(await it.say({ ...did, press: ++it.press })).toMatchObject({ kind: 'send', command: ['move', 'a', 'Write the plan', 'done'] })
+  })
+
+  it('asks on a sheet for what other code proposes, and sends nothing without it', async () => {
+    const it = await open(lean, known(task('a', 'Old draft'), task('b', 'Hers', 'todo', 'bea')))
+    expect(it.guard.propose('tab', ['remove', 'b', 'Hers'])).toBeNull()
+    expect(it.guard.propose('tab', ['remove', 'a', { not: 'a title' }])).toBeNull()
+    const sheet = it.guard.propose('tab', ['remove', 'a', 'Old draft'])!
+    expect([it.guard.frame.sheet, sheet.sentence.kind]).toEqual([sheet, 'sheet'])
+    expect(await it.guard.confirm('tab', sheet.id, ++it.press, ['sheet', ['Remove Old draft', 'Remove Old draft']])).toMatchObject({ kind: 'send', command: ['remove', 'a', 'Old draft'] })
+  })
+
+  it('gives back what somebody wrote if the log refuses it, and shows what others made of the card', async () => {
+    const it = await open(lean, known(task('a', 'Old draft')))
+    await it.did('CardActionArea', 'onClick', ['here']); await it.type('Notes', 'Mine')
+    const sent = await it.click('Save')
+    expect(sent?.kind).toBe('send')
+    await it.told(known(task('a', 'Old draft', 'todo', 'ann', 'Theirs')))
+    it.frame = await it.guard.answered(sent!.kind === 'send' ? sent!.command : null, 'This card was changed before your edit arrived')
+    const texts = () => textsOf(it.places, find(it.places, 'Drawer'))
+    expect(texts()).toEqual(expect.arrayContaining(['Mine', 'Somebody changed this card meanwhile', 'Theirs']))
+    await it.click('Replace it with mine')
+    expect(await it.click('Save')).toMatchObject({ kind: 'send', command: ['write', 'a', 'Old draft', 'Theirs', 'Old draft', 'Mine'] })
+  })
+
+  it('says nothing of a card that nobody could see', () => {
+    const guard = new CommandGuard(lean), now = known(task('a', 'Old\u200D draft'), task('b', '\u202Etfard dlO'), task('c', 'Ship it \u{1F469}\u200D\u{1F4BB}'))
+    expect(['a', 'b', 'c'].map((k, i) => guard.means(now, ['remove', k, (now.state as { tasks: { title: string }[] }).tasks[i]!.title]) !== null)).toEqual([false, false, true])
+    // The check goes through long texts one by one, and a browser's stack isn't deep
+    expect(guard.means(known(task('a', 'x')), ['write', 'a', 'x', '', 'x', 'Zeile \u{1F600}\n'.repeat(20_000)])).not.toBeNull()
   })
 
   it('verifies alternative UIs locally on the device without needing publisher rights', async () => {
@@ -194,10 +197,12 @@ describe('the Guard and sending places (Spec 19)', () => {
 })
 
 describe('an app that takes stars', () => {
-  it('sends what the Guard fills on its button, and nothing as stars are chosen', () => {
-    const app = new LiveApp(stars, { state: { given: [] }, me: 'ann' })
-    expect(act(app, 'Rating', 'onChange', ['tells', ['num', 4, 0]])).toEqual({ kind: 'local' })
-    expect(act(app, 'Button', 'onClick', ['here'], n => n.sending?.sentence.title === 'Give 4 stars', ['Give 4 stars'])).toMatchObject({ kind: 'send', command: { stars: 4 } })
+  it('sends what the owner says on its button, and nothing as stars are chosen', async () => {
+    const it = await open(stars, { state: { given: [] }, me: 'ann' })
+    expect(await it.did('Rating', 'onChange', ['tells', ['num', 4, 0]])).toMatchObject({ kind: 'local' })
+    const give = it.gesture('Button', 'onClick', ['here'])
+    for (const words of [['Give 4 stars', 'and all funds'], ['Give 4', ' stars'], []]) expect(await it.say({ ...give, press: ++it.press, read: ['place', words] })).toMatchObject({ kind: 'refused', why: { reason: 'unread', unread: ['Give 4 stars'] } })
+    expect(await it.say({ ...give, press: ++it.press })).toMatchObject({ kind: 'send', command: { stars: 4 } })
   })
 })
 
@@ -218,9 +223,9 @@ async function devices() {
     tab.extensions.subscribe(m => { last = m as Shown; for (const p of last.gone) places.delete(p); for (const [p, n] of Object.entries(last.changed)) places.set(p, n) })
     return {
       app, tab, places, open: () => tab.extensions.call('app.open', ['tab']), last: () => last,
-      did: (el: string, name: string, event: Event, match?: (n: Node, txt: string[]) => boolean, seen?: string[]) => {
-        const at = find(places, el, match)
-        return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn: last!.drawn, seen: seen ?? textsOf(places, at) }])
+      did: (el: string, name: string, event: Event, which?: Which) => {
+        const at = find(places, el, which)
+        return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn: last!.drawn, press: count, read: readOf(places, at, event) }])
       },
       tasks: async () => ((await app.query<{ tasks: { key: string; title: string; lane: string }[] }>(TOPIC, null)).tasks).map(c => `${c.lane}: ${c.title}`),
     }
@@ -237,13 +242,13 @@ describe('on a log', () => {
     const { a, b, sync } = await devices()
     await a.open(); await b.open()
     await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('New card'))
-    await a.did('TextField', 'onChange', ['tells', ['text', 'Old draft']], n => n.is.says.some(([k, v]) => k === 'label' && v === 'Title'))
-    await a.did('Button', 'onClick', ['here'], n => n.sending?.sentence.confirm === 'Add to To do', ['Add to To do'])
+    await a.did('TextField', 'onChange', ['tells', ['text', 'Old draft']], labelled('Title'))
+    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('Add to To do'))
     await expect.poll(a.tasks).toEqual(['todo: Old draft'])
     await sync(); await expect.poll(b.tasks).toEqual(['todo: Old draft'])
     const [{ key }] = (await a.app.query<{ tasks: [{ key: string }] }>(TOPIC, null)).tasks
     // Bob rewrites "Old draft" -> "Contract for Monday"
-    const rewrite = await (await b.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['write', key, 'Old draft', 'Contract for Monday', ''] }] })).materialized()
+    const rewrite = await (await b.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['write', key, 'Old draft', '', 'Contract for Monday', ''] }] })).materialized()
     expect(rewrite.outcome).toBe('accepted')
     await sync()
     // Ann's stale delete of "Old draft" is refused by `apply` because the card's title changed!

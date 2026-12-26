@@ -5,7 +5,7 @@ import Ui.Attr
 
 `means` returns a structured `Sentence` rather than a raw English string so the renderer can fill
 sending places directly, localize owner-approved wording templates, support icon accessible names,
-and show who gave every display name (provenance).
+and show who gave every display name (provenance). What of it has to be read is in `Ui.Read`.
 -/
 
 namespace Ui
@@ -25,7 +25,7 @@ structure Named where
   source : NameSource
   deriving DecidableEq, BEq
 
-/-- A safe printable character: no C0/C1 controls, Bidi overrides, zero-width invisibles, or confusable curly quotes. -/
+/-- A character that can be seen: no controls, no marks that turn a text around, and nothing of no width. -/
 def safeChar (c : Char) : Bool :=
   let n := c.toNat
   n ≥ 0x20 && n ≠ 0x7F &&
@@ -33,10 +33,7 @@ def safeChar (c : Char) : Bool :=
   !(0x200B ≤ n && n ≤ 0x200F) &&
   !(0x202A ≤ n && n ≤ 0x202E) &&
   !(0x2066 ≤ n && n ≤ 0x2069) &&
-  n ≠ 0xFEFF && n ≠ 0x201C && n ≠ 0x201D
-
-/-- Rejects control characters, Bidi overrides, zero-width characters, and confusable quote marks. -/
-def safeText (s : String) : Bool := s.toList.all safeChar
+  n ≠ 0xFEFF
 
 @[ui] def NameSource.tag : NameSource → String
   | .contacts => "contacts"
@@ -48,11 +45,11 @@ def safeText (s : String) : Bool := s.toList.all safeChar
 /-- Always shows both the name and who gave it. -/
 @[ui] def Named.display (n : Named) : String := n.name ++ " (" ++ n.source.tag ++ ")"
 
-/-- One labelled value inside a form, drag pair, direct input, or confirmation sheet. -/
+/-- One labelled value of a form, a drag, a control or a sheet. All of it has to be read (`Ui.Read`). -/
 structure Field where
   label : String
   value : String
-  deriving DecidableEq, BEq
+  deriving DecidableEq
 
 /-- The four sending places that the renderer fills directly from `means` (Spec 19 §2). -/
 inductive PlaceKind
@@ -70,11 +67,5 @@ structure Sentence where
   confirm : Option String := none
   lang : String := "en"
   deriving DecidableEq, BEq
-
-/-- The exact ordered texts of a sentence. -/
-@[ui] def Sentence.parts (s : Sentence) : List String :=
-  s.title :: s.fields.flatMap (fun f => [f.label, f.value]) ++ s.confirm.toList
-
-theorem safeText_empty : safeText "" = true := rfl
 
 end Ui
