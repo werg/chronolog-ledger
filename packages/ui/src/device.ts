@@ -58,8 +58,12 @@ export interface WorkerContext { readonly app: LogApplicationSession }
 export type Heard = (id: string, why: string | null) => Promise<void>
 /** Asks whoever pressed for what this device can't give by itself, such as a signature of their passkey: the tab passes it on to the approval window. It rejects if they decline. */
 export type Ask = (kind: string, of: unknown) => Promise<unknown>
+/** `creator`: who began the log, on which the key hangs. `has`: whether this device knows the key. */
+export interface PasskeyHere { readonly creator: string; readonly has: boolean }
 /** Where an app's state is and its commands go. What it says is what the app goes by, so this is trusted. */
 export interface World {
+  /** If the money is a passkey's. `use`: with its public key, as the approval window gave it. */
+  readonly passkey?: PasskeyHere & { use(publicKey: Uint8Array): Promise<void> }
   known(): Promise<Known | null>
   concerns(topics: readonly string[]): boolean
   send(id: string, command: Data, sign: Sign, ask: Ask): Promise<string | null>
@@ -253,11 +257,13 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
         if (why === null) it.gives(answer); else it.refuses(new Error(String(why).slice(0, 200)))
         return true
       },
+      async passkey(id: string): Promise<PasskeyHere | null> { if (!waiting.has(id)) open(id); return world.passkey ? { creator: world.passkey.creator, has: world.passkey.has } : null },
+      async usePasskey(id: string, publicKey: Uint8Array): Promise<void> { if (!waiting.has(id)) open(id); await world.passkey?.use(publicKey); await refresh() },
       async close(id: string): Promise<void> { dropTab(id); waiting.delete(id) },
     }
     return {
-      methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.confirm': methods.confirm, 'app.cancel': methods.cancel, 'app.propose': methods.propose, 'app.answer': methods.answer, 'app.picture': picture, 'app.close': methods.close },
-      access: { 'app.open': 'read', 'app.did': 'write', 'app.confirm': 'write', 'app.cancel': 'write', 'app.propose': 'write', 'app.answer': 'write', 'app.picture': 'read', 'app.close': 'read' } as const,
+      methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.confirm': methods.confirm, 'app.cancel': methods.cancel, 'app.propose': methods.propose, 'app.answer': methods.answer, 'app.passkey': methods.passkey, 'app.usePasskey': methods.usePasskey, 'app.picture': picture, 'app.close': methods.close },
+      access: { 'app.open': 'read', 'app.did': 'write', 'app.confirm': 'write', 'app.cancel': 'write', 'app.propose': 'write', 'app.answer': 'write', 'app.passkey': 'read', 'app.usePasskey': 'write', 'app.picture': 'read', 'app.close': 'read' } as const,
       subscribe(tell: (shown: unknown) => void) { hear.add(tell); return () => { hear.delete(tell) } },
       close() { over = true; stop(); world.close(); for (const id of [...tabs.keys()]) dropTab(id) },
     }

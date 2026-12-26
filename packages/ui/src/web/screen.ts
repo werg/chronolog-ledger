@@ -13,10 +13,11 @@ import { createElement, isValidElement, useEffect, useRef, useSyncExternalStore,
 import { createRoot } from 'react-dom/client'
 import table from '../../../../formal/ui/Ui/elements.json' with { type: 'json' }
 import type { HandlerKind, Inside, Node, PlaceKind, Read, SentenceField, Val } from '../app.js'
-import type { Did, PendingSheet, Shown } from '../device.js'
+import type { Asked, Did, PendingSheet, Shown } from '../device.js'
 import type { Kind, Shape, Table } from '../elements.js'
 import * as extra from './extra.js'
 import { Pictures, PicturesOf } from './pictures.js'
+import { Approvals, ApprovalSheet } from './approve.js'
 import { byHand, DwellTracker, press, readable, watchPresses } from './seen.js'
 import { themeOfLibrary, themeVars, type UiTheme } from './theme.js'
 
@@ -81,7 +82,11 @@ export interface ScreenCallbacks {
   readonly cancel?: (sheetId: string) => void
 }
 
-export interface ScreenOptions { readonly theme?: UiTheme }
+export interface ScreenOptions {
+  readonly theme?: UiTheme
+  /** The address of the approval window, for an app whose money is somebody's passkey's. */
+  readonly approval?: string
+}
 
 /** What is on the screen. A piece is made anew only if it or something in it changed. */
 export class Screen {
@@ -378,7 +383,7 @@ function Whole({ screen, theme, pictures, again }: { readonly screen: Screen; re
 export interface Session { readonly extensions: { call(name: string, args: unknown[]): Promise<unknown>; subscribe(tell: (message: unknown) => void): () => void } }
 
 /** Show the app that the page's Guard Worker serves (`provedApp`) in an element. */
-export async function show(element: Element, session: Session, { theme: chosen }: ScreenOptions = {}): Promise<() => void> {
+export async function show(element: Element, session: Session, { theme: chosen, approval }: ScreenOptions = {}): Promise<() => void> {
   const theme = material.createTheme(LOOKS, chosen ? themeOfLibrary(chosen) : {})
   if (chosen && element instanceof HTMLElement) for (const [name, value] of Object.entries(themeVars(chosen))) element.style.setProperty(name, value)
   watchPresses()
@@ -389,15 +394,18 @@ export async function show(element: Element, session: Session, { theme: chosen }
       confirm: (count, sheetId, press, read) => { session.extensions.call('app.confirm', [tab, count, sheetId, press, read]).catch((error: unknown) => console.error(error)) },
       cancel: sheetId => { session.extensions.call('app.cancel', [tab, sheetId]).catch((error: unknown) => console.error(error)) },
     }), root = createRoot(element), pictures = new Pictures(async hash => await session.extensions.call('app.picture', [tab, hash]) as Uint8Array | null)
+    const approvals = new Approvals((name, args) => session.extensions.call(name, args), tab, approval)
     let last = Promise.resolve()
     const deaf = session.extensions.subscribe(message => {
+      if ((message as Partial<Asked> | null)?.askedOf === tab) { approvals.asked(message as Asked); return }
       const shown = message as Shown
       if ((message as Partial<Shown> | null)?.tab === tab) last = last.then(async () => { await load(shown.changed); screen.show(shown); pictures.again() }).catch((error: unknown) => console.error(error))
     })
     element.classList.add('ui')
-    root.render(createElement(Whole, { screen, theme, pictures, again: () => { close(); void start().then(next => { close = next }) } }))
+    root.render([createElement(Whole, { key: 'app', screen, theme, pictures, again: () => { close(); void start().then(next => { close = next }) } }), createElement(ApprovalSheet, { key: 'approval', approvals })])
     await session.extensions.call('app.open', [tab])
-    return () => { deaf(); root.unmount(); pictures.close(); session.extensions.call('app.close', [tab]).catch(() => {}) }
+    await approvals.passkey()
+    return () => { deaf(); approvals.close(); root.unmount(); pictures.close(); session.extensions.call('app.close', [tab]).catch(() => {}) }
   }
   return () => close()
 }

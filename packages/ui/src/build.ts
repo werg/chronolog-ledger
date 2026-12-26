@@ -13,6 +13,8 @@ export interface TryAsked {
   readonly title: string
   /** For an app over something else than a topic with its rules: a module that exports `over`, a function from `files` and the app's module to a `TryWorld`. */
   readonly over?: { readonly module: string; readonly files: Readonly<Record<string, Uint8Array>> }
+  /** The address of an approval window, where the money is a passkey's. */
+  readonly approval?: string
   /** `Board.spec.json` and `Board.release`, to have the log check it as a page's log does. */
   readonly release?: { readonly spec: Uint8Array; readonly release: Uint8Array }
 }
@@ -64,5 +66,5 @@ export async function buildTry(asked: TryAsked): Promise<Readonly<Record<string,
   const title = asked.title.replace(/[&<>]/gu, c => `&#${c.charCodeAt(0)};`)
   return { 'worker.mjs': worker, ...page, 'index.html': `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${css}
 body { margin: 0; } #a, #b { background: var(--page); min-height: 100vh; } @media (min-width: 1500px) { body { display: grid; grid-template-columns: 1fr 1fr; } #b { border-left: 1px solid var(--line); } }</style></head>
-<body><div id="a" class="ui"></div><div id="b" class="ui"></div><script type="module" src="./page.mjs"></script></body></html>` }
+<body${asked.approval === undefined ? '' : ` data-approval="${encodeURI(asked.approval)}"`}><div id="a" class="ui"></div><div id="b" class="ui"></div><script type="module" src="./page.mjs"></script></body></html>` }
 }

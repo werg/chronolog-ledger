@@ -31,7 +31,7 @@ interface Sent { readonly once: Uint8Array; readonly at: Uint8Array; readonly na
  * The public key of somebody's passkey in this ledger (`ApprovalWindow.key`), or null as long as they haven't said which. The money is that key's then, the approval window signs
  * for it, and the key of this device owns nothing. Left out, the device's key pays.
  */
-export type Passkey = () => Uint8Array | null
+export interface Passkey { key: Uint8Array | null; /** Once they said which. */ readonly used?: (key: Uint8Array) => Promise<void> }
 
 /** The apps write every amount with two decimals (`Pay.amount`). Of an asset with others they would say a hundredth of what goes out, or a hundredfold. */
 const DECIMALS = 2
@@ -47,7 +47,7 @@ const nat = (n: bigint) => (n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : S
 /** For an app over `Pay.rules`: `export default provedApp(released(…), ofLedger(…))` is a whole `worker-extensions.mjs`. `about`: null as long as there is no money here. */
 export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey): MakeWorld<WorkerContext> => ({ app, identity }, later) => {
   let checked: string | null = null
-  const ledger = LedgerSession.on(app), payer = passkey ?? (() => identity.publicKey), sent = new Map<string, Sent>()
+  const ledger = LedgerSession.on(app), payer = () => (passkey ? passkey.key : identity.publicKey), sent = new Map<string, Sent>()
 
   /** Undefined while nobody can tell. */
   const became = async ({ once, at, name, factId }: Sent): Promise<string | null | undefined> => {
@@ -70,6 +70,16 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
   const stop = app.onChange(() => { for (const [id, it] of sent) check(id, it).catch(() => {}) })
 
   return {
+    ...passkey && { passkey: {
+      creator: app.genesis.creator, get has() { return passkey.key !== null },
+      async use(key: Uint8Array) {
+        const own = Uint8Array.from(key)
+        // It throws for what is no key
+        principalId(own)
+        passkey.key = own
+        await passkey.used?.(passkey.key)
+      },
+    } },
     async known() {
       const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
       if (!of || !key) return null
