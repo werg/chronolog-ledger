@@ -1,6 +1,6 @@
 import { afterEach } from 'vitest'
 import { asset, keySigner, pay, signTransition, type LedgerTerms } from '@chronolog-ledger/kit'
-import { fromHex, onceId, toHex, type GenesisForm, type LedgerConfig } from '@chronolog-ledger/core'
+import { fromHex, onceId, toHex, type GenesisForm, type LedgerConfig, type LogIdentity } from '@chronolog-ledger/core'
 import { encodeKernelCbor, notaryPolicy, type LogSession, type SequencePolicy } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 type ShowRow = Parameters<LogSession['showRows']>[2][number]
@@ -13,7 +13,7 @@ import {
 import { historyOf, takeHistory } from './history.js'
 import { enter, genesisOf, give, LedgerNetwork, ManualClock } from './testing.js'
 
-export type Identity = ReturnType<typeof createLogIdentity>
+export type Identity = LogIdentity
 /** Somebody with a device, and the key they order with if the log names them for that. */
 export interface Member extends Identity { readonly orders: Identity }
 const member = (): Member => ({ ...createLogIdentity(), orders: createLogIdentity() })

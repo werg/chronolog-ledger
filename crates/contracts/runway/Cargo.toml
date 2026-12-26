@@ -1,0 +1,5 @@
+[package]
+name = "runway"
+version = "0.1.0"
+edition = "2021"
+description = "The base of an autonomous agent treasury: runway reserve conservation, bounded epoch drawdown, dedicated compute lane, and unconditional owner kill-switch payout"

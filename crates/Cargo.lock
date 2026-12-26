@@ -11,10 +11,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "runway",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
+name = "auction"
+version = "0.1.0"
+
+[[package]]
+name = "benchmark"
+version = "0.1.0"
+dependencies = [
+ "contract",
+]
 
 [[package]]
 name = "bitflags"
@@ -45,9 +64,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -73,6 +92,18 @@ dependencies = [
  "bridge",
  "contract",
 ]
+
+[[package]]
+name = "compute"
+version = "0.1.0"
+dependencies = [
+ "compute_sla",
+ "contract",
+]
+
+[[package]]
+name = "compute_sla"
+version = "0.1.0"
 
 [[package]]
 name = "constant_time_eq"
@@ -253,6 +284,10 @@ name = "rights"
 version = "0.1.0"
 
 [[package]]
+name = "runway"
+version = "0.1.0"
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -294,6 +329,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "solver_auction"
+version = "0.1.0"
+dependencies = [
+ "auction",
+ "contract",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -325,6 +368,10 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "upgrade"
+version = "0.1.0"
 
 [[package]]
 name = "vault"

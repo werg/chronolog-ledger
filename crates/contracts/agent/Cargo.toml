@@ -1,0 +1,12 @@
+[package]
+name = "agent"
+version = "0.1.0"
+edition = "2021"
+description = "An economically autonomous agent treasury with runway reserve conservation, bounded epoch drawdown, compute lane, proof-gated subtasks, and owner kill-switch"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+runway = { path = "../runway" }

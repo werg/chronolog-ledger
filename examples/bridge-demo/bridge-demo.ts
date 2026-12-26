@@ -14,7 +14,7 @@
  * has no part in it.
  */
 import { pathToFileURL } from 'node:url'
-import { fromHex, sha256, toHex, utf8, type GenesisForm } from '@chronolog-ledger/core'
+import { fromHex, sha256, toHex, utf8, type GenesisForm, type LogIdentity } from '@chronolog-ledger/core'
 import {
   answerFor, asset, beginClaims, claimAsset, claimBalancePath, CLAIMS_KEY, ClaimsBook, closeVault, deposit, depositRowPath, enterClaims, exitRowPath, isBridge, keySigner, leaveClaims,
   newOnce, newVault, pay, payExit, peerOf, showState, signTransition, sourceBy, takeClaim, VAULT_KEY, VaultBook, type IntentPlan, type LedgerTerms, type Thing,
@@ -30,7 +30,6 @@ type ShowRow = Parameters<LogSession['showRows']>[2][number]
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
-type LogIdentity = ReturnType<typeof createLogIdentity>
 const identity = (seed: number): LogIdentity => createLogIdentity({ signingSeed: new Uint8Array(32).fill(seed) })
 const membersFrom = (seed: number) => Array.from({ length: 4 }, (_, i) => identity(seed + i))
 const QUIET_MS = 1_000

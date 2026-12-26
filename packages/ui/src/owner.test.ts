@@ -39,11 +39,12 @@ async function page() {
   return { a, b, owner: ownerOf(a, nobody, { module: 'Board', topic: 'tasks', releases: 'app' }), bound, sync: async () => { for (const app of [a, b, a, b]) await app.sync() }, now: async () => await a.query('app', null) as unknown as Released }
 }
 type Seen = { readonly release: { readonly admin: boolean; readonly now: string; readonly waits: { readonly release: string; readonly words: string; readonly by_: string; readonly changes: boolean } | null } }
+const seenOf = async (owner: ReturnType<typeof ownerOf>): Promise<Seen> => (await owner.known()) as unknown as Seen
 
 it('lets in a release that somebody handed in, under the words that the page has', async () => {
   const { a, b, owner, bound, sync, now } = await page(), rules = bound('tasks').programHash
   const waits = (await handIn(b, 'app', id(), second, spec)).waits!; await sync()
-  const { release: seen } = await owner.known() as unknown as Seen
+  const { release: seen } = await seenOf(owner)
   expect(seen).toEqual({ admin: true, now: number((await now()).release), waits: { release: number(waits.release), words: number(waits.spec), by_: b.identity.id, name: '', changes: false } })
   // Whoever handed it in can't let it in, and nobody can let in another than the one that waits
   await expect(release(b, 'app', id(), second)).rejects.toThrow('app:not_yours_to_release')
@@ -56,7 +57,7 @@ it('lets in a release that somebody handed in, under the words that the page has
 it('lets in one with other words, and the page goes by them from then on', async () => {
   const { b, owner, bound, sync, now } = await page()
   await handIn(b, 'app', id(), second, other); await sync()
-  const { waits } = (await owner.known() as unknown as Seen).release
+  const { waits } = (await seenOf(owner)).release
   expect(waits!.changes).toBe(true)
   expect(await owner.send(['release', ['take', waits!.release, waits!.words]])).toBeNull()
   expect((await now()).release).toBe(casRef(waits!.release)); expect((await now()).waits).toBeUndefined()
@@ -69,7 +70,7 @@ it('lets in one with other words, and the page goes by them from then on', async
 it('leaves all as it was if the proof does not hold, and an owner can turn it down', async () => {
   const { b, owner, bound, sync, now } = await page(), before = await now(), was = [bound('app').config, bound('tasks').programHash]
   await handIn(b, 'app', id(), new Uint8Array(gzipSync('hello\n')), other); await sync()
-  const { waits } = (await owner.known() as unknown as Seen).release
+  const { waits } = (await seenOf(owner)).release
   expect(await owner.send(['release', ['take', waits!.release, waits!.words]])).toBe('Its proof does not hold for what it says of itself, so the page stays as it was')
   expect([bound('app').config, bound('tasks').programHash]).toEqual(was)
   expect(await owner.send(['release', ['leave', waits!.release]])).toBeNull()
@@ -83,7 +84,7 @@ it('takes no other library with a version, whatever the version says', async () 
   expect(() => { onlyItsWords(spec, changed(is => { Object.assign(is, { closed: [] }) })) }).toThrow('Board.keeps')
   const { b, owner, sync, now } = await page(), before = await now()
   await handIn(b, 'app', id(), second, changed(({ pins }) => { delete pins['Ui.Sentence.unread'] })); await sync()
-  const { waits } = (await owner.known() as unknown as Seen).release
+  const { waits } = (await seenOf(owner)).release
   expect(await owner.send(['release', ['take', waits!.release, waits!.words]])).toContain('another library')
   expect((await now()).release).toBe(before.release)
 }, 60_000)

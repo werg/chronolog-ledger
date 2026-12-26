@@ -44,6 +44,13 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 04** | What an ask names, the question a program gets, its answer, and the contracts there are. |
 | **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
 | **Spec 06** | How the ledger reads the rows Chronolog shows it of another log, and the bridge. |
+| **Spec 20** | Foundation completeness schemas: `UpgradeNotice`, `AdoptionPlan`, `AdoptionChunk`, `StaticStepBound`, `FeeSchedule` (Spec 12 timelock/adoption & Spec 07 §7.2 static step bounds). |
+| **Spec 21** | Full-stack on-log platform schemas: `ProofAttestation`, `ArtifactClaim`, `TrustReceipt`, `TrustPolicy`, `RegistryEntry`, `ReleaseManifest`, `WorkbenchDerivation`. |
+| **Spec 22** | Autonomous agent economy schemas: `AgentConstitution`, `AgentState`, `AgentSubtask`, `SubtaskVerdict`, `AgentWish`. |
+| **Spec 23** | Verified compute market schemas: `ComputeMarketConfig`, `ComputeProvider`, `ComputeJob`, `ZkComputeReceipt`, `TeeComputeAttestation`, `ComputeDisputeVerdict`, `FingerprintAudit`, `PromptCommitment`, `ComputeWish`. |
+| **Spec 24** | Axiom-guided agent UI schemas: `DualCheckerPolicy`, `UiAxiomBundle`, `GenerativeUiProposal`, `CheckerVerification`. |
+| **Spec 25** | Application blueprint (examples layer, `crates/examples/benchmark`): `BenchmarkHubConfig`, `BenchmarkRecord`, `EvalSubmission`, `ZkScoreStatement`, `SaltedWasiJournalBridge`, `ResearchLineageNode`, `BenchmarkWish`. |
+| **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverIntent`, `SolverOffer`, `SolverAuctionWish`. |
 
 ### 2.2 Hash preimage registry
 

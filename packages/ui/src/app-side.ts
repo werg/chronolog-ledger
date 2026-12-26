@@ -63,11 +63,11 @@ export function serveView(lean: Pick<AppModule, (typeof VIEWS_WITH)[number]>, po
     }
     const one = (view: Value, at: string, around: string, keys: Set<string>, into: Inside[]): void => {
       const [is, a, b, on, within] = read('Ui.View', view)
-      if (is === 'text') into.push({ text: now(a) })
+      if (is === 'text') into.push({ text: String(now(a)) })
       if (is === 'both') lay(view, at, into)
-      if (is === 'slot') { const inside: Inside[] = []; lay(b, at, inside); into.push({ slot: now(a), inside }) }
+      if (is === 'slot') { const inside: Inside[] = []; lay(b, at, inside); into.push({ slot: String(now(a)), inside }) }
       if (is === 'named') {
-        const key = encodeURIComponent(now(a))
+        const key = encodeURIComponent(String(now(a)))
         let mine = key
         for (let n = 2; keys.has(mine); n++) mine = `${key}~${n}`
         keys.add(mine)
@@ -88,7 +88,7 @@ export function serveView(lean: Pick<AppModule, (typeof VIEWS_WITH)[number]>, po
         staticSends.push({ at, kind: out('placeKind', pkVal) as PlaceKind, command: out('command', cmdVal) })
       }
       views.set(at, view)
-      places.push([at, { el: now(a), is: isPlain, on: handlers, inside }])
+      places.push([at, { el: String(now(a)), is: isPlain, on: handlers, inside }])
       lay(within, at, inside)
     }
 

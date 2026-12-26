@@ -1,0 +1,267 @@
+# Spec 25 — ZK-Verified Auto-Research & Private-Task Benchmark Markets
+
+Status: design & reference example (`crates/examples/benchmark/`, `examples/benchmark-demo/`).
+
+This specification defines a **curator-operated, zero-knowledge-verified auto-research and private-task benchmark market** built strictly **on top of** Chronolog and Chronolog Ledger's existing core primitives.
+
+Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what only shows a use is in `examples/` and `crates/examples`, is never in the package, and nothing general rests on it"*), **no new kernel primitive, host import, cryptographic suite, or core package API is added** for this workload. Everything below composes Chronolog's sealed private domains, cross-domain/cross-log `shown` rows, salted `wasi-proc-v3` RISC Zero process proofs, and the ledger's existing `Thing` / signed-statement / `U256`-conserving transaction kernel.
+
+---
+
+## 1. Architectural Separation: Core Primitives vs. Application Layer
+
+| Layer | Where it lives | What it provides |
+|---|---|---|
+| **Core: Sealed Domains & Cross-Domain / Cross-Log Encryption** | Chronolog (`docs/SOVEREIGN_DOMAINS.md §6`, `docs/POST_QUANTUM_CRYPTOGRAPHY.md`, `docs/CROSS_DOMAIN.md`, `docs/SHOWN.md`) | ML-KEM-768 recipient lockboxes (`hpke-mlkem768-aes256gcm`), epoch-scoped AES-256-GCM content sealing, optional `authorTime: 'sealed'` and `author: 'pseudonym'`, sibling-domain `shown` (`of: ['self', domain]`), cross-log `shown` + asynchronous `outbox`, and Plonky3 BLAKE3 STARK `proof: ['zk', ...]`. |
+| **Core: Deterministic Private Evaluation Proofs** | Chronolog (`docs/WASI_PROCESS_PROOFS.md`, `docs/WASM_RULES.md`, `docs/WASM_CONTINUATIONS.md`) | Salted RISC Zero STARK receipts over `chronolog-wasi-process-run/v3` (`posix/v1`, `chronolog-wasm-rules/v2`) binding a deterministic Wasm evaluator module, a committed VFS prolly tree (`chronolog/vfs`), salted private inputs/reads (`32`-byte private salt), exact metered fuel, and deterministic stdout. |
+| **Core: Value Conservation & Settlement** | Chronolog Ledger (`Spec 03`, `Spec 04`, `Spec 17`) | `U256` balances, conditional rows, zero-import Wasm `Thing` programs, ML-DSA-65 signed statements (`StatementCore`), and atomic all-or-nothing transitions. |
+| **Application Layer: Benchmark Market & Auto-Research Loop** | `crates/examples/benchmark/`, `examples/benchmark-demo/` | Curator-operated benchmark hub contract (`benchmark`), pure fixed-point scoring & anti-overfitting query-budget accounting (`scoring.rs`), Mode A (public artifact) & Mode B (private research IP atomic key-swap) settlement, salted WASI journal-to-statement bridge, and scientific lineage DAG records. |
+
+---
+
+## 2. Roles and Cross-Domain / Cross-Log Topology
+
+A benchmark market involves four logical roles, each operating with minimum necessary disclosure over Chronolog's existing domain-privacy and cross-log boundaries:
+
+1. **Sponsor:** Funds a bounty pool in an asset on the public (or consortium) **Ledger Domain** and specifies acceptance thresholds (`thresholdPpm`, `targetPpm`, `minImprovementPpm`, `maxFuel`, `maxQueries`, `queryFee`, `deadlineMs`). A sponsor may be an individual principal or a multi-party `account` thing (`crates/contracts/account`).
+2. **Curator:** Owns the private holdout task suite in a **Sealed Private Domain** (or separate private Chronolog) with `DomainPrivacy = { content: { group: 'curator' }, authorTime: 'sealed', author: 'pseudonym', hostView: 'opaque' }`.
+   - The holdout suite lives in a committed `chronolog/vfs` prolly tree whose root hash is `suiteRoot` (32 bytes).
+   - The deterministic scoring harness is a pinned, float-free or canonical-NaN Wasm module (`chronolog-wasm-rules/v2`) addressed by `evaluatorRef` (32-byte CAS digest `cas:sha256-...`).
+   - Only `suiteRoot`, `evaluatorRef`, `maxFuel`, and `maxMemoryBytes` are published to the Ledger Domain (directly or via a verified `shown` row from the curator's domain/log). Holdout tasks **never** leave the curator's sealed domain.
+   - Optionally, the curator publishes a **well-formedness baseline proof**: a salted `wasi-proc-v3` receipt showing that a reference baseline candidate evaluates cleanly on `suiteRoot` under `evaluatorRef` within `(maxFuel, maxMemoryBytes)` and yields a valid integer `scorePpm`.
+3. **Researcher / Auto-Research Agent:** Iteratively produces candidate artifacts (model weights/adapters, synthesis programs, heuristic kernels, proof scripts) and submits evaluation requests on the Ledger Domain, paying `queryFee` to the sponsor/curator and burning one unit of its per-benchmark query budget.
+   - In **Mode A**, the candidate artifact is public (referenced by CAS digest `candidateRef`).
+   - In **Mode B**, the candidate artifact is encrypted under a fresh 256-bit content key `K` and committed via `keyCommitment = SHA-256(K)`. To let the curator execute it inside the prover without disclosing `K` publicly, the researcher seals `(encryptedArtifactRef, K)` directly to the curator's ML-KEM-768 `wrapKey` (or posts it into a 2-party sealed cross-domain/cross-log inbox using Chronolog's `hpke-mlkem768-aes256gcm` lockbox + `outbox` delivery) *or* runs the salted prover locally over an oblivious/enclave-shared holdout witness; in either workflow, on-ledger settlement binds the bounty strictly to the hash-locked preimage `K`!
+4. **Proof Verifier (`proofVerifier`):** A pinned principal (or multi-party verification committee `account` / attestation service) that checks the RISC Zero `chronolog-wasi-process-run/v3` STARK receipt and journal commitments off-chain (or in a Chronolog derivation) and issues an ML-DSA-65 signed `ZkScoreStatement` (`chronolog-ledger/benchmark/zk-score/v1`) to the Ledger Domain. Because agreement sits outside ZK (per `docs/CROSS_DOMAIN.md §4`), replicas verify one ML-DSA-65 signature rather than re-running either the evaluator or the STARK prover inside the ledger reducer.
+
+```mermaid
+flowchart LR
+  subgraph Private["Curator Sealed Domain (ML-KEM-768 / AES-256-GCM)"]
+    VFS["Private Holdout Suite<br/>(chronolog/vfs: suiteRoot)"]
+    Prover["Salted RISC Zero Prover<br/>(wasi-proc-v3, 32B salt)"]
+    VFS --> Prover
+  end
+
+  subgraph Researcher["Researcher / Auto-Research Agent"]
+    Cand["Candidate Artifact<br/>Mode A: public CAS<br/>Mode B: Enc_K(artifact) + SHA256(K)"]
+    Lin["Scientific Lineage DAG<br/>(ResearchLineageNode)"]
+    Cand --> Lin
+  end
+
+  subgraph Ledger["Settlement Ledger Domain (crates/examples/benchmark)"]
+    Hub["Benchmark Hub Thing<br/>Query Budget + Mode A/B Escrow"]
+    Verifier["Proof Verifier<br/>(ML-DSA-65 ZkScoreStatement)"]
+  end
+
+  Researcher -- "SubmitEval + queryFee" --> Hub
+  Researcher -. "Mode B: HPKE-ML-KEM-768 sealed inbox" .-> Prover
+  Prover -- "Salted wasi-proc-v3 Receipt" --> Verifier
+  Verifier -- "Signed ZkScoreStatement" --> Hub
+  Hub -- "Mode A: instant payout / Mode B: lock until RevealKey(K)" --> Researcher
+```
+
+---
+
+## 3. Anti-Overfitting: Query-Budget Accounting & Holdout Rotation
+
+Adaptive querying of a private test set leaks information over time (adaptive overfitting / Goodhart's Law). The application layer counters this with three orthogonal mechanisms:
+
+1. **Paid Evaluation Rows (`queryFee`):** Every `SubmitEval` atomically transfers `queryFee` (in the hub's settlement asset, `U256`) directly from the submitting author to `benchmark.sponsor` (validated via `q.takes` with `laid: None`, guaranteeing free, unconditional settlement).
+2. **Monotonic Per-Principal Query Caps (`maxQueries`):** For each `(benchId, author)` pair, the hub maintains a state row at `b"q/" || benchId[..16] || author[..16]` holding `QueryCount { used: u32 }`. Every submission invokes `consume_query_budget(used, maxQueries)`:
+   - Strictly monotonic: `used' = used + 1`.
+   - Refuses with `BUDGET_EXHAUSTED` (`ask:no(8)`) once `used >= maxQueries`.
+   - Combined with identity/stake-gated admission (e.g., Chronolog `from:<source>/<audience>` seat-showing joins or `account` sponsor policies), Sybil query farming is bounded.
+3. **Epoch Holdout Rotation:** Curators rotate holdout suites across epochs by creating a successor benchmark with a fresh `suiteRoot` (drawn from a newer sealed VFS snapshot) and transferring unspent bounty after `deadlineMs` (`ReclaimExpired`), while preserving cross-epoch provenance via `ResearchLineageNode`.
+
+---
+
+## 4. Two Settlement Modes
+
+All scores are expressed as **deterministic integer parts-per-million (`scorePpm: u64`, in `0..=1_000_000`)**. Zero floating-point values ever appear in ledger rules, contract state, or CBOR.
+
+### 4.1 Mode A — Public Artifact, Private Holdout Tasks
+
+1. Researcher publishes the candidate artifact to CAS (`candidateRef`) and submits `SubmitEval { subId, author, benchId, candidateRef, keyCommitment: null }`, paying `queryFee` and burning 1 query credit.
+2. Curator executes `evaluatorRef` over `(suiteRoot, candidateRef)` inside Chronolog's `wasi-proc-v3` runtime with a fresh 32-byte private `salt`, generating a RISC Zero STARK receipt committing the `chronolog-wasi-process-run/v3` journal.
+   - `preState = H("chronolog-wasi-pre-state/v2", salt || stableJson(...))`
+   - `reads    = H("chronolog-wasi-reads/v1", salt || stableJson(...))` (hiding all holdout file names, contents, and directory structure)
+   - `outputs  = H("chronolog-wasi-outputs/v1", stableJson(output))` (committing stdout containing `{ scorePpm, suiteRootHex, candidateRefHex }`)
+   - `fuel.used <= maxFuel`, `maxMemoryBytes <= benchmark.maxMemoryBytes`, `outcome === "exit"`, `exitCode === 0`.
+3. `proofVerifier` checks the RISC Zero receipt and journal invariants via the bridge (`saltedWasiJournalToZkScoreStatement`) and signs a `ZkScoreStatement` under statement type `chronolog-ledger/benchmark/zk-score/v1`.
+4. Anyone submits `RecordZkScore { subId, benchId, fuelUsed, scorePpm }` carrying the signed statement.
+5. The hub contract verifies the statement, marks `sub.scored = true`, and checks:
+   - No active Mode B reveal lock is held on `benchId`.
+   - `qualifies_for_bounty(scorePpm, thresholdPpm, bestScorePpm, minImprovementPpm, fuelUsed, maxFuel)` holds:
+     - `scorePpm <= 1_000_000` and `fuelUsed <= maxFuel`
+     - `scorePpm >= thresholdPpm`
+     - If a prior winner exists (`bestScorePpm > 0`), `scorePpm > bestScorePpm` and `scorePpm >= bestScorePpm + minImprovementPpm`.
+6. If qualified, the hub computes `payout = milestone_payout(bountyRemaining, scorePpm, thresholdPpm, targetPpm)`:
+   - If `scorePpm >= targetPpm`: `payout = bountyRemaining` (full remaining bounty).
+   - Otherwise (`thresholdPpm <= scorePpm < targetPpm`): overflow-safe exact integer floor `floor(bountyRemaining * scorePpm / targetPpm)` (always `<= bountyRemaining`).
+7. The hub updates `bestScorePpm`, `bestWinner`, decrements `bountyRemaining -= payout`, and atomically pays `payout` to `sub.author` in the same transaction.
+
+### 4.2 Mode B — Private Research IP, Atomic ZK Fair Exchange
+
+When a researcher wants to prove a private artifact beats the benchmark **before** disclosing the decryption key to the public/sponsor:
+
+1. Researcher encrypts the artifact with a fresh 256-bit symmetric key `K` (e.g., AES-256-GCM over the artifact bundle), publishes the ciphertext CAS digest as `candidateRef`, and computes `keyCommitment = SHA-256(K)`.
+2. Researcher calls `SubmitEval { subId, author, benchId, candidateRef, keyCommitment: Some(keyCommitment) }`, paying `queryFee` and burning 1 query credit.
+3. The evaluator runs inside the salted `wasi-proc-v3` prover (obtaining `K` through a curator-sealed ML-KEM-768 channel or oblivious witness, checking `SHA-256(K) == keyCommitment` inside the guest, decrypting `candidateRef`, and scoring on private `suiteRoot`).
+4. On `RecordZkScore`, if the submission qualifies and no lock is active, the hub **does NOT pay out yet** and **does NOT advance `bestScorePpm` yet** (preventing score-griefing by unrevealed submissions). Instead, it atomically locks:
+   - `bountyRemaining -= payout`
+   - `lockedBounty = payout`
+   - `pendingWinner = Some(sub.author)`
+   - `pendingKeyCommitment = Some(keyCommitment)`
+   - `pendingScorePpm = scorePpm`
+   - `pendingRevealDeadlineMs = q.at_ms + hub.revealWindowMs`
+5. **Atomic Swap (`RevealKey`):** Before `pendingRevealDeadlineMs`, the winner (or any holder of `K`) submits `RevealKey { benchId, secretKey: K }`. The hub verifies `SHA-256(K) == pendingKeyCommitment` in constant time (`verify_key_commitment`), stores `revealedKey = Some(K)` in benchmark state (making `K` permanently readable by the sponsor/public on-log), promotes `bestScorePpm = pendingScorePpm` and `bestWinner = Some(pendingWinner)`, clears the lock, and atomically pays `lockedBounty` to `pendingWinner`.
+6. **Timeout Forfeit (`ForfeitUnrevealed`):** If `q.at_ms >= pendingRevealDeadlineMs` without a valid reveal, anyone may call `ForfeitUnrevealed { benchId }`. The hub returns `lockedBounty` back into `bountyRemaining` and clears the pending lock, leaving `bestScorePpm` untouched.
+7. **Unconditional Sponsor Reclaim (`ReclaimExpired`):** Once `q.at_ms >= deadlineMs` and `lockedBounty == 0`, anyone may call `ReclaimExpired { benchId }`, returning all `bountyRemaining` unconditionally to `benchmark.sponsor`. Because any expired Mode B lock can always be cleared via `ForfeitUnrevealed` first, the sponsor's unspent funds can never be permanently trapped.
+
+---
+
+## 5. Parallel Task Continuation Sharding & Recursive STARK Aggregation
+
+Large benchmark suites (hundreds or thousands of holdout tasks) exceed single-receipt RISC Zero cycle budgets. Chronolog's deterministic WASI continuations (`docs/WASM_CONTINUATIONS.md`, `docs/CONTINUATION_CHAINS.md`) partition evaluation cleanly:
+
+1. **Deterministic Sharding:** The suite manifest under `suiteRoot` partitions tasks into $M$ disjoint shards $(S_0, \dots, S_{M-1})$ with integer weights $(w_0, \dots, w_{M-1})$ summing to $W = \sum_i w_i > 0$.
+2. **Parallel Salted Proving:** Each shard $i$ executes `evaluatorRef` under its own 32-byte private salt $\sigma_i$ and fuel slice $F_i$ ($\sum_i F_i \le \text{maxFuel}$), emitting a `chronolog-wasi-process-run/v3` receipt committing shard numerator $n_i \in [0, w_i \cdot 10^6]$ and `fuelUsed_i`.
+3. **Recursive STARK Aggregation:** An aggregator guest (or the pinned `proofVerifier` committee) verifies all $M$ shard receipts against the single committed `suiteRoot` manifest, sums `totalFuel = sum(fuelUsed_i)`, computes the exact integer composite score:
+   $$\text{scorePpm} = \left\lfloor \frac{\sum_{i=0}^{M-1} n_i}{W} \right\rfloor \in [0, 1\_000\_000]$$
+   and emits a single canonical `ZkScoreStatement` for the ledger. The hub contract remains completely agnostic to shard count $M$.
+
+---
+
+## 6. Verifiable Scientific Lineage DAGs
+
+Autonomous research loops generate branching trees of hypotheses, ablations, and model checkpoints. Each iteration optionally writes a canonical `ResearchLineageNode` (in a dedicated application topic or account note, referencing on-ledger `benchId`, `subId`, and `ZkScoreStatement` digest):
+
+- Every node pins its `parentRefs` (0 for root baselines, $\ge 1$ for merges/distillations), `benchId`, `subId`, `candidateRef`, `suiteRoot`, `evaluatorRef`, `scorePpm`, `fuelUsed`, and `notesDigest` (CAS digest of code diff / prompt / training trace).
+- Because `candidateRef`, `suiteRoot`, `evaluatorRef`, and `scorePpm` match the verified `ZkScoreStatement`, any third party can audit the full causal improvement trajectory without ever seeing the private holdout tasks.
+
+---
+
+## 7. Canonical Schemas (Ledger CBOR)
+
+All schemas use Chronolog Ledger canonical CBOR (Spec 03 / `crates/ledger/src/cbor.rs`): UTF-8 text map keys sorted by byte length first, then ASCII lexicographic order; unsigned integers (`u32`, `u64`); 32-byte fixed-width `Id`s; 32-byte big-endian `Amount` (`U256`); zero floats.
+
+### 7.1 State Keys (Hub Thing)
+
+| Key | Length | Value Schema |
+|---|---|---|
+| `b"hub"` | 3 bytes | `BenchmarkHubConfig` |
+| `b"bench/" \|\| benchId[0..32]` | 38 bytes | `BenchmarkRecord` |
+| `b"q/" \|\| benchId[0..16] \|\| principalId[0..16]` | 34 bytes | `QueryCount` |
+| `b"sub/" \|\| subId[0..32]` | 36 bytes | `EvalSubmission` |
+
+### 7.2 `BenchmarkHubConfig` (`b"hub"`)
+
+```text
+{
+  "asset":          Id,   // 32-byte settlement resourceId
+  "proofVerifier":  Id,   // 32-byte principalId authorized to sign ZkScoreStatement
+  "revealWindowMs": u64   // Mode B key-reveal window in milliseconds (> 0)
+}
+```
+
+### 7.3 `BenchmarkSpec` / `BenchmarkRecord` (`b"bench/" || benchId`)
+
+```text
+{
+  "maxFuel":                 u64,
+  "sponsor":                 Id,
+  "queryFee":                Amount,
+  "suiteRoot":               Id,
+  "targetPpm":               u64,           // full-bounty score target (<= 1_000_000)
+  "bestWinner":              Id | null,
+  "deadlineMs":              u64,
+  "maxQueries":              u32,
+  "revealedKey":             bytes | null,  // Mode B revealed decryption key (1..=256 bytes)
+  "bestScorePpm":            u64,
+  "evaluatorRef":            Id,
+  "lockedBounty":            Amount,
+  "thresholdPpm":            u64,           // minimum qualifying score (1..=targetPpm)
+  "pendingWinner":           Id | null,
+  "bountyRemaining":         Amount,
+  "pendingScorePpm":         u64,
+  "minImprovementPpm":       u64,
+  "pendingKeyCommitment":    Id | null,     // SHA-256(secretKey)
+  "pendingRevealDeadlineMs": u64
+}
+```
+
+### 7.4 `QueryCount` (`b"q/" || benchId[..16] || principalId[..16]`)
+
+```text
+{
+  "used": u32
+}
+```
+
+### 7.5 `EvalSubmission` (`b"sub/" || subId`)
+
+```text
+{
+  "author":        Id,
+  "scored":        bool,
+  "benchId":       Id,
+  "candidateRef":  Id,
+  "keyCommitment": Id | null   // null => Mode A; 32-byte SHA-256(K) => Mode B
+}
+```
+
+### 7.6 `ZkScoreStatement`
+
+Signed statement with `typeId = statement_type("chronolog-ledger/benchmark/zk-score/v1")`:
+
+```text
+{
+  "subId":        Id,
+  "benchId":      Id,
+  "fuelUsed":     u64,
+  "scorePpm":     u64,
+  "suiteRoot":    Id,
+  "candidateRef": Id,
+  "evaluatorRef": Id
+}
+```
+
+### 7.7 `BenchmarkWish` (Contract Input `choice!`)
+
+- `{ "kind": "begin", "asset": Id, "proofVerifier": Id, "revealWindowMs": u64 }`
+- `{ "kind": "createBenchmark", "bounty": Amount, "benchId": Id, "maxFuel": u64, "sponsor": Id, "queryFee": Amount, "suiteRoot": Id, "targetPpm": u64, "deadlineMs": u64, "maxQueries": u32, "evaluatorRef": Id, "thresholdPpm": u64, "minImprovementPpm": u64 }`
+- `{ "kind": "submitEval", "subId": Id, "author": Id, "benchId": Id, "candidateRef": Id, "keyCommitment": Id | null }`
+- `{ "kind": "recordZkScore", "subId": Id, "benchId": Id, "fuelUsed": u64, "scorePpm": u64 }`
+- `{ "kind": "revealKey", "benchId": Id, "secretKey": bytes }`
+- `{ "kind": "forfeitUnrevealed", "benchId": Id }`
+- `{ "kind": "reclaimExpired", "benchId": Id }`
+
+### 7.8 `ResearchLineageNode` (Off-Contract Lineage Record)
+
+```text
+{
+  "subId":        Id,
+  "benchId":      Id,
+  "fuelUsed":     u64,
+  "scorePpm":     u64,
+  "suiteRoot":    Id,
+  "parentRefs":   Id[],
+  "notesDigest":  Id,
+  "candidateRef": Id,
+  "evaluatorRef": Id
+}
+```
+
+---
+
+## 8. Safety & Conservation Invariants
+
+1. **Bounty Conservation:** For every benchmark, at all times:
+   $$\text{bountyRemaining} + \text{lockedBounty} + \sum \text{paidOut} + \text{reclaimed} = \text{initialBounty}$$
+   Enforced jointly by `milestone_payout(...) <= remaining_bounty` in `scoring.rs` and the ledger kernel's `U256` balance conservation (`nothing_is_made`).
+2. **Query-Budget Monotonicity:** For every `(benchId, principal)`, `QueryCount.used` is non-decreasing and strictly `<= maxQueries`; once `used == maxQueries`, all further `SubmitEval` calls fail with `ask:no(8)`.
+3. **Strict Improvement & Fuel Gating:** No submission earns bounty unless `scorePpm <= 1_000_000`, `fuelUsed <= maxFuel`, `scorePpm >= thresholdPpm`, and (if `bestScorePpm > 0`) `scorePpm > bestScorePpm` and `scorePpm >= bestScorePpm + minImprovementPpm`.
+4. **Submission Replay Resistance:** Every `subId` is unique (`ALREADY_EXISTS`) and scored at most once (`sub.scored == true` refuses subsequent `RecordZkScore`).
+5. **Mode B Atomic Fair Exchange:** `lockedBounty` leaves the hub if and only if `RevealKey` supplies a preimage `K` satisfying `SHA-256(K) == pendingKeyCommitment` before `pendingRevealDeadlineMs`, atomically publishing `K` in `revealedKey` and paying `pendingWinner`. Unrevealed submissions never advance `bestScorePpm` and forfeit their lock back to `bountyRemaining` once `pendingRevealDeadlineMs` passes.
+6. **Unconditional Sponsor Liveness:** After `deadlineMs` (and after forfeiting any expired Mode B lock), `ReclaimExpired` returns 100% of `bountyRemaining` exclusively to `sponsor`.
+7. **Post-Quantum & Tier-1 Deterministic:** ML-DSA-65 statements, ML-KEM-768 + AES-256-GCM sealed curator domains, SHA-256 commitments, BLAKE3 state trees, RISC Zero hash-based STARK proofs; zero classical public-key crypto, zero floats in ledger rules or CBOR.

@@ -1,6 +1,6 @@
 name = "pay"
 version = "0.1.0"
-defaultTargets = ["Finality", "Pay", "Account", "Pool", "OnLedger", "PayChecks"]
+defaultTargets = ["Finality", "Pay", "Account", "Pool", "AgentControl", "OnLedger", "PayChecks"]
 
 [[require]]
 name = "ui"
@@ -33,6 +33,9 @@ name = "Account"
 
 [[lean_lib]]
 name = "Pool"
+
+[[lean_lib]]
+name = "AgentControl"
 
 # What a payment, account action, or pool command does once it is sent is said over the model of the ledger
 [[lean_lib]]

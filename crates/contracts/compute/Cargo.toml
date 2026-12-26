@@ -1,0 +1,12 @@
+[package]
+name = "compute"
+version = "0.1.0"
+edition = "2021"
+description = "A 3-tier verified compute market settling ZK-proven, TEE-attested, and bonded optimistic jobs with metered billing and latency SLAs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+compute_sla = { path = "../compute_sla" }

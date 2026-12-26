@@ -24,8 +24,8 @@ export type Data = string | number | boolean | null | readonly Data[] | { readon
 export interface Lean {
   /** What was asked for, by its name in Lean. */
   readonly roots: Readonly<Record<string, Value>>
-  now(x: Value): any
-  call(f: Value, ...xs: readonly Value[]): any
+  now(x: Value): Value
+  call(f: Value, ...xs: readonly Value[]): Value
   /** A value of one of the `types`: which constructor it is of, and its fields in their order. An export doesn't keep their names. */
   read(type: string, x: Value): [is: string, ...fields: Value[]]
   make(type: string, is: string, ...fields: readonly Value[]): Value
@@ -211,10 +211,25 @@ export function constantOf(text: string, term: Term): string {
   translate(text, { roots: [], types: [] }, { constant: { term, tell: name => { is = name } } })
   return is
 }
+interface LeanBinder { readonly type: number; readonly body: number; readonly [key: string]: unknown }
+interface LeanExpr {
+  readonly bvar?: number
+  readonly sort?: number
+  readonly natVal?: string | number
+  readonly strVal?: string
+  readonly const?: { readonly name: number; readonly us: readonly unknown[] }
+  readonly app?: { readonly fn: number; readonly arg: number }
+  readonly mdata?: { readonly expr: number }
+  readonly proj?: { readonly typeName: number; readonly idx: number; readonly struct: number }
+  readonly letE?: { readonly value: number; readonly body: number; readonly [key: string]: unknown }
+  readonly lam?: LeanBinder
+  readonly forallE?: LeanBinder
+}
+
 /** `quick`: false computes texts, bytes and lists as Lean's library says, one by one. */
 export function translate(text: string, asked: Asked, { quick = true, constant }: { readonly quick?: boolean; readonly constant?: { readonly term: Term; readonly tell: (name: string) => void } } = {}): { readonly code: string; readonly forms: Forms } {
   const { roots, types } = asked
-  const names = [''], exprs: any[] = [], decls = new Map<number, Decl>(), ctors = new Map<number, Ctor>(), recs = new Map<number, Rec>(), kinds = new Map<number, Type>()
+  const names = [''], exprs: LeanExpr[] = [], decls = new Map<number, Decl>(), ctors = new Map<number, Ctor>(), recs = new Map<number, Rec>(), kinds = new Map<number, Type>()
   for (const line of text.split('\n')) {
     if (!line) continue
     const it = JSON.parse(line)
@@ -247,32 +262,32 @@ export function translate(text: string, asked: Asked, { quick = true, constant }
   }))
 
   // ---- What types are, without computing anything: only what a form needs
-  const add = (it: any): number => exprs.push(it) - 1
+  const add = (it: LeanExpr): number => exprs.push(it) - 1
   /** The term with what the outermost variables stand for in their place. */
   const placed = (e: number, by: readonly number[], depth = 0): number => {
-    const it = exprs[e]
+    const it = exprs[e]!
     if (it.bvar !== undefined) return it.bvar < depth ? e : it.bvar - depth < by.length ? by[it.bvar - depth]! : add({ bvar: it.bvar - by.length })
     if (it.app) return add({ app: { fn: placed(it.app.fn, by, depth), arg: placed(it.app.arg, by, depth) } })
     if (it.mdata) return placed(it.mdata.expr, by, depth)
     if (it.proj) return add({ proj: { ...it.proj, struct: placed(it.proj.struct, by, depth) } })
     if (it.letE) return placed(it.letE.body, [placed(it.letE.value, by, depth), ...by], depth)
-    for (const kind of ['lam', 'forallE']) if (it[kind]) return add({ [kind]: { ...it[kind], type: placed(it[kind].type, by, depth), body: placed(it[kind].body, by, depth + 1) } })
+    for (const kind of ['lam', 'forallE'] as const) if (it[kind]) return add({ [kind]: { ...it[kind], type: placed(it[kind].type, by, depth), body: placed(it[kind].body, by, depth + 1) } })
     return e
   }
   const apart = (e: number): [number, number[]] => {
     const args: number[] = []
-    for (let it = exprs[e]; it.app || it.mdata; it = exprs[e]) { if (it.app) args.push(it.app.arg); e = it.app ? it.app.fn : it.mdata.expr }
+    for (let it = exprs[e]!; it.app || it.mdata; it = exprs[e]!) { if (it.app) args.push(it.app.arg); e = it.app ? it.app.fn : it.mdata!.expr }
     return [e, args.reverse()]
   }
   /** Down to its head: a type, a constructor, or a constant if `keep` says so. */
   const head = (e: number, keep: (id: number) => boolean = () => false): [number, number[]] => {
     for (let [f, args] = apart(e); ; [f, args] = apart(e)) {
-      const it = exprs[f], join = (g: number, xs: readonly number[]) => xs.reduce((h, x) => add({ app: { fn: h, arg: x } }), g)
+      const it = exprs[f]!, join = (g: number, xs: readonly number[]) => xs.reduce((h, x) => add({ app: { fn: h, arg: x } }), g)
       if (it.lam && args.length > 0) e = join(placed(it.lam.body, [args[0]!]), args.slice(1))
       else if (it.letE) e = join(placed(it.letE.body, [it.letE.value]), args)
       else if (it.const && decls.get(it.const.name)?.kind === 'def' && !(args.length === 0 && keep(it.const.name))) e = join(decls.get(it.const.name)!.value, args)
       else if (it.proj) {
-        const [g, xs] = head(it.proj.struct), c = exprs[g].const && ctors.get(exprs[g].const.name)
+        const [g, xs] = head(it.proj.struct), c = exprs[g]!.const && ctors.get(exprs[g]!.const!.name)
         if (!c) return [f, args]
         e = join(xs[c.numParams + it.proj.idx]!, args)
       } else return [f, args]
@@ -280,7 +295,7 @@ export function translate(text: string, asked: Asked, { quick = true, constant }
   }
   const term = (t: Term): number => (typeof t === 'string' ? add({ const: { name: idOf(t), us: [] } }) : t.slice(1).reduce((f: number, x) => add({ app: { fn: f, arg: term(x) } }), term(t[0])))
   if (constant) {
-    const [f, args] = head(term(constant.term), () => true), id = exprs[f].const?.name
+    const [f, args] = head(term(constant.term), () => true), id = exprs[f]!.const?.name
     if (id === undefined || args.length > 0) throw new Error(`${JSON.stringify(constant.term)} has to be a definition by itself`)
     constant.tell(names[id]!)
     return { code: '', forms: { kinds: {}, named: {} } }
@@ -291,15 +306,15 @@ export function translate(text: string, asked: Asked, { quick = true, constant }
     const name = names[id]!, of = byName.get(name.slice(0, name.lastIndexOf('.')))
     if (d.kind !== 'def' || of === undefined || !kinds.has(of)) continue
     let e = d.value
-    while (exprs[e].lam) e = exprs[e].lam.body
-    const p = exprs[e].proj
-    if (p && p.typeName === of && exprs[p.struct].bvar === 0) (projections.get(of) ?? projections.set(of, []).get(of)!)[p.idx] ??= name.slice(name.lastIndexOf('.') + 1)
+    while (exprs[e]!.lam) e = exprs[e]!.lam!.body
+    const p = exprs[e]!.proj
+    if (p && p.typeName === of && exprs[p.struct]!.bvar === 0) (projections.get(of) ?? projections.set(of, []).get(of)!)[p.idx] ??= name.slice(name.lastIndexOf('.') + 1)
   }
   const formKinds: Record<string, Kind> = {}, basic: Readonly<Record<string, Form>> = { Nat: 'nat', Int: 'int', String: 'text', Bool: 'bool', ByteArray: 'bytes' }
   const form = (e: number, why: string): Form => {
     const no = (what: string): never => { throw new Error(`${why} ${what}, so it is no plain data`) }
-    const [f, args] = head(e), id = exprs[f].const?.name as number | undefined, t = id === undefined ? undefined : kinds.get(id)
-    if (id === undefined || !t) return no(exprs[f].forallE ? 'has a function in it' : 'has something in it that is no type of data')
+    const [f, args] = head(e), id = exprs[f]!.const?.name, t = id === undefined ? undefined : kinds.get(id)
+    if (id === undefined || !t) return no(exprs[f]!.forallE ? 'has a function in it' : 'has something in it that is no type of data')
     const name = names[id]!
     if (Object.hasOwn(basic, name)) return basic[name]!
     if (inProp(t)) return no('has a proof in it')
@@ -315,7 +330,7 @@ export function translate(text: string, asked: Asked, { quick = true, constant }
       let e = c.type
       const put = [...args.slice(0, c.numParams)]
       for (let i = 0; i < c.numParams + c.numFields; i++) {
-        const it = exprs[e].forallE
+        const it = exprs[e]!.forallE!
         if (i >= c.numParams) fields.push(form(it.type, `${names[id]}, field ${i - c.numParams + 1},`))
         // A type that depends on an earlier field finds nothing of use there
         e = placed(it.body, [put[i] ?? add({ sort: 0 })])
@@ -338,7 +353,7 @@ export function translate(text: string, asked: Asked, { quick = true, constant }
 
   /** What a term is once it is computed. */
   const value = (e: number, env: readonly string[]): string => {
-    const it = exprs[e]
+    const it = exprs[e]!
     if (it.bvar !== undefined) return `now(${env[env.length - 1 - it.bvar]})`
     if (it.natVal !== undefined) return `${it.natVal}n`
     if (it.strVal !== undefined) return JSON.stringify(it.strVal)
@@ -348,13 +363,13 @@ export function translate(text: string, asked: Asked, { quick = true, constant }
     if (it.lam) { const x = `x${fresh++}`; return `${x}=>${value(it.lam.body, [...env, x])}` }
     if (it.letE) { const x = `x${fresh++}`; return `(${x}=>${value(it.letE.body, [...env, x])})(${put(it.letE.value, env)})` }
     if (it.proj) return `field(${put(it.proj.struct, env)},${it.proj.idx})`
-    const [f, args] = apart(e), c = exprs[f].const && ctors.get(exprs[f].const.name)
+    const [f, args] = apart(e), c = exprs[f]!.const && ctors.get(exprs[f]!.const!.name)
     if (c && args.length === c.numParams + c.numFields && !special(c)) return `({c:${c.cidx},f:[${args.slice(c.numParams).map(a => put(a, env)).join()}]})`
-    return args.reduce((g, a, i) => (i === args.length - 1 ? `${g}(${put(a, env)})` : `now(${g}(${put(a, env)}))`), exprs[f].lam ? `(${value(f, env)})` : value(f, env))
+    return args.reduce((g, a, i) => (i === args.length - 1 ? `${g}(${put(a, env)})` : `now(${g}(${put(a, env)}))`), exprs[f]!.lam ? `(${value(f, env)})` : value(f, env))
   }
   /** The same where it may not be needed. */
   const put = (e: number, env: readonly string[]): string => {
-    const it = exprs[e]
+    const it = exprs[e]!
     if (it.bvar !== undefined) return env[env.length - 1 - it.bvar]!
     if (it.const) return global(it.const.name)
     if (it.mdata) return put(it.mdata.expr, env)
@@ -363,13 +378,13 @@ export function translate(text: string, asked: Asked, { quick = true, constant }
   }
   const special = (c: Ctor) => ['Nat.zero', 'Nat.succ', 'String.ofByteArray'].includes(names[c.name]!)
   const curried = (n: number, body: (xs: string[]) => string): string => { const xs = Array.from({ length: n }, () => `x${fresh++}`); return `${xs.map(x => `${x}=>`).join('')}${body(xs)}` }
-  const inProp = (t: Type): boolean => { let e = exprs[t.type]; while (e.forallE) e = exprs[e.forallE.body]; return e.sort === 0 }
+  const inProp = (t: Type): boolean => { let e = exprs[t.type]!; while (e.forallE) e = exprs[e.forallE.body]!; return e.sort === 0 }
   /** Of a proof only its kind is known. What of it may be used is also among what its type is about. */
   const fieldsOfProof = (c: Ctor, indices: readonly string[]): string[] => {
     let e = c.type
-    for (let i = 0; i < c.numParams + c.numFields; i++) e = exprs[e].forallE.body
+    for (let i = 0; i < c.numParams + c.numFields; i++) e = exprs[e]!.forallE!.body
     const about = apart(e)[1].slice(c.numParams), fields = Array<string>(c.numFields).fill('null')
-    about.forEach((a, i) => { const b = exprs[a].bvar; if (b !== undefined && b < c.numFields) fields[c.numFields - 1 - b] = indices[i]! })
+    about.forEach((a, i) => { const b = exprs[a]!.bvar; if (b !== undefined && b < c.numFields) fields[c.numFields - 1 - b] = indices[i]! })
     return fields
   }
   const recursor = (r: Rec): string => curried(r.numParams + r.numMotives + r.numMinors + r.numIndices + 1, xs => {

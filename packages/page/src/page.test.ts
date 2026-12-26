@@ -10,7 +10,7 @@ import type * as Client from './client.js'
 import type { ledgerExtension } from './worker.js'
 import { approvalPurpose, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
-import { mldsa65PublicKeyFromSeedSync } from '@chronolog-ledger/core'
+import { mldsa65PublicKeyFromSeedSync, type LogIdentity } from '@chronolog-ledger/core'
 import { LedgerSession } from '@chronolog-ledger/runtime/page'
 import { transactionKind } from './approval.js'
 import { TRANSACTION, type TransactionAsked } from './asked.js'
@@ -33,7 +33,7 @@ beforeAll(async () => {
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
-type Identity = ReturnType<typeof createLogIdentity>
+type Identity = LogIdentity
 async function devices(...others: Identity[]) { return pageOf(others) }
 /** `ownVotes`: the page's owner says what is final, and no service. */
 async function pageOf(others: readonly Identity[], ownVotes = false) {

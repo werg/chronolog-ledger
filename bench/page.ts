@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { MessageChannel } from 'node:worker_threads'
 import { admitAs, createLedgerLog, createLogIdentity, LedgerSession, ordered } from '@chronolog-ledger/runtime'
-import { sha256, utf8 } from '@chronolog-ledger/core'
+import { sha256, utf8, type LogIdentity } from '@chronolog-ledger/core'
 import { buildPageFiles } from '@chronolog-ledger/page/build'
 import type * as Client from '@chronolog-ledger/page'
 import type { ledgerExtension } from '@chronolog-ledger/page/worker'
@@ -32,7 +32,7 @@ const page = await import(join(dir, 'ledger.mjs')) as typeof Client
 const { default: extension } = await import(join(dir, 'worker-extensions.mjs')) as { default: ReturnType<typeof ledgerExtension> }
 await rm(dir, { recursive: true })
 
-type Identity = ReturnType<typeof createLogIdentity>
+type Identity = LogIdentity
 const service = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore(), origins: ['http://bench.test'] }), handler = createLogServiceHandler(service, { prefix: '/log' })
 /** What a device sent and got since it was last asked. */
 class Wire {

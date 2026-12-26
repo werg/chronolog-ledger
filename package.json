@@ -10,8 +10,8 @@
   },
   "scripts": {
     "ui": "tsx packages/ui/scripts/ui.ts",
-    "check:no-js": "node scripts/check-no-js.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && node scripts/check-no-js.ts",
+    "check:no-js": "node --import tsx scripts/check-no-js.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && node --import tsx scripts/check-no-js.ts",
     "test": "vitest run",
     "test:conformance": "vitest run conformance/",
     "lean:build": "cd formal/lean && lake build",

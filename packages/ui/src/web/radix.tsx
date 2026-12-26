@@ -151,7 +151,7 @@ export function RxTextField({ label, helperText, value = '', placeholder, type =
 export interface RxTabsProps {
   value?: string
   children?: ReactNode
-  onChange?: (event: unknown, value: any) => void
+  onChange?: (event: unknown, value: string) => void
 }
 export function RxTabs({ value, onChange, children, ...rest }: RxTabsProps) {
   return (
@@ -271,7 +271,7 @@ export interface RxSelectProps {
   placeholder?: string
   disabled?: boolean
   children?: ReactNode
-  onChange?: (event: unknown, value: any) => void
+  onChange?: (event: unknown, value: string) => void
 }
 export function RxSelect({ label, value = '', placeholder = 'Choose…', disabled = false, children, onChange, ...rest }: RxSelectProps) {
   const id = useId()

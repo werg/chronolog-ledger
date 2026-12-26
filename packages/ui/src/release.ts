@@ -16,6 +16,9 @@ import { KNOWN } from './translate.js'
  * The app of the last release that the log took, for `provedApp`. It is made on this device, of the program that came out of the check. `module`: its module in Lean.
  * `load`: makes a module of its text, for a host that can't do that as a browser does.
  */
+const queryReleased = async (app: LogApplicationSession, topic: string): Promise<Released | null> =>
+  isBound(app, topic) ? (await app.query(topic, null)) as unknown as Released | null : null
+
 export function released(topic: string, module: string, load: (code: string) => Promise<AppModule> = loadApp): Source {
   let last: { readonly program: string; readonly made: Promise<Loaded> } | null = null
   const make = async (app: LogApplicationSession, program: string): Promise<Loaded> => {
@@ -26,7 +29,7 @@ export function released(topic: string, module: string, load: (code: string) => 
     return { lean: await load(code), code }
   }
   return { topic, async get(app) {
-    const is = isBound(app, topic) ? await app.query(topic, null) as unknown as Released | null : null
+    const is = await queryReleased(app, topic)
     if (!is) return null
     if (last?.program !== is.program) last = { program: is.program, made: make(app, is.program) }
     const { made } = last
@@ -112,7 +115,7 @@ async function say(app: LogApplicationSession, topic: string, id: string, comman
     await app.acknowledgeRefusal(id)
     throw Object.assign(new Error(`The log refused this release: ${done.rejectionCode ?? ''}`), { code: done.rejectionCode })
   }
-  return await app.query(topic, null) as unknown as Released
+  return (await queryReleased(app, topic))!
 }
 const put = async (app: LogApplicationSession, topic: string, bytes: Uint8Array): Promise<string> => (await putBlobDag(app.cas, bytes, app.content.visibilityFor(app.session.domainOfTopic(topic)))).hash
 /** Releases an app: an export of it with its proof (`ui release`). */
@@ -143,7 +146,7 @@ async function rebind(app: LogApplicationSession, topic: string, to: { readonly 
 
 /** What waits, and whether its words are others than those that the page goes by. Null: nothing does. */
 export async function waiting(app: LogApplicationSession, topic: string): Promise<{ readonly now: string; readonly waits: Waits & { readonly changes: boolean } | null } | null> {
-  const is = isBound(app, topic) ? await app.query(topic, null) as unknown as Released | null : null
+  const is = await queryReleased(app, topic)
   if (!is) return null
   const { waits } = is
   // One that runs already waits for its rules, and that is where its words are
@@ -188,7 +191,7 @@ export async function takeRelease(app: LogApplicationSession, { releases, rules,
     }
   }
   if (is.waits.changes) {
-    const { program } = await app.query(releases, null) as unknown as Released, bytes = await bytesOf(app, releases, program)
+    const { program } = (await queryReleased(app, releases))!, bytes = await bytesOf(app, releases, program)
     if (!bytes) throw new Error('This device does not have the new version yet')
     const { reducer } = makeApp(new TextDecoder().decode(bytes), module)
     if (reducer === null) throw new Error('The new version has no topic of its own')

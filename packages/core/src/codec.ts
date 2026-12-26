@@ -14,9 +14,9 @@ export class Codec<T> {
   part(): Codec<T> { return new Codec(this.write, this.read, MAX_PART_BYTES) }
 }
 /** One of whatever: a codec reads and writes its type, so none of a wider type stands for all. */
-type Any = Codec<any>
+type ErasedCodec = { readonly write: (x: never) => CborVal; readonly read: (v: CborVal) => unknown; readonly most: number }
 export type Of<C> = C extends Codec<infer T> ? T : never
-type Schema = Readonly<Record<string, Any>>
+type Schema = Readonly<Record<string, ErasedCodec>>
 type Fields<S> = { readonly [K in keyof S]: Of<S[K]> }
 
 /** An index into a list, or a small count. */
@@ -53,12 +53,12 @@ export const list = <T>(of: Codec<T>): Codec<readonly T[]> => new Codec<readonly
 export const oneOf = <const T extends readonly string[]>(...names: T): Codec<T[number]> => where(str as Codec<T[number]>, s => names.includes(s), 'unexpected name')
 
 export function record<S extends Schema>(schema: S): Codec<Fields<S>> {
-  const all = Object.entries(schema) as unknown as [string, Any][]
+  const all = Object.entries(schema) as [string, ErasedCodec][]
   return new Codec(
     x => fieldsOf(Object.fromEntries(all.map(([k, c]) => {
       const field = (x as Record<string, unknown>)[k]
       if (field === undefined) throw new TypeError('missing field ' + k)
-      return [k, c.write(field)]
+      return [k, c.write(field as never)]
     }))),
     v => {
       const r = asRecord(v)
@@ -75,11 +75,11 @@ export const asRecordOf = <T>(of: Codec<T>): Codec<Readonly<Record<string, T>>> 
 /** One of several records, told apart by `kind`. */
 export type OneOf<C> = { [K in keyof C]: { readonly kind: K } & Fields<C[K]> }[keyof C]
 export function choice<const C extends Readonly<Record<string, Schema>>>(cases: C): Codec<OneOf<C>> {
-  const all = new Map(Object.entries(cases).map(([kind, schema]) => [kind, record({ kind: oneOf(kind), ...schema }) as Any]))
+  const all = new Map(Object.entries(cases).map(([kind, schema]) => [kind, record({ kind: oneOf(kind), ...schema }) as unknown as ErasedCodec]))
   const of = (kind: string) => {
     const c = all.get(kind)
     if (!c) throw new TypeError('unexpected kind')
     return c
   }
-  return new Codec(x => of(x.kind as string).write(x), v => of(expectTag(asRecord(v).kind, 'text').value).read(v) as OneOf<C>)
+  return new Codec(x => of(x.kind as string).write(x as never), v => of(expectTag(asRecord(v).kind, 'text').value).read(v) as OneOf<C>)
 }

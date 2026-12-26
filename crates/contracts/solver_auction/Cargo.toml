@@ -1,0 +1,12 @@
+[package]
+name = "solver_auction"
+version = "0.1.0"
+edition = "2021"
+description = "MEV-resistant commit-reveal uniform-clearing batch auction contract"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+auction = { path = "../auction" }

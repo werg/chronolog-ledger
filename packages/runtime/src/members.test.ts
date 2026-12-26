@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { asset, byRight, escrow, ESCROW_RIGHTS, keySigner, pay, signTransition, type IntentPlan, type LedgerTerms, type Signer } from '@chronolog-ledger/kit'
 import { program } from '@chronolog-ledger/kit/testing'
-import { fromHex, toHex } from '@chronolog-ledger/core'
+import { fromHex, toHex, type LogIdentity } from '@chronolog-ledger/core'
 import { AUTHORITY_DOMAIN } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, letIn, loadLedgerProgram, members, openLedger, VOTER, type LedgerSession } from './index.js'
@@ -11,7 +11,7 @@ import { beginning, enter, genesisOf, give, LedgerNetwork, ManualClock } from '.
 /** Who votes is fixed for an hour, five minutes before it begins. */
 const HOUR = 3_600_000, NEXT = 490_667 * HOUR, FIXED = NEXT - 300_000
 const networks: LedgerNetwork[] = []
-type Identity = ReturnType<typeof createLogIdentity>
+type Identity = LogIdentity
 afterEach(async () => { for (const n of networks.splice(0)) await n.close() })
 
 /** A ledger that its members settle: `voters` people with a device each, of whom the first `first` begin, and 100 coins at each of them. */

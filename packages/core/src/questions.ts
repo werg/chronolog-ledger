@@ -79,7 +79,7 @@ const Answers = {
 export type LedgerLimits = Of<typeof Answers.limits>
 export type Answer<Q extends Question> = Q extends { readonly kind: 'program'; readonly bytes: true } ? Uint8Array | null : Q extends { readonly kind: 'program'; readonly bytes: false } ? boolean
   : Q['kind'] extends keyof typeof Answers ? Of<(typeof Answers)[Q['kind']]> : never
-const answerOf = (q: Question): Codec<any> => (q.kind === 'program' ? q.bytes ? nullable(raw) : flag : Answers[q.kind]) as Codec<any>
+const answerOf = (q: Question): Codec<unknown> => (q.kind === 'program' ? q.bytes ? nullable(raw) : flag : Answers[q.kind]) as Codec<unknown>
 
 export const encodeQuestions = (questions: readonly Question[]): Uint8Array => list(Question).encode(questions)
 /** The answers in the order of the questions. */

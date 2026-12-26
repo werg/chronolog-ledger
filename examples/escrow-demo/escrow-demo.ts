@@ -18,7 +18,7 @@
  * (`createLedgerLog`).
  */
 import { pathToFileURL } from 'node:url'
-import { equalBytes, fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { equalBytes, fromHex, sha256, toHex, utf8, type LogIdentity } from '@chronolog-ledger/core'
 import { ESCROW_RIGHTS, keySigner, newOnce, noteKey, Right, rightKey, signTransition, type IntentPlan, type Thing } from '@chronolog-ledger/kit'
 import {
   admitAs, committeePolicy, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadLedgerProgram, notaryPolicy, openLedger, reconcilePeerSessions, type SettlementPolicy, type SubmitResult,
@@ -29,7 +29,6 @@ function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
 
-type LogIdentity = ReturnType<typeof createLogIdentity>
 /** Page-log identities from fixed seeds. The same keys sign ledger intents (`keySigner`). */
 export const identity = (seed: number): LogIdentity =>
   createLogIdentity({ signingSeed: new Uint8Array(32).fill(seed) })

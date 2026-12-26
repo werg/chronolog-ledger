@@ -9,14 +9,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const AXIOMS = ['propext', 'Classical.choice', 'Quot.sound']
-type Row = Record<string, any>
+interface LeanNamePart { readonly pre: number; readonly str?: string; readonly i?: number }
+interface LeanThm { readonly name: number; readonly type: number; readonly value: number; readonly levelParams: readonly number[] }
+interface LeanRow { readonly in?: number; readonly str?: LeanNamePart; readonly num?: LeanNamePart; readonly thm?: LeanThm }
 
 /** A release leaves out the proofs of the theorems that its spec has pinned (`pack.ts`), so here they are axioms. `ui second` looks at these proofs too, in the whole export. */
 export function assuming(release: string, { pins }: { readonly pins: Readonly<Record<string, string | null>> }): { readonly exported: string; readonly axioms: readonly string[] } {
   const names = [''], axioms: string[] = []
   const rows = release.split('\n').filter(Boolean).map(line => {
-    const row = JSON.parse(line) as Row, { thm } = row
-    if (row['in'] !== undefined) { const { pre, str, i } = row['str'] ?? row['num']; names[row['in']] = (pre === 0 ? '' : `${names[pre]}.`) + (str ?? i) }
+    const row = JSON.parse(line) as LeanRow, { thm } = row
+    if (row.in !== undefined) { const part = row.str ?? row.num!; names[row.in] = (part.pre === 0 ? '' : `${names[part.pre]}.`) + (part.str ?? part.i) }
     if (!thm || thm.value !== thm.type || !pins[names[thm.name]!]) return line
     axioms.push(names[thm.name]!)
     return JSON.stringify({ axiom: { name: thm.name, type: thm.type, levelParams: thm.levelParams, isUnsafe: false } })

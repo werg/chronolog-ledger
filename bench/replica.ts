@@ -1,6 +1,6 @@
 /** One replica of the benchmark's ledger, in a thread of its own: a member of the committee, or someone who only reads. */
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
-import { fromHex, sha256, utf8 } from '@chronolog-ledger/core'
+import { fromHex, sha256, utf8, type LogIdentity } from '@chronolog-ledger/core'
 import { asset, keySigner, newOnce, pay, payAll, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { historyOf, LEDGER_DOMAIN, loadLedgerProgram, openLedger, runMember, takeHistory, takeSeat, type DomainHistory, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
 import { genesisOf, give, tellNews } from '@chronolog-ledger/runtime/testing'
@@ -9,7 +9,7 @@ import { PeerFactLink } from '@chronolog/peer-session/testing'
 import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 
-export type Identity = ReturnType<typeof createLogIdentity>
+export type Identity = LogIdentity
 export interface ReplicaData {
   readonly genesis: DomainLogGenesis
   /** The log's first entries. */
