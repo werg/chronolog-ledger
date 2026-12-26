@@ -68,7 +68,7 @@ describe('a log that asks for a proof', () => {
     const open = await sealed(), first = await open()
     await bindReleases(first, 'app', wasm, spec); await release(first, 'app', id(), good); await first.sync(); await first.publishCheckpoint()
     const later = await open(), app = await released('app', 'Board', async code => ({ code }) as unknown as AppModule).get(later)
-    expect((app as unknown as { code: string }).code).toBe(makeApp(program, 'Board').device)
+    expect(app?.code).toBe(makeApp(program, 'Board').device)
   }, 60_000)
 
   const cases: [string, string, () => Uint8Array][] = [

@@ -5,7 +5,8 @@
 import { MessageChannel } from 'node:worker_threads'
 import type { AppModule, Event, Inside, Node, Read, SentenceField } from './app.js'
 import type { Known } from './guard.js'
-import { createIsolatedPair, type Did, type GuardFrame, type GuardStepResult, type PortLike } from './workers.js'
+import { serveView, type PortLike } from './app-side.js'
+import { GuardWorkerController, type Did, type GuardFrame, type GuardStepResult } from './workers.js'
 
 export type Places = ReadonlyMap<string, Node>
 export type Which = (node: Node, texts: readonly string[]) => boolean
@@ -45,9 +46,10 @@ export class Trial {
   frame: GuardFrame
   press = 0
   readonly #ports: { close(): void }[]
-  private constructor(readonly guard: ReturnType<typeof createIsolatedPair>, first: GuardFrame, ports: { close(): void }[]) { this.frame = first; this.#ports = ports }
+  private constructor(readonly guard: GuardWorkerController, first: GuardFrame, ports: { close(): void }[]) { this.frame = first; this.#ports = ports }
   static async of(lean: AppModule, known: Known): Promise<Trial> {
-    const { port1, port2 } = new MessageChannel(), guard = createIsolatedPair(lean, port1 as unknown as PortLike, port2 as unknown as PortLike)
+    const { port1, port2 } = new MessageChannel(), guard = new GuardWorkerController(lean, port1 as unknown as PortLike)
+    serveView(lean, port2 as unknown as PortLike)
     return new Trial(guard, await guard.told(known), [port1, port2])
   }
   get places(): Places { return this.frame.places }

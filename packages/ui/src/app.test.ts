@@ -9,7 +9,9 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { makeApp, type AppMade, type AppModule, type Event, type Node, type Read } from './app.js'
 import { bindRules } from './bind.js'
 import { bundled, ofTopic, provedApp, type Known, type Shown } from './device.js'
+import type { PortLike } from './app-side.js'
 import { CommandGuard } from './guard.js'
+import { GuardWorkerController } from './workers.js'
 import { localVerified, verifyAlternativeUi } from './local-verify.js'
 import { serveApp } from './serve.js'
 import { QUICK, translate, type Lean } from './translate.js'
@@ -165,6 +167,13 @@ describe('the Guard', () => {
     expect(texts()).toEqual(expect.arrayContaining(['Mine', 'Somebody changed this card meanwhile', 'Theirs']))
     await it.click('Replace it with mine')
     expect(await it.click('Save')).toMatchObject({ kind: 'send', command: ['write', 'a', 'Old draft', 'Theirs', 'Old draft', 'Mine'] })
+  })
+
+  it('waits no longer for an app that does not answer, and sends nothing of it', async () => {
+    const { port1, port2 } = new MessageChannel(), now = known(task('a', 'Old draft')), guard = new GuardWorkerController(lean, port1 as unknown as PortLike, undefined, 50)
+    closing.push(() => { port1.close(); port2.close() })
+    await expect(guard.told(now)).rejects.toThrow('does not answer')
+    await expect(guard.answered(['remove', 'a', 'Old draft'], null)).rejects.toThrow('does not answer')
   })
 
   it('says nothing of a card that nobody could see', () => {

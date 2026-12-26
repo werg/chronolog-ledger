@@ -26,7 +26,7 @@ const RELEASES = 'releases'
 export interface Ask { readonly person: 0 | 1; readonly port: MessagePort }
 
 /** `release`: what a log asks of releases and one of them, to go the whole way that a page's app goes. Without it nobody checks the app. */
-export async function tryApp(lean: AppModule, over: TryWorld, { module, release: given }: { readonly module: string; readonly release?: Given }, quickJs: Uint8Array): Promise<void> {
+export async function tryApp({ lean, code }: { readonly lean: AppModule; readonly code: string }, over: TryWorld, { module, release: given }: { readonly module: string; readonly release?: Given }, quickJs: Uint8Array): Promise<void> {
   const asked: Ask[] = []
   let answer = (ask: Ask): void => { asked.push(ask) }
   self.onmessage = (event: MessageEvent<Ask>) => answer(event.data)
@@ -39,7 +39,7 @@ export async function tryApp(lean: AppModule, over: TryWorld, { module, release:
   const world = await over.setUp(apps[0]!, people)
   if (given) { await bindReleases(apps[0]!, RELEASES, given.checker, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
   await apps[0]!.sync(); await apps[1]!.sync()
-  const served = await Promise.all(apps.map((app, i) => provedApp(given ? released(RELEASES, module) : bundled(lean), world)({ app, identity: people[i]! })))
+  const served = await Promise.all(apps.map((app, i) => provedApp(given ? released(RELEASES, module) : bundled(lean, code), world)({ app, identity: people[i]! })))
   answer = ({ person, port }) => { serveApp(apps[person]!, port as unknown as LogOwnerPort, served[person]!) }
   asked.splice(0).forEach(answer)
 }

@@ -6,26 +6,27 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { casRef, type ContentAddressedStore, parseCasRef, putBlobDag, putTreeDag, putWasiProcV3Descriptor, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel'
 import { makeApp, type AppModule } from './app.js'
-import type { Source } from './device.js'
+import type { Loaded, Source } from './device.js'
 
 /**
  * The app of the last release that the log took, for `provedApp`. It is made on this device, of the program that came out of the check. `module`: its module in Lean.
  * `load`: makes a module of its text, for a host that can't do that as a browser does.
  */
 export function released(topic: string, module: string, load: (code: string) => Promise<AppModule> = loadApp): Source {
-  let last: { readonly program: string; readonly lean: Promise<AppModule> } | null = null
-  const make = async (app: LogApplicationSession, program: string): Promise<AppModule> => {
+  let last: { readonly program: string; readonly made: Promise<Loaded> } | null = null
+  const make = async (app: LogApplicationSession, program: string): Promise<Loaded> => {
     // The check wrote it. A device that went by what others say came of it has yet to get it, and in a private log it is found by what the log's state says of it
     const hash = parseCasRef(program), bytes = await app.content.get(app.content.visibilityFor(app.session.domainOfTopic(topic)) === 'public' ? hash : { hash, visibility: 'private' } as unknown as Parameters<typeof app.content.get>[0])
     if (!bytes) throw new Error('This device does not have the released app yet')
-    return await load(makeApp(new TextDecoder().decode(bytes), module).device)
+    const code = makeApp(new TextDecoder().decode(bytes), module).device
+    return { lean: await load(code), code }
   }
   return { topic, async get(app) {
     const bound = app.session.bindings().some(b => b.topics.includes(topic)), is = bound ? await app.query(topic, null) as unknown as Released | null : null
     if (!is) return null
-    if (last?.program !== is.program) last = { program: is.program, lean: make(app, is.program) }
-    const { lean } = last
-    try { return await lean } catch (error) { if (last?.lean === lean) last = null; throw error }
+    if (last?.program !== is.program) last = { program: is.program, made: make(app, is.program) }
+    const { made } = last
+    try { return await made } catch (error) { if (last?.made === made) last = null; throw error }
   } }
 }
 /** A module of text that was made here. */

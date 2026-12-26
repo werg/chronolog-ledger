@@ -3,12 +3,12 @@
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import type { AppModule, Node, Read } from './app.js'
+import { AppHost, type Apart, type Loaded } from './apart.js'
 import { sameData, type Known, type PendingSheet, type Refusal, type Sign } from './guard.js'
-import type { ProvedGuardWasm } from './guard-wasm.js'
 import type { Data } from './translate.js'
-import { GuardWorkerController, serveAppWorkerPort, type Did, type GuardFrame, type GuardStepResult, type PortLike } from './workers.js'
+import { GuardWorkerController, type Did, type GuardFrame, type GuardStepResult } from './workers.js'
 
-export type { Did, Known, PendingSheet, Sign }
+export type { Did, Known, Loaded, PendingSheet, Sign }
 export const same = sameData
 
 /** What somebody hears of a press that sent nothing. Null: they need not hear of it, since the same press sent something. */
@@ -34,15 +34,16 @@ export interface Shown {
   readonly newer: boolean
 }
 interface Tab {
-  readonly lean: AppModule
-  controller: GuardWorkerController | null
-  closePort: (() => void) | null
+  readonly host: AppHost
+  readonly apart: Apart
+  readonly controller: GuardWorkerController
   answered: number
   places: ReadonlyMap<string, Node>
   top: readonly string[]
   trouble: string | null
 }
 const TABS = 32, SENT = 256
+const stopped = (error: unknown): string => `This app stopped, and what you did last may not have been sent. Load the page again to go on. ${error instanceof Error ? error.message : String(error)}`
 const REFUSED = 'app:refused: '
 const toHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
 /** The command name of every entry of an app. What it says is in the input. */
@@ -99,23 +100,17 @@ export function combineWorlds<C extends WorkerContext>(a: MakeWorld<C>, b: MakeW
   }
 }
 
-/** Where a Worker has its app from. `get` gives the same module as long as it is the same app, and null if there is none yet. */
-export interface Source { get(app: LogApplicationSession): Promise<AppModule | null>; readonly topic?: string }
-export const bundled = (lean: AppModule): Source => ({ get: async () => lean })
+/** Where a Worker has its app from. `get` gives the same one as long as it is the same app, and null if there is none yet. */
+export interface Source { get(app: LogApplicationSession): Promise<Loaded | null>; readonly topic?: string }
+/** `code`: the text of the same module, which a browser runs apart. */
+export const bundled = (lean: AppModule, code: string | null = null): Source => { const it: Loaded = { lean, code }; return { get: async () => it } }
 
-export interface ProvedAppOptions {
-  /** Optional custom factory connecting the Guard Worker to an isolated App Worker (e.g. a Dedicated Web Worker). */
-  readonly appPort?: (lean: AppModule) => { readonly port: PortLike; readonly close: () => void }
-  /** Optional custom Rattle-proved Guard Wasm instance (defaults to the pinned embedded `guard.wasm`). */
-  readonly guardWasm?: ProvedGuardWasm
-}
-
-/** The Guard Worker host (`export default provedApp(released(…), ofTopic(…))`), running each tab's App in isolation behind a MessagePort. */
-export function provedApp<C extends WorkerContext>(source: Source, makeWorld: MakeWorld<C>, options: ProvedAppOptions = {}) {
+/** All that a page's Worker needs: `export default provedApp(released(…), ofTopic(…))`. */
+export function provedApp<C extends WorkerContext>(source: Source, makeWorld: MakeWorld<C>) {
   return async (context: C) => {
     const { app } = context
     const tabs = new Map<string, Tab>(), waiting = new Set<string>(), hear = new Set<(shown: Shown) => void>()
-    let lean: AppModule | null = null
+    let host: AppHost | null = null
 
     const emitFrame = (id: string, tab: Tab, frame: GuardFrame): void => {
       const { drawn, places, top, sheet } = frame, changed: Record<string, Node> = {}, kept = new Map<string, Node>()
@@ -126,24 +121,14 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
       }
       const gone = [...tab.places.keys()].filter(at => !places.has(at))
       tab.places = kept; tab.top = top
-      for (const tell of hear) tell({ tab: id, drawn, answered: tab.answered, top, changed, gone, sheet, trouble: tab.trouble, newer: tab.lean !== lean })
+      for (const tell of hear) tell({ tab: id, drawn, answered: tab.answered, top, changed, gone, sheet, trouble: tab.trouble, newer: tab.host !== host })
     }
 
-    const ensureController = (tab: Tab): GuardWorkerController => {
-      if (tab.controller) return tab.controller
-      let guardPort: PortLike, closePort: () => void
-      if (options.appPort) {
-        const made = options.appPort(tab.lean)
-        guardPort = made.port; closePort = made.close
-      } else {
-        const ch = new globalThis.MessageChannel()
-        serveAppWorkerPort(tab.lean, ch.port2)
-        guardPort = ch.port1
-        closePort = () => { ch.port1.close(); ch.port2.close() }
-      }
-      tab.closePort = closePort
-      tab.controller = new GuardWorkerController(tab.lean, guardPort, options.guardWasm)
-      return tab.controller
+    /** Shows what comes of it. If the app stopped, then that is what the tab hears, and the others go on. */
+    const shows = async (id: string, tab: Tab, frame: Promise<GuardFrame>): Promise<void> => {
+      let is: GuardFrame
+      try { is = await frame } catch (error) { is = tab.controller.frame; tab.trouble = stopped(error) }
+      if (tabs.get(id) === tab) emitFrame(id, tab, is)
     }
 
     let looking: Promise<void> | null = null, changed = false
@@ -154,35 +139,32 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
           while (changed) {
             changed = false
             const known = await world.known()
-            if (known) for (const [id, tab] of [...tabs]) {
-              const ctrl = ensureController(tab)
-              const frame = await ctrl.told(known)
-              if (tabs.get(id) === tab) emitFrame(id, tab, frame)
-            }
+            if (known) await Promise.all([...tabs].filter(([, tab]) => tab.controller.gone === null).map(([id, tab]) => shows(id, tab, tab.controller.told(known))))
           }
         } finally { looking = null }
       })()
     }
     const dropTab = (id: string): void => {
       const old = tabs.get(id)
-      old?.closePort?.()
+      old?.apart.close()
       tabs.delete(id)
     }
-    const tab = (id: string, lean: AppModule): void => {
+    const tab = (id: string, host: AppHost): void => {
+      const apart = host.open(why => { controller.stopped(why) }), controller = new GuardWorkerController(host.loaded.lean, apart.port, () => { host.stop('It does not answer any more.') })
       dropTab(id)
-      tabs.set(id, { lean, controller: null, closePort: null, answered: 0, places: new Map(), top: [], trouble: null })
+      tabs.set(id, { host, apart, controller, answered: 0, places: new Map(), top: [], trouble: null })
       for (const old of [...tabs.keys()].slice(0, -TABS)) dropTab(old)
     }
     const look = async (): Promise<void> => {
-      let is: AppModule | null
+      let is: Loaded | null
       try { is = await source.get(app) } catch (error) {
         const trouble = `This device can't load the app. ${error instanceof Error ? error.message : String(error)}`
         for (const id of waiting) for (const tell of hear) tell({ tab: id, drawn: 0, answered: 0, top: [], changed: {}, gone: [], sheet: null, trouble, newer: false })
         return
       }
-      if (is === lean || is === null) return
-      lean = is
-      for (const id of waiting) tab(id, lean)
+      if (is === null || is === host?.loaded) return
+      host = new AppHost(is)
+      for (const id of waiting) tab(id, host)
       waiting.clear()
       if (tabs.size > 0) await refresh()
     }
@@ -192,10 +174,7 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
       if (!it) return
       if (why !== null) sent.delete(id)
       it.tab.trouble = null
-      if (it.tab.controller && tabs.get(it.tabId) === it.tab) {
-        const frame = await it.tab.controller.answered(it.command, why)
-        if (tabs.get(it.tabId) === it.tab) emitFrame(it.tabId, it.tab, frame)
-      }
+      if (tabs.get(it.tabId) === it.tab) await shows(it.tabId, it.tab, it.tab.controller.answered(it.command, why))
       await refresh()
     }
     const send = async (command: Data, sign: Sign, id: string, tab: Tab, count: number): Promise<void> => {
@@ -207,7 +186,7 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
       try { why = await world.send(operationId, command, sign) } catch (error) {
         answer()
         tab.trouble = `This device could not write that to the log. ${error instanceof Error ? error.message : String(error)}`
-        if (tab.controller) emitFrame(id, tab, tab.controller.frame)
+        emitFrame(id, tab, tab.controller.frame)
         return
       }
       answer()
@@ -221,30 +200,32 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
     await look()
     const open = (id: string): Tab => {
       const tab = tabs.get(id)
-      if (!tab?.controller) throw Object.assign(new Error('This app is not open here'), { code: 'APP_NOT_OPEN' })
+      if (!tab) throw Object.assign(new Error('This app is not open here'), { code: 'APP_NOT_OPEN' })
       return tab
     }
-    const done = (id: string, tab: Tab, count: number, is: GuardStepResult): boolean => {
-      tab.trouble = is?.kind === 'refused' ? said(is.why) : null
+    const done = async (id: string, tab: Tab, count: number, step: Promise<GuardStepResult>): Promise<boolean> => {
+      let is: GuardStepResult = null
+      tab.trouble = null
+      try { is = await step; if (is?.kind === 'refused') tab.trouble = said(is.why) } catch (error) { tab.trouble = stopped(error) }
       if (is?.kind !== 'send') tab.answered = Math.max(tab.answered, count)
-      emitFrame(id, tab, is ? is.frame : tab.controller!.frame)
+      emitFrame(id, tab, is ? is.frame : tab.controller.frame)
       if (is?.kind === 'send') void send(is.command, is.sign, id, tab, count)
       return is !== null && is.kind !== 'refused'
     }
     const methods = {
       async open(id: string): Promise<void> {
-        if (!lean) { waiting.add(id); return await look() }
-        tab(id, lean)
+        if (!host) { waiting.add(id); return await look() }
+        tab(id, host)
         await refresh()
       },
-      async did(id: string, count: number, did: Did): Promise<boolean> { const tab = open(id); return done(id, tab, count, await tab.controller!.did(id, did)) },
+      async did(id: string, count: number, did: Did): Promise<boolean> { const tab = open(id); return await done(id, tab, count, tab.controller.did(id, did)) },
       /** The button of a sheet was pressed. */
-      async confirm(id: string, count: number, sheet: string, press: number, read: Read): Promise<boolean> { const tab = open(id); return done(id, tab, count, await tab.controller!.confirm(id, sheet, press, read)) },
-      async cancel(id: string, sheet: string): Promise<void> { const tab = open(id); tab.trouble = null; emitFrame(id, tab, tab.controller!.cancelSheet(id, sheet)) },
+      async confirm(id: string, count: number, sheet: string, press: number, read: Read): Promise<boolean> { const tab = open(id); return await done(id, tab, count, tab.controller.confirm(id, sheet, press, read)) },
+      async cancel(id: string, sheet: string): Promise<void> { const tab = open(id); tab.trouble = null; emitFrame(id, tab, tab.controller.cancelSheet(id, sheet)) },
       /** Any code may ask for a command. The Guard's sheet says what it is, and only somebody's hand on that sends it. */
       async propose(id: string, command: Data): Promise<PendingSheet | null> {
-        const tab = open(id), sheet = tab.controller!.propose(id, command)
-        emitFrame(id, tab, tab.controller!.frame)
+        const tab = open(id), sheet = tab.controller.propose(id, command)
+        emitFrame(id, tab, tab.controller.frame)
         return sheet
       },
       async close(id: string): Promise<void> { dropTab(id); waiting.delete(id) },
@@ -258,16 +239,8 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
   }
 }
 
-/**
- * Turn a pre-verified device code string into a `Source` for `provedApp` (Spec 19 §7 Tier 3),
- * requiring zero `publisher` permission on the target log. Browser-safe (no `node:*` imports).
- */
-export function localVerified(
-  verified: { readonly code: string },
-  load: (code: string) => Promise<AppModule>,
-): Source {
-  let cached: Promise<AppModule> | null = null
-  return {
-    get: async () => (cached ??= load(verified.code)),
-  }
+/** An app that this device checked by itself (`verifyAlternativeUi`), for whoever may not hand in releases to the log. */
+export function localVerified({ code }: { readonly code: string }, load: (code: string) => Promise<AppModule>): Source {
+  let it: Promise<Loaded> | null = null
+  return { get: () => it ??= load(code).then(lean => ({ lean, code })) }
 }

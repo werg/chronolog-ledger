@@ -1,183 +1,15 @@
 /**
- * Three-context Web Worker isolation (Spec 19 §3):
- *
- *   [ Tab: screen.ts + seen.ts ]
- *        │  (Guard-stamped Nodes, gestures, Top-Layer sheet confirmations)
- *        ▼
- *   [ Guard Worker ] ◀── isolated Worker holding key, World/log session, authoritative state history,
- *        │               CommandGuard (Rattle-proved guard.wasm), and pending Top-Layer sheets
- *        │  (MessagePort: state revs & gesture queries; NEVER shares keys or log session)
- *        ▼
- *   [ App Worker ]   ◀── isolated Worker running ONLY Model / view / next / answered
- *                        (NO signing key, NO CommandGuard, NO World, NO authority over state or means)
- *
- * Security invariant: even a compromised App Worker cannot spoof `current`/`seenState`, forge `means`,
- * bypass `guard.wasm`, emit two commands per gesture, or confirm a Guard Top-Layer sheet.
+ * The Guard's side of an app that runs apart (Spec 19 §3). It has the state that the owner's rules go by, what was drawn of it, the owner's sentences on what sends, and the sheets. All that
+ * comes from the app (`app-side.ts`) is a drawing or a wish: an app that is broken can draw nonsense and stop, but it can't send, nor say what a command means.
  */
-import { COMES, STATIC_SEND, type AppModule, type Event, type Inside, type Is, type Node, type PlaceKind, type Read, type Sentence } from './app.js'
+import type { AppModule, Event, Node, Read, Sentence } from './app.js'
+import type { AppRawDrawing, AppToGuard, GuardToApp, PortLike } from './app-side.js'
 import { CommandGuard, sameData, type Decision, type Known, type PendingSheet, type Refusal, type Sign } from './guard.js'
-import type { ProvedGuardWasm } from './guard-wasm.js'
-import type { Data, Value } from './translate.js'
+import type { Data } from './translate.js'
 
-const ROOT = ''
 const SEEN = 256
-
-/** Raw element tree returned by the isolated App Worker before the Guard stamps `means` into sending places. */
-export interface AppRawDrawing {
-  readonly places: readonly (readonly [at: string, node: Node])[]
-  readonly top: readonly string[]
-  /** Candidate static `sendHere` bindings extracted from `Ui.View`; Guard validates and fills `node.sending`. */
-  readonly staticSends: readonly { readonly at: string; readonly kind: PlaceKind; readonly command: Data }[]
-}
-
-/** Messages from Guard Worker → App Worker. */
-export type GuardToApp =
-  | { readonly type: 'state'; readonly id: number; readonly rev: number; readonly known: Known }
-  | { readonly type: 'gesture'; readonly id: number; readonly at: string; readonly name: string; readonly event: Event }
-  | { readonly type: 'commit'; readonly id: number; readonly pendingId: number }
-  | { readonly type: 'discard'; readonly pendingId: number }
-  | { readonly type: 'answered'; readonly id: number; readonly command: Data; readonly why: string | null }
-
-/** Messages from App Worker → Guard Worker (NEVER carries signing authority or authoritative state). */
-export type AppToGuard =
-  | { readonly type: 'drawn'; readonly id: number; readonly drawing: AppRawDrawing }
-  | { readonly type: 'gesture.none'; readonly id: number }
-  | { readonly type: 'gesture.local'; readonly id: number; readonly drawing: AppRawDrawing }
-  | { readonly type: 'gesture.send'; readonly id: number; readonly pendingId: number; readonly placeKind: PlaceKind; readonly command: Data }
-
-export type PortLike = Pick<MessagePort, 'postMessage' | 'addEventListener'> & { start?: () => void }
-
-/**
- * Isolated **App Worker** side: holds ONLY `Model`, `view`, `next`, `answered`.
- * Has zero access to keys, `CommandGuard`, `Signed.bytes`, or `LogApplicationSession`.
- */
-export function serveAppWorkerPort(lean: AppModule, port: PortLike): void {
-  const [, , , start, next, answeredFn, viewFn] = lean.read('Ui.App', lean.roots[lean.app])
-  let model: Value = start
-  let knownVal: Value | null = null
-  let currentViews = new Map<string, Value>()
-  const pendingAfter = new Map<number, Value | null>()
-  let pendingSeq = 0
-
-  const drawRaw = (): AppRawDrawing => {
-    if (!knownVal) return { places: [], top: [], staticSends: [] }
-    const { read, now, call, out, items, roots } = lean
-    const places: [string, Node][] = []
-    const views = new Map<string, Value>()
-    const staticSends: { readonly at: string; readonly kind: PlaceKind; readonly command: Data }[] = []
-
-    const lay = (view: Value, at: string, into: Inside[]): void => {
-      const keys = new Set<string>()
-      let i = 0
-      for (let [is, a, b] = read('Ui.View', view); ; [is, a, b] = read('Ui.View', view)) {
-        one(is === 'both' ? a : view, `${at}/${i++}`, at, keys, into)
-        if (is !== 'both') return
-        view = b
-      }
-    }
-    const one = (view: Value, at: string, around: string, keys: Set<string>, into: Inside[]): void => {
-      const [is, a, b, on, within] = read('Ui.View', view)
-      if (is === 'text') into.push({ text: now(a) })
-      if (is === 'both') lay(view, at, into)
-      if (is === 'slot') { const inside: Inside[] = []; lay(b, at, inside); into.push({ slot: now(a), inside }) }
-      if (is === 'named') {
-        const key = encodeURIComponent(now(a))
-        let mine = key
-        for (let n = 2; keys.has(mine); n++) mine = `${key}~${n}`
-        keys.add(mine)
-        lay(b, `${around}/:${mine}`, into)
-      }
-      if (is !== 'el') return
-      const inside: Inside[] = []
-      into.push(at)
-      const isPlain = out('is', b) as unknown as Is
-      const handlers = items(on).map(o => {
-        const [how, name, pk] = read('Ui.On', o)
-        const kind = (how as string).startsWith('send') ? out('placeKind', pk) as PlaceKind : undefined
-        return (kind ? [now(name), how, kind] : [now(name), how]) as Node['on'][number]
-      })
-      const [hasStatic, pair] = read('Option', call(roots[STATIC_SEND], null, null, view))
-      if (hasStatic === 'some') {
-        const [, pkVal, cmdVal] = read('Prod', pair)
-        staticSends.push({ at, kind: out('placeKind', pkVal) as PlaceKind, command: out('command', cmdVal) })
-      }
-      views.set(at, view)
-      places.push([at, { el: now(a), is: isPlain, on: handlers, inside }])
-      lay(within, at, inside)
-    }
-
-    const top: Inside[] = []
-    lay(call(viewFn, knownVal, model), ROOT, top)
-    currentViews = views
-    return {
-      places,
-      top: top.map(x => { if (typeof x === 'string') return x; throw new Error('What an app draws has to be in an element') }),
-      staticSends,
-    }
-  }
-
-  port.addEventListener('message', (event: MessageEvent<GuardToApp>) => {
-    const msg = event.data
-    if (msg.type === 'state') {
-      knownVal = lean.make('Ui.Known', 'mk', lean.into('state', msg.known.state), msg.known.me)
-      port.postMessage({ type: 'drawn', id: msg.id, drawing: drawRaw() } satisfies AppToGuard)
-    } else if (msg.type === 'gesture') {
-      const there = currentViews.get(msg.at)
-      if (!there) { port.postMessage({ type: 'gesture.none', id: msg.id } satisfies AppToGuard); return }
-      let comesRes: Value
-      try {
-        comesRes = lean.call(lean.roots[COMES], null, null, msg.name, lean.into('event', msg.event), there)
-      } catch (error) {
-        if ((error as { code?: unknown }).code === 'NOT_OF_ITS_FORM') {
-          port.postMessage({ type: 'gesture.none', id: msg.id } satisfies AppToGuard)
-          return
-        }
-        throw error
-      }
-      const [is, both] = lean.read('Option', comesRes)
-      if (is === 'none') { port.postMessage({ type: 'gesture.none', id: msg.id } satisfies AppToGuard); return }
-      const [, , outcome] = lean.read('Prod', both)
-      const [oKind, a, b, c] = lean.read('Ui.Outcome', outcome)
-      if (oKind === 'local_') {
-        model = lean.now(lean.call(next, knownVal!, model, a))
-        port.postMessage({ type: 'gesture.local', id: msg.id, drawing: drawRaw() } satisfies AppToGuard)
-      } else {
-        const pendingId = ++pendingSeq
-        pendingAfter.set(pendingId, c)
-        if (pendingAfter.size > 64) {
-          const oldest = pendingAfter.keys().next().value
-          if (oldest !== undefined) pendingAfter.delete(oldest)
-        }
-        port.postMessage({
-          type: 'gesture.send',
-          id: msg.id,
-          pendingId,
-          placeKind: lean.out('placeKind', a) as PlaceKind,
-          command: lean.out('command', b),
-        } satisfies AppToGuard)
-      }
-    } else if (msg.type === 'commit') {
-      const afterVal = pendingAfter.get(msg.pendingId) ?? null
-      pendingAfter.delete(msg.pendingId)
-      if (afterVal && knownVal) {
-        const [hasAfter, e] = lean.read('Option', afterVal)
-        if (hasAfter === 'some') model = lean.now(lean.call(next, knownVal, model, e))
-      }
-      port.postMessage({ type: 'drawn', id: msg.id, drawing: drawRaw() } satisfies AppToGuard)
-    } else if (msg.type === 'discard') {
-      pendingAfter.delete(msg.pendingId)
-    } else if (msg.type === 'answered') {
-      model = lean.call(
-        answeredFn,
-        model,
-        lean.into('command', msg.command),
-        msg.why === null ? lean.make('Option', 'none') : lean.make('Option', 'some', msg.why),
-      )
-      port.postMessage({ type: 'drawn', id: msg.id, drawing: drawRaw() } satisfies AppToGuard)
-    }
-  })
-  port.start?.()
-}
+/** After so long without an answer an app isn't slow, but stuck. */
+const PATIENCE_MS = 20_000
 
 export interface GuardFrame {
   readonly drawn: number
@@ -213,7 +45,8 @@ export class GuardWorkerController {
   #lastDrawing: AppRawDrawing = { places: [], top: [], staticSends: [] }
   #lastFrame: GuardFrame = { drawn: 0, places: new Map(), top: [], sheet: null }
   readonly #history = new Map<number, { readonly known: Known; readonly rendered: ReadonlyMap<string, Sentence> }>()
-  readonly #waiting = new Map<number, (msg: AppToGuard) => void>()
+  readonly #waiting = new Map<number, { readonly answer: (msg: AppToGuard) => void; readonly fail: (error: Error) => void }>()
+  #gone: string | null = null
   #pendingSheet: { readonly sheet: PendingSheet; readonly pendingId: number | null } | null = null
   /** Strict FIFO serialization across async App Worker RPCs so concurrent clicks never race `Model` transitions (`no_second`). */
   #serial: Promise<unknown> = Promise.resolve()
@@ -224,26 +57,34 @@ export class GuardWorkerController {
     return run
   }
 
-  constructor(
-    lean: AppModule,
-    private readonly appPort: PortLike,
-    wasm?: ProvedGuardWasm,
-  ) {
-    this.guard = new CommandGuard(lean, wasm)
+  /** `stuck`: is told if the app doesn't answer any more. */
+  constructor(lean: AppModule, private readonly appPort: PortLike, private readonly stuck: () => void = () => { this.stopped('The app does not answer any more') }, private readonly patience = PATIENCE_MS) {
+    this.guard = new CommandGuard(lean)
     appPort.addEventListener('message', (event: MessageEvent<AppToGuard>) => {
-      const msg = event.data
-      const resolve = this.#waiting.get(msg.id)
-      if (resolve) { this.#waiting.delete(msg.id); resolve(msg) }
+      const msg = event.data, it = this.#waiting.get(msg.id)
+      this.#waiting.delete(msg.id)
+      if (msg.type === 'failed') it?.fail(new Error(msg.why)); else it?.answer(msg)
     })
     appPort.start?.()
   }
+
+  /** The app is gone. Nothing comes from it any more, and nobody waits for it. */
+  stopped(why: string): void {
+    this.#gone ??= why
+    const all = [...this.#waiting.values()]
+    this.#waiting.clear()
+    for (const { fail } of all) fail(new Error(why))
+  }
+  get gone(): string | null { return this.#gone }
 
   get frame(): GuardFrame { return this.#lastFrame }
   get pendingSheet(): PendingSheet | null { return this.#pendingSheet?.sheet ?? null }
 
   #rpc(msg: GuardToApp & { readonly id: number }): Promise<AppToGuard> {
-    return new Promise(resolve => {
-      this.#waiting.set(msg.id, resolve)
+    return new Promise((resolve, reject) => {
+      if (this.#gone !== null) { reject(new Error(this.#gone)); return }
+      const late = setTimeout(this.stuck, this.patience)
+      this.#waiting.set(msg.id, { answer: is => { clearTimeout(late); resolve(is) }, fail: error => { clearTimeout(late); reject(error) } })
       this.appPort.postMessage(msg)
     })
   }
@@ -352,11 +193,3 @@ export class GuardWorkerController {
     return this.#lastFrame
   }
 }
-
-/** Convenience: wire an isolated App Worker pair over a `MessageChannel` (usable in Node, Worker, or Browser). */
-export function createIsolatedPair(lean: AppModule, portForGuard: PortLike, portForApp: PortLike, wasm?: ProvedGuardWasm): GuardWorkerController {
-  serveAppWorkerPort(lean, portForApp)
-  return new GuardWorkerController(lean, portForGuard, wasm)
-}
-
-export { sameData }

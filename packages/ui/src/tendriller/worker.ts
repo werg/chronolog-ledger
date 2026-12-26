@@ -1,12 +1,9 @@
 /**
- * For the Guard Worker of a verified page (Tendriller).
- * Supports both on-log releases (`released`) and device-local alternative UIs (`localVerified`),
- * runs every command decision through the embedded Rattle-proved `guard.wasm`, and isolates the
- * App behind a `MessagePort` (`GuardWorkerController` + `serveAppWorkerPort`).
+ * For the Worker of a verified page (Tendriller). It has the page's key and log, and runs the app that the log took, or one that this device checked itself (`localVerified`), in a Worker
+ * apart from both (`apart.ts`).
  */
-import { localVerified, ofTopic, provedApp, type MakeWorld, type ProvedAppOptions, type WorkerContext } from '../device.js'
+import { localVerified, ofTopic, provedApp, type MakeWorld, type WorkerContext } from '../device.js'
 import { released } from '../release.js'
-import { createIsolatedPair, GuardWorkerController, serveAppWorkerPort, type AppToGuard, type GuardToApp } from '../workers.js'
 
 /** `verified` in a page's configuration. */
 export interface Verified {
@@ -20,12 +17,11 @@ export const verifiedApp = (
   context: WorkerContext,
   { module, topic, releases }: Verified,
   world?: MakeWorld<WorkerContext>,
-  options?: ProvedAppOptions,
 ) => {
   const makeWorld = world ?? (topic ? ofTopic(topic) : null)
   if (!makeWorld) throw new Error(`Verified app ${module} needs a topic or a custom world (e.g. ledger)`)
-  return provedApp(released(releases, module), makeWorld, options)(context)
+  return provedApp(released(releases, module), makeWorld)(context)
 }
 
-export { createIsolatedPair, GuardWorkerController, localVerified, serveAppWorkerPort }
-export type { AppToGuard, GuardToApp, MakeWorld, ProvedAppOptions, WorkerContext }
+export { localVerified }
+export type { MakeWorld, WorkerContext }
