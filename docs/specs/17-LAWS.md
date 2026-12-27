@@ -319,7 +319,7 @@ Laws can be exchanged for others but not dropped, and a thing that had none can 
 - *The old interface as a layer.* The new laws name an owner's part that puts the old question to the program and makes the new answer of the old one (proved for functions, `through_a_layer`). Programs go on as they are written.
 - *A new proof for one program,* from anybody, such as an agent. A proof needs no trust in whoever wrote it.
 
-An own kind of entry for the first way would save the checkers the runs for each program, a few seconds each. It isn't built: it would be a second door into a thing that pools money.
+An own kind of entry for the first way would save the checkers the runs for each program, a few seconds each. It isn't built, and §13 says how it becomes the same door as any other.
 
 **How long it waits is for the owner's part to say,** as with another program:
 
@@ -367,3 +367,74 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 - How hard proofs are for people's agents to find.
 - **Who reads whose rows, and who rests on whose way out, must not form a circle.** A pool relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
 - **Hidden amounts in rows.** The kernel's line is a sum with known factors, so a hidden proof could show it, with one more range for each owner. Whoever takes a part has to know what is in the row, or take all of it. Reasoned only.
+
+## 13. Laws go down the tree
+
+*Decided by the owner on 2026-12-27. Not built. The setting, what it adds up to and the letting in are Chronolog's to build, for the programs of apps and contracts alike; the ledger's own (`crates/ledger/src/admission.rs`) goes then.*
+
+In Chronolog's words for what a topic is made of (decided there on the same day, `TOPICS_TALKING.md`): laws are shown of its `program` alone, the commands it sends and takes are its `doors`, and the kinds of topics it takes are its `below`, each the description of a topic with blanks in it. They come after its messages and gates.
+
+Today laws lie flat. A thing names one bundle of them or none, a ledger can't say "whatever is in here keeps at least this", and the proof is about the whole bundle, so nothing can be added to it.
+
+**A law belongs to a power, and whoever has the power keeps the law.** A topic says for each power that it gives to what is below it which laws that takes: "whoever sends `trade` to the fund keeps this one". There are two kinds of power, to send the topic a certain command and to begin something at a place, so a law for everything below is the one for beginning there. Further down laws can be added, and none is taken away, as limits already go down in Chronolog. What a law may look like stays as in §4, and it never changes (§8).
+
+- *Nobody gains by calling themselves something else.* If a law held for "traders", a program could say it is none, and all others would need a proof that they are none. Here a program that hasn't the law hasn't the power, and one that doesn't use the power needs nothing.
+- *Conditions on where* something stands are the tree's: one law for `fund/strategies/*`, another for `fund/custodians/*`. *Conditions on what happens,* such as an amount, a time or who signed, are in the law itself, which speaks of every question and its answer.
+- *It takes one thing of Chronolog's:* a program names the commands it sends upwards when it is bound, beside the arrows that may form no circle. One that wasn't named is refused. So which laws a program needs is known at binding, and no step asks for it.
+
+**What may be in there at all: a topic declares the kinds of topics it takes below itself.** This is the law on beginning something, and the one that contracts which others extend stand on. A kind is a place, such as `strategies/*`, and says:
+
+| | |
+|---|---|
+| who begins one, and how many there are | a role, a person, whoever pays; or the topic's own program is asked each time, as a message to its gate |
+| what its code has to keep | the laws, each proved or tested as below |
+| what it gets | the commands it may send upwards, with what each takes, and its limits |
+| which kinds it may have below itself | those named here, and no others |
+
+- *How open a topic is, is its own to say,* since that depends on what it is for. Where it says nothing, what the topic above says for that place holds, as with every other setting, and the root of a log has to say it. A ledger says it at its own root.
+- *Whoever takes something in answers for it.* A part below a strategy sends to the strategy and never to the fund. The strategy's law speaks of whatever it answers, whatever its parts told it, so the fund needs no law about the parts, which may be of quite another form.
+- *What reaches every depth* are limits, what may be done at all, and the kinds: nobody passes on more than they have. A topic can say laws for deeper kinds too, where it wants to know what is in there: "a strategy takes in only parts that keep this one".
+- *No other code gets in,* and none by exchange either: the next program of a topic is held to the kind's laws just as the first (section 8).
+- *The topic above can be held to it.* That a fund takes in nothing without a certain law is itself a law about the fund, seen in its kinds alone. So whoever puts money in relies on it for strategies that nobody has written yet.
+
+**There are three ways to keep a law.** *(The second and the third decided by the owner on 2026-12-27.)* A law of the common kind is a small program that takes one question and its answer and says yes or no.
+
+| | What it says | What is trusted besides the checker |
+|---|---|---|
+| **proved over its bytes** (Rattle, [RATTLE.md](../RATTLE.md)) | yes to whatever this module answers | the model of WebAssembly |
+| **proved over its TypeScript** (LemmaScript's output for Lean) | yes to whatever this text answers, as it was translated | the translator, and that the JavaScript engine does what the translation says |
+| **tested each time** | the topic above runs the law on each answer, and takes a no, a stop or the end of its fuel as a refusal | nothing |
+
+It is the same law each time, word for word, so whoever rests on it need not know which way it is kept. Whoever puts money in is shown it.
+
+- *For TypeScript the statement comes from the law, never from the comments in the submitted file.* The translator is a pinned derivation, as in section 5. It has to give the finished terms that the small kernels read: LemmaScript now writes Lean's text, and turning that into terms takes all of Lean, which no member can run on the log. `Uint8Array` is there for Dafny alone so far.
+- *So a program in any language can have the power,* also one that nobody has proved anything about. The test is part of the write: whoever sends it pays the fuel, a no counts as a failure below, and the gate hears of it. A proof saves that.
+- *What can't be tested* are laws about more than one run or about what a program must do, such as that two answers are alike or that it always answers. Those have to be proved, and the law says that it is of this kind.
+- *A test guards the others, and not the thing itself.* A program that breaks the law gets no further with that step, and may get stuck. Who puts money into it is shown that it is tested and not proved.
+
+**Each law is proved and let in by itself.** What a program was let in under is one row, with the laws that were shown of it and those it was convicted of. So a proof counts wherever the same law holds, one law more takes one proof more, and an entry still looks in one place, however many laws there are. At most 16 on a path.
+
+- *The row goes by all that decides what the program does,* which in Chronolog is more than the module: its export, imports, interpreter and config too (`bindingProgramHash`). With another config it is another program, unless the law was shown for every config and says so.
+
+- *One proof for all:* that whatever keeps law A keeps law B can be proved and let in as well, once. Then each program with A has B, and nobody's has to be proved again. The row says that B came by A and by which proof: if the program is convicted of A, or that proof falls, B falls with it, unless it was shown by itself as well. §8 left this out as a second door into a thing that pools money. It is the same door here: a statement, a proof, and `L + 1` checkers.
+
+**A program may rest on the laws below it.** A fund's own part is proved for *every* strategy that keeps the laws of its place, also one that nobody has written yet. So proofs follow the tree: each is about one program, and says what it needs from what is below.
+
+- *What it needs is written down where it is let in.* It is bound only where the power it speaks of has asked for that **since it was given**, or where the day has passed from which the law holds for all (below). Asking for it now is not enough: a law that came later leaves out whatever was there before, and a proof that counts on every child would be wrong. Then nothing has to be looked at when a child sends something.
+- *As long as a program above rests on a law, the power keeps it.* Taking it away is refused, since children that begin later would break the proof above. First the program above goes over to one that doesn't need it.
+- *It may count on this much and no more:* a child keeps its laws, or answers by its way out. A way out isn't checked against the laws (section 6). So for that case a proof has only the base laws, which hold for everybody.
+- *Resting goes one way, down.* What is below may rely on the base laws of the kernel (section 2), never on a law of the program above that relies on it in turn. Otherwise each could be right only because the other is. Down a tree there is no circle, so nothing has to be checked for that. What goes sideways, whose rows one reads and on whose way out one relies, still has to be (section 12).
+
+**A law about a branch belongs to the program at its top.** "No more than 1,000 a day leaves all of these together" is nothing that one of them can keep. The topic above keeps it with its gate ([04 §10](04-PROGRAMS.md)), and the law is about that program.
+
+**More laws from above stop nobody.** They hold for whatever begins later, and for the next program of what is there. A thing that runs goes on under those it began with, and everybody sees which ones it hasn't. Whoever sets a law can have it hold for all from a day on: then what isn't proved by then is tested at each step, and if the law can't be tested, it answers only by its way out. That is said where the law is set, waits as every change of the rules does ([12 §4](12-CHANGING-THE-PROGRAM.md)), and never is the default.
+
+**Fewer laws from above take nothing from anybody.** What a thing began under is no setting: it is written at the thing, beside which program it has, and compared with the program's row when that is exchanged. So nobody goes through all that is below when a law is set. People put money in because of those laws, and a program above may rest on them. So a law that goes at the top goes only for what begins later.
+
+**A way out is the thing's own.** It fits its state, so no law from above can name one. A thing names it as it begins, as now (section 6), and it answers when the program is convicted of any law on its path.
+
+**A person's own laws come last on the path.** Somebody who holds the app of a page to laws of their own ([19 §7](19-PROVABLE-UI.md)) adds them for their device alone. They are the same laws, shown in the same way, so what the log has let in already counts, and only what is missing is checked there.
+
+**What nobody can prove or test, a law shuts out of the power, and of nothing else.** Only a law on beginning at the top of a log would shut it out of the log. Whoever sets one is told so before.
+
+What has to be proved before it is built: that a program keeps every law it began under and every one that holds for all, whatever was set or taken away in which order; and that what a proof rests on holds of every child, or the child answers by its way out. What has to be measured: one law and sixteen, at letting in and at each step, proved and tested.

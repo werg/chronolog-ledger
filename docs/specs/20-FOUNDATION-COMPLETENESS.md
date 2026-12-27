@@ -140,7 +140,7 @@ Row 3, 4 (cross-ledger shown certificates), Row 7 (log-authority role revocation
 
 | Spec | Remaining P0 items | Required before real-value launch? |
 | :-- | :-- | :-- |
-| **Spec 07 (§3.2, §8.1–8.2)** | Chunked `adopt` step judging in `crates/ledger/src/judge.rs`; vault auto-follow on authority export (`>= 4 days` notice); home's own invariant reader (`read`/`place`) verifying conservation, owner signatures, and conversion preservation; external security audit of watch/dispute path | **Yes** (no watch-backed vault holds real money before §8.2 and external review) |
+| **Spec 07 (§8)** | The money book as a program of its own below the ledger's rules and above its contracts; the five sentences of §8.2 proved about it for any rules at all; home judges the book and the contracts alone; outside review of the watch and the dispute | **Yes** (no vault that goes by a watch holds real money before that) |
 | **Spec 12 (§4–§9)** | The waiting time, `adopts` and `adopt` are built. An intent can name the only rules it is good under (`rules`). Missing: Lean proofs that a conversion keeps the ledger and that vaults survive a change | **Yes** (required before first multi-user ledger upgrade) |
 | **Spec 13 & Spec 15** | **Built or settled:** open jobs, messages between ledgers whose rows go, two presets for finality; running numbers are not needed ([Spec 15 §2](15-ONE-WAY-FOR-EACH-THING.md)). Missing: persons and their devices as rows of the kernel, which [`CORE.md`](../CORE.md) would rather have as a program | **Yes** for production multi-device personal ledgers |
 | **Spec 19** | Route Tendriller's own device/people management window through the Guard | No |

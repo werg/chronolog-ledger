@@ -1,6 +1,6 @@
 # 07 — Disputes: a Vault That Need Not Trust the Other Ledger's Committee
 
-**Status:** Built. What decides whether a post stands is proved about the Rust that runs (§11). **A vault that goes by a watch must not hold real money** before somebody outside this project has reviewed all this, and before the limits of §8.2 are there.
+**Status:** Built. What decides whether a post stands is proved about the Rust that runs (§11). **A vault that goes by a watch must not hold real money** before somebody outside this project has reviewed all this, and before the money book is a program of its own with the five sentences of §8.2 proved about it.
 **Central question:** *A vault holds one ledger's money for use on another. How can it pay only what the other ledger's own rules produced, even if everyone who signs for that ledger lies?*
 
 > **Owns** `LedgerRules`, `StepInput`, the steps tree, `Claim` and `Finding` (`crates/ledger/src/findings.rs`, `packages/core/src/findings.ts`), how a ledger runs another's rules (`judge.rs`, `size.rs`), and the contract `watch` with its base `dispute` (`crates/contracts`; `packages/kit/src/watch.ts`).
@@ -124,25 +124,7 @@ The evidence beside a transaction is no part of a step. An entry that carried so
 
 ### 3.2 When the program changes
 
-> **Not built.** The host can convert a topic in pieces (`adopt`). The leaves, the judging of them and a vault that follows are still to be written.
-
-A change of the program ([Spec 12](12-CHANGING-THE-PROGRAM.md)) changes the rules, and a claim has one set of rules. So a claim ends where a change takes effect, and the next one begins there, under the new rules. A claim up to the last root under the old rules can be made before the change and after it. What the vault does then is in §8.
-
-**If the new program reads the tables as they are** (`same`), nothing comes between the two claims. The root before is the root it starts from. Only if it brings another reader, the facts are compared first (§8.2).
-
-**If it converts them** (`converts`), the first leaves of the new claim are the conversion. It goes topic by topic, sorted by name, and each topic in pieces. A piece is a step like any other: it is shown, asked about and struck in the same way.
-
-| A piece | What it holds |
-|---|---|
-| Goes in | the two modules and their configs, the topic's name, its root before the change, its new root so far, the place to go on from, the steps left |
-| Comes out | the topic's new root so far, and the next place, or that the topic is done |
-
-* **Its size is bounded.** A piece takes a fixed number of rows, however large the topic is. So it can be shown at home, where a whole topic could not.
-* **Each piece starts where the one before it ended.** The leaf carries the place, the steps left and both roots of the topic, so nobody can leave out rows or begin in the middle. The number of steps left falls with each piece and is at most 2^20.
-* **No topic can be left out.** After the last topic, the leaves go along the tree over all topics, old and new side by side, again in pieces of a fixed size. Each topic there needs its finished conversion, and the last piece gives the new root over them all.
-* **No transaction comes between them.** All pieces have the time at which the change takes effect, and the first transaction under the new rules follows the last piece.
-* **They need no signature of their own.** What they do follows from the two programs and the state.
-* **Whether the change took effect is the authority's word.** If the conversion fails, the old program goes on, and with it the old claim. Home does not judge that. It goes by what the away ledger's authority says about which program is in force from when, in an export that also says that the authority is closed up to there.
+A claim is about the money book (§8) and names its module. The rules above the book are no part of a claim, so they can change in the middle of one. The book itself is hardly ever exchanged. §8.4 says what happens then.
 
 ## 4. What a quorum could lie about in a step's context
 
@@ -283,137 +265,70 @@ Nobody can turn a missing row into a larger one while the transaction stays acce
 
 **What fits.** At 9,300 a topic and 9,030 a row with its value, a payment to one person counts two topics, two balances and the mark of its `once` with the way to it, about 64 KB beside its own bytes. Each further person adds a topic and a balance, about 18 KB. So some 25 people can be paid in one step (reckoned, not measured). An ask of an `account` that pays one person counts about 120 KB for its program and some 90 KB for its topics and rows (also reckoned), so in a checkable ledger one entry asks two or three things and not sixteen.
 
-## 8. Versions, and changes of the rules
+## 8. The money book: what a vault checks, and what may change without it
 
-A watch names the module and the config it was opened for. `contractHash`, which a committee signs, is not consulted: it says what the signers ran, and here it only matters what the steps do.
+> **Decided by the owner on 2026-12-27. By reasoning so far: not modelled, not proved, not built.** It replaces a design in which a vault followed any change of all rules, with a reader module for each release, eight checks on every step and a conversion in pieces. Even that would have left out all money in contracts, and accounts of several devices or people are contracts. *Today* a vault knows the away ledger by all its rules and closes when they change. `LedgerSession.propose` and `endorse` refuse such a change (`VAULT_WOULD_CLOSE`) unless the caller passes `closesVault`.
 
-* **When the away ledger changes its rules, its vaults go on under the new ones** (§8.1). *Not built: today they can only close, and the three points below describe that.* A ledger's voters, or its owner where there are none, can bind its program anew with another config or kernel. The ledger goes on, but none of its later steps can be shown at home, so no later state stands. People leave by the last one that did, and what they did since is lost.
-  * **Rule for every interface:** whoever proposes such a change, and everyone asked to agree to it, is told beforehand that vaults know this ledger by the rules it changes, and that a vault will only close. `LedgerSession.propose` and `endorse` refuse it (`VAULT_WOULD_CLOSE`) unless the caller passes `closesVault`, whatever else the proposal contains. A page that shows proposals asks `strandsVault`.
-  * They go by `checkable` in the config, not by whether a vault exists: the away ledger cannot see that. So a vault opened between the proposal and the last endorsement is covered. A change proposed before the ledger was checkable names the binding it replaces, and is refused once another has taken its place.
-  * To change rules in good order: open a vault for a new ledger with the new rules, have people move over by an exit and a deposit, and only then stop the old one.
-* **A member put out of the log** by the voters can still ask for their exit at home, and another member can carry it.
-* **Home upgrading** is the more delicate case. A home that doesn't have the module a watch names can no longer show its steps, and an honest poster would lose. So home keeps it as content of its log for as long as watches name it ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §8). If it did not, posts would fall when asked, and the vaults would close by their tips. No false state could stand.
+### 8.1 Three layers
 
-### 8.1 A vault follows the away ledger
-
-> **Design, by reasoning. Not built, not modelled and not proved.** Today every vault closes.
-
-**A vault follows every change of the rules that was known long enough before.** Nobody has to do anything, and nobody loses their place because a system they use was upgraded. Whoever wants to be careful says so for themselves (below). There is one kind of vault.
-
-* **How it learns of a change:** anybody carries it an export of the away ledger's authority. It says which rules hold from when, when that change was completed, and that the authority is closed up to there. The vault then takes the next claim under the new rules.
-* **What the old rules must still settle.** The vault goes over only from a state that has stood and whose time, `throughMs`, is that of the change or later, still under the old rules. So the post of that state was made after the change, and can be asked about every request made up to `includeMs` before it (§5). A committee that dates its last state early, to get past the requests, does not get the vault across.
-* **A committee that is silent gets nothing.** Without such a post the vault does not go over. Its tip grows old, and it closes under the old rules.
-
-**How long a change has to be known.** The vault's terms name the least notice. It is at least `askMs + includeMs`, four days by default. Whoever looks once every `askMs`, as somebody has to anyway (§11), then sees the change in time to ask for their exit. The exit need not be paid before the change. It is enough that it was asked for. A ledger's own waiting time is 14 days by default ([Spec 12 §4](12-CHANGING-THE-PROGRAM.md)), so its vaults follow. If it is shorter than the vault's least notice, whoever opens the vault is told so then, and not when the first change comes.
-
-**A change with too little notice** never reaches the vault. Posts of states up to the change still stand, so exits made before it are paid. After that no post can stand, and the tip grows old. Anybody can start closing the vault, and after its `waitMs` it pays by the tip.
-
-**"Take me out before the rules change."** Somebody can say this when they deposit or at any time later, and take it back.
-
-* *It is a right in their `account` over there* to give back claims on this vault, which anybody may use, for one thing only: an exit of the whole balance to the person's own account at home, while a change is waiting.
-* So it also works while the person is away. Whoever triggers it can only send the money to its owner. If the committee leaves it out, anybody puts it on home as a request. That has to happen `includeMs` before the change.
-* It needs no new kind of thing. **One fact is missing:** a program cannot see today that a change is waiting, and from when it counts. That becomes part of what a step is run with. Home knows it from the authority's export, so a committee cannot deny it.
-* It covers a balance in the person's account. What they have put into a contract leaves only as that contract allows.
-
-**What home holds to, whatever the new rules say**
-
-| Held | How | State |
+| Layer | What it does | How often it changes |
 |---|---|---|
-| No more is paid out than came in | A vault pays from its own account | Built |
-| No payout before its state has stood, and the vault's terms, times and bonds stay | They are the vault's, and no rules of the away ledger touch them | Built |
-| No claim arises without a deposit | Home compares the facts before and after each step it is shown | To be built |
-| A person's balance falls only with their signature, or by a right they gave | The same | To be built |
-| A change of the rules changes no balance, person or device | The facts before and after are compared, in pieces | To be built |
+| **The rules,** on top | who may enter what, what it costs, which programs are let in, freezing, seats, shares of free work | whenever the ledger decides |
+| **The book,** below them | balances, rows that were laid, supplies, definitions, the marks of `once`, the numbers of fees. That nothing is made or lost, that everybody is paid what their rows say, and that nothing leaves without its owner's word | hardly ever |
+| **Contracts,** below the book | each a topic with its own program and state ([04 §10](04-PROGRAMS.md)) | each by its own program's word |
 
-The last three are home's own check (§8.2). A step that fails it cannot be shown, its post falls, and the vault closes by the last state that stood.
+An entry goes down and up again once: rules, book, contracts, book, rules. All of it counts or none.
 
-**What is left as a risk,** and what a client says before a deposit:
+- **The rules can say no. They can move nothing,** with one exception: they name the fee, and the book takes it only from whom has signed for it, up to what they signed, once for each number.
+- **The book asks the contracts and hears them.** What a contract is told of a deal comes from the book. If it came from the rules, new rules could show a contract a payment that never was, and it would pay out for it.
+- **The book believes two things only:** a signature of the entry, for what belongs to that key, and a message of a contract, for what is in that contract's own account.
 
-* *Money inside contracts.* It moves as the contract says, and new rules can run a contract differently. Home cannot tell a wrong payment from a right one there. Two thirds of the away ledger could take what lies in contracts, up to all of it. **Whoever deposits is told this in the client,** in these words: "Money you put into contracts there is not protected by" and the name of the home ledger.
-* *Until the last three rows are built, that goes for everything in the vault.* **So no vault follows before they are, and no vault that goes by a watch is released before that.**
-* *New rules may stop people from paying or leaving.* Then their requests are refused truthfully. Whoever asked before the change is out.
-* *A mistake in the new rules* harms those who stayed.
+### 8.2 What home runs
 
-**No limit on how much may leave after a change.** It would give time, but there is nothing to do with the time: steps that follow the new rules cannot be struck. And it would hold up the people who leave as much as a thief, just when many want to.
+Home runs the book and the contracts that the entry asks, each from the witness, and nothing of the rules. A step holds if the book, with what the contracts said, arrives at the root that the claim names.
 
-**An urgent repair waits like any other change.** The committee can stop at once by taking no more transactions, and nothing is paid at home before a state has stood. What it cannot do is leave out a thief's transaction that is on home as a request: then no post stands, and the vault closes by the last state from before the theft. A ledger that wants to repair faster sets a shorter waiting time from the start, down to the vault's least notice.
+So these hold **whatever the rules are, and whoever wrote them:**
 
-**Open: a change that is proved to be harmless.** If it is proved that the new rules keep what the vault rests on, money in contracts included, nobody needs time to leave, and the notice could be shorter. That depends on which foundation contracts get. The authority's export has room for such a proof, and nothing more is there yet.
+1. Exits, and what is left in balances, rows and contracts, never come to more of the vault's claim than the deposits taken.
+2. Whoever signed nothing, and gave no contract a say, has afterwards what they had before.
+3. Whoever signed loses at most what they signed, with the fee, and it reaches whom they named.
+4. What was signed takes effect at most once.
+5. What lies in a contract leaves it only by that contract's own program, and that program is exchanged only by its own word.
 
-### 8.2 Home's own check
+They are theorems about the book, with the rules as an unknown that may answer anything. That is the claim to be proved before any vault that goes by a watch is released.
 
-> **To be built and proved, before any vault that goes by a watch is released.** By reasoning so far.
+### 8.3 Attacks, and what stands against each
 
-After home has run a shown step with the away ledger's rules, it compares the **facts** before and after, by code of its own. The rules cannot switch that off. It runs for every step and not only after a change, and whoever watches a vault runs the same code.
+| Attack | What stands against it |
+|---|---|
+| New rules pay somebody else's money to a thief | They have no message for it but the fee |
+| They take the fee again and again, or more than was agreed | Whoever pays signs a most and a number, and the book marks the number |
+| They tell a contract of a deal that isn't so | Contracts are asked by the book alone |
+| They put another program into a contract, or write in its state | Each state has one author. Which program a topic has stands in the state, and home sees that only its own word changed it. *This has to hold in Chronolog too: no owner of the log may exchange it from outside* |
+| The committee carries out an entry that the rules refused | It harms nobody who didn't sign it. What the rules protect is the away ledger's own order, and home doesn't vouch for that |
+| It leaves out that a contract was asked, or what it said | The entry names whom it asks, and the book does not go through without each answer |
+| It brings one entry twice, or one meant for another ledger | The mark of `once`, and the log and domain in what was signed |
+| It dates an entry to its liking | As in §4: within the bounds of the step before and the state's own time |
+| **New rules let nobody leave** | *An exit is asked for at home, and the book alone decides about it.* A post has to carry it out or show that the **book** refuses it. That the rules said no is no answer |
+| A step is made too large to be shown | The size rule (§7.2) counts the book's rows and the contracts asked, by the entry alone |
+| A program that a contract would never have let in is put below it | What a contract demands of those below it has to be checked where home sees it. **Open:** where the mark stands that a program was let in under a law ([17 §13](17-LAWS.md)) |
 
-**Facts are fixed, bytes are not.** Each set of rules brings a small module of its own, the *reader*, so that a release can still change how anything is laid out. It has two functions, and home trusts neither:
+### 8.4 What follows
 
-- `read(topic, key, row)`: the facts in this one row.
-- `place(name)`: the topic and the key at which a fact stands.
+- **A change of the rules never reaches a vault.** No notice, no conversion, no reader, and nothing for anybody to do. `strandsVault`, `closesVault` and `VAULT_WOULD_CLOSE` then ask only whether the *book* is exchanged.
+- **A change of the book** is rare, and a vault doesn't follow it by itself. The new book stands beside the old one, and people move over by an exit and a deposit whenever they like, or the vault's own terms name the new module after a notice of at least `askMs + includeMs`, four days by default. The tables of a book are never converted under a vault.
+- **"Take me out before the rules change"** is no longer needed for safety. Whoever wants it can still give a contract that right.
+- **Fees on a checkable ledger** become possible, since the book sees who signed for them. Today it takes none.
+- **Money in contracts is under the same protection as all other,** as far as the contract's own program goes. A client no longer has to warn of it, but it still has to say when a contract is one that nobody has proved anything about.
+- **What is left as a risk:** a fault in the book, or in a contract. The book is small, runs in Rust, is written once more in Lean from this page, and is where proofs are worth most.
+- **A member put out of the log** by the voters can still ask for their exit at home, and another member can carry it.
+- **Home keeps the book's module** as content of its log for as long as a watch names it ([12 §8](12-CHANGING-THE-PROGRAM.md)). If it did not, posts would fall when asked, and the vaults would close by their tips.
 
-Both see nothing else, are deterministic and have a fixed limit. If one fails or gives nonsense, the step cannot be shown. **Home takes a fact only from the row that `place` names for it.** So no fact can stand twice, and what is missing can be shown to be missing. A reader may lie about what its rules mean by a row. It gains nothing by that: whatever it calls a balance can still only fall with its owner's signature, and only what it calls a balance is ever paid at home.
+### 8.5 In which order
 
-| Fact | Name | What it says | If it is missing |
-|---|---|---|---|
-| Balance | person or thing, asset | amount | 0 |
-| Row | id | whose, how much of which asset, its terms | there is none |
-| Person | id | the last step, devices, proofs, helpers with weights, threshold, waiting time, what waits, lists to go back to | one device, the first key |
-| Device | person, main key | the hash of its card, the last running number; or that it was removed | the first key: all rights, number 0. Any other: it is none |
-| Permission | id | who gave it, asset, what is left, holder, until when | there is none |
-| Carried out | account, id of the intention | that it was | it was not |
-| Deposit taken | id of the message | that it was | it was not |
-| Exit | id of the message | vault, amount, to whom | there is none |
-
-What a fact says when it is missing is never listed as a fact.
-
-**What a step has to satisfy.** *K* is the vault's claim on the away ledger. Home works out **from the signed body, or from the deposit, whose balance falls and whose rises, and by how much.** The rows the step changed must show exactly that. "Signed" goes by the devices in the state before. What a person has is their balance and the rows that are theirs, taken together.
-
-| | Rule | The attack it is against |
-|---|---|---|
-| 1 | Each person's *K*, and each thing's, falls and rises by just what the body or the deposit says, plus the fee, from whom it may be taken (below) to where fees go. Nobody else's changes | Somebody signs "100 to Bob", and new rules credit the thief. Also units out of nothing, balances in a table the reader does not name, and rows moved against their terms |
-| 2 | What falls was signed by a device of that person that may pay, or taken by a permission they gave, by no more than it has left | Money taken without its owner |
-| 3 | A deposit taken is one that home holds, of that amount, credited to whom it names. The fact that it was taken was not there, and never goes | An invented deposit, one used twice, or one credited to somebody else |
-| 4 | An exit arises only from a body or a permission's use that names it, with its amount and to whom. It never changes or goes | Another payee put into an exit, at once or while it waits to be paid |
-| 5 | A body counts only for the log, the domain and the rules it was signed for, or later ones if it allows that, and not after its last minute. The device's number moves up to that of the entry, or the intention was not yet carried out and now is. That mark goes only once the last minute named in its id is past | A true payment carried out elsewhere, again, or long after |
-| 6 | A person or a device changes only by an act that [Spec 13](13-people.md) §4 allows, and just as it says. That includes a step whose wait is over | A device of the committee's put in, which then signs the exit |
-| 7 | A permission arises only from a body its giver signed, and says what that says. What is left of it never grows, and falls by what it is used for | A permission nobody gave |
-| 8 | The step's time is not before that of the step ahead of it, and not after the time of the post at home | A thief's waiting change that is "due" at once |
-
-* **If a body is refused, nothing changes** but the fee and the mark that it was tried. The rules may refuse what they like. They cannot carry out half of it.
-* **Rule 8 is checked by home already** for the state as a whole: its time is not after the post's, and no step is after the state's (§4). It stands here since rules 5 and 6 rest on it, and home must check it for each step itself, whatever the rules say.
-* **Home reads what was signed itself.** Signed bytes mean what they meant under the rules they were signed for, never what later rules make of them. Home knows two forms: the plain payment and the general one. A release of home can add another, and the away ledger can use it from then on. Otherwise new rules could take a signature under something else for a payment.
-* **Fees: from whom, how much, and how often.**
-  - *From whom.* If the body is carried out, from the payer it names, who has signed it too, and otherwise from its sender. If it is refused, always from its sender ([Spec 13 §8.4](13-people.md)). From nobody else, also not from somebody whose permission it would have used.
-  - *How much.* No more than the ceiling. For a plain payment ([Spec 14 §3](14-TOPICS.md)) that stands in the vault's terms, and the general form names its own. A ledger without a ceiling cannot be followed.
-  - *How often.* Once for each number. A step may take a fee only if it also moves the number of the sender's device up to that of the entry. A refusal that moves no number is free. Otherwise new rules could "refuse" one signed body again and again, each time for the fee, until the account is empty.
-* **Permissions** are rows with terms, which home can read, and rights in the state of an `account`, which it can't: those belong to its program.
-* **Things speak for themselves.** What leaves a thing's account goes by its program's answer, within what the ask names, and home checks no more than that. New rules could run a program differently. That is the risk in §8.1.
-* **Not covered:** a device's daily limit. New rules could let a stolen phone pay more in a day than its owner allowed, up to everything it may pay from.
-
-**When the rules change,** the facts must be the same before and after. That is shown even if the tables stay as they are (`same`), unless the reader is the same module, by its hash. Otherwise the old bytes under a new reader would say something else. There are two passes, each in pieces of bounded size along the keys of one state that no longer changes, each piece starting where the one before it ended (§3.2):
-
-1. *Along the old state.* For each fact in a row, the new state holds the same fact in the row that the new `place` names. The facts are counted.
-2. *Along the new state.* The facts are only counted, by the same rule.
-
-Both passes name the same two finished roots, the old one and the new one.
-
-**The two numbers must be equal.** Every old fact is in the new state, no fact is counted twice since each has one name and one row, and there are as many new ones as old ones. So they are the same facts, and none was added. The second pass opens nothing in the old state. A piece carries the number so far, as it carries the place to go on from.
-
-* No fact is spread over several rows. A reader sees one row, so it could not say such a fact.
-* A row under a name that `place` does not give for it holds no fact, in either pass.
-* A row that only a client reads, or a contract's data, is no fact. The conversion may do with it what it likes, and that is the risk of §8.1.
-
-**A proof for all rows at once** can take the place of both passes later, for rules that bring one.
-
-**To be proved,** for *any* rules and *any* reader, also ones that somebody made up to steal: if every step and every change from a state that stood to a later one passes this check, then
-
-1. exits and all that is left in balances and rows never come to more of *K* than the deposits taken;
-2. whoever signed nothing, gave no permission, and whose list of keys has no step in between, has at least as much of *K* in the later state as in the earlier one, and the same devices;
-3. whoever signed loses at most what they signed, with the fee, and it reaches whom they named;
-4. each signed body took effect at most once;
-5. two passes with equal numbers mean the same facts.
-
-**The marks of what was carried out** lie in two halves by time, and the older one is emptied with one write ([Spec 14 §3](14-TOPICS.md)). Then a step does not show each mark that goes. So each half is a fact of its own, with the last minute of all marks in it, and it may be emptied only once that is past. A mark cannot be put into a half whose last minute is before its own. *To be tested:* something carried out just before a change of the rules is not carried out again after it.
+1. *Inside today's kernel:* the book becomes a crate of its own in `crates`, which the rules call and which knows nothing of them. The five sentences of §8.2 are proved about it. This needs nothing of Chronolog, and the kernel's outcomes stay the same on every scenario.
+2. *To measure:* what an entry costs with two layers above a contract, and how large a shown step gets.
+3. *With Chronolog's messages and gates:* rules, book and contracts become topics, and home judges the book's topic and those below it. The kernel's own ways to store, call and exchange contracts go.
 
 ## 9. Privacy
 
@@ -455,7 +370,7 @@ Striking is no longer a duty with a deadline: an open question is enough to keep
 
 **Not guaranteed:** that a payment away is not dropped before a state with it stood (§5); and that posts are made. Without posts the vault closes by its tip.
 
-**All of this is about one set of rules.** For a watch that follows a change (§8.1) it holds up to the last state under the old rules. After it, it holds for the new rules, and only as far as those deserve it.
+**All of this is about one set of rules,** today that of the whole away ledger and later that of its money book (§8), which the rules around it can't touch.
 
 ### 11.1 Proved
 
@@ -514,8 +429,8 @@ There used to be a table of all pairs, since each object had a guard that judged
 | 25 | Make a watcher take its own missing nodes for a false step, so that it asks in vain | `firstFalseStep` tells the two apart | Audit |
 | 26 | Hide a fault of the host behind "not in that state" | Chronolog checks the way to a row before the program runs, and a fault of the host is thrown on | Audit |
 | 27 | Fill the tree around somebody's rows, so that their request is too large | A step counts as what it could take at most, so neighbours do not count (§7.2) | Audit |
-| 28 | Have the voters change the rules, so that everyone's money can only leave by an old state | Nobody proposes or agrees unawares (§8). With §8.1 the vault goes on instead | Audit |
-| 28a | Have the voters change the rules, so that they pay the vault out to them | Home's own check of balances, persons and devices, the notice, and the way out for whoever asks for it. **Open until built,** and money inside contracts stays at risk (§8.1) | Design |
+| 28 | Have the voters change the rules, so that everyone's money can only leave by an old state | Nobody proposes or agrees unawares (§8). With the money book the vault goes on instead (§8.4) | Audit |
+| 28a | Have the voters change the rules, so that they pay the vault out to them | Rules can say no and move nothing: home runs the book and the contracts, never the rules (§8.2). **Open until built.** Today the vault closes | Design |
 | 29 | Post a false state, and use the post up, by showing its (false) steps or by striking it oneself, in the very transition in which the vault goes by it, long before its time | One wish in an entry, and one place that decides whether a post stands (`stands`). Before, two guards each relied on the other | Review |
 | 30 | Count what is lost by one contract as one's own deposit into another | What is lost is destroyed and goes to nobody. A vault counts a deposit by what its program said it must get | Audit |
 | 31 | Request a transaction so large that `Carried` can bring it, and `Refused`, which needs the rules beside it, cannot. No honest post could answer, so each would be struck, for its bond | A request takes no more than a transaction of the ledger may (§7.1) | Review |

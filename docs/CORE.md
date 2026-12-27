@@ -128,7 +128,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 
 1. Devices, permissions and helpers, as above.
 2. *Settled on 2026-12-24:* an object could lie with a holder *and* have a guard program. Now there are only rows and things with a program.
-3. A vault's own check knows eight kinds of facts (Spec 07 §8.2), because it knows what a person is. With writers it would need balance, writers, program, and what was carried out or sent.
+3. *Settled on 2026-12-27:* a vault needs no check of its own that knows what a person is. It goes by the money book and the contracts, and an account of several devices is a contract like any other (Spec 07 §8).
 4. *Settled on 2026-12-27:* the guards against "twice" were three and a bit. An entry in the log is the guard for a signature, so there are no running numbers. Who pays for an entry that others write signs that by itself, with a number of its own (Spec 15 §2).
 ## Before anything is built
 

@@ -21,6 +21,8 @@ Set by the owner: build the cleanest, most complete system. The project is not p
 
 Nobody else runs the checks: on GitHub `release.yml` only builds the package and publishes a new version. Run `pnpm check:all` (`scripts/check-all.ts`) before every commit that changes behavior, and record its summary in the commit or review. It fails closed: a missing tool or artifact, a skipped, todo or empty test, or any unexpected result exits non-zero.
 
+**What passed on just the same inputs isn't run again** (`scripts/passed.ts`): each suite, each model, the crates, the contracts' proofs, the reproducible builds and the proved apps are remembered by a hash of all they rest on, tools and installed packages included. A suite rests on the source it imports and on every file that is no TypeScript. If it starts programs, bundles, reads source as text or loads a module by a name it works out, it rests on everything. Whoever adds a helper to `KNOWN` there vouches that it reads no other source. The summary says how much was remembered. `--fresh` runs all of it: before a release, and after a change of `passed.ts` itself.
+
 | Step | What must hold |
 | :-- | :-- |
 | tools | node ≥ 24.5, as Chronolog needs (`.npmrc` names the one pnpm fetches and runs the scripts with), pnpm, `lake` (elan), `cargo` from `~/.cargo/bin` (rustup, honours `rust-toolchain.toml`), `java`, `dafny` 4.11 or later, `node_modules` installed |

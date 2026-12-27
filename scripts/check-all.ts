@@ -12,6 +12,9 @@
 // Independent steps run side by side within one budget of worker threads; the tests wait for the Lean
 // build, whose oracle they run. The first failure stops everything still running.
 //
+// What passed before on just the same inputs isn't run again (scripts/passed.ts): a suite rests on what it imports, a model on its text, the crates on all of theirs. The summary
+// says what was remembered. --fresh runs everything, as before a release.
+//
 // Options: --workers=N (the budget all steps share, 1 to 4, default 3).
 // --part=code (types, Lean, tests, WASM, contracts) or --part=models-I/N (every Nth model, from the Ith) runs a part, so that
 // parts can run side by side on another machine. All of `code` and models-1/N to models-N/N together are the whole check.
@@ -21,8 +24,9 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Passed, restsOf, treeHash, type Rests } from './passed.js'
 
 interface TlcModel {
   readonly spec: string
@@ -90,7 +94,7 @@ const part = process.argv.find(a => a.startsWith('--part='))?.slice(7)
 const shareMatch = /^models-([1-9])\/([1-9])$/.exec(part ?? '')
 const share: readonly [number, number] | undefined = shareMatch ? [Number(shareMatch[1]), Number(shareMatch[2])] : undefined
 if (part !== undefined && part !== 'code' && !(share && share[0] <= share[1])) fail('--part must be code or models-I/N, with I from 1 to N')
-for (const a of process.argv.slice(2)) if (!/^--(workers|part)=/.test(a)) fail(`unknown option ${a}`)
+for (const a of process.argv.slice(2)) if (a !== '--fresh' && !/^--(workers|part)=/.test(a)) fail(`unknown option ${a}`)
 
 /** The TLA+ tools: the last stable release, pinned by digest (the rolling v1.8.0 asset is rebuilt nightly). */
 const TLA_TOOLS = {
@@ -261,6 +265,13 @@ if (!share) for (const name of ['AENEAS', 'AENEAS_LEAN'] as const) if (!existsSy
 if (!existsSync(join(root, 'node_modules'))) fail('node_modules missing: run `pnpm install --frozen-lockfile`')
 ok('tools', tools.join('; '))
 
+// --- what passed before --------------------------------------------------------------------------
+const CACHE = process.env.CHRONOLOG_LEDGER_CACHE ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'chronolog-ledger')
+const passed = new Passed(root, join(CACHE, 'passed'), [process.platform, process.arch, ...tools, ...['scripts/check-all.ts', 'scripts/passed.ts', 'pnpm-lock.yaml'].map(f => readFileSync(join(root, f), 'utf8'))], process.argv.includes('--fresh'))
+/** Chronolog as it is installed, by its bytes and not by the lockfile, since a build of our own may have been put there. */
+const CHRONOLOG = treeHash(['node_modules/.pnpm/node_modules/@chronolog', 'packages/runtime/node_modules/@chronolog'].flatMap(f => (existsSync(join(root, f)) ? readdirSync(join(root, f)).sort().map(name => join(root, f, name)) : [])))
+const files = passed.files(), below = (...folders: string[]): string[] => files.filter(f => folders.some(folder => f === folder || f.startsWith(folder + '/')))
+
 // --- typecheck ---------------------------------------------------------------------------------
 async function checkTypes(): Promise<void> {
   const r = await run('pnpm', ['-s', 'typecheck'])
@@ -296,8 +307,12 @@ async function checkLean(): Promise<void> {
     const apps = await run('lake', ['build', '--wfail'], { cwd: join(root, 'formal', name), threads: 2 })
     if (apps.status !== 0) fail(`formal/${name}\n${apps.out.slice(-4000)}`)
   }
-  const made = await run('pnpm', ['-s', 'ui', 'all'], { threads: Math.min(2, workers), env: { ...env, UI_WORKERS: String(Math.min(2, workers)) } })
-  if (made.status !== 0) fail(`the apps' programs, specs and releases\n${made.out.slice(-4000)}`)
+  // It bundles much of the source, so it rests on all of that. The tests read what it leaves
+  await passed.once('apps', { on: [...below('formal/ui', 'formal/pay', 'crates'), ...files.filter(f => f.startsWith('packages/') && !f.endsWith('.test.ts')), 'package.json', 'tsconfig.json', 'tsconfig.base.json'], also: [CHRONOLOG], leaves: ['formal/ui/out', 'formal/pay/out'] }, async () => {
+    const made = await run('pnpm', ['-s', 'ui', 'all'], { threads: Math.min(2, workers), env: { ...env, UI_WORKERS: String(Math.min(2, workers)) } })
+    if (made.status !== 0) fail(`the apps' programs, specs and releases\n${made.out.slice(-4000)}`)
+    return 'made'
+  })
   const axioms = await run('lake', ['env', 'lean', 'CheckAxioms.lean'], { cwd: lean })
   if (axioms.status !== 0) fail(`CheckAxioms.lean\n${axioms.out}`)
   ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; ${axioms.out.trim()}`)
@@ -306,11 +321,36 @@ async function checkLean(): Promise<void> {
 // --- tests, once the Lean oracle they run is built ----------------------
 const testWorkers = Math.min(2, workers)
 // Vitest's own process works too: starved, it loses touch with its workers (`Timeout calling "onTaskUpdate"`).
+/** What vitest loads for each suite without any of them importing it. */
+const SETUP = ['vitest.config.ts', 'scripts/build-rust.ts', 'packages/ledger-program/src/rust.ts', 'conformance/turn.ts']
+/** Files that start programs, but only those of `crates` and `formal`, which every suite rests on. */
+const KNOWN = new Set(['packages/ledger-program/src/rust.ts', 'conformance/rust-oracle.ts', 'conformance/ledger-fixtures.ts'])
 async function checkTests(): Promise<void> {
+  const suites = files.filter(f => /^(packages|conformance|examples|scripts)\/.*\.test\.ts$/.test(f))
+  for (const suite of VECTOR_SUITES) if (!suites.includes(suite)) fail(`suite that compares Lean and Rust is not there: ${suite}`)
+  const all = new Map<string, { readonly rests: Rests; readonly key: string; said: string | null }>()
+  for (const suite of suites) {
+    const rests = { on: [...SETUP, ...(await restsOf(root, suite, files, KNOWN)).on], also: [CHRONOLOG], leaves: ['formal/ui/out', 'formal/pay/out'] }, name = `suite ${suite}`
+    all.set(suite, { rests, key: passed.key(name, rests), said: passed.recall(name, rests) })
+  }
+  const open = suites.filter(s => all.get(s)?.said === null)
+  if (open.length > 0) for (const [suite, count] of await runSuites(open)) {
+    const it = all.get(suite)
+    if (!it) fail(`a suite ran that nobody asked for: ${suite}`)
+    it.said = String(count)
+    passed.keep(`suite ${suite}`, it.rests, it.key, it.said)
+  }
+  const missing = suites.filter(s => !(Number(all.get(s)?.said) > 0))
+  if (missing.length) fail(`suites that did not run: ${missing.join(', ')}`)
+  const tests = [...all.values()].reduce((n, x) => n + Number(x.said), 0)
+  ok('tests', `${suites.length} files, ${tests}/${tests} passed, none skipped (${suites.length - open.length} files as before); among them ${VECTOR_SUITES.map(s => s.slice(12, -8)).join(', ')}`)
+}
+/** Runs these, and says how many tests each has. */
+async function runSuites(suites: readonly string[]): Promise<Map<string, number>> {
   const scratch = mkdtempSync(join(tmpdir(), 'check-all-'))
   try {
     const report = join(scratch, 'vitest.json')
-    const t = await run('pnpm', ['-s', 'exec', 'vitest', 'run', `--maxWorkers=${testWorkers}`, '--reporter=default',
+    const t = await run('pnpm', ['-s', 'exec', 'vitest', 'run', ...suites, `--maxWorkers=${testWorkers}`, '--reporter=default',
       '--reporter=json', `--outputFile.json=${report}`], { threads: testWorkers + 1 })
     if (!existsSync(report)) fail(`vitest wrote no report\n${t.out.slice(-4000)}`)
     const json = JSON.parse(readFileSync(report, 'utf8')) as VitestReport
@@ -322,23 +362,18 @@ async function checkTests(): Promise<void> {
     if (notPassed.length) fail(`tests not run (${notPassed.length}): no skip, todo or pending counts as evidence\n  ` +
       notPassed.map(a => `${a.status}: ${a.fullName}`).join('\n  '))
     if (emptyFiles.length || tests.length === 0) fail(`empty test files: ${emptyFiles.join(', ') || '(no tests at all)'}`)
-    for (const suite of VECTOR_SUITES) {
-      const ran = tests.filter(a => a.file === join(root, suite))
-      if (ran.length === 0) fail(`suite that compares Lean and Rust did not run: ${suite}`)
-    }
-    ok('tests', `${json.testResults.length} files, ${tests.length}/${tests.length} passed, none skipped; ` +
-      `among them ${VECTOR_SUITES.map(s => s.slice(12, -8)).join(', ')}`)
+    return new Map(json.testResults.map(f => [relative(root, f.name), f.assertionResults.length]))
   } finally { rmSync(scratch, { recursive: true, force: true }) }
 }
 
 // --- WASM --------------------------------------------------------------------------------------
-async function checkWasm(): Promise<void> {
+async function checkWasm(): Promise<string> {
   // Lints that the crates themselves deny: no cast may give another number on a machine of another width
   const lint = await run('cargo', ['clippy', '--quiet', '--locked', '--workspace', '-j', '2', '--', '-A', 'clippy::all'], { cwd: join(root, 'crates') })
   if (lint.status !== 0) fail(`cargo clippy\n${lint.out}`)
   const wasm = await run('scripts/check-module.sh', [])
   if (wasm.status !== 0 || !/OK: reproducible and pinned/.test(wasm.out)) fail(`wasm:check\n${wasm.out}`)
-  ok('wasm', `reproducible and pinned (${/OK.*: (.*)/.exec(wasm.out)?.[1] ?? ''})`)
+  return `reproducible and pinned (${/OK.*: (.*)/.exec(wasm.out)?.[1] ?? ''})`
 }
 
 // --- the modules, which the tests of the crates and those of the packages both run. They are of these very sources, whatever an earlier build left behind -----
@@ -351,21 +386,21 @@ async function buildModules(): Promise<void> {
 
 // --- Rust --------------------------------------------------------------------------------------
 /** The tests beside the Rust itself. Every one runs: none is ignored, and none goes unbuilt. */
-async function checkRust(): Promise<void> {
+async function checkRust(): Promise<string> {
   const r = await run('cargo', ['test', '--release', '--locked', '--workspace', '--no-fail-fast', '-j', '2'], { cwd: join(root, 'crates'), threads: 2 })
   const results = [...r.out.matchAll(/^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)]
-  const passed = results.reduce((n, x) => n + Number(x[2]), 0)
-  if (r.status !== 0 || passed === 0 || results.some(x => x[1] !== 'ok' || x[3] !== '0' || x[4] !== '0')) fail(`cargo test\n${r.out.slice(-6000)}`)
-  ok('rust', `${passed}/${passed} tests of the crates passed, none ignored`)
+  const count = results.reduce((n, x) => n + Number(x[2]), 0)
+  if (r.status !== 0 || count === 0 || results.some(x => x[1] !== 'ok' || x[3] !== '0' || x[4] !== '0')) fail(`cargo test\n${r.out.slice(-6000)}`)
+  return `${count}/${count} tests of the crates passed, none ignored`
 }
 
 // --- contracts ---------------------------------------------------------------------------------
-async function checkContracts(): Promise<void> {
+async function checkContracts(): Promise<string> {
   const proofs = ['contracts', 'examples'].flatMap(kind => readdirSync(join(root, 'crates', kind)).filter(name => existsSync(join(root, 'crates', kind, name, 'proof')))).sort()
   const r = await run('scripts/contracts.sh', ['prove'], { threads: workers })
   const proved = [...r.out.matchAll(/^(\w+): (\d+) theorems$/gm)].map(x => x[1] ?? '').sort()
   if (r.status !== 0 || proofs.length === 0 || proved.join() !== proofs.join()) fail(`contracts\n${r.out.slice(-6000)}`)
-  ok('contracts', `proved about the Rust itself: ${r.out.trim().split('\n').filter(l => / theorems$/.test(l)).sort().join(', ')}`)
+  return `proved about the Rust itself: ${r.out.trim().split('\n').filter(l => / theorems$/.test(l)).sort().join(', ')}`
 }
 
 // --- laws of our TypeScript --------------------------------------------------------------------
@@ -389,7 +424,7 @@ async function checkSums(): Promise<void> {
 
 // --- TLC ---------------------------------------------------------------------------------------
 async function checkModels(): Promise<void> {
-  const cache = process.env.CHRONOLOG_LEDGER_CACHE ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'chronolog-ledger')
+  const cache = CACHE
   const jar = join(cache, `tla2tools-${TLA_TOOLS.sha256.slice(0, 16)}.jar`)
   const digest = (path: string): string => createHash('sha256').update(readFileSync(path)).digest('hex')
   if (!existsSync(jar)) {
@@ -432,8 +467,10 @@ async function checkModels(): Promise<void> {
     return { violated }
   }
 
+  /** Both checkers and all modules: which of them a model extends isn't looked up. */
+  const model = (m: TlcModel): Promise<string> => passed.once(`model ${m.config}`, { on: files.filter(f => /^formal\/tla\/[^/]*\.tla$/.test(f) || f === `formal/tla/${m.config}.cfg`), also: [JSON.stringify(m), TLA_TOOLS.sha256] }, () => runModel(m))
   /** Run one model with both checkers; returns its line for the summary. */
-  async function model(m: TlcModel): Promise<string> {
+  async function runModel(m: TlcModel): Promise<string> {
     // TLC unpacks its modules into the temporary folder, where another run would write over them
     const meta = mkdtempSync(join(tmpdir(), 'tlc-'))
     try {
@@ -463,8 +500,12 @@ async function checkModels(): Promise<void> {
 
 const code = (): Promise<void>[] => {
   const built = buildModules()
-  return [checkTypes(), Promise.all([checkLean(), built]).then(checkTests), checkWasm(), built.then(checkRust), built.then(checkContracts), checkSums()]
+  // The tests of the crates read what the suites write down for them too
+  const remember = async (name: string, on: readonly string[], also: readonly string[], check: () => Promise<string>) => { ok(name, await passed.once(name, { on, also }, check)) }
+  const rust = () => remember('rust', [...below('crates', 'conformance', 'formal/lean')], [], checkRust), proofs = () => remember('contracts', below('crates', 'scripts/contracts.sh'), [env.AENEAS ?? '', env.AENEAS_LEAN ?? ''], checkContracts)
+  return [checkTypes(), Promise.all([checkLean(), built]).then(checkTests), remember('wasm', below('crates', 'scripts/check-module.sh'), [], checkWasm), built.then(rust), built.then(proofs), checkSums()]
 }
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
 console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
 for (const r of results) console.log(`  ok  ${r}`)
+if (passed.remembered.length) console.log(`  ${passed.remembered.length} of these checks passed before on the same inputs and did not run again (--fresh runs all)`)

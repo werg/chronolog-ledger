@@ -26,7 +26,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['packages/**/*.test.ts', 'conformance/**/*.test.ts', 'examples/**/*.test.ts'],
+    include: ['scripts/**/*.test.ts', 'packages/**/*.test.ts', 'conformance/**/*.test.ts', 'examples/**/*.test.ts'],
     environment: 'node',
     globalSetup: ['scripts/build-rust.ts'],
     setupFiles: ['conformance/turn.ts'],

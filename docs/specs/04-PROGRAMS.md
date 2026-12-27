@@ -1,6 +1,6 @@
 # 04 — Programs: how a contract speaks
 
-It owns the ask, the question, the answer and what a program costs. Contracts are ordinary WebAssembly programs, decided by the owner on 2026-12-23; the ledger's own contract language is gone. Why most things need no program at all, and which need laws and a proof, is [17-LAWS.md](17-LAWS.md). Code: `crates/ledger/src/ask.rs`; for whoever writes one, `crates/contract`; the contracts there are, `crates/contracts`; in Lean, `formal/lean/ChronologLedger/Asks.lean`. What of it runs is said in §8.
+It owns the ask, the question, the answer and what a program costs. Contracts are ordinary WebAssembly programs, decided by the owner on 2026-12-23; the ledger's own contract language is gone. Why most things need no program at all, and which need laws and a proof, is [17-LAWS.md](17-LAWS.md). Code: `crates/ledger/src/ask.rs`; for whoever writes one, `crates/contract`; the contracts there are, `crates/contracts`; in Lean, `formal/lean/ChronologLedger/Asks.lean`. What of it runs is said in §8. **Decided and not built:** a contract becomes a topic of its own below the ledger, and asks the ledger for what it wants (§10). Until then this page says how it is.
 
 ## 1. The idea
 
@@ -173,3 +173,32 @@ On a log Chronolog's host runs them (`examples/fund/fund-log.test.ts`, `packages
 | Theorems about contracts in CRL | proofs about the Rust, for those that pool or choose. About the others nothing is proved |
 
 **What is lost:** that one small evaluator, proved to end, is all there is to trust. Now it is Chronolog's rewriting and the engine. The ledger rests on both already, since its own rules run there.
+
+## 10. Contracts as topics below the ledger
+
+*Decided by the owner on 2026-12-27. Not built: messages and gates between topics are Chronolog's to build, after its topic tree.*
+
+Today a contract's state lies in its account's topic, but for Chronolog the program of that topic is the ledger. The contract's code is known to the ledger alone, which adds, calls, exchanges and reads it by ways of its own (§2 to §5). Chronolog has all of these for topics. The second set goes.
+
+**Between the ledger's rules and its contracts lies the money book** ([07 §8](07-DISPUTES.md), decided the same day). What this section calls the ledger is two topics, one above the other: the rules, which look at the form, the fee and who may enter, and can say no; and the book, which asks the contracts, hears them and keeps the balances. So the gate around the contracts is the book's, and that around the book is the rules'.
+
+**A contract is an ordinary topic below the ledger, with its own program and its own state.** Its program gives its new state and messages, such as "pay Ann 5 from my account". The ledger is an ordinary topic too, with a **gate** around what is below it: nothing that goes in or out there passes it by. A gate has two halves, and each is called at most once for an entry:
+
+1. *In, before the contracts.* The ledger looks at the entry's form, who signed, whether the fee is covered, whether the rows are there and whether each program was let in under its laws ([17](17-LAWS.md)). So nobody has others run programs for nothing. It hands each contract the deal as it stands (`Question`, §3), so a contract knows nothing of the ledger's rows, and changes nothing yet.
+2. *The contracts,* each once, on its state from before the entry. None hears another's answer.
+3. *Out, after them.* The ledger gets all messages at once, and hears which contracts failed. It goes by its rules: each takes only what is its own, nothing made and nothing lost. It says yes; or no; or no but for its own change, which is the fee.
+
+All of it counts or none. Down and up are no circle, since the two halves are two steps. **No topic waits for another in the middle of its run,** so nobody finds one half done. A contract that wants to hear what came of it reads it, or gets a message of a later entry.
+
+What has to hold:
+
+- **Each state has one author.** The ledger never writes a contract's state, and a contract never the ledger's. Balances are the ledger's. A gate never changes what somebody signed.
+- **A contract's program is exchanged by its present program's word alone,** within the laws it is under. Else whoever owns the topic could put in one that pays them everything. Beginning a contract and exchanging its program are messages like any other, so both pass the gate.
+- **The topics that an entry touches follow from its bytes,** those of other contracts that it reads too. So contracts that have nothing to do with each other run side by side.
+- **What an entry can count follows from its bytes:** it names the units for each contract, and pays for all of them.
+- **Within one domain only.** Between domains nothing happens in one step: that is what [06](06-COMPOSITION-AND-MINIMAL-CORE.md) is for.
+- **Where others check steps** ([07](07-DISPUTES.md)), contracts are WebAssembly without imports, the entry names the rows they read and write, and which program a topic has can be shown from the state. That replay should be Chronolog's, for every topic with a gate above it. On other ledgers a contract can be any program that Chronolog runs.
+
+**Contracts that others extend.** Whatever a ledger can do for contracts, a contract can do for topics below itself: hold a gate, hand down a question, take messages, and set laws for all that is below ([17 §13](17-LAWS.md)). So a fund is a contract with a place for strategies below it, a market one with a place for ways to set a price, and a group's account one with a place for its rules. Who may put something there is the contract's to say, and what it has to keep is said once, for all that will ever come. The slot for a submitted program that the kernel has for this today (`laws`, the owner's part around it) goes.
+
+Open, to be measured before anything is built: what a step costs if balance and state are two topics and no longer one, and what each gate more on the way costs.
