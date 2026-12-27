@@ -61,10 +61,10 @@ try {
     if (await readFile(radixFile, 'utf8') !== written(radixTableOf())) throw new Error('formal/ui/Ui/radix.json is of other libraries than those that are installed. Make it anew: ui elements')
     // Its libraries are built once, before both need them
     await one('lists')
-    // Pre-build each Lean package once sequentially so parallel workers never clobber `.lake/build` on clean checkouts
+    // Every app is built before the lanes begin: one may import another, and two builds of one module at once lose its files
     const formalDirs = await readdir(formal)
-    const pkgs = [...new Set(APPS.map(name => `${formal}${formalDirs.find(dir => existsSync(`${formal}${dir}/${name}.lean`)) ?? 'ui'}/`))]
-    for (const pkgDir of pkgs) await run('lake', ['build'], { cwd: pkgDir, maxBuffer: 2 ** 30 })
+    const homeOf = (name: string) => `${formal}${formalDirs.find(dir => existsSync(`${formal}${dir}/${name}.lean`)) ?? 'ui'}/`
+    for (const cwd of new Set(APPS.map(homeOf))) await run('lake', ['build', ...APPS.filter(name => homeOf(name) === cwd)], { cwd, maxBuffer: 2 ** 30 })
     // Each `leanexport` + `lean-program` can peak at ~3 GB; cap lanes tightly (max 2, or UI_WORKERS) so the machine never OOMs
     const cap = Number(process.env['UI_WORKERS'] ?? 2)
     const left = [...APPS], lanes = Math.max(1, Math.min(left.length, cap, Math.floor(process.availableMemory() / 6e9)))
