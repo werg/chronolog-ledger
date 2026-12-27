@@ -258,25 +258,25 @@ const tools = [
   need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)', join(root, 'crates')),
   need('java', ['-version'], 'java (for TLC)'),
   need('sha256sum', ['--version'], 'sha256sum (wasm:check)'),
-  ...share ? [] : [`dafny ${dafny}`],
 ]
 // What turns the contracts' Rust into Lean, for the proofs about them (scripts/contracts.sh)
 if (!share) for (const name of ['AENEAS', 'AENEAS_LEAN'] as const) if (!existsSync(env[name] ?? '')) fail(`missing tool: ${name} has to name a folder, see scripts/contracts.sh`)
 if (!existsSync(join(root, 'node_modules'))) fail('node_modules missing: run `pnpm install --frozen-lockfile`')
-ok('tools', tools.join('; '))
+ok('tools', [...tools, ...share ? [] : [`dafny ${dafny}`]].join('; '))
 
 // --- what passed before --------------------------------------------------------------------------
 const CACHE = process.env.CHRONOLOG_LEDGER_CACHE ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'chronolog-ledger')
+// Without the tools that only some parts of the check need: what one part remembers has to count for the others
 const passed = new Passed(root, join(CACHE, 'passed'), [process.platform, process.arch, ...tools, ...['scripts/check-all.ts', 'scripts/passed.ts', 'pnpm-lock.yaml'].map(f => readFileSync(join(root, f), 'utf8'))], process.argv.includes('--fresh'))
 /** Chronolog as it is installed, by its bytes and not by the lockfile, since a build of our own may have been put there. */
 const CHRONOLOG = treeHash(['node_modules/.pnpm/node_modules/@chronolog', 'packages/runtime/node_modules/@chronolog'].flatMap(f => (existsSync(join(root, f)) ? readdirSync(join(root, f)).sort().map(name => join(root, f, name)) : [])))
 const files = passed.files(), below = (...folders: string[]): string[] => files.filter(f => folders.some(folder => f === folder || f.startsWith(folder + '/')))
 
 // --- typecheck ---------------------------------------------------------------------------------
-async function checkTypes(): Promise<void> {
+async function checkTypes(): Promise<string> {
   const r = await run('pnpm', ['-s', 'typecheck'])
   if (r.status !== 0) fail(`typecheck\n${r.out.slice(-6000)}`)
-  ok('typecheck', 'tsc --noEmit & check-no-js exit 0')
+  return 'tsc --noEmit & check-no-js exit 0'
 }
 
 // --- Lean --------------------------------------------------------------------------------------
@@ -408,7 +408,9 @@ async function checkContracts(): Promise<string> {
 async function checkSums(): Promise<void> {
   const files = need('git', ['ls-files', '-co', '--exclude-standard', '-z', '*.ts', '*.tsx'], 'git').split('\0').filter(f => f !== '' && existsSync(join(root, f)) && /^\s*\/\/@ verify$/m.test(readFileSync(join(root, f), 'utf8')))
   if (files.length === 0) fail('dafny: no file with `//@ verify`')
-  const proved = await Promise.all(files.map(async file => {
+  // It reads the types of what a file imports, too
+  const on = [...below('formal/dafny'), ...passed.files().filter(f => /^packages\/[^/]+\/src\/.*\.tsx?$/.test(f) && !f.includes('.test.'))]
+  const proved = await Promise.all(files.map(file => passed.once(`dafny ${file}`, { on, also: [dafny, CHRONOLOG] }, async () => {
     const source = readFileSync(join(root, file), 'utf8')
     if (/^.*\/\/@\s*(assume|extern|skip|havoc|autohavoc|impure)\b/m.test(source)) fail(`dafny: ${file} assumes something instead of proving it`)
     const generated = join(root, 'formal/dafny', file.replace(/\.tsx?$/, '.dfy.gen'))
@@ -418,7 +420,7 @@ async function checkSums(): Promise<void> {
     if (r.status !== 0 || count === 0) fail(`dafny: ${file}\n${r.out.slice(-6000)}`)
     if (readFileSync(generated, 'utf8') !== before) fail(`dafny: ${generated} was not that of ${file}; it is now, look at it and commit it`)
     return `${file} ${count} obligations`
-  }))
+  })))
   ok('dafny', `proved about the TypeScript itself: ${proved.sort().join(', ')}`)
 }
 
@@ -503,7 +505,7 @@ const code = (): Promise<void>[] => {
   // The tests of the crates read what the suites write down for them too
   const remember = async (name: string, on: readonly string[], also: readonly string[], check: () => Promise<string>) => { ok(name, await passed.once(name, { on, also }, check)) }
   const rust = () => remember('rust', [...below('crates', 'conformance', 'formal/lean')], [], checkRust), proofs = () => remember('contracts', below('crates', 'scripts/contracts.sh'), [env.AENEAS ?? '', env.AENEAS_LEAN ?? ''], checkContracts)
-  return [checkTypes(), Promise.all([checkLean(), built]).then(checkTests), remember('wasm', below('crates', 'scripts/check-module.sh'), [], checkWasm), built.then(rust), built.then(proofs), checkSums()]
+  return [remember('typecheck', files.filter(f => /\.[cm]?[jt]sx?$|\.json$/.test(f)), [CHRONOLOG], checkTypes), Promise.all([checkLean(), built]).then(checkTests), remember('wasm', below('crates', 'scripts/check-module.sh'), [], checkWasm), built.then(rust), built.then(proofs), checkSums()]
 }
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
 console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
