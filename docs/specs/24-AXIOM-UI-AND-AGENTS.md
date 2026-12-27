@@ -57,7 +57,7 @@ Release: the export of the app and its theorems, packed (`ui release Board keeps
   ├─ for each spec: `lean-second` (con-ron) checks the same proofs
   ▼
 The program as the kernel read it: the same bytes for each spec, or nothing at all
-  │  localVerified
+  │  chosen
   ▼
 The app's own Worker, with the Guard beside the key as for every app (`guard.wasm`)
 ```

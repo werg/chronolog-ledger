@@ -26,6 +26,7 @@ interface Ask {
   thing: Bytes32 | null        // null: a new one begins here
   program: Bytes32             // the one its asker has agreed to
   laws: Bytes32 | null         // the laws the thing is under, to which any program it ever has must have been let in (Spec 17 §5)
+  nextLaws: Bytes32 | null     // the laws that it may go over to here, by its own word (Spec 17 §8)
   instead: { program: Bytes32; rest: Bytes32 } | null   // its own program was convicted, and `program` is the way out that its laws name (Spec 17 §6)
   input: Uint8Array            // what is wanted of it, in the program's own words. At most 16 KiB
   units: U32                   // the most work it may take, all of which is paid for
@@ -73,6 +74,7 @@ type Answer = { kind: 'no'; number: U32 } | { kind: 'yes'
   wants: { of: Bytes32; amount: U256; form: RowTerms | null }[]      // what it must get from others in all. At most 16
   state: { at: U32; value: Uint8Array | null }[]                     // by the place in `reads`, rising. null: the row goes
   becomes: Bytes32 | null                                            // the program it has from now on, which the entry brings
+  laws: Bytes32 | null                                               // those it is under from now on, which the ask names as `nextLaws`
   once: boolean                                                      // the mark of what the entry carries out may lie with it (Spec 03 §2.1)
   over: boolean                                                      // it is no thing any more
 }
@@ -84,6 +86,7 @@ type Answer = { kind: 'no'; number: U32 } | { kind: 'yes'
 - **Anything else is no answer** (`ask:no_answer`): it trapped, ran out of work or memory, wrote something that is no answer, or isn't a program that Chronolog runs. All devices see that alike. So a program is only looked at for its size (256 KiB at most) and its first four bytes when it is added: one that can't run never answers.
 - *`once`* is no unless a program says otherwise. It says yes only where those speak who may decide everything about the thing, since that uses up the id for all of them.
 - *`becomes`* lets a thing go over to another program, by its present program's word.
+- *`laws`* lets it go over to other laws ([17](17-LAWS.md) §8). The program that it has from then on must have been let in under them, whether that is another one or stays (`program:not_admitted`, `program:convicted`). Laws can be exchanged for others and never dropped.
 - *Money that is still in the account of a thing that is over* can't be taken out by anybody. So a program hands out everything first.
 
 ## 5. How it is run

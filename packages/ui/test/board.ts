@@ -6,11 +6,13 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { buildTry } from '../src/build.js'
 
 const [engine = 'chromium', shots] = process.argv.slice(2), made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
-const files = await buildTry({ program: new TextDecoder().decode(await made('Board.program')), module: 'Board', title: 'Tasks', release: { spec: await made('Board.spec.json'), release: await made('Board.release') } })
+const law = await made('Board.spec.json')
+const files = await buildTry({ program: new TextDecoder().decode(await made('Board.program')), module: 'Board', title: 'Tasks', release: { spec: law, release: await made('Board.release'), other: new Uint8Array(gzipSync(gunzipSync(await made('Board.release')), { level: 1 })) } })
 const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch(), page = await browser.newPage({ viewport: { width: 1600, height: 900 } }), errors: string[] = []
 if (shots) await mkdir(shots, { recursive: true })
 try {
@@ -29,7 +31,8 @@ try {
     // Playwright's WebKit ends a drag without `pointercancel` and `dragend`, and leaves out the next `pointerdown`
     if (engine === 'webkit') await page.mouse.click(5, 5)
   }
-  await step('open', async () => { await page.goto('http://localhost:8123/'); await a.getByText('New card').waitFor(); await b.getByText('New card').waitFor() })
+  // Both kernels look at the release here first
+  await step('open', async () => { await page.goto('http://localhost:8123/'); for (const who of [a, b]) await who.getByText('New card').waitFor({ timeout: 60_000 }) })
   for (const title of ['Write the plan', 'Read the proofs', 'Try it on a phone']) await step(`Ada adds “${title}”`, async () => {
     await a.getByRole('button', { name: 'New card' }).click()
     await dialog.waitFor(); await page.waitForTimeout(260)
@@ -108,6 +111,25 @@ try {
     await page.evaluate(() => document.getElementById('spoof')?.remove())
     await page.waitForTimeout(250)
     await rmBtn.click(); await gone(); await a.getByText('Try it on a phone').waitFor({ state: 'detached' })
+  })
+  await step('Ada runs the app that Bea offers, once her device has checked it', async () => {
+    await a.getByText('The app of this page').click(); await b.getByText('The app of this page').click()
+    for (const who of [a, b]) await who.getByRole('radio', { name: /own/u, checked: true }).waitFor()
+    await shot('others')
+    await a.getByRole('radio', { name: /Another board/u }).click()
+    await a.getByRole('button', { name: 'Use it' }).click({ timeout: 60_000 })
+    await lane(a, 'Doing').getByText('Write the plan').waitFor()
+    await a.getByText('The app of this page').click(); await a.getByRole('radio', { name: /Another board/u, checked: true }).waitFor(); await shot('other')
+    assert(await b.getByRole('button', { name: 'Use it' }).count() === 0)
+  })
+  await step('Ada asks something of any app here, and only what the app has a proof of is taken', async () => {
+    const file = a.getByLabel('Add a law from a file')
+    await file.setInputFiles({ name: 'mine.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...JSON.parse(new TextDecoder().decode(law)) as object, theorem: 'Board.mine' })) })
+    await a.getByText('This law is not taken: missing:Board.mine').waitFor({ timeout: 60_000 })
+    await file.setInputFiles({ name: 'asked.json', mimeType: 'application/json', buffer: Buffer.from(law) })
+    await a.getByRole('button', { name: 'Take back' }).waitFor({ timeout: 60_000 }); await shot('laws')
+    await lane(a, 'Doing').getByText('Write the plan').waitFor()
+    await a.getByRole('button', { name: 'Take back' }).click(); await a.getByRole('button', { name: 'Take back' }).waitFor({ state: 'detached' })
   })
   assert.deepEqual(errors, [])
   console.log(`${engine}: passed`)

@@ -8,7 +8,7 @@ describe('on-log law-governed contract admission (Spec 17 §5-6)', () => {
   it('commits, admits by L + 1 checker claims, executes the contract, and stops on conviction', async () => {
     const alice = testSigner('alice')
     const checkers = [testSigner('c1'), testSigner('c2'), testSigner('c3')].sort((a, b) => compareBytes(a.principalId, b.principalId))
-    const yes = ProgramAnswer.encode({ kind: 'yes', once: false, over: false, state: [{ at: 0, value: utf8('ok') }], takes: [], wants: [], becomes: null })
+    const yes = ProgramAnswer.encode({ kind: 'yes', once: false, over: false, state: [{ at: 0, value: utf8('ok') }], takes: [], wants: [], becomes: null, laws: null })
     // `obedient` answers what it is told to.
     const { id: moduleHash, bytes } = program('obedient')
     const spec: LawsSpec = {

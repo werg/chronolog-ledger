@@ -16,7 +16,7 @@ import { CommandGuard } from './guard.js'
 import { GuardWorkerController } from './workers.js'
 import { second } from './check.js'
 import { checkers } from './lean.js'
-import { localVerified, verifyAlternativeUi } from './local-verify.js'
+import { verifyAlternativeUi } from './local-verify.js'
 import { serveApp } from './serve.js'
 import { QUICK, translate, type Lean } from './translate.js'
 import { find, labelled, readOf, textsOf, Trial, type Which } from './testing.js'
@@ -187,11 +187,11 @@ describe('the Guard', () => {
     expect(guard.means(known(task('a', 'x')), ['write', 'a', 'x', '', 'x', 'Zeile \u{1F600}\n'.repeat(20_000)])).not.toBeNull()
   })
 
-  it('verifies alternative UIs locally on the device without needing publisher rights', async () => {
+  it('checks an app on the device itself, against at least one spec', async () => {
     const [release, spec] = await Promise.all([readBytes('Board.release'), readBytes('Board.spec.json')]), verified = await verifyAlternativeUi({ module: 'Board', release, specs: [spec], checkers: await checkers() })
     expect(verified.program).toBe(await read('Board'))
-    const src = localVerified(verified, async code => ({ code }) as unknown as AppModule)
-    expect(((await src.get(null as never)) as unknown as { code: string }).code).toBe(verified.code)
+    expect(verified.code).toBe(makeApp(verified.program, 'Board').device)
+    await expect(verifyAlternativeUi({ module: 'Board', release, specs: [], checkers: await checkers() })).rejects.toThrow('Nothing is asked')
   }, 60_000)
 
   it('is looked at by a second kernel, which takes no proof on trust but those that its spec has pinned', async () => {

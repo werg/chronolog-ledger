@@ -90,7 +90,7 @@ export type Holding = ReturnType<typeof has>
 /** The program that answers whatever its input is (`crates/obedient`), so that a scenario writes the answers itself. */
 export const obedient = program('obedient')
 export type Yes = codec.Of<typeof ProgramAnswer> & { kind: 'yes' }
-export const YES: Yes = { kind: 'yes', once: false, over: false, state: [], takes: [], wants: [], becomes: null }
+export const YES: Yes = { kind: 'yes', once: false, over: false, state: [], takes: [], wants: [], becomes: null, laws: null }
 export const answer = (a: Partial<Yes> | { readonly no: number }): Uint8Array => ProgramAnswer.encode('no' in a ? { kind: 'no', number: a.no } : { ...YES, ...a })
 /** Asks a thing that obeys: it lets go what the plan says on its word, and answers `yes` beside that. */
 export const tell = (thing: Uint8Array | null, yes: Partial<Yes> = {}, more: Partial<Asking> = {}): Asking =>
@@ -191,8 +191,8 @@ export class Scenario {
     const is = ([t, n, k]: StateRow, [u, m, l]: StateRow) => t === u && n === m && equalBytes(k, l)
     return [...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
   }
-  /** The ledger with the steps so far; without them, what it starts from. */
-  request(steps: readonly Step[] = this.steps): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, false, this.rows(), steps.map(stepOf)]) }
+  /** The ledger with the steps so far; without them, what it starts from. `checkable`: whether others check its steps. */
+  request(steps: readonly Step[] = this.steps, checkable = false): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, checkable, this.rows(), steps.map(stepOf)]) }
   /** The ledger after the steps so far. */
   private state(): Ledger {
     if (!this.ledger) {

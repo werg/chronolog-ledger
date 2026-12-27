@@ -59,7 +59,7 @@ it('lets only a strategy trade that enough checkers have admitted under its law,
   l.admission = { liars: 1, checkers: checkers.map(c => c.principalId) }
   const once = (n: number) => ({ id: onceId(null, new Uint8Array(28).fill(n)) })
   const admit = async ({ id: module, law, verdict }: typeof strategy) => {
-    const bundle = { laws, module, proof: verdict.proof }
+    const bundle = { laws: lawsSpecHash(law), module, proof: verdict.proof }
     const two = await Promise.all(checkers.slice(0, 2).map(c => checkAndPrepareLawClaim(l.ref, c, law, bundle, () => verdict)))
     const claims = two.map(r => { if (r.verdict !== 'passed') throw new Error(r.reason); l.apply(r.commitPlan); return r.claim })
     l.apply(admitLawModule(bundle, claims, { submitter: A }))
@@ -92,4 +92,21 @@ it('lets only a strategy trade that enough checkers have admitted under its law,
   l.apply(dealWithFund(at, laws, terms, B, 1, 2n, 0n))
   expect(l.outcome(withdrawFromFund(out, laws, terms, { signers: [A] }, 0, 1n, A))).toBe('ask:other_program')
   expect(l.outcome(withdrawFromFund(wayOut(strategy.law, at), laws, terms, { signers: [A] }, 0, 1n, A))).toBe('program:not_convicted')
+
+  // Other laws: the same promise with more fuel for the check, so the same runs pass. The strategy has to be let in under these too, and the owner has to say so
+  const wider = { ...strategy.law, maxFuel: strategy.law.maxFuel * 2n }, next = lawsSpecHash(wider), over = (from: typeof at, by = A) => changeStrategy(from, laws, { signers: [by] }, strategy, next)
+  expect(l.outcome(over(at))).toBe('program:not_admitted')
+  await admit({ ...strategy, law: wider })
+  expect(l.outcome(over(at, B))).toBe(NOT_YOURS)
+  // The entry has to name them beside the wish, and nobody names some without need
+  const [asking] = over(at).asks!
+  expect(l.outcome({ ...over(at), asks: [{ ...asking!, nextLaws: null }] })).toBe('ask:beyond')
+  expect(l.outcome({ ...over(at), asks: [{ ...asking!, nextLaws: laws }] })).toBe('ask:malformed')
+  l.apply(over(at))
+  expect(l.outcome(dealWithFund(at, laws, terms, B, 1, 1n, 0n))).toBe('ask:other_laws')
+  l.apply(dealWithFund(at, next, terms, B, 1, 1n, 0n))
+  // From there the way out leads on too, once the strategy is convicted under the new laws
+  l.apply(convictLawModule({ laws: next, module: strategy.id }, signLawRefutation(l.ref, checkers.slice(1), { laws: next, module: strategy.id, proof: strategy.verdict.proof, reason: 'status 1' }), { submitter: A, once: once(10) }))
+  l.apply(changeStrategy(wayOut(wider, at), next, { signers: [A] }, strategy, laws))
+  l.apply(dealWithFund(at, laws, terms, B, 1, 1n, 0n))
 })

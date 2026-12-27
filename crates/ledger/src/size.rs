@@ -77,7 +77,7 @@ pub fn most_rows(b: &IntentBody, looks: usize) -> usize {
             AdmissionAct::Convict { .. } => 1,
         }).sum::<usize>()
         // The thing, its program, any admission checks, and what else it names
-        + b.asks.iter().map(|x| 2 + x.lays as usize + x.pays.len() + x.reads.len() + if x.laws.is_some() { 1 + b.programs.len() } else { 0 }).sum::<usize>()
+        + b.asks.iter().map(|x| 2 + x.lays as usize + x.pays.len() + x.reads.len() + x.laws.iter().chain(&x.next_laws).count() * (1 + b.programs.len())).sum::<usize>()
 }
 
 /// The rows of one step, each counted once, and what is left of the bound.
@@ -273,7 +273,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<()
         let topic = Topic::Program(x.program);
         sum.row(topic, Table::Programs, &[])?;
         sum.value(state, (topic, Table::Programs, Vec::new()))?;
-        if let Some(laws) = &x.laws {
+        for laws in x.laws.iter().chain(&x.next_laws) {
             sum.row(Topic::Admitted(admitted_id(laws, &x.own_program())), Table::Admitted, &[])?;
             for id in &named.programs {
                 sum.row(Topic::Admitted(admitted_id(laws, id)), Table::Admitted, &[])?;

@@ -537,7 +537,35 @@ export function admissions(): Scenario[] {
   t.run('admitted', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }))
   const [kept] = t.run('begun', { ...by(alice), asks: [lawAsk(null)] }).things
   t.run('the way out', { ...by(alice), asks: [out(mod, { thing: kept! })] }, 'program:not_convicted@3')
-  return [disabled, s, t]
+
+  // Going over to other laws (Spec 17 §8): by the thing's own word, to those that the entry names, with a program that was let in under them
+  const g = new Scenario('going over to other laws', w.genesis, { admission: policy, programs: 'open' })
+  const admit = (under: Uint8Array) => {
+    const it = { laws: under, module: mod, proof }
+    for (const c of [c1, c2]) g.run('commits', commitLawCheck(c.principalId, { ...it, marks: m1 }))
+    g.run('admitted', admitLawModule(it, [c1, c2].map(c => ({ checker: c.principalId, marks: m1, statement: signLawClaim(LEDGER, c, { ...it, marks: m1 }) })), { submitter: alice.principalId }))
+  }
+  const over = (thing: Uint8Array | null, to: Uint8Array | null, says: Uint8Array | null = to, more: Partial<Asking> = {}, yes: Parameters<typeof answer>[0] = {}) => lawAsk(thing, laws, { nextLaws: to, input: answer({ laws: says, ...yes }), ...more })
+  admit(laws)
+  const [goes] = g.run('begun', { ...by(alice), asks: [lawAsk(null)] }).things as [Uint8Array]
+  g.run('to laws that its program was not let in under', { ...by(alice), asks: [over(goes, otherLaws)] }, 'program:not_admitted@4')
+  admit(otherLaws)
+  g.run('to some that the entry doesn\'t name', { ...by(alice), asks: [over(goes, null, otherLaws)] }, 'ask:beyond@4')
+  g.run('to others than it names', { ...by(alice), asks: [over(goes, otherLaws, rest)] }, 'ask:beyond@4')
+  g.run('to those that it has', { ...by(alice), asks: [over(goes, laws)] }, 'ask:malformed@1')
+  g.run('as it begins', { ...by(alice), asks: [over(null, otherLaws)] }, 'ask:malformed@1')
+  g.run('as it ends', { ...by(alice), asks: [over(goes, otherLaws, otherLaws, {}, { over: true })] }, 'ask:no_answer@4')
+  g.run('named, and it says nothing of them', { ...by(alice), asks: [over(goes, otherLaws, null)] })
+  g.run('with a program that was not let in', { ...by(alice), asks: [over(goes, otherLaws, otherLaws, {}, { becomes: exit })], programs: [exitBytes] }, 'program:not_admitted@4')
+  g.run('it goes over', { ...by(alice), asks: [over(goes, otherLaws)] })
+  g.run('and is under the others alone', { ...by(alice), asks: [lawAsk(goes)] }, 'ask:other_laws@3')
+  g.run('where it goes on', { ...by(alice), asks: [lawAsk(goes, otherLaws)] })
+  g.run('convicted under the first', convictLawModule({ laws, module: mod }, signLawRefutation(LEDGER, [c2, c3], { ...bundle, reason: 'proof failed' }), { submitter: alice.principalId }))
+  g.run('which doesn\'t stop it', { ...by(alice), asks: [lawAsk(goes, otherLaws)] })
+  g.run('but bars the way back', { ...by(alice), asks: [lawAsk(goes, otherLaws, { nextLaws: laws, input: answer({ laws }) })] }, 'program:convicted@4')
+  g.run('one without laws takes some', { ...by(alice), asks: [lawAsk(CHEST, null, { nextLaws: otherLaws, input: answer({ laws: otherLaws }) })] })
+  g.run('and has them from then on', { ...by(alice), asks: [lawAsk(CHEST, null)] }, 'ask:other_laws@3')
+  return [disabled, s, t, g]
 }
 
 /** Who can be frozen in what, by whom, and what still goes on then (Spec 13 §12). */

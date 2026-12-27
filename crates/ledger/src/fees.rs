@@ -8,7 +8,7 @@
 use crate::cbor::{decode, ensure, Read};
 use crate::ids::{can_freeze, fee_payload, member_id, sha256, Amount, Id, Signature};
 use crate::imports::{PathStep, Right};
-use crate::kernel::{lasts, opens, transition, Call, Outcome};
+use crate::kernel::{for_home, lasts, opens, transition, Call, Outcome};
 use crate::record;
 use crate::state::{refuse, require, Add, Balance, Code, Fault, Host, Key, OrRefuse, Rule, State, Stop, Table, Tables, Topic, Writes};
 use crate::topics::Uses;
@@ -320,7 +320,7 @@ fn due<'a>(fees: Option<&'a Fees>, pays: Option<&'a Pays>, right: Option<&Right>
 }
 /// Judges an entry: what costs nothing to refuse, then what it pays, then its transaction.
 pub fn enter(state: &State, intent: &TransitionIntent, call: &Call, fees: Option<&Fees>, pays: Option<&Pays>, right: Option<&Right>, host: &impl Host) -> Result<Entered, Fault> {
-    let taken = || match due(fees, pays, right, call.author)? {
+    let taken = || match for_home(call).and_then(|()| due(fees, pays, right, call.author))? {
         Some((fees, pays)) => {
             opens(state, intent, call)?;
             if let Some(agreed) = &pays.agreed {

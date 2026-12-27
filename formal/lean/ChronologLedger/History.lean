@@ -61,6 +61,8 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
   uses : p.uses = c.uses tx.body p.id
   brought : p.brought = tx.body.programs.map fun q => (programName q, q)
   reads : readsBack tx.body = true
+  brings : c.home = none ∨ tx.body.brings c.bytes ≤ maxStepBytes
+  shown : canBeShown c s tx.body p.id p.uses
   first : ¬s.done tx.body.once
   says : onlySayers tx.body p.id
   window : (∀ t ∈ tx.body.validFromMs, t ≤ c.effectiveTimeMs) ∧ ∀ t ∈ tx.body.validUntilMs, c.effectiveTimeMs ≤ t
@@ -69,10 +71,10 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) : Formed c s tx p := by
   simp only [syntaxStage, bind_ok, require_ok, recode_ok] at h
-  obtain ⟨_, reads, id, named, plan, planned, _, home, _, only, _, begun, _, window, _, tried, _, bounds, _, shows, _, formed, _, shapes, _, freezes, _, asks, _, admissions, _, says, _, first, h⟩ := h
+  obtain ⟨_, reads, _, brings, id, named, plan, planned, _, home, _, only, _, begun, _, window, _, tried, _, bounds, _, shows, _, formed, _, shapes, _, freezes, _, asks, _, admissions, _, says, _, shown, _, first, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨home, only, bounds, shows, formed, shapes, freezes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
+  refine ⟨home, only, bounds, shows, formed, shapes, freezes, asks, admissions, named, planned, rfl, rfl, reads, brings, shown, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
   simp only [checkOnce, hn, bind_ok, require_ok] at tried
   obtain ⟨_, ⟨t, ht, le⟩, far⟩ := tried
   exact ⟨Nat.le_trans (window t ht) le, far⟩
@@ -159,6 +161,8 @@ structure Hears (a : Allowed) (t : Thing) (answer : Answer) (i : Nat) (h : Heard
   formed : h.said.formed
   own : ∀ p ∈ h.said.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true
   becomes : ∀ id ∈ h.said.becomes, id ∈ a.brought
+  laws : ∀ l ∈ h.said.laws, t.ask.nextLaws = some l
+  letIn : checkBecomes a.admitted t.ask h.said = .ok ()
   takes : collect (hearTake a t i) (withLaid 0 h.said.takes) = .ok h.takes
   maxGives : checkMaxGives a.rows t.ask.maxGives h.takes = .ok ()
 theorem hearThing_ok {a : Allowed} {x : (Thing × Answer) × Nat} {h : Heard} (ok : hearThing a x = .ok h) : Hears a x.1.1 x.1.2 x.2 h := by
@@ -167,9 +171,9 @@ theorem hearThing_ok {a : Allowed} {x : (Thing × Answer) × Nat} {h : Heard} (o
   · cases ok
   · rename_i y e
     simp only [bind_ok, require_ok] at ok
-    obtain ⟨_, formed, _, ⟨own, becomes⟩, _, _, ts, takes, _, mg, heq⟩ := ok
+    obtain ⟨_, formed, _, ⟨own, becomes, laws⟩, _, letIn, ts, takes, _, mg, heq⟩ := ok
     cases heq
-    exact ⟨rfl, e, formed, own, becomes, takes, mg⟩
+    exact ⟨rfl, e, formed, own, becomes, laws, letIn, takes, mg⟩
 
 /-- What the answers are held against in a transition. -/
 def Accepted.allowed (a : Accepted) (s : LedgerState) (b : IntentBody) : Allowed := ⟨s.ledgered b, a.prepared.uses, b.sources, a.loaded.rows, a.prepared.brought.map Prod.fst, s.admitted⟩
@@ -829,13 +833,11 @@ theorem accounts_step (good : Good s) (d : Deals s tx a l ts ms) :
   rw [← d.accounts] at tidy each_
   exact ⟨tidy, each_, takenOut_le d.rests most⟩
 
-/-- Nothing lies there afterwards but of what there can be. -/
-theorem lies_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) :
-    Tidy a.next.accounts ∧ ((a.next.laid.map Prod.fst).Nodup ∧ ∀ x ∈ a.next.laid, 0 < x.2.n) ∧
-    (∀ x ∈ a.next.accounts, ∃ y, a.next.known y ∧ assetOf y.what = assetOf x.1.2) ∧ ∀ x ∈ a.next.laid, ∃ y, a.next.known y ∧ assetOf y.what = x.2.what := by
+/-- What lies there afterwards lay there before, of the same asset and no more of it, or was laid just now under an id that none had. -/
+theorem laid_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) :
+    (a.next.laid.map Prod.fst).Nodup ∧ ∀ x ∈ a.next.laid, 0 < x.2.n ∧ ((∃ q ∈ s.laid, x.1 = q.1 ∧ x.2.what = q.2.what ∧ x.2.n ≤ q.2.n) ∨
+      ∃ t ∈ ts, ∃ r, t.laid.isSome ∧ a.loaded.rows[t.row]? = some r ∧ x.2.what = r.what ∧ x.1 ∉ s.laid.map Prod.fst) := by
   obtain ⟨_, dealt⟩ := d.dealt
-  have wide := taken_wide good d
-  obtain ⟨tidy, each_, _⟩ := accounts_step good d
   have mapFlat : (ts.flatMap laidPlaces).map (candidateRowId a.prepared.id) = ts.flatMap (laidIds a.prepared.id) := by
     rw [List.map_flatMap]
     exact flatMap_congr_mem d.places.2.2
@@ -850,8 +852,17 @@ theorem lies_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollisio
     rw [← d.places.2.2 t ht] at hid
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hid
     exact apart.rows.2 p (d.places.2.1 p (List.mem_flatMap.mpr ⟨t, ht, hp⟩))
-  obtain ⟨nodup, lie⟩ := rows_next (tx := a.prepared.id) good.laid.1 good.laid.2 d.rests dealt newNodup newApart
-  rw [← d.laid] at nodup lie
+  rw [d.laid]
+  exact rows_next good.laid.1 good.laid.2 d.rests dealt newNodup newApart
+
+/-- Nothing lies there afterwards but of what there can be. -/
+theorem lies_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) :
+    Tidy a.next.accounts ∧ ((a.next.laid.map Prod.fst).Nodup ∧ ∀ x ∈ a.next.laid, 0 < x.2.n) ∧
+    (∀ x ∈ a.next.accounts, ∃ y, a.next.known y ∧ assetOf y.what = assetOf x.1.2) ∧ ∀ x ∈ a.next.laid, ∃ y, a.next.known y ∧ assetOf y.what = x.2.what := by
+  obtain ⟨_, dealt⟩ := d.dealt
+  have wide := taken_wide good d
+  obtain ⟨tidy, each_, _⟩ := accounts_step good d
+  obtain ⟨nodup, lie⟩ := laid_next good d apart
   refine ⟨tidy, ⟨nodup, fun x hx => (lie x hx).1⟩, fun x hx => ?_, fun x hx => ?_⟩
   · have pos := tidy.2 x hx
     rw [← mem_balance tidy hx] at pos
@@ -878,7 +889,7 @@ theorem lies_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollisio
       obtain ⟨q, hq, e⟩ := this
       obtain ⟨y, hy, ey⟩ := good.lies.1 q hq
       exact ⟨y, known_next d hy, by rw [ey, e]⟩
-  · rcases (lie x hx).2 with ⟨q, hq, _, hw, _⟩ | ⟨t, ht, r, _, hr, hw⟩
+  · rcases (lie x hx).2 with ⟨q, hq, _, hw, _⟩ | ⟨t, ht, r, _, hr, hw, _⟩
     · obtain ⟨y, hy, ey⟩ := good.lies.2 q hq
       exact ⟨y, known_next d hy, by rw [ey, hw]⟩
     · obtain ⟨r', hr', y, hy, ey, _⟩ := taken_known good d ht

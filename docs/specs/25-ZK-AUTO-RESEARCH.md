@@ -2,7 +2,9 @@
 
 Status: design & reference example (`crates/examples/benchmark/`, `examples/benchmark-demo/`). The contract checks no proof itself: it believes scores that the hub's `proofVerifier` signed. While a prize waits for its winner's key, no other score is recorded (`LOCKED`); it can be once the key is there or the time for it is over.
 
-**Open:** nothing on the log says that a revealed key opens the submitted artifact, only that it is the key the researcher named. The verifier has to try it before signing the score, and the statement doesn't say that they did.
+**What the key is worth to whoever pays.** The evaluator opens the candidate with the key, hashes that key itself and prints the hash beside the score, so it is part of what the proof covers. The verifier's statement names it (`keyCommitment`), and the contract takes a score only if it is the one that was submitted (`BAD_PROOF`). The prize is paid for a key with this very hash. So the key that is shown is the one that the score was reached with, as far as the verifier is honest.
+
+**Open:** the bridge from a proof to the statement reads the journal but doesn't check the receipt yet. It waits for the sealed proofs of Chronolog 0.9.0 (`verifyWasiProcessSealedProof`), which have another journal.
 
 This specification defines a **curator-operated, zero-knowledge-verified auto-research and private-task benchmark market** built strictly **on top of** Chronolog and Chronolog Ledger's existing core primitives.
 
@@ -87,7 +89,7 @@ All scores are expressed as **deterministic integer parts-per-million (`scorePpm
 2. Curator executes `evaluatorRef` over `(suiteRoot, candidateRef)` inside Chronolog's `wasi-proc-v3` runtime with a fresh 32-byte private `salt`, generating a RISC Zero STARK receipt committing the `chronolog-wasi-process-run/v3` journal.
    - `preState = H("chronolog-wasi-pre-state/v2", salt || stableJson(...))`
    - `reads    = H("chronolog-wasi-reads/v1", salt || stableJson(...))` (hiding all holdout file names, contents, and directory structure)
-   - `outputs  = H("chronolog-wasi-outputs/v1", stableJson(output))` (committing stdout containing `{ scorePpm, suiteRootHex, candidateRefHex }`)
+   - `outputs  = H("chronolog-wasi-outputs/v1", stableJson(output))` (committing stdout containing `{ scorePpm, suiteRootHex, candidateRefHex, keyCommitmentHex }`)
    - `fuel.used <= maxFuel`, `maxMemoryBytes <= benchmark.maxMemoryBytes`, `outcome === "exit"`, `exitCode === 0`.
 3. `proofVerifier` checks the RISC Zero receipt and journal invariants via the bridge (`saltedWasiJournalToZkScoreStatement`) and signs a `ZkScoreStatement` under statement type `chronolog-ledger/benchmark/zk-score/v1`.
 4. Anyone submits `RecordZkScore { subId, benchId, fuelUsed, scorePpm }` carrying the signed statement.
@@ -224,7 +226,8 @@ Signed statement with `typeId = statement_type("chronolog-ledger/benchmark/zk-sc
   "scorePpm":     u64,
   "suiteRoot":    Id,
   "candidateRef": Id,
-  "evaluatorRef": Id
+  "evaluatorRef": Id,
+  "keyCommitment": Id | null   // hash of the key that opened the candidate for the evaluator
 }
 ```
 

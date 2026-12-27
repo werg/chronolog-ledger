@@ -29,6 +29,8 @@ pub struct Yes {
     pub takes: Vec<Gives>,
     pub wants: Vec<Gets>,
     pub becomes: Option<Id>,
+    /// Other laws from now on, which whoever asks has to name (Spec 17 §8).
+    pub laws: Option<Id>,
 }
 impl Yes {
     /// Pays so much out of a row, and nothing at all if that is 0.
@@ -91,10 +93,10 @@ pub fn respond(message: &[u8], program: fn(&Question) -> Result<Yes, No>) -> Vec
     let Ok(question) = decode::<Question>(message) else { return Vec::new() };
     encode(&match program(&question) {
         Err(No(number)) => Answer::No { number },
-        Ok(Yes { once, over, mut state, takes, wants, becomes }) => {
+        Ok(Yes { once, over, mut state, takes, wants, becomes, laws }) => {
             // The kernel takes them in this order; a program says them in any
             state.sort_by_key(|p| p.at);
-            Answer::Yes { once, over, state, takes, wants, becomes }
+            Answer::Yes { laws, once, over, state, takes, wants, becomes }
         }
     })
 }

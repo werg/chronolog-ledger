@@ -26,6 +26,8 @@ export interface Asking {
   readonly program: Uint8Array
   /** Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). */
   readonly laws?: Uint8Array | null
+  /** Laws that it may go over to here, by its own word (Spec 17 §8). */
+  readonly nextLaws?: Uint8Array | null
   /** Its own program was convicted, and `program` is the way out that its laws name (`wayOut`). */
   readonly instead?: Instead | null
   /** What is wanted of it, in its program's words. For a program that is told what to let go, made of that. */
@@ -152,7 +154,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     })
     const maxGives = a.maxGives == null ? null : [...a.maxGives].sort((x, y) => compareBytes(x.of, y.of))
     const forSigners = a.forSigners == null ? null : unique(a.forSigners, toHex).sort(compareBytes)
-    return { thing: a.thing, program: a.program, laws: a.laws ?? null, instead: a.instead ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
+    return { thing: a.thing, program: a.program, laws: a.laws ?? null, nextLaws: a.nextLaws ?? null, instead: a.instead ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
       pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS, maxGives, forSigners }
   })
   const at = plan.once?.at ?? asked.find(a => a.decides)?.thing ?? signers[0] ?? enters

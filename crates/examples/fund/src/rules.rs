@@ -13,8 +13,9 @@ choice! { Wish {
     /// So much of one for at least so much of the other. `side`: which one they bring. `note`: a number for the strategy.
     Deal = "deal" { note: u64 = "note", side: u32 = "side", least: u64 = "least", payee: Id = "payee", brings: u64 = "brings" },
     Withdraw = "withdraw" { side: u32 = "side", payee: Id = "payee", amount: u64 = "amount" },
-    /// Another strategy from now on. The ledger lets in only one that keeps the same law.
-    Change = "change" { program: Id = "program" },
+    /// Another strategy from now on, and other laws if some are named. The ledger lets in only one that keeps the laws it is under then. It counts at once: the
+    /// money is the owner's alone, and whoever trades names the least they want.
+    Change = "change" { laws: Option<Id> = "laws", program: Id = "program" },
 } }
 
 pub const NO_DEAL: No = No(3);
@@ -71,11 +72,12 @@ pub fn answer(q: &Question, strategy: impl Fn([u64; 5]) -> Result<[u64; 2], No>)
             }
             yes.give(row, amount.into(), Goes::One { id: payee });
         }
-        Wish::Change { program } => {
+        Wish::Change { laws, program } => {
             if !says(q, &fund.owner) {
                 return Err(NOT_YOURS);
             }
             yes.becomes = Some(program);
+            yes.laws = laws;
         }
     }
     Ok(yes)

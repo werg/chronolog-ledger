@@ -123,7 +123,7 @@ impl Uses {
             for j in 0..(x.lays as usize).min(MAX_OF_ASK) {
                 note(Topic::Row(row_id(tx, laid_place(i, j))), How::Add);
             }
-            if let Some(laws) = &x.laws {
+            for laws in x.laws.iter().chain(&x.next_laws) {
                 note(Topic::Admitted(admitted_id(laws, &x.own_program())), How::Read);
                 for id in brought {
                     note(Topic::Admitted(admitted_id(laws, id)), How::Read);

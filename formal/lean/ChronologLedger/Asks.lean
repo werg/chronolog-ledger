@@ -42,6 +42,7 @@ theorem signature_scope_isolated {b : IntentBody} {a : Ask} {ss : List Principal
 def askShape (signers : List PrincipalId) (a : Ask) : Prop :=
   a.input.size ≤ maxInputBytes ∧ a.lays ≤ maxOfAsk ∧ a.pays.length ≤ maxOfAsk ∧ a.reads.length ≤ maxOfAsk ∧ a.reads.Nodup ∧
   (∀ k ∈ a.reads, 0 < k.key.size ∧ k.key.size ≤ maxKeyBytes ∧ (k.at_.isSome → k.at_ ≠ a.thing)) ∧
+  (∀ next ∈ a.nextLaws, a.thing.isSome ∧ a.laws ≠ some next) ∧
   (∀ own ∈ a.instead, a.thing.isSome ∧ a.laws = some (lawsId a.program own.rest)) ∧
   (∀ caps ∈ a.maxGives, caps.length ≤ maxOfAsk ∧ sortedIds (caps.map (·.of_)) ∧ ∀ c ∈ caps, c.max.val < 2^128) ∧
   ∀ fs ∈ a.forSigners, sortedIds fs ∧ ∀ s ∈ fs, s ∈ signers
@@ -162,6 +163,8 @@ structure Yes where
   wants : List Gets
   /-- The program it has from now on, which the entry brings. -/
   becomes : Option Digest32
+  /-- The laws it is under from now on, which the ask names. -/
+  laws : Option Digest32
 inductive Answer where
   /-- The number is the program's own. -/
   | no (number : Nat)
@@ -183,8 +186,8 @@ def answer (v : CborVal) : Result Answer := do
     let [_, n] ← record ["kind", "number"] v | throw invalid
     return .no (← u32 n)
   | "yes" =>
-    let [_, m, o, s, t, w, b] ← record ["kind", "once", "over", "state", "takes", "wants", "becomes"] v | throw invalid
-    return .yes ⟨← flag m, ← flag o, ← list puts s, ← list gives t, ← list gets w, ← opt digest b⟩
+    let [_, m, o, s, t, w, b, l] ← record ["kind", "once", "over", "state", "takes", "wants", "becomes", "laws"] v | throw invalid
+    return .yes ⟨← flag m, ← flag o, ← list puts s, ← list gives t, ← list gets w, ← opt digest b, ← opt digest l⟩
   | _ => throw invalid
 end Read
 
@@ -212,7 +215,7 @@ instance : (xs : List Nat) → Decidable (rising xs)
   | a :: b :: rest => have := instDecidableRising (b :: rest); inferInstanceAs (Decidable (a < b ∧ rising (b :: rest)))
 /-- Whether it is an answer at all, whatever the entry named. -/
 def Yes.formed (y : Yes) : Prop :=
-  (y.over = true → y.becomes = none) ∧ rising (y.state.map (·.at_)) ∧ (∀ p ∈ y.state, ∀ v ∈ p.value, 0 < v.size ∧ v.size ≤ maxValueBytes) ∧
+  (y.over = true → y.becomes = none ∧ y.laws = none) ∧ rising (y.state.map (·.at_)) ∧ (∀ p ∈ y.state, ∀ v ∈ p.value, 0 < v.size ∧ v.size ≤ maxValueBytes) ∧
   y.takes.length ≤ maxTakes ∧ (∀ t ∈ y.takes, givesShape t) ∧ y.wants.length ≤ maxWants ∧
   ∀ w ∈ y.wants, 0 < w.amount.val ∧ w.amount.val < 2^128 ∧ ∀ f ∈ w.form, isFixed f
 instance (y : Yes) : Decidable y.formed := by unfold Yes.formed; infer_instance
@@ -259,10 +262,14 @@ structure Heard where
   thing : Thing
   said : Yes
   takes : List Go
-def checkBecomes (admitted : AdmittedMap) (laws becomes : Option Digest32) : Result Unit :=
-  match laws, becomes with
-  | some l, some nextProg => requireAdmitted admitted l nextProg
-  | _, _ => .ok ()
+/-- Which program and laws a thing has after its answer, if that says so or it begins here. -/
+def afterAnswer (a : Ask) (y : Yes) : Option (Digest32 × Option Digest32) :=
+  if a.thing.isNone ∨ y.becomes.isSome ∨ y.laws.isSome then some (y.becomes.getD a.own, y.laws.or a.laws) else none
+/-- What a thing goes over to was let in under the laws that it is under then. -/
+def checkBecomes (admitted : AdmittedMap) (a : Ask) (y : Yes) : Result Unit :=
+  match y.laws.or a.laws with
+  | some l => if y.becomes.isSome ∨ y.laws.isSome then requireAdmitted admitted l (y.becomes.getD a.own) else .ok ()
+  | none => .ok ()
 
 /-- Spend ceiling declared for asset `a` in `caps`, or `0` if unlisted (Spec 18 §6). -/
 def capOf (caps : List GivesCap) (a : Rows.Asset) : Nat :=
@@ -317,8 +324,8 @@ def hearThing (a : Allowed) (x : (Thing × Answer) × Nat) : Result Heard :=
   | .yes y => do
     let t := x.1.1
     require y.formed "ask:no_answer"
-    require ((∀ p ∈ y.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true) ∧ ∀ id ∈ y.becomes, id ∈ a.brought) "ask:beyond"
-    checkBecomes a.admitted t.ask.laws y.becomes
+    require ((∀ p ∈ y.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true) ∧ (∀ id ∈ y.becomes, id ∈ a.brought) ∧ ∀ l ∈ y.laws, t.ask.nextLaws = some l) "ask:beyond"
+    checkBecomes a.admitted t.ask y
     let takes ← collect (hearTake a t x.2) (withLaid 0 y.takes)
     checkMaxGives a.rows t.ask.maxGives takes
     .ok ⟨t, y, takes⟩
@@ -333,8 +340,8 @@ def setSaid (said : Said) (k : PrincipalId × ByteArray) : Option ByteArray → 
 def Heard.write (h : Heard) (said : Said) : Said :=
   let id := h.thing.id
   let said := if h.said.over then setSaid said (id, .empty) none
-    else match h.said.becomes.or (if h.thing.ask.thing.isNone then some h.thing.ask.program else none) with
-      | some program => setSaid said (id, .empty) (some (thingHeader program h.thing.ask.laws))
+    else match afterAnswer h.thing.ask h.said with
+      | some (program, laws) => setSaid said (id, .empty) (some (thingHeader program laws))
       | none => said
   h.said.state.foldl (fun s p => match h.thing.ask.reads[p.at_]? with | some k => setSaid s (id, k.key) p.value | none => s) said
 

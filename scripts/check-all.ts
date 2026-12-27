@@ -189,7 +189,7 @@ const TLC_MODELS: readonly TlcModel[] = [
 ]
 
 /** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */
-const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'entry-seals', 'rust-parity', 'judge-parity', 'work'].map(name => `conformance/${name}.test.ts`)
+const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'entry-seals', 'rust-parity', 'judge-parity', 'size-parity', 'work'].map(name => `conformance/${name}.test.ts`)
 
 const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 

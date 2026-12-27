@@ -251,24 +251,28 @@ size = bytes of the transaction + for each topic: 9,300 + for each row: 9,030 + 
 
 * **A topic** is one that the transaction names (Spec 14 §3). 9,300 is the way to it among all topics, crowded at each of 256 levels, with its name, its root before and after, and the key of its own top.
 * **A row** is one key of one table that the step reads or writes, counted once however often it is used. 9,030 is the way to it in its topic, just as crowded: 8,908 with what stands at its end (Chronolog's `docs/STATE_TREE.md` §8.7), and 122 for the key of its place, which a private ledger hands over with the step. A public ledger counts the same. A mark with a time takes one way more, since its table is a map of its own.
-* **The value** is the greatest a row of that table can have (Spec 05 §1), also if there is none. A row of a thing's state counts 4,099 bytes, that with its program 34. Many of them others can change: a payment comes into an account, another entry changes a pool. Only a program counts what is there, since that is fixed by its name, and one that the transaction brings counts nothing, whether or not the ledger has it already: its bytes are counted once, in the transaction.
+* **The value** is the greatest a row of that table can have (Spec 05 §1), also if there is none. A row of a thing's state counts 4,099 bytes, that with its program and its laws 66. Many of them others can change: a payment comes into an account, another entry changes a pool. Only a program counts what is there, since that is fixed by its name, and one that the transaction brings counts nothing, whether or not the ledger has it already: its bytes are counted once, in the transaction.
 
 **Which rows.** Those the transaction names, in this order: the mark of its `once`; the rows of home that are looked up for it; definition and supply of each asset it makes, destroys or defines, and the mark of each unit it makes; the programs it brings; each row it takes from; the balance each take lands in, or the row it lays; and for each ask, which program the thing has, the rows it reads, the accounts it may pay, the rows it may lay, and the program. Of a take from a laid row, only that row says of what asset it is, so it is read for that.
 
-*They count whether or not what they are for turns out valid,* a program also if its bytes are none. Otherwise one implementation would refuse the thing and another the size.
+*They count whether or not what they are for turns out valid,* a program also if its bytes are none. Otherwise one implementation would refuse the thing and another the size. No other order is needed: a sum that only grows is over the bound or not.
 
 The rules can read no other row: one that was not counted is a fault, on every implementation, and never a silent read.
 
 **When it is refused.** After each addition a sum over the bound is refused: first the transaction's own bytes and those it says it shows of other logs, with `bounds:exceeded`, since no state changes that; then, once its form is right, the topics, and then the rows in the order above, with `bounds:not_checkable`. The tree tells how long a long value is before its bytes are read. Only then come marks, signatures and all the rest. So a signature is never checked for a step that is too large.
 
-**What follows.** Tested by filling up a tree (`conformance/work.test.ts`, `oracle/tests`), and still to be proved in Lean, whose kernel doesn't count the size yet:
+**Counted twice.** Lean's kernel counts it by itself (`Size.lean`), written from this page. `conformance/size-parity.test.ts` takes each transaction of the shared scenarios, finds how much it may say that it shows until Rust refuses it, and Lean has to refuse it at the same byte.
 
-* the honest witness of a step, with its keys, is never larger than its size without the transaction;
-* the size does not depend on any row the step does not touch;
-* if two states agree on the rows that are counted, the step has the same outcome in both. This finds any row the list above forgets;
-* for a transaction that could be accepted, the size is the same in every state. **So nobody but its author decides whether a request fits.**
+**Proved in Lean:**
 
-The last one holds only if nobody can turn a missing row into a larger one while the transaction stays acceptable. For each row whose value is the one that is there:
+* what was accepted can be shown (`accepted_can_be_shown`);
+* the size does not depend on any row the step does not touch, nor on what stands in one it does: only on how long the programs are that it asks and doesn't bring, and of what asset the laid rows are that it takes from (`size_rests_on`);
+* neither changes while a step waits, whatever others do meanwhile (`size_stays`). **So nobody but its author decides whether a request fits.**
+* the list of counted rows is whole (`outcome_rests_on`): if two states agree on them, the same transaction is refused in both at the same stage with the same code, or goes through in both with the same takes, answers and supplies. Whatever row the two agreed on, they agree on afterwards too (`commit_same`). **So whoever is shown those rows judges as the ledger did.** Rust stops besides at any row it reads or writes and didn't count, so a difference between it and this page is found where it matters.
+
+**Tested** by filling up a tree (`conformance/work.test.ts`, `oracle/tests`), and still to be proved: the honest witness of a step, with its keys, is never larger than its size without the transaction.
+
+Nobody can turn a missing row into a larger one while the transaction stays acceptable. For each row whose value is the one that is there:
 
 | Row | While it is missing | Once it is there |
 |---|---|---|

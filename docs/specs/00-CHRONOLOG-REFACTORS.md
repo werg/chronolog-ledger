@@ -45,7 +45,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
 | **Spec 06** | How the ledger reads the rows Chronolog shows it of another log, and the bridge. |
 | **Spec 20** | What work costs: `Fees`, `EntryPays`. |
-| **Spec 21** | Full-stack on-log platform schemas: `ProofAttestation`, `ArtifactClaim`, `TrustReceipt`, `TrustPolicy`, `RegistryEntry`, `ReleaseManifest`, `WorkbenchDerivation`. |
+| **Spec 21** | What stands in the topic of the releases of other apps for a page: `Offered`. |
 | **Spec 22** | Autonomous agent economy schemas: `AgentConstitution`, `AgentState`, `AgentSubtask`, `SubtaskVerdict`, `AgentWish`. |
 | **Spec 23** | Verified compute market schemas: `ComputeMarketConfig`, `ComputeProvider`, `ComputeJob`, `ZkComputeReceipt`, `TeeComputeAttestation`, `ComputeDisputeVerdict`, `FingerprintAudit`, `PromptCommitment`, `ComputeWish`. |
 | **Spec 24** | Axiom-guided agent UI schemas: `DualCheckerPolicy`, `UiAxiomBundle`, `GenerativeUiProposal`, `CheckerVerification`. |

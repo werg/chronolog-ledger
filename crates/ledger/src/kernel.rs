@@ -4,10 +4,10 @@
 use crate::accounts;
 use crate::admission::{self, AdmissionPolicy};
 use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownRow, ShownStatement, ShownTake};
-use crate::findings::FINDING;
+use crate::findings::{Home, FINDING};
 use crate::freezing;
 use crate::ids::{lane_row_id, row_id, signed_payload, Id, Signature};
-use crate::imports::{self, ShownPart};
+use crate::imports::{self, parse_tree_row, ShownEntryRow, ShownPart};
 use crate::state::{require, Add, Balance, Code, Fault, Host, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::topics::Named;
@@ -56,8 +56,8 @@ pub struct Call<'a> {
     pub named: &'a Named,
     /// How many bytes the fact brings beside evidence and what it shows: the intent and the statements.
     pub bytes: usize,
-    /// Whether this ledger's steps can be shown to others, so that their size is bounded.
-    pub checkable: bool,
+    /// The ledger where others check this one's steps, if any. Their size is bounded there.
+    pub home: Option<&'a Home>,
     /// Optional enrolled checker policy for law-governed program admission (Spec 17 §5-6).
     pub admission: Option<&'a AdmissionPolicy>,
     /// What the entry counts (`work::count`).
@@ -168,7 +168,7 @@ fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &
         require(core.digest() == *digest, "statement:mismatch")?;
         require(core.log_id == b.log_id && core.domain_id == b.domain_id, "statement:wrong_domain")?;
         // Someone signs every statement but a finding, which nobody does: whatever a contract reads as one, the last stage has checked
-        let signed = if is_finding(core) { core.signers.is_empty() && call.findings.is_some() } else { !core.signers.is_empty() };
+        let signed = if is_finding(core) { core.signers.is_empty() && call.findings.is_some() && call.home.is_none() } else { !core.signers.is_empty() };
         let formed = signed
             && core.signers.len() <= MAX_SIGNERS
             && strictly_sorted(&core.signers)
@@ -213,12 +213,20 @@ pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &
         Err(Stop::Fault(fault)) => Err(fault),
     }
 }
+/// What a ledger whose steps others check takes at all: nothing that rests on a finding, since that couldn't be judged elsewhere without its evidence, and of its home only
+/// rows of a thing's state that are there, since the home could look up nothing else later.
+pub fn for_home(call: &Call) -> Rule<()> {
+    let Some(home) = call.home else { return Ok(()) };
+    require(call.findings.as_ref().is_none_or(|f| f.evidence.is_empty()), "finding:mismatch")?;
+    let known = |row: &ShownEntryRow| row.value.is_some() && matches!(parse_tree_row(&row.path), Some((Topic::Account(_), Table::State, _)));
+    require(call.shown.iter().filter(|p| home.matches(&p.of)).flat_map(|p| &p.rows).all(known), "import:not_checkable")
+}
 /// All of stage 1. The rows that were counted: from here on only these are read, so that the outcome rests on nothing but their values.
 pub fn opens<'a>(state: &State<'a>, intent: &TransitionIntent, call: &Call<'a>) -> Rule<size::Counted<'a>> {
     let b = &intent.body;
-    require(!call.checkable || work::brings(b, call.bytes) <= size::BOUND as u64, "bounds:exceeded")?;
+    require(call.home.is_none() || work::brings(b, call.bytes) <= size::BOUND as u64, "bounds:exceeded")?;
     syntax(state, intent, call)?;
-    let counted = size::count(state, b, call.named, call.checkable.then(|| work::brings(b, call.bytes)))?;
+    let counted = size::count(state, b, call.named, call.home.map(|_| work::brings(b, call.bytes)))?;
     is_new(&State { tables: &counted, ..*state }, &b.once)?;
     Ok(counted)
 }
@@ -368,10 +376,10 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         // Under no key: which program it has (32 bytes), plus optional laws hash (64 bytes)
         if said.over {
             set(&[], None);
-        } else if let Some(program) = said.becomes.or(t.ask.thing.is_none().then_some(t.ask.program)) {
+        } else if let Some(program) = said.becomes.or((t.ask.thing.is_none() || said.laws.is_some()).then_some(t.ask.own_program())) {
             let mut header = program.to_vec();
-            if let Some(laws) = &t.ask.laws {
-                header.extend_from_slice(laws);
+            if let Some(laws) = said.laws.or(t.ask.laws) {
+                header.extend_from_slice(&laws);
             }
             set(&[], Some(header));
         }

@@ -131,15 +131,15 @@ impl Whole {
 struct Request {
     log_id: Id,
     domain_id: DomainId,
-    /// Whether its steps can be shown to others.
-    checkable: bool,
+    /// Where others check its steps, if they do: a ledger that nothing in the suites is shown of.
+    home: Option<Home>,
     state: Whole,
     steps: Vec<Step>,
 }
 impl Request {
     /// What decides about a step, on the ledger that `transcript` binds.
     fn rules(&self, s: &Step) -> LedgerRules {
-        let checkable = self.checkable.then(|| Checkable { home: Home { log_id: [0; 32], source: None, domain_id: self.domain_id.clone() } });
+        let checkable = self.home.clone().map(|home| Checkable { home });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
         let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable, fees: s.fees.clone() });
         LedgerRules { log_id: self.log_id, config: config.into(), module: host::MODULE, domain_id: self.domain_id.clone() }
@@ -193,9 +193,10 @@ fn step(r: &mut Reader) -> Read<Step> {
 }
 fn request(r: &mut Reader) -> Read<Request> {
     r.tuple(5)?;
-    let (log_id, domain_id, checkable) = (Cbor::read(r)?, Cbor::read(r)?, Cbor::read(r)?);
+    let (log_id, domain_id, checkable): (Id, DomainId, bool) = (Cbor::read(r)?, Cbor::read(r)?, Cbor::read(r)?);
     let state = Whole::of(list(r, row)?.into_iter().collect()).map_err(|_| Malformed)?;
-    Ok(Request { log_id, domain_id, checkable, state, steps: list(r, step)? })
+    let home = checkable.then(|| Home { log_id: [0; 32], source: None, domain_id: domain_id.clone() });
+    Ok(Request { log_id, domain_id, home, state, steps: list(r, step)? })
 }
 
 struct Answer {
@@ -256,7 +257,7 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
         shown: &s.fact.shown,
         named: &x.named,
         bytes: x.bytes,
-        checkable: q.checkable,
+        home: q.home.as_ref(),
         admission: s.admission.as_ref(),
         fuel: x.fuel,
         findings: Some(Findings { evidence: &x.evidence, holds: &holds }),

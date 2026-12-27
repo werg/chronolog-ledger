@@ -62,6 +62,8 @@ record! { Ask {
     program: Id = "program",
     /// Optional per-asset spend ceiling (Spec 18 §6): when present, this ask's program may move at most `cap.max` of each listed asset and zero of any unlisted asset.
     max_gives: Option<Vec<GivesCap>> = "maxGives",
+    /// The laws that it may go over to here, if its answer says so. They stand in the entry since its bytes show which admissions are looked at (Spec 17 §8).
+    next_laws: Option<Id> = "nextLaws",
     /// Optional signer scope (Spec 18 §6): when present, only these signers (strictly sorted subset of `body.signers`) are shown in `Question.signers` to this ask.
     for_signers: Option<Vec<Id>> = "forSigners",
 } }
@@ -124,6 +126,8 @@ choice! { Answer {
     /// The number is the program's own.
     No = "no" { number: u32 = "number" },
     Yes = "yes" {
+        /// The laws it is under from now on, which the ask has to name.
+        laws: Option<Id> = "laws",
         /// The mark of what this entry carries out may lie with it (Spec 14 §3). Whoever may do anything at all with a thing could otherwise use up an id
         /// that somebody can guess, such as a bill's number.
         once: bool = "once",
@@ -180,6 +184,7 @@ pub fn check_shapes(b: &IntentBody) -> Rule<()> {
             && x.reads.iter().enumerate().all(|(j, key)| once(x, key, &x.reads[..j]))
             && (x.thing.is_none() || !b.asks[..i].iter().any(|y| y.thing == x.thing))
             && x.instead.as_ref().is_none_or(|own| x.thing.is_some() && x.laws == Some(laws_id(&x.program, &own.rest)))
+            && x.next_laws.is_none_or(|next| x.thing.is_some() && x.laws != Some(next))
             && x.max_gives.as_ref().is_none_or(|caps| {
                 caps.len() <= MAX_OF_ASK
                     && caps.windows(2).all(|w| w[0].of < w[1].of)
@@ -231,6 +236,7 @@ pub struct Said {
     pub over: bool,
     pub state: Vec<Puts>,
     pub becomes: Option<Id>,
+    pub laws: Option<Id>,
 }
 /// Puts its question to every thing. Whoever runs this is told of all that are not answered yet before it stops.
 pub fn put(things: &[Thing], all: &Question, program: &dyn Fn(&Id) -> Rule<Option<Rc<[u8]>>>, host: &impl Host) -> Rule<Vec<Answer>> {
@@ -253,7 +259,7 @@ pub fn put(things: &[Thing], all: &Question, program: &dyn Fn(&Id) -> Rule<Optio
 }
 
 /// Whether it is an answer at all, whatever the entry named.
-fn is_formed(over: bool, becomes: &Option<Id>, state: &[Puts], takes: &[Gives], wants: &[Gets]) -> bool {
+fn is_formed(over: bool, becomes: &Option<Id>, laws: &Option<Id>, state: &[Puts], takes: &[Gives], wants: &[Gets]) -> bool {
     let some = |n: &Amount| *n > Amount::ZERO && n.is_u128();
     let laid = |l: &Laid| fixed(&l.terms) && l.form.as_ref().is_none_or(fixed) && l.lanes.is_none() && l.standing.as_ref().is_none_or(standing_ok);
     let goes = |t: &Gives| match &t.to {
@@ -261,7 +267,7 @@ fn is_formed(over: bool, becomes: &Option<Id>, state: &[Puts], takes: &[Gives], 
         Goes::Supply { .. } => t.laid.is_none(),
         Goes::Ask { .. } => false,
     };
-    !(over && becomes.is_some())
+    !(over && (becomes.is_some() || laws.is_some()))
         && state.windows(2).all(|w| w[0].at < w[1].at)
         && state.iter().all(|p| p.value.as_ref().is_none_or(|v| (1..=MAX_VALUE_BYTES).contains(&v.len())))
         && takes.len() <= MAX_TAKES
@@ -273,15 +279,15 @@ fn is_formed(over: bool, becomes: &Option<Id>, state: &[Puts], takes: &[Gives], 
 pub fn hear(state: &State, b: &IntentBody, things: &[Thing], answers: Vec<Answer>, rows: &[Row], uses: &Uses, definitions: &Definitions, brought: &[Id]) -> Rule<Heard> {
     let mut heard = Heard::default();
     for (i, (thing, answer)) in things.iter().zip(answers).enumerate() {
-        let (once, over, state_puts, takes, wants, becomes) = match answer {
+        let (once, over, state_puts, takes, wants, becomes, next) = match answer {
             Answer::No { number } => return Err(Stop::Refused(format!("ask:no({number})").into())),
-            Answer::Yes { once, over, state, takes, wants, becomes } => (once, over, state, takes, wants, becomes),
+            Answer::Yes { laws, once, over, state, takes, wants, becomes } => (once, over, state, takes, wants, becomes, laws),
         };
-        require(is_formed(over, &becomes, &state_puts, &takes, &wants), "ask:no_answer")?;
+        require(is_formed(over, &becomes, &next, &state_puts, &takes, &wants), "ask:no_answer")?;
         let own = |at: &Puts| thing.ask.reads.get(at.at as usize).is_some_and(|key| key.at.is_none());
-        require(state_puts.iter().all(own) && becomes.is_none_or(|id| brought.contains(&id)), "ask:beyond")?;
-        if let (Some(laws), Some(next_program)) = (&thing.ask.laws, &becomes) {
-            admission::require_admitted(state, laws, next_program)?;
+        require(state_puts.iter().all(own) && becomes.is_none_or(|id| brought.contains(&id)) && (next.is_none() || next == thing.ask.next_laws), "ask:beyond")?;
+        if let (true, Some(laws)) = (becomes.is_some() || next.is_some(), next.or(thing.ask.laws)) {
+            admission::require_admitted(state, &laws, &becomes.unwrap_or(thing.ask.own_program()))?;
         }
         let mut lays = 0;
         let start = heard.takes.len();
@@ -327,7 +333,7 @@ pub fn hear(state: &State, b: &IntentBody, things: &[Thing], answers: Vec<Answer
             }
         }
         heard.wants.extend(wants.into_iter().map(|w| Want { of: w.of, to: thing.id, form: w.form, n: w.amount }));
-        heard.said.push(Said { once, over, state: state_puts, becomes });
+        heard.said.push(Said { once, over, state: state_puts, becomes, laws: next });
     }
     Ok(heard)
 }

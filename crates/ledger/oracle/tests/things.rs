@@ -200,7 +200,7 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
     let program = module("obedient");
     let mut l = Ledger::new(std::slice::from_ref(&program));
     let say = |a: Answer| bytes(&encode(&a));
-    let yes = |takes: Vec<Gives>, state| Answer::Yes { once: false, over: false, state, takes, wants: vec![], becomes: None };
+    let yes = |takes: Vec<Gives>, state| Answer::Yes { once: false, over: false, state, takes, wants: vec![], becomes: None, laws: None };
     let asks = |thing: Option<Id>, a: Answer, pays: &[(Id, Option<Id>)]| {
         let mut x = ask(thing, &program, &0u64, pays);
         x.input = say(a);
@@ -246,11 +246,11 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
     assert_eq!(check(vec![], puts(1, None), &nothing, "ask:beyond"), same);
     assert_eq!(check(vec![], puts(0, None), &|b| b.asks[0].reads[0].at = Some(who(ALICE)), "ask:beyond"), same);
     // The mark lies with it only if it says so
-    let takes_it = |once| Answer::Yes { once, over: false, state: vec![], takes: vec![], wants: vec![], becomes: None };
+    let takes_it = |once| Answer::Yes { once, over: false, state: vec![], takes: vec![], wants: vec![], becomes: None, laws: None };
     assert_eq!(check(vec![], takes_it(false), &|b| b.once.at = thing, "once:not_by_its_account"), same);
     assert_eq!(check(vec![], takes_it(true), &|b| b.once.at = thing, "accepted"), same);
     // It ends, and is no thing any more
-    let over = Answer::Yes { once: false, over: true, state: vec![], takes: vec![], wants: vec![], becomes: None };
+    let over = Answer::Yes { once: false, over: true, state: vec![], takes: vec![], wants: vec![], becomes: None, laws: None };
     check(vec![], over, &nothing, "accepted");
     let again = IntentBody { asks: asks(Some(thing), yes(vec![], vec![]), &[]), ..plan(BOB, 4) };
     assert_eq!(l.code(BOB, again), "ask:absent");

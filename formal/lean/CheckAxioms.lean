@@ -26,7 +26,7 @@ def mainTheorems : List Name := [
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home, ``only_these_rules,
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown,
-  ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word,
+  ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word, ``goes_over_to_what_was_let_in, ``laws_stay, ``size_rests_on, ``accepted_can_be_shown, ``size_stays, ``outcome_rests_on, ``commit_same,
   ``fuel_bounded, ``fuel_counted, ``shown_counted, ``bound_holds, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state,
   ``Allowance.row_roundtrip, ``Allowance.spend_bounds, ``Allowance.spend_zero_unchanged,

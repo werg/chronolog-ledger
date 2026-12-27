@@ -115,7 +115,16 @@ export function together<C extends WorkerContext>(ledger: MakeWorld<C>, topic: M
 export const noLedger: MakeWorld = () => ({ known: async () => ({ me: '', state: 'nothing' }), concerns: () => false, send: async () => 'This page has no ledger', close() {} })
 
 /** Where a Worker has its app from. `get` gives the same one as long as it is the same app, and null if there is none yet. */
-export interface Source { get(app: LogApplicationSession): Promise<Loaded | null>; readonly topic?: string }
+export interface Source {
+  get(app: LogApplicationSession): Promise<Loaded | null>
+  readonly topic?: string
+  /** If other apps are offered for this page: those, and picking one for this device (`chosen` in `local-verify.ts`). Null: the page's own. */
+  others?(app: LogApplicationSession): Promise<Others>
+  choose?(app: LogApplicationSession, release: string | null): Promise<void>
+  /** Holds every app of this page on this device to one law more, a spec as `ui spec` makes it, or by its name no longer to that one. */
+  ask?(app: LogApplicationSession, law: Uint8Array | string): Promise<void>
+}
+export interface Others { readonly others: Readonly<Record<string, { readonly title: string; readonly by: string; readonly at: number }>>; readonly chosen: string | null; /** This person's own, by name. Absent where there can be none. */ readonly laws?: readonly string[] }
 /** `code`: the text of the same module, which a browser runs apart. */
 export const bundled = (lean: AppModule, code: string | null = null): Source => { const it: Loaded = { lean, code }; return { get: async () => it } }
 
@@ -271,18 +280,27 @@ export function provedApp<C extends WorkerContext>(source: Source, makeWorld: Ma
       async passkey(id: string): Promise<PasskeyHere | null> { if (!waiting.has(id)) open(id); return world.passkey ? { creator: world.passkey.creator, has: world.passkey.has } : null },
       async usePasskey(id: string, publicKey: Uint8Array): Promise<void> { if (!waiting.has(id)) open(id); await world.passkey?.use(publicKey); await refresh() },
       async close(id: string): Promise<void> { dropTab(id); waiting.delete(id) },
+      async others(): Promise<Others> { return await source.others?.(app) ?? { others: {}, chosen: null } },
+      /** For this device alone. It rejects if the app has no proof of what the log asks, and then all stays as it is. The tab has it once it opens the app again. */
+      async choose(release: string | null): Promise<void> {
+        if (!source.choose) throw new Error('This page has no other apps')
+        await source.choose(app, release)
+        await look()
+        await refresh()
+      },
+      /** It rejects if the app that runs has no proof of that law, and then all stays as it is. */
+      async ask(law: Uint8Array | string): Promise<void> {
+        if (!source.ask) throw new Error('This page can be held to no laws of your own')
+        await source.ask(app, law)
+        await look()
+        await refresh()
+      },
     }
     return {
-      methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.confirm': methods.confirm, 'app.cancel': methods.cancel, 'app.propose': methods.propose, 'app.answer': methods.answer, 'app.passkey': methods.passkey, 'app.usePasskey': methods.usePasskey, 'app.picture': picture, 'app.close': methods.close },
-      access: { 'app.open': 'read', 'app.did': 'write', 'app.confirm': 'write', 'app.cancel': 'write', 'app.propose': 'write', 'app.answer': 'write', 'app.passkey': 'read', 'app.usePasskey': 'write', 'app.picture': 'read', 'app.close': 'read' } as const,
+      methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.confirm': methods.confirm, 'app.cancel': methods.cancel, 'app.propose': methods.propose, 'app.answer': methods.answer, 'app.passkey': methods.passkey, 'app.usePasskey': methods.usePasskey, 'app.picture': picture, 'app.close': methods.close, 'app.others': methods.others, 'app.choose': methods.choose, 'app.ask': methods.ask },
+      access: { 'app.open': 'read', 'app.did': 'write', 'app.confirm': 'write', 'app.cancel': 'write', 'app.propose': 'write', 'app.answer': 'write', 'app.passkey': 'read', 'app.usePasskey': 'write', 'app.picture': 'read', 'app.close': 'read', 'app.others': 'read', 'app.choose': 'read', 'app.ask': 'read' } as const,
       subscribe(tell: (shown: unknown) => void) { hear.add(tell); return () => { hear.delete(tell) } },
       close() { over = true; stop(); world.close(); for (const id of [...tabs.keys()]) dropTab(id) },
     }
   }
-}
-
-/** An app that this device checked by itself (`verifyAlternativeUi`), for whoever may not hand in releases to the log. */
-export function localVerified({ code }: { readonly code: string }, load: (code: string) => Promise<AppModule>): Source {
-  let it: Promise<Loaded> | null = null
-  return { get: () => it ??= load(code).then(lean => ({ lean, code })) }
 }

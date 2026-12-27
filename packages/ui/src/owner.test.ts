@@ -4,11 +4,13 @@ import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-ses
 import { casRef, MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { createLog, LogApplicationSession, LogService } from '@chronolog/peer-session/log-service'
 import { afterEach, beforeAll, expect, it } from 'vitest'
-import { makeApp } from './app.js'
+import { makeApp, type AppModule } from './app.js'
 import { bindRules } from './bind.js'
+import { bundled, provedApp, type Others } from './device.js'
 import { checkers } from './lean.js'
 import { ownerOf, type Members } from './owner.js'
-import { bindReleases, handIn, onlyItsWords, release, type Asks, type Released } from './release.js'
+import { chosen } from './local-verify.js'
+import { bindReleases, handIn, offer, offered, onlyItsWords, release, takeBack, type Asks, type Released } from './release.js'
 
 const made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
 let first: Uint8Array, second: Uint8Array, spec: Uint8Array, other: Uint8Array, reducer: string
@@ -87,4 +89,58 @@ it('takes no other library with a version, whatever the version says', async () 
   const { waits } = (await seenOf(owner)).release
   expect(await owner.send(['release', ['take', waits!.release, waits!.words]])).toContain('another library')
   expect((await now()).release).toBe(before.release)
+}, 60_000)
+
+it('has other apps beside its own, and a device runs one only after it checked it by itself', async () => {
+  const { a, b, sync, now, bound } = await page(), own = (await now()).release, mine = async () => Object.entries(await offered(a, 'app')).map(([ref, { title, by }]) => [ref, title, by])
+  const good = Object.keys((await offer(b, 'app', id(), second, 'Board for small screens')).others!)[0]!
+  const bad = Object.keys((await offer(b, 'app', id(), new Uint8Array(gzipSync('hello\n')), 'Better board')).others!).find(ref => ref !== good)!
+  await sync()
+  expect(await mine()).toEqual([[good, 'Board for small screens', b.identity.id], [bad, 'Better board', b.identity.id]])
+  expect((await now()).release).toBe(own)
+  // What an offer may be called, and how many one person may have
+  for (const title of ['', ' x', 'Pay \u202Emoob', 'a\nb', 'x'.repeat(61)]) await expect(offer(b, 'app', id(), first, title)).rejects.toThrow('app:not_an_offer')
+  await expect(offer(a, 'app', id(), second, 'Mine')).rejects.toThrow('app:offered_already')
+  for (const more of ['a', 'b']) await offer(b, 'app', id(), new TextEncoder().encode(more), more)
+  await expect(offer(b, 'app', id(), first, 'c')).rejects.toThrow('app:too_many_offers')
+
+  const store = new Map<string, string>(), kept = { get: async (key: string) => store.get(key) ?? null, set: async (key: string, value: string | null) => { if (value === null) store.delete(key); else store.set(key, value) } }
+  const load = async (code: string) => ({ code }) as unknown as AppModule, source = chosen('app', 'Board', { kept, load }), pageOwn = await source.get(a)
+  await expect(source.choose!(a, bad)).rejects.toThrow(); expect(store.size).toBe(0)
+  await expect(source.choose!(a, own)).rejects.toThrow('Nobody offers this app')
+  await source.choose!(a, good)
+  expect(await source.others!(a)).toMatchObject({ chosen: good })
+  const is = await source.get(a)
+  expect(is).not.toBe(pageOwn); expect(is!.code).toBe(pageOwn!.code); expect(await source.get(a)).toBe(is)
+  // Somebody's own law counts beside the log's. One that the app has no proof of isn't taken, and what is no spec is none
+  const mine_ = changed(it => { Object.assign(it, { theorem: 'Board.mine' }) }), asks = async () => (await source.others!(a)).laws
+  await expect(source.ask!(a, mine_)).rejects.toThrow('missing:Board.mine'); await expect(source.ask!(a, first)).rejects.toThrow('This file is no spec'); expect(await asks()).toEqual([])
+  await source.ask!(a, spec); expect(await asks()).toEqual(['Board.keeps']); await source.get(a)
+  // It holds for the page's own app as well, and says so if that has another version one day
+  await source.choose!(a, null); expect((await source.get(a))!.code).toBe(pageOwn!.code)
+  const [at] = [...store.keys()], had = store.get(at!)!; store.set(at!, JSON.stringify([{ theorem: 'Board.mine', spec: new TextDecoder().decode(mine_) }]))
+  await expect(source.get(a)).rejects.toThrow('The app of this page is not used: missing:Board.mine')
+  store.set(at!, had); await source.choose!(a, good); await source.ask!(a, 'Board.keeps'); expect(await asks()).toEqual([]); expect(store.size).toBe(1)
+  // The log asks for something else by now. Then the app that was picked isn't shown, and nobody gets another one in silence
+  await bindReleases(a, 'app', await checkers(), changed(({ pins }) => { pins['Board.promise'] = pins['Ui.Sentence.safe']! }))
+  await expect(source.get(a)).rejects.toThrow('The app that you picked for this page is not used: not_as_pinned:Board.promise')
+  await source.choose!(a, null); expect(await source.get(a)).toBe(pageOwn)
+  // It stays after a release, and whoever offered it or may release takes it back
+  await bindReleases(a, 'app', await checkers(), spec); await release(a, 'app', id(), first); expect((await mine()).length).toBe(4)
+  await takeBack(a, 'app', id(), bad); await sync(); await takeBack(b, 'app', id(), good); await sync()
+  expect((await mine()).map(([, title]) => title)).toEqual(['a', 'b']); expect(bound('app').config).toMatchObject({ spec: expect.any(String) })
+}, 90_000)
+
+it('tells its tab of them', async () => {
+  const { a, b, sync } = await page(), ref = Object.keys((await offer(b, 'app', id(), second, 'Other')).others!)[0]!; await sync()
+  let picked: string | null = null
+  const source = { ...bundled({} as AppModule, ''), others: async () => ({ others: await offered(a, 'app'), chosen: picked }), choose: async (_: unknown, release: string | null) => { picked = release } }
+  const world = { known: async () => null, concerns: () => false, send: async () => null, close() {} }
+  const served = await provedApp(source, () => world)({ app: a }), call = served.methods as unknown as { 'app.others'(): Promise<Others>; 'app.choose'(release: string | null): Promise<void> }
+  expect(await call['app.others']()).toMatchObject({ others: { [ref]: { title: 'Other' } }, chosen: null })
+  await call['app.choose'](ref); expect((await call['app.others']()).chosen).toBe(ref); served.close()
+  const none = await provedApp(bundled({} as AppModule, ''), () => world)({ app: a })
+  expect(await (none.methods as unknown as typeof call)['app.others']()).toEqual({ others: {}, chosen: null })
+  await expect((none.methods as unknown as typeof call)['app.choose'](ref)).rejects.toThrow('no other apps')
+  await expect((none.methods as unknown as { 'app.ask'(law: string): Promise<void> })['app.ask']('x')).rejects.toThrow('no laws of your own'); none.close()
 }, 60_000)

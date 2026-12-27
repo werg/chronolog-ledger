@@ -4,6 +4,8 @@
  * the app is made and looks, and not what its commands mean.
  *
  * Whoever may write but not release can hand one in, and with it what it is to be held to (`handIn`). It waits until an owner lets it in on a sheet (`formal/ui/Releases.lean`, `takeRelease`).
+ * Or they offer it beside the log's own (`offer`), for whoever would rather use that one. Nobody has looked at it then, and it costs nobody anything: the device of whoever picks it checks
+ * it against the log's spec before it runs (`chosen` in `local-verify.ts`).
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { casRef, type ContentAddressedStore, parseCasRef, putBlobDag, putTreeDag, putWasiProcV3Descriptor, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel'
@@ -16,7 +18,7 @@ import { KNOWN } from './translate.js'
  * The app of the last release that the log took, for `provedApp`. It is made on this device, of the program that came out of the check. `module`: its module in Lean.
  * `load`: makes a module of its text, for a host that can't do that as a browser does.
  */
-const queryReleased = async (app: LogApplicationSession, topic: string): Promise<Released | null> =>
+export const queryReleased = async (app: LogApplicationSession, topic: string): Promise<Released | null> =>
   isBound(app, topic) ? (await app.query(topic, null)) as unknown as Released | null : null
 
 export function released(topic: string, module: string, load: (code: string) => Promise<AppModule> = loadApp): Source {
@@ -42,30 +44,49 @@ const bytesOf = (app: LogApplicationSession, topic: string, ref: string): Promis
   return app.content.get(app.content.visibilityFor(app.session.domainOfTopic(topic)) === 'public' ? hash : { hash, visibility: 'private' } as unknown as Parameters<typeof app.content.get>[0])
 }
 /** A module of text that was made here. */
-async function loadApp(code: string): Promise<AppModule> {
+export async function loadApp(code: string): Promise<AppModule> {
   const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
   try { return await import(/* @vite-ignore */ url) as AppModule } finally { URL.revokeObjectURL(url) }
 }
 
 /** A release that was handed in. `spec`: what it is to be held to. */
 export interface Waits { readonly release: string; readonly spec: string; readonly by: string; readonly at: number }
-/** What stands in the topic. `program`: where the checked program is, to make the app of. */
-export interface Released { readonly release: string; readonly program: string; readonly by: string; readonly at: number; readonly waits?: Waits }
+/** An app that somebody offers beside the log's own. `title` and all else is their word: nobody has checked it. */
+export interface Offered { readonly title: string; readonly by: string; readonly at: number }
+/** What stands in the topic. `program`: where the checked program is, to make the app of. `others`: by their releases. */
+export interface Released { readonly release: string; readonly program: string; readonly by: string; readonly at: number; readonly waits?: Waits; readonly others?: Readonly<Record<string, Offered>> }
 
 /**
  * `{ release }`: the log runs it from here on, if its proof holds. What waited is over with that, but for `{ release, holds: true }`: then something is still to be done (`takeRelease`).
  * `{ handIn, spec }`: it waits, in place of what waited before. Nobody has checked it yet, so it costs nobody anything. `{ over }`: it doesn't wait any more.
+ * `{ offer, title }`: it can be had beside the log's own. `{ takeBack }`: not any more, by whoever offered it or may release.
  */
 export const RELEASE_REDUCER = `import { derive } from 'chronolog:derive'
 const REF = /^cas:sha256-[0-9a-f]{64}$/, isRef = x => typeof x === 'string' && REF.test(x);
+const TITLE = /^[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N} .,&'()-]{0,58}[\\p{L}\\p{M}\\p{N}.)])?$/u, EACH = 4, ALL = 64;
 export default {
   reduce(state, tx, ctx) {
-    const { release, holds, handIn, spec, over } = tx.payload && typeof tx.payload === 'object' ? tx.payload : {};
+    const { release, holds, handIn, spec, over, offer, title, takeBack } = tx.payload && typeof tx.payload === 'object' ? tx.payload : {};
     if (handIn !== undefined) {
       if (!isRef(handIn) || !isRef(spec)) return { ok: false, code: 'app:not_a_release' };
       if (!ctx.can('writer')) return { ok: false, code: 'app:not_yours_to_hand_in' };
       if (state === null) return { ok: false, code: 'app:nothing_released' };
       return { ok: true, state: { ...state, waits: { release: handIn, spec, by: tx.account ?? tx.author, at: tx.authorTimestampMs } } };
+    }
+    if (offer !== undefined) {
+      if (!isRef(offer) || typeof title !== 'string' || !TITLE.test(title)) return { ok: false, code: 'app:not_an_offer' };
+      if (!ctx.can('writer')) return { ok: false, code: 'app:not_yours_to_hand_in' };
+      if (state === null) return { ok: false, code: 'app:nothing_released' };
+      const others = state.others ?? {}, by = tx.account ?? tx.author, all = Object.entries(others);
+      if (Object.hasOwn(others, offer) && others[offer].by !== by) return { ok: false, code: 'app:offered_already' };
+      if (!Object.hasOwn(others, offer) && (all.length >= ALL || all.filter(([, it]) => it.by === by).length >= EACH)) return { ok: false, code: 'app:too_many_offers' };
+      return { ok: true, state: { ...state, others: { ...others, [offer]: { title, by, at: tx.authorTimestampMs } } } };
+    }
+    if (takeBack !== undefined) {
+      const { [takeBack]: it, ...others } = state?.others ?? {};
+      if (!isRef(takeBack) || it === undefined) return { ok: false, code: 'app:not_offered' };
+      if (it.by !== (tx.account ?? tx.author) && !ctx.can('publisher')) return { ok: false, code: 'app:not_yours_to_take_back' };
+      return { ok: true, state: { ...state, others } };
     }
     if (over !== undefined) {
       if (!ctx.can('publisher')) return { ok: false, code: 'app:not_yours_to_release' };
@@ -83,7 +104,8 @@ export default {
       if (it.exitCode !== 0) return { ok: false, code: 'app:not_proved', detail: it.stderr.slice(0, 300) };
     }
     const still = holds === true && state && state.waits && state.waits.release === release ? { waits: state.waits } : {};
-    return { ok: true, state: { release, program: said.stdoutRef, by: tx.account ?? tx.author, at: tx.authorTimestampMs, ...still } };
+    const others = state && state.others ? { others: state.others } : {};
+    return { ok: true, state: { release, program: said.stdoutRef, by: tx.account ?? tx.author, at: tx.authorTimestampMs, ...still, ...others } };
   },
   query(state) { return state; },
 };
@@ -136,6 +158,27 @@ export async function release(app: LogApplicationSession, topic: string, id: str
 export async function handIn(app: LogApplicationSession, topic: string, id: string, exported: Uint8Array, spec: Uint8Array): Promise<Released> {
   const [hash, held] = [await put(app, topic, exported), await put(app, topic, spec)]
   return await say(app, topic, id, 'handIn', { handIn: casRef(hash), spec: casRef(held) }, [hash, held])
+}
+
+/** Offers one beside the log's own, for whoever may write. `title`: what others see of it before they pick it, in letters, numbers and `.,&'()-`. */
+export async function offer(app: LogApplicationSession, topic: string, id: string, exported: Uint8Array, title: string): Promise<Released> {
+  const hash = await put(app, topic, exported)
+  return await say(app, topic, id, 'offer', { offer: casRef(hash), title }, [hash])
+}
+/** Takes back what this person offered, or what anybody did for whoever may release. */
+export async function takeBack(app: LogApplicationSession, topic: string, id: string, release: string): Promise<void> { await say(app, topic, id, 'takeBack', { takeBack: release }, []) }
+/** What is offered beside the log's own, by the release, in the order in which it was. */
+export const offered = async (app: LogApplicationSession, topic: string): Promise<Readonly<Record<string, Offered>>> =>
+  Object.fromEntries(Object.entries((await queryReleased(app, topic))?.others ?? {}).sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1)))
+/** What this device has of the release, and what the log asks of one: its spec and both checkers. */
+export async function askedOf(app: LogApplicationSession, topic: string, release: string): Promise<{ readonly release: Uint8Array; readonly spec: Uint8Array; readonly checkers: Checkers; /** What names both. */ readonly of: string }> {
+  const asks = boundTo(app, topic).config as Asks
+  const [it, spec, checker, second] = await Promise.all([release, asks.spec, asks.checker, asks.second].map(async ref => {
+    const bytes = await app.content.get(parseCasRef(ref)) ?? await bytesOf(app, topic, ref)
+    if (!bytes) throw new Error('This device does not have all of this version yet')
+    return bytes
+  })) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array]
+  return { release: it, spec, checkers: { checker, second }, of: asks.derive.descriptors.join(' ') }
 }
 
 type Bound = ReturnType<LogApplicationSession['session']['bindings']>[number]

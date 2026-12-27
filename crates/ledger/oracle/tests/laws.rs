@@ -32,6 +32,7 @@ fn law_governed_contract_admission_and_conviction() {
         takes: vec![],
         wants: vec![],
         becomes: None,
+        laws: None,
     };
     let said = bytes(&encode(&yes));
     let program = module("obedient");

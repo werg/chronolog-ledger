@@ -77,6 +77,8 @@ structure Step where
   held : List (ByteArray × ByteArray × Result Bool)
   looks : List PrincipalId
   rules : Digest32
+  /-- Where others check the ledger's steps, if they do. -/
+  home : Option Home := none
 
 structure Request where
   state : LedgerState
@@ -173,14 +175,14 @@ def readStep (x : CborVal × CborVal) : Result Step := do
 
 def readRequest (raw : ByteArray) : Result Request := do
   let .array [logId, domainId, checkable, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
-  -- The size of a step is not in these rules, so they cannot say what such a ledger refuses
-  if ← Read.flag checkable then throw "oracle:checkable"
   let (.array rows, .array steps, .array found) := (rows, steps, found) | throw "oracle:request"
   unless steps.length == found.length do throw "oracle:request"
   let state ← rows.foldlM (fun s row => do
     let .array [topic, table, k, v] := row | throw "oracle:row"
     readRowInto s (← Read.text topic) (← Read.text table) (← Read.bytes k) (← Read.bytes v)) { logId := ← Read.digest logId, domainId := ← Read.domainId domainId }
-  return ⟨state, ← (steps.zip found).mapM readStep⟩
+  -- A home that nothing in the suites is shown of, as the Rust built for this machine has it
+  let home := if ← Read.flag checkable then some (Home.mk ⟨Array.replicate 32 0⟩ state.domainId none) else none
+  return ⟨state, ← (steps.zip found).mapM fun x => do return { ← readStep x with home }⟩
 
 /-- How the state of a ledger is committed to: Chronolog's tree, with room for any witness that fits in an import. -/
 def tree : Commitment := StateTree.commitment StateTrees.wide
@@ -230,7 +232,7 @@ def Step.answers (x : Step) : Answers := fun program units question =>
 def Step.context (x : Step) (b : Brought) : BatchContext := {
   effectiveTimeMs := x.atMs, author := x.author, rules := x.rules
   openPrograms := x.openPrograms, maxFuel := x.maxFuel, verify := fixtureVerify, answers := x.answers, commits := tree,
-  statements := b.transaction.statements, shown := x.shown, bytes := b.bytes, admission := x.admission, fees := x.fees, pays := b.pays, right := x.right
+  statements := b.transaction.statements, shown := x.shown, bytes := b.bytes, admission := x.admission, fees := x.fees, pays := b.pays, right := x.right, home := x.home
   findings := some {
     evidence := b.evidence, looks := x.looks
     holds := fun _ finding evidence => match x.held.find? fun (f, e, _) => f == finding && e == evidence with

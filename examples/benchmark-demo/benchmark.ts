@@ -70,6 +70,8 @@ export const ZkScoreStatement = record({
   suiteRoot: id,
   candidateRef: id,
   evaluatorRef: id,
+  /** Hash of the key that opened the candidate for the evaluator. Null: that was open to all. */
+  keyCommitment: nullable(id),
 })
 export type ZkScoreStatement = Of<typeof ZkScoreStatement>
 
@@ -123,6 +125,7 @@ export const SaltedWasiJournalBridge = record({
   suiteRoot: id,
   candidateRef: id,
   evaluatorRef: id,
+  keyCommitment: nullable(id),
   maxMemoryBytes: u64,
 })
 export type SaltedWasiJournalBridge = Of<typeof SaltedWasiJournalBridge>
@@ -184,6 +187,8 @@ export interface EvaluatorStdoutScore {
   readonly scorePpm: number
   readonly suiteRootHex: string
   readonly candidateRefHex: string
+  /** The hash of the key that the evaluator opened the candidate with, as it worked it out itself. Null if it had none. */
+  readonly keyCommitmentHex: string | null
 }
 
 /** Chronolog's domain-separated WASI proof hash: `SHA-256(u32be(len(d)) || d || 0x00 || x)`. */
@@ -270,6 +275,10 @@ export function saltedWasiJournalToZkScoreStatement(
   if (typeof scorePayload.candidateRefHex !== 'string' || !equalBytes(parseHex32(scorePayload.candidateRefHex, 'candidateRefHex'), bridge.candidateRef)) {
     throw new TypeError('benchmark: candidateRef mismatch in evaluator stdout')
   }
+  const { keyCommitmentHex: openedWith } = scorePayload
+  if (bridge.keyCommitment === null ? openedWith !== null : typeof openedWith !== 'string' || !equalBytes(parseHex32(openedWith, 'keyCommitmentHex'), bridge.keyCommitment)) {
+    throw new TypeError('benchmark: the evaluator opened the candidate with another key')
+  }
 
   return {
     subId: bridge.subId,
@@ -279,6 +288,7 @@ export function saltedWasiJournalToZkScoreStatement(
     suiteRoot: bridge.suiteRoot,
     candidateRef: bridge.candidateRef,
     evaluatorRef: bridge.evaluatorRef,
+    keyCommitment: bridge.keyCommitment,
   }
 }
 
@@ -287,6 +297,7 @@ export function buildSaltedWasiJournal(params: {
   readonly evaluatorRef: Uint8Array
   readonly suiteRoot: Uint8Array
   readonly candidateRef: Uint8Array
+  readonly keyCommitment: Uint8Array | null
   readonly scorePpm: number
   readonly fuelLimit: number
   readonly fuelUsed: number
@@ -299,6 +310,7 @@ export function buildSaltedWasiJournal(params: {
   const salt = fixedBytes(params.salt, 32)
   const stdout = JSON.stringify({
     candidateRefHex: toHex(fixedBytes(params.candidateRef)),
+    keyCommitmentHex: params.keyCommitment && toHex(fixedBytes(params.keyCommitment)),
     scorePpm: params.scorePpm,
     suiteRootHex: toHex(fixedBytes(params.suiteRoot)),
   })

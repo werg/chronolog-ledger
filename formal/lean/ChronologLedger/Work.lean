@@ -47,7 +47,7 @@ def IntentBody.brings (b : IntentBody) (bytes : Nat) : Nat := bytes + b.shows
     how a program was run. -/
 def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
   byteWork * b.shows + byteWork * b.brings bytes * b.asks.length + rowWork * b.rows + askWork * b.programs.length +
-  (b.asks.map fun a => askWork + a.units + rowWork * (a.rows + if a.laws.isSome then 1 else 0)).sum
+  (b.asks.map fun a => askWork + a.units + rowWork * (a.rows + a.named.length)).sum
 
 /-- Whether evidence shows a step or a refusal: whoever is shown it runs it. -/
 def showsStep (evidence : ByteArray) : Bool := match decodeLedgerCbor evidence with
@@ -93,7 +93,7 @@ def IntentBody.mostRows (b : IntentBody) (looks : Nat) : Nat :=
   -- Law-governed admission rows
   (b.admissions.map (·.rows)).sum +
   -- The thing, its program, any admission checks, and what else it names
-  (b.asks.map fun a => 2 + a.rows + if a.laws.isSome then 1 + b.programs.length else 0).sum
+  (b.asks.map fun a => 2 + a.rows + a.named.length * (1 + b.programs.length)).sum
 /-- 16 MiB beside the state, 8 bytes for each that it brings, and 256 KiB for each row with the nodes above it. -/
 def roomFor (bytes rows : Nat) : Nat := 16 * 2 ^ 20 + 8 * bytes + 2 ^ 18 * rows
 

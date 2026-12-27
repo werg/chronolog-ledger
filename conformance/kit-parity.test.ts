@@ -5,7 +5,7 @@ import { encodeLedgerCbor, Payload, toCbor, toHex } from '@chronolog-ledger/core
 import { startRows, suite, TestLedger } from '@chronolog-ledger/kit/testing'
 import { verifyBy, type LedgerState, type Row as StateRow } from '@chronolog-ledger/ledger-program/world'
 import { fixtureSigner, fixtureVerify, oracle, rowsOf } from './ledger-fixtures.js'
-import { alike, native } from './rust-oracle.js'
+import { alike } from './rust-oracle.js'
 import { turn } from './turn.js'
 
 /**
@@ -34,19 +34,15 @@ const root = fileURLToPath(new URL('..', import.meta.url)), tests = globSync(['p
 expect(tests.length).toBeGreaterThan(6)
 for (const path of tests) await import(root + path)
 
-const request = ({ ledger, rows, steps }: Told, checkable = ledger.history !== null) => encodeLedgerCbor(toCbor([ledger.ref.logId, ledger.ref.domainId, checkable, rows, steps]))
+const request = ({ ledger, rows, steps }: Told) => encodeLedgerCbor(toCbor([ledger.ref.logId, ledger.ref.domainId, ledger.history !== null, rows, steps]))
 let count = 0
 afterEach(async () => {
   const told = all.filter(t => !t.followed)
   all = []
   past = new WeakMap()
-  const rows = told.length ? rowsOf(native('run', told.map(t => request(t))).map(l => JSON.parse(l) as unknown)) : []
-  // The size of a step is not in the model, which so cannot tell what a ledger refuses whose steps others check. In all else the two are alike
-  const inLean = told.length ? rowsOf(oracle(['run'], told.map(t => request(t, false)))) : []
+  const inLean = told.length ? rowsOf(oracle(['run'], told.map(request))) : []
   for (const [i, t] of told.entries()) {
-    const plain = (rows: typeof inLean[number]) => rows.map(r => ({ ...r, code: r.code.split('@')[0] }))
-    expect(plain(rows[i]!), t.name).toEqual(t.came)
-    if (!t.came.some(c => 'code' in c && c.code === 'bounds:not_checkable')) expect(plain(inLean[i]!), t.name).toEqual(t.came)
+    expect(inLean[i]!.map(r => ({ ...r, code: r.code.split('@')[0] })), t.name).toEqual(t.came)
     alike(request(t))
     count += t.steps.length
     await turn()

@@ -1,6 +1,6 @@
 # Rows, programs and laws
 
-Status: rows (§2), programs (§3) and contracts with proofs for those that pool or choose (§4) are built: [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md). So is letting somebody's code in under a law, and stopping it again (§5, §6; `crates/ledger/src/admission.rs`, `packages/kit/src/laws.ts`). So are lanes and limits for each period (§2; `lanes` and `standing` of a laid row, `takeAcross` and `standingPurse` in `packages/kit/src/rows.ts`). So are the three means against a hole that nobody has found yet, and the wait before a pool gets another program (§8, §9; `crates/contracts/leaving`, the market's `limit`). The rest of §5 to §8 is design, such as laws that change under programs which others have handed in. Where a trial is named (`experiments/`, a7236), it lies on the branch `laws-trials`. What is marked *proved* here is proved in Lean about a model and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`, `16bbf7f`). What is proved about the running rules is listed in Spec 03 §6.3, and about the contracts in Spec 04 §7. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
+Status: rows (§2), programs (§3) and contracts with proofs for those that pool or choose (§4) are built: [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md). So is letting somebody's code in under a law, and stopping it again (§5, §6; `crates/ledger/src/admission.rs`, `packages/kit/src/laws.ts`). So are lanes and limits for each period (§2; `lanes` and `standing` of a laid row, `takeAcross` and `standingPurse` in `packages/kit/src/rows.ts`). So are the three means against a hole that nobody has found yet, and the wait before a pool gets another program (§8, §9; `crates/contracts/leaving`, the market's `limit`). So is going over to other laws (§8; `nextLaws` of an ask). The builds of §5 and §7 on the log itself are design. Where a trial is named (`experiments/`, a7236), it lies on the branch `laws-trials`. What is marked *proved* here is proved in Lean about a model and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`, `16bbf7f`). What is proved about the running rules is listed in Spec 03 §6.3, and about the contracts in Spec 04 §7. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
 
 It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md). Spec 16 (being written) says who may change code and laws. How builds run on the log is Chronolog's (`docs/DERIVATIONS.md`).
 
@@ -305,18 +305,28 @@ How large proofs of such programs get, and what checking them costs, is not meas
 
 ## 8. When laws change
 
-**Built for a pool's own program** (`limit.changer` of the market, `proposeProgram` and `carryProgram` in `packages/kit/src/market.ts`). Whoever opens a pool names who may give it another program, or nobody, and then it keeps its own for good. A change waits for as long as leaving takes at the most, a day for the one that has begun, and `noticeMs` on top. It also waits until everybody who has left has what is theirs, which anybody can bring about by collecting it for them. So nobody's way out is decided by a program they did not know. Whoever does nothing stays in, and nothing of theirs lapses. A pool without a limit can't be given another program, since its way out has no longest time. What follows holds for every thing with laws, and is design where it speaks of programs that others hand in.
+**Laws never change; a thing goes over to others.** A law is named by its hash, so another word in it is another law, and whatever was let in under the first stays let in there. *So nobody's program stops because somebody else wants another law.* What can change is which laws one thing is under. That takes three things, in one entry:
 
-- **Every change waits,** tightening too. It waits at least as long as the longest way out takes, and on top of that `noticeMs`, the time in which people can be expected to look. A resource whose way out has no longest time cannot change its laws. Whoever has begun to leave leaves by the laws under which they began.
-- *Where nobody else's money is pooled in it,* a change counts at once. That goes for every thing that only answers for rows: they keep their own conditions, whatever its program says tomorrow.
-- **While it waits, every admitted program is checked against the new laws,** without its author doing anything. There are three ways for it to pass:
-  1. *One proof for all:* whoever changes the laws shows that what kept the old ones keeps the new ones. Then every program goes on.
-  2. *The old interface stays,* as a thin layer over the new one, proved once. Programs go on unchanged.
-  3. *A new proof for one program,* from anybody. A proof needs no trust in whoever wrote it.
-- **What passes in none of these stops when the change takes effect,** and the ways out stay open. Everybody who holds something there is told while the change waits, and how many programs would stop is shown to those who decide about it. By default a change that would stop programs others use needs their holders' consent. Nobody should be put off a running system because they were not looking.
-- *A thing gets a second question later* with a layer that makes an answer to the new one out of any answer to the old (proved for functions, `through_a_layer`). So programs that answer the old one go on.
-- *New code under the same laws* needs none of this. It is admitted and takes over.
-- *The checker had a fault:* that is a change of the laws as well. Until it is in force, section 9 applies. The base laws hold in any case, so a faulty checker endangers what lies in resources that rely on it, and no person's account.
+1. **The thing's own word.** Its program answers with `laws`. That answer is written by the owner's part around the program that was handed in, which the laws name (`shell`), so whoever wrote a strategy has no say in it. Once the program is convicted, the way out has that word: if the checker had a fault, the thing gets away from it like this.
+2. **The entry names them** (`nextLaws` in the ask). Whoever signs it has them before their eyes, and its bytes show which admissions are read.
+3. **Its program was let in under them,** the one it has or another that comes with the entry. Otherwise the entry is refused, and the thing stays as it was.
+
+Laws can be exchanged for others but not dropped, and a thing that had none can take some. That it is so is proved for whatever a program answers (`goes_over_to_what_was_let_in`, `laws_stay`), and Rust and Lean decide the same on every way of it (`conformance`, *going over to other laws*). The [fund](../../examples/fund/README.md) shows it with real strategies.
+
+**How a program comes to be let in under new laws** is the same as under the first: `L + 1` checkers run its proof (§6). For whoever makes that proof there are three ways, and *the log need not know which it was,* since each ends in a whole proof about one program's bytes:
+
+- *One proof for all.* Whoever wants the new laws proves that what keeps the old ones keeps the new ones. With that lemma, the proof that each program has already becomes one for the new laws, without its author.
+- *The old interface as a layer.* The new laws name an owner's part that puts the old question to the program and makes the new answer of the old one (proved for functions, `through_a_layer`). Programs go on as they are written.
+- *A new proof for one program,* from anybody, such as an agent. A proof needs no trust in whoever wrote it.
+
+An own kind of entry for the first way would save the checkers the runs for each program, a few seconds each. It isn't built: it would be a second door into a thing that pools money.
+
+**How long it waits is for the owner's part to say,** as with another program:
+
+- *Where nobody else's money is pooled,* it counts at once. That goes for the fund, whose money is its owner's, and whoever trades with it names the least they want. It goes for every thing that only answers for rows too: they keep their own conditions.
+- *Where people have pooled money,* it waits as long as leaving takes at the most, and `noticeMs` on top. **Built for a pool's own program** (`limit.changer` of the market, `proposeProgram` and `carryProgram` in `packages/kit/src/market.ts`). Whoever opens a pool names who may give it another program, or nobody, and then it keeps its own for good. A change also waits until everybody who has left has what is theirs, which anybody can bring about by collecting it for them. So nobody's way out is decided by a program they did not know. Whoever does nothing stays in, and nothing of theirs lapses. A pool without a limit can't be given another program, since its way out has no longest time. *The market is under no laws,* since its program is its owner's own and proved as Rust. A pool for which strangers' programs trade would hold its next laws in the same place as its next program.
+
+**The checker had a fault:** then `L + 1` checkers convict what it let in wrongly, and section 9 bounds the loss until then. The base laws hold in any case, so a faulty checker endangers what lies in things that rely on it, and no person's account.
 
 ## 9. When a law has a hole
 

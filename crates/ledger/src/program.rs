@@ -6,7 +6,7 @@ use crate::fees::{self, Entered, Fees, Pays};
 use crate::findings::{looked_up, rules_hash, signers, Home, LedgerRules, Transaction};
 use crate::genesis::{start, Place};
 use crate::ids::{sha256, signed_payload, DomainId, Id};
-use crate::imports::{parse_tree_row, read_shown_parts};
+use crate::imports::read_shown_parts;
 use crate::judge::{finding_holds, Fact, CHECKABLE_FUEL};
 use crate::kernel::{lasts, syntax, Call, Findings, Programs, MAX_STATEMENTS};
 use crate::held::{keys_hash, read_add, within, write_add, Given, StepKeys, Topics};
@@ -156,7 +156,7 @@ impl Ledger {
             findings,
             named: &x.named,
             bytes: x.bytes,
-            checkable: self.config.checkable.is_some(),
+            home: self.config.checkable.as_ref().map(|c| &c.home),
             admission: self.config.admission.as_ref(),
             fuel: x.fuel,
         }
@@ -167,22 +167,8 @@ impl Ledger {
             Ok(x) => x,
             Err((code, fuel)) => return Ok(refused(code, 0, *fuel)),
         };
-        if let Some(Checkable { home }) = &self.config.checkable {
-            let fuel = x.fuel;
-            // No finding stands there: a transaction that rests on one could not be judged elsewhere without its evidence
-            if !x.evidence.is_empty() {
-                return Ok(refused("finding:mismatch", 1, fuel));
-            }
-            // And of its home nothing is taken that the home could not look up later
-            let bad_home_row = fact.shown.iter().filter(|p| home.matches(&p.of)).flat_map(|p| &p.rows).any(|row| {
-                row.value.is_none() || !matches!(parse_tree_row(&row.path), Some((Topic::Account(_), Table::State, _)))
-            });
-            if bad_home_row {
-                return Ok(refused("import:not_checkable", 1, fuel));
-            }
-        }
         let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, host);
-        let findings = self.config.checkable.is_none().then_some(Findings { evidence: &x.evidence, holds: &holds });
+        let findings = Some(Findings { evidence: &x.evidence, holds: &holds });
         let (intent, call) = (&x.transaction.intent, self.call(x, fact, findings));
         let Entered { code, stage, fuel, tx_id, lasts, writes } =
             fees::enter(&self.state(tables), intent, &call, self.config.fees.as_ref(), x.pays.as_ref(), fact.right.as_ref(), host).map_err(Stop::Fault)?;

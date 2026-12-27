@@ -99,10 +99,18 @@ structure Entered where
   owed : Option Owed
   state : LedgerState
 
+/-- What a ledger whose steps others check takes at all: nothing that rests on a finding, since that couldn't be judged elsewhere without its evidence, and of its home
+    only what the home can look up. -/
+def forHome (c : BatchContext) : Result Unit := match c.home with
+  | none => .ok ()
+  | some h => do
+    require (c.evidence = []) "finding:mismatch"
+    require (homeCanLook h c.shown) "import:not_checkable"
+
 /-- Judges an entry: what costs nothing to refuse, then what it pays, then its transaction. -/
 def enter (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Entered :=
   let free (e : String) : Entered := ⟨.rejected e 1 (c.count tx.body), none, s⟩
-  match offered c with
+  match forHome c >>= fun _ => offered c with
   | .error e => free e
   | .ok none => let o := transition c s tx; ⟨o, none, o.state s⟩
   | .ok (some (f, p)) => match syntaxStage c s tx with

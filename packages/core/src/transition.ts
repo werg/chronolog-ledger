@@ -98,8 +98,8 @@ export type Gets = Of<typeof Gets>
 /** What a program answers. The number of a no is the program's own. */
 export const ProgramAnswer = choice({
   no: { number: u32 },
-  /** `over`: it is no thing any more. `state`: by the places of `reads`, in order. `becomes`: the program it has from now on, which the entry brings. */
-  yes: { once: flag, over: flag, state: list(record({ at: u32, value: nullable(raw) })), takes: list(Gives), wants: list(Gets), becomes: nullable(id) },
+  /** `over`: it is no thing any more. `state`: by the places of `reads`, in order. `becomes`: the program it has from now on, which the entry brings. `laws`: those it is under from now on, which the ask names. */
+  yes: { once: flag, over: flag, state: list(record({ at: u32, value: nullable(raw) })), takes: list(Gives), wants: list(Gets), becomes: nullable(id), laws: nullable(id) },
 })
 export type ProgramAnswer = Of<typeof ProgramAnswer>
 
@@ -122,6 +122,8 @@ export const Ask = record({
   program: id,
   /** Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). */
   laws: nullable(id),
+  /** The laws that it may go over to here, if its answer says so and its program was let in under them (Spec 17 §8). */
+  nextLaws: nullable(id),
   /** The thing's own program was convicted, and the way out that its laws name (`program`) answers for it, in this ask alone (Spec 17 §6). */
   instead: nullable(Instead),
   /** What is wanted of it, in its program's own words. */

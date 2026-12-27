@@ -82,6 +82,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
       suiteRoot: idOf('private-suite-v1'),
       candidateRef: idOf('candidate-alpha'),
       evaluatorRef: idOf('evaluator-wasm-v1'),
+      keyCommitment: idOf('hash of a key'),
       maxMemoryBytes: 64n * 1024n * 1024n,
     }
     const salt = sha256(utf8('curator-private-salt-32b'))
@@ -90,6 +91,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
       evaluatorRef: bridge.evaluatorRef,
       suiteRoot: bridge.suiteRoot,
       candidateRef: bridge.candidateRef,
+      keyCommitment: bridge.keyCommitment,
       scorePpm: 842_500,
       fuelLimit: 5_000_000,
       fuelUsed: 1_234_567,
@@ -110,6 +112,10 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
 
     // Tampered stdout digest must fail
     expect(() => saltedWasiJournalToZkScoreStatement(bridge, journal, '{"exitCode":0,"stderr":"","stdout":"{}"}')).toThrow()
+
+    // The key that opened the candidate is the one that was submitted, and none is named where there was one
+    expect(stmt.keyCommitment).toEqual(bridge.keyCommitment)
+    for (const keyCommitment of [null, idOf('another key')]) expect(() => saltedWasiJournalToZkScoreStatement({ ...bridge, keyCommitment }, journal, outputCanonicalJson)).toThrow('another key')
 
     // Excess fuel or wrong evaluator module must fail
     expect(() => saltedWasiJournalToZkScoreStatement(bridge, { ...journal, fuel: { limit: 5_000_000, used: 5_000_001 } }, outputCanonicalJson)).toThrow()
@@ -228,17 +234,17 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
       ledger.apply(submitEval(hub, config, b0, { subId, benchId, author, candidateRef, keyCommitment: null }))
       const salt = sha256(utf8(`salt-${label}`))
       const { journal, outputCanonicalJson } = buildSaltedWasiJournal({
-        evaluatorRef, suiteRoot, candidateRef, scorePpm,
+        evaluatorRef, suiteRoot, candidateRef, keyCommitment: null, scorePpm,
         fuelLimit: Number(b0.maxFuel), fuelUsed: Math.min(fuelUsed, Number(b0.maxFuel)),
         maxMemoryBytes: 32 * 1024 * 1024, salt, readsCanonicalJson: '{"entries":[]}',
       })
       const stmt = fuelUsed <= Number(b0.maxFuel)
         ? saltedWasiJournalToZkScoreStatement(
-            { subId, benchId, maxFuel: b0.maxFuel, suiteRoot, candidateRef, evaluatorRef, maxMemoryBytes: 64n * 1024n * 1024n },
+            { subId, benchId, maxFuel: b0.maxFuel, suiteRoot, candidateRef, evaluatorRef, keyCommitment: null, maxMemoryBytes: 64n * 1024n * 1024n },
             journal,
             outputCanonicalJson,
           )
-        : { subId, benchId, fuelUsed: BigInt(fuelUsed), scorePpm: BigInt(scorePpm), suiteRoot, candidateRef, evaluatorRef }
+        : { subId, benchId, fuelUsed: BigInt(fuelUsed), scorePpm: BigInt(scorePpm), suiteRoot, candidateRef, evaluatorRef, keyCommitment: null }
       return { subId, statement: signZkScoreStatement(ledger.ref, stmt, [signer]) }
     }
 
@@ -315,12 +321,13 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     ledger.apply(submitEval(hub, config, readBench(benchId), { subId, benchId, author: RA, candidateRef, keyCommitment }))
 
     // Verified ZK score of 800_000 ppm locks 800n without paying out yet
-    const stmt = signZkScoreStatement(
-      ledger.ref,
-      { subId, benchId, fuelUsed: 1_000_000n, scorePpm: 800_000n, suiteRoot, candidateRef, evaluatorRef },
-      [verifier],
-    )
+    const score = { subId, benchId, fuelUsed: 1_000_000n, scorePpm: 800_000n, suiteRoot, candidateRef, evaluatorRef }
+    const stmt = signZkScoreStatement(ledger.ref, { ...score, keyCommitment }, [verifier])
     const raAfterFee = ledger.balance(RA, usdc)
+    // A score that was reached with another key, or that says of none, isn't one of what was submitted: its key would be worth nothing to whoever pays
+    for (const openedWith of [null, keyCommitmentOf(utf8('another key'))]) {
+      expect(ledger.outcome(recordZkScore(hub, config, { ...score, statement: signZkScoreStatement(ledger.ref, { ...score, keyCommitment: openedWith }, [verifier]), caller: X }))).toBe(BAD_PROOF)
+    }
     ledger.apply(recordZkScore(hub, config, { subId, benchId, scorePpm: 800_000n, fuelUsed: 1_000_000n, statement: stmt, caller: X }))
 
     const locked = readBench(benchId)
@@ -341,7 +348,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     // While the prize waits for its key, a better score is refused and not used up, so whoever holds the lock can't spoil it for others
     const rival = { subId: idOf('sub-mode-b-rival'), benchId, scorePpm: 950_000n, fuelUsed: 1_000_000n, caller: X }, rivalRef = idOf('rival-artifact')
     ledger.apply(submitEval(hub, config, readBench(benchId), { subId: rival.subId, benchId, author: RB, candidateRef: rivalRef, keyCommitment: null }))
-    const rivalScore = recordZkScore(hub, config, { ...rival, payoutRecipient: RB, statement: signZkScoreStatement(ledger.ref, { subId: rival.subId, benchId, fuelUsed: 1_000_000n, scorePpm: 950_000n, suiteRoot, candidateRef: rivalRef, evaluatorRef }, [verifier]) })
+    const rivalScore = recordZkScore(hub, config, { ...rival, payoutRecipient: RB, statement: signZkScoreStatement(ledger.ref, { subId: rival.subId, benchId, fuelUsed: 1_000_000n, scorePpm: 950_000n, suiteRoot, candidateRef: rivalRef, evaluatorRef, keyCommitment: null }, [verifier]) })
     expect(ledger.outcome(rivalScore)).toBe(LOCKED)
 
     // Premature forfeit before reveal window expires is refused
@@ -394,7 +401,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
 
     const stmt = signZkScoreStatement(
       ledger.ref,
-      { subId, benchId, fuelUsed: 1_000_000n, scorePpm: 900_000n, suiteRoot, candidateRef, evaluatorRef },
+      { subId, benchId, fuelUsed: 1_000_000n, scorePpm: 900_000n, suiteRoot, candidateRef, evaluatorRef, keyCommitment: keyCommitmentOf(secretKey) },
       [verifier],
     )
     ledger.apply(recordZkScore(hub, config, { subId, benchId, scorePpm: 900_000n, fuelUsed: 1_000_000n, statement: stmt, caller: X }))

@@ -74,8 +74,8 @@ version is `release(app, 'releases', id, file)`, by whoever has the capability `
 
 Two kernels that share no code have to take the proofs, on the log as on this computer: nanoda in `lean-program.wasm` and con-ron in `lean-second.wasm`. What a spec pins, con-ron looks at when the spec is made.
 
-An app needn't come from the log. `verifyAlternativeUi` checks any app over the same rules on the device itself, and `localVerified` runs it with the same Guard. It holds the app to as many specs as the device has: the
-log's, and one for each law that its user asks for beside it. Such a law is a theorem of the app's module: `pnpm ui spec AgentControl always_can_stop` makes its spec, and `pnpm ui release AgentControl always_can_stop` a release that has both proofs.
+An app needn't be the log's own. Whoever may write offers another one over the same rules (`offer`), and the page lists it. `chosen` has the device of whoever picks it check it (`verifyAlternativeUi`), and runs it with the same Guard. It holds the app to as many specs as the device has: the
+log's, and one for each law that its user asks for beside it. Such a law is a theorem of the app's module: `pnpm ui spec AgentControl always_can_stop` makes its spec, and `pnpm ui release AgentControl always_can_stop` a release that has both proofs. In a page somebody adds such a law from its file, under *The app of this page*, and their device then holds every app there to it (Spec 21 §2).
 
 Lean's `String.toNat?`, `String.contains` and a few others can't be computed on a device. `pnpm ui take` says so.
 

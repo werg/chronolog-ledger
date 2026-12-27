@@ -17,7 +17,7 @@ export interface TryAsked {
   /** The address of an approval window, where the money is a passkey's. */
   readonly approval?: string
   /** `Board.spec.json` and `Board.release`, to have the log check it as a page's log does. */
-  readonly release?: { readonly spec: Uint8Array; readonly release: Uint8Array }
+  readonly release?: { readonly spec: Uint8Array; readonly release: Uint8Array; readonly other?: Uint8Array }
 }
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 type Made = Readonly<Record<string, string | Uint8Array>>
@@ -69,7 +69,7 @@ export async function buildTry(asked: TryAsked): Promise<Readonly<Record<string,
   const made = makeApp(asked.program, asked.module), given = asked.release, { over } = asked, quickJs = createRequire(import.meta.url).resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm'), css = await readFile(here('./web/style.css'), 'utf8')
   if (made.reducer === null && !over) throw new Error(`${asked.module} is over no topic of its own, so it has to be said what it is over`)
   const [worker, page] = await Promise.all([
-    bundle(`import * as lean from 'made:device'\nimport code from 'made:code'\n${over ? `import { over } from ${JSON.stringify(over.module)}\n${Object.keys(over.files).map((name, i) => `import f${i} from ${JSON.stringify(`made:${name}`)}\n`).join('')}` : "import reducer from 'made:reducer'\n"}import quickJs from ${JSON.stringify(quickJs)}\nimport { overTopic, tryApp } from './try.js'\n${given ? "import checker from 'made:checker'\nimport spec from 'made:spec'\nimport release from 'made:release'\n" : ''}await tryApp({ lean, code }, ${over ? `over({ ${Object.keys(over.files).map((name, i) => `${JSON.stringify(name)}: f${i}`).join(', ')} }, ${JSON.stringify(asked.module)})` : "overTopic('app', reducer)"}, { module: ${JSON.stringify(asked.module)}${given ? ', release: { checker, spec, release }' : ''} }, quickJs)`,
+    bundle(`import * as lean from 'made:device'\nimport code from 'made:code'\n${over ? `import { over } from ${JSON.stringify(over.module)}\n${Object.keys(over.files).map((name, i) => `import f${i} from ${JSON.stringify(`made:${name}`)}\n`).join('')}` : "import reducer from 'made:reducer'\n"}import quickJs from ${JSON.stringify(quickJs)}\nimport { overTopic, tryApp } from './try.js'\n${given ? "import checker from 'made:checker'\nimport second from 'made:second'\nimport spec from 'made:spec'\nimport release from 'made:release'\n" : ''}${given?.other ? "import other from 'made:other'\n" : ''}await tryApp({ lean, code }, ${over ? `over({ ${Object.keys(over.files).map((name, i) => `${JSON.stringify(name)}: f${i}`).join(', ')} }, ${JSON.stringify(asked.module)})` : "overTopic('app', reducer)"}, { module: ${JSON.stringify(asked.module)}${given ? `, release: { checker, second, spec, release${given.other ? ', other' : ''} }` : ''} }, quickJs)`,
       { ...(given ? { ...given, ...await checkers() } : {}), ...over?.files, device: made.device, code: `export default ${JSON.stringify(made.device)}`, reducer: `export default ${JSON.stringify(made.reducer)}` }),
     inTab({ page: here('./try-page.ts') }, '.mjs'),
   ])

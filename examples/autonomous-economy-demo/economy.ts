@@ -539,6 +539,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     evaluatorRef,
     suiteRoot,
     candidateRef,
+    keyCommitment: keyCommitmentOf(secretKey),
     scorePpm: 900_000,
     fuelLimit: 5_000_000,
     fuelUsed: 1_450_000,
@@ -547,7 +548,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     readsCanonicalJson: evalReadsJson,
   })
   const zkScore = saltedWasiJournalToZkScoreStatement(
-    { subId, benchId, maxFuel: 5_000_000n, suiteRoot, candidateRef, evaluatorRef, maxMemoryBytes: 64n * 1024n * 1024n },
+    { subId, benchId, maxFuel: 5_000_000n, suiteRoot, candidateRef, evaluatorRef, keyCommitment: keyCommitmentOf(secretKey), maxMemoryBytes: 64n * 1024n * 1024n },
     journal,
     outputCanonicalJson,
     { salt: evalSalt, readsCanonicalJson: evalReadsJson },

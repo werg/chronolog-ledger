@@ -10,9 +10,11 @@ import type { AppModule } from './app.js'
 import { bindRules } from './bind.js'
 import { bundled, ofTopic, provedApp, type MakeWorld, type WorkerContext } from './device.js'
 import { serveApp } from './serve.js'
-import { bindReleases, release, released, type Checkers } from './release.js'
+import { chosen, type Kept } from './local-verify.js'
+import { bindReleases, offer, release, type Checkers } from './release.js'
 
-export interface Given extends Checkers { readonly spec: Uint8Array; readonly release: Uint8Array }
+/** `other`: a release that the second person offers beside it. */
+export interface Given extends Checkers { readonly spec: Uint8Array; readonly release: Uint8Array; readonly other?: Uint8Array }
 /** What an app is over here. `domains`: those that its log has beside the one for releases. `setUp`: with the first person's device, before the others know of anything. */
 export interface TryWorld {
   readonly domains: readonly DomainOptions[]
@@ -39,7 +41,10 @@ export async function tryApp({ lean, code }: { readonly lean: AppModule; readonl
   const world = await over.setUp(apps[0]!, people)
   if (given) { await bindReleases(apps[0]!, RELEASES, given, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
   await apps[0]!.sync(); await apps[1]!.sync()
-  const served = await Promise.all(apps.map((app, i) => provedApp(given ? released(RELEASES, module) : bundled(lean, code), world)({ app, identity: people[i]! })))
+  if (given?.other) { await offer(apps[1]!, RELEASES, '2'.repeat(32), given.other, 'Another board'); await apps[1]!.sync(); await apps[0]!.sync() }
+  // Both people are in one browser here, so what each picked is kept apart
+  const keeps = (): Kept => { const all = new Map<string, string>(); return { get: async key => all.get(key) ?? null, set: async (key, value) => { if (value === null) all.delete(key); else all.set(key, value) } } }
+  const served = await Promise.all(apps.map((app, i) => provedApp(given ? chosen(RELEASES, module, { kept: keeps() }) : bundled(lean, code), world)({ app, identity: people[i]! })))
   answer = ({ person, port }) => { serveApp(apps[person]!, port as unknown as LogOwnerPort, served[person]!) }
   asked.splice(0).forEach(answer)
 }

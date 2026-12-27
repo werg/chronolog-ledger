@@ -50,7 +50,7 @@ fn work(b: &IntentBody, bytes: usize) -> u64 {
         .sum();
     let frozen = freezing::looked_at(b).count() + b.freezes.len();
     let rows = b.rows.len() + take_rows + frozen + b.wants.len() + b.definitions.len() + admit_rows;
-    let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64 + u64::from(x.laws.is_some()))).sum();
+    let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64 + u64::from(x.laws.is_some()) + u64::from(x.next_laws.is_some()))).sum();
     asked + BYTE * u64::from(b.shows) + BYTE * brings(b, bytes) * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
 }
 

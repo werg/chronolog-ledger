@@ -100,6 +100,9 @@ record! {
         suite_root: Id = "suiteRoot",
         candidate_ref: Id = "candidateRef",
         evaluator_ref: Id = "evaluatorRef",
+        /// Hash of the key that opened the candidate for the evaluator, or None where that was open to all. So the key that is revealed for the prize is the one
+        /// that the score was reached with.
+        key_commitment: Option<Id> = "keyCommitment",
     }
 }
 
@@ -295,6 +298,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
                             && st.suite_root == b.suite_root
                             && st.evaluator_ref == b.evaluator_ref
                             && st.candidate_ref == sub.candidate_ref
+                            && st.key_commitment == sub.key_commitment
                             && st.score_ppm == score_ppm
                             && st.fuel_used == fuel_used
                     })

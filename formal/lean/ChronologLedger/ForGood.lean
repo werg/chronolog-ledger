@@ -106,6 +106,7 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
   have home := home_stays goes.run
   unfold syntaxStage
   refine passes_bind (passes_require (.inl f.reads)) fun _ _ => ?_
+  refine passes_bind (passes_require (.inl f.brings)) fun _ _ => ?_
   refine passes_bind (passes_of (recode_ok.mpr f.named)) fun id hid => ?_
   have : id = p.id := by rw [recode_ok, f.named] at hid; exact (Except.ok.inj hid).symm
   subst this
@@ -121,7 +122,7 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
     | some n =>
       refine passes_bind (passes_require (.inl ?_)) fun _ _ => passes_require (.inr (by decide))
       simp only [syntaxStage, bind_ok, checkOnce, time, require_ok] at h
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, inside, _⟩, _⟩ := h
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, inside, _⟩, _⟩ := h
       exact inside
   refine passes_bind (passes_require (.inl f.bounds)) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.shows)) fun _ _ => ?_
@@ -131,6 +132,7 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
   refine passes_bind (passes_of f.asks) fun _ _ => ?_
   refine passes_bind (passes_of f.admissions) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.says)) fun _ _ => ?_
+  refine passes_bind (passes_require (.inr (by decide))) fun _ _ => ?_
   refine passes_bind (passes_require (.inl fun done_ => ?_)) fun _ _ => passes_ok
   rcases done_stays goes done_ with h | ⟨n, time, late⟩
   · exact f.first h

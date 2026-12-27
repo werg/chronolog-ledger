@@ -60,7 +60,7 @@ theorem enter_cases (c : BatchContext) (s : LedgerState) (tx : TransitionIntent)
   simp only
   split
   · exact .inl ⟨_, rfl⟩
-  · rename_i h; exact .inr (.inl ⟨offered_none h, rfl⟩)
+  · rename_i h; exact .inr (.inl ⟨offered_none (bind_ok.mp h).choose_spec.2, rfl⟩)
   · rename_i f p h
     split
     · exact .inl ⟨_, rfl⟩
@@ -71,7 +71,7 @@ theorem enter_cases (c : BatchContext) (s : LedgerState) (tx : TransitionIntent)
         split
         · exact .inl ⟨_, rfl⟩
         · rename_i o ho
-          have := offered_ok h
+          have := offered_ok (bind_ok.mp h).choose_spec.2
           exact .inr (.inr ⟨f, p, o, this.1, this.2.1, agrees this.2.2.1 hs yes, ho, rfl⟩)
 
 /-- **Nobody pays more than they said, and nobody else pays**: what is taken is taken from whoever wrote the entry or signed for just that, to the account and in the
@@ -310,10 +310,10 @@ private theorem owe_for_good {t : LedgerState} {now units : Nat} {f : Fees} {p :
 theorem entered_for_good {t : LedgerState} {txs : List Step} {os : List Owed} {now : Nat} (goes : Later c s txs os t now)
     (refused : ∀ a, (enter c s tx).outcome ≠ .accepted a) (good : (enter c s tx).lasts = true) : ∀ a, (enter (c.at_ now) t tx).outcome ≠ .accepted a := by
   intro a h
-  have offered_at : offered (c.at_ now) = offered c := rfl
+  have offered_at : (forHome (c.at_ now) >>= fun _ => offered (c.at_ now)) = (forHome c >>= fun _ => offered c) := rfl
   unfold enter at refused good h
   simp only [offered_at] at h
-  cases ho : offered c with
+  cases ho : (forHome c >>= fun _ => offered c) with
   | error e => rw [ho] at h; cases h
   | ok x =>
     cases x with

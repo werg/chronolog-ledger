@@ -9,12 +9,12 @@
  *   contrast/font-size/opacity, and scoped dwell stability (exempting dragging).
  */
 import * as material from '@mui/material'
-import { Component, createElement, isValidElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
+import { Component, createElement, Fragment, isValidElement, useEffect, useId, useRef, useState, useSyncExternalStore, type ChangeEvent, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import table from '../../../../formal/ui/Ui/elements.json' with { type: 'json' }
 import radixTable from '../../../../formal/ui/Ui/radix.json' with { type: 'json' }
 import type { HandlerKind, Inside, Node, PlaceKind, Read, SentenceField, Val } from '../app.js'
-import type { Asked, Did, PendingSheet, Shown } from '../device.js'
+import type { Asked, Did, PendingSheet, Others, Shown } from '../device.js'
 import type { Elements, Kind, Shape, Table } from '../elements.js'
 import * as extra from './extra.js'
 import { FallbackView } from './fallback.js'
@@ -468,6 +468,37 @@ function Whole({ screen, theme, pictures, again }: { readonly screen: Screen; re
     screen.newer && createElement('div', { role: 'status', className: 'ui-newer-bar' }, 'There is a newer version. ', createElement('button', { type: 'button', onClick: again }, 'Use it')))
 }
 
+/**
+ * The apps that people offer for this page beside its own, and what this person asks of whichever runs. It is the page's and no app's, so no app can speak for another one or for itself.
+ * What somebody picks or asks for, their device checks before it runs.
+ */
+function OtherApps({ call }: { readonly call: (name: 'app.others' | 'app.choose' | 'app.ask', args: unknown[]) => Promise<unknown> }) {
+  const [{ others, chosen, laws }, setOthers] = useState<Others>({ others: {}, chosen: null }), [says, setSays] = useState<string | null>(null)
+  const group = useId(), busy = says?.endsWith('\u2026') === true
+  const look = () => { call('app.others', []).then(it => { setOthers(it as Others) }).catch(() => {}) }
+  useEffect(look, [])
+  const list = Object.entries(others), gone = chosen !== null && !Object.hasOwn(others, chosen)
+  if (laws === undefined && list.length === 0 && chosen === null) return null
+  const does = (checks: boolean, no: string, name: 'app.choose' | 'app.ask', it: unknown) => {
+    setSays(checks ? 'This device checks the proofs\u2026' : null)
+    call(name, [it]).then(() => { setSays(null); look() }).catch((error: unknown) => { setSays(`${no}: ${error instanceof Error ? error.message : String(error)}`) })
+  }
+  const choice = (release: string | null, title: ReactNode, by: string | null) => createElement('li', { key: release ?? '' }, createElement('label', null,
+    createElement('input', { type: 'radio', name: group, checked: chosen === release, disabled: busy, onChange: () => { does(release !== null, 'It is not used', 'app.choose', release) } }), ' ', title, by !== null && createElement('small', null, ` by ${by.slice(0, 8)}`)))
+  const add = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (file) void file.arrayBuffer().then(bytes => { does(true, 'This law is not taken', 'app.ask', new Uint8Array(bytes)) })
+  }
+  return createElement('details', { className: 'ui-other-apps', onToggle: look }, createElement('summary', null, 'The app of this page'),
+    createElement('ul', null, choice(null, 'The page\u2019s own', null), ...list.map(([release, { title, by }]) => choice(release, createElement('bdi', null, `\u201c${title}\u201d`), by)), gone && choice(chosen, 'One that nobody offers any more', null)),
+    laws !== undefined && createElement(Fragment, null, createElement('p', null, 'What you ask of any app here, beside what the page asks:'),
+      createElement('ul', null, ...laws.map(law => createElement('li', { key: law }, createElement('code', null, law), ' ',
+        createElement('button', { type: 'button', disabled: busy, onClick: () => { does(false, 'It stays', 'app.ask', law) } }, 'Take back'))),
+        createElement('li', { key: '' }, createElement('label', null, 'Add a law from a file ', createElement('input', { type: 'file', accept: '.json', disabled: busy, onChange: add }))))),
+    says !== null && createElement('p', { role: 'status' }, says))
+}
+
 export interface Session { readonly extensions: { call(name: string, args: unknown[]): Promise<unknown>; subscribe(tell: (message: unknown) => void): () => void } }
 
 /** Show the app that the page's Guard Worker serves (`provedApp`) in an element. */
@@ -497,7 +528,7 @@ export async function show(element: Element, session: Session, options: ScreenOp
       }).catch((error: unknown) => console.error(error))
     })
     element.classList.add('ui')
-    root.render([createElement(Whole, { key: 'app', screen, theme, pictures, again: () => { close(); void start().then(next => { close = next }) } }), createElement(ApprovalSheet, { key: 'approval', approvals })])
+    root.render([createElement(Whole, { key: 'app', screen, theme, pictures, again: () => { close(); void start().then(next => { close = next }) } }), createElement(ApprovalSheet, { key: 'approval', approvals }), createElement(OtherApps, { key: 'others', call: (name, args) => session.extensions.call(name, args) })])
     await session.extensions.call('app.open', [tab])
     await approvals.passkey()
     return () => { deaf(); approvals.close(); root.unmount(); pictures.close(); session.extensions.call('app.close', [tab]).catch(() => {}) }

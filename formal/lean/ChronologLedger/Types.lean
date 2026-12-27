@@ -220,6 +220,8 @@ structure Ask where
   program : Digest32
   /-- Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). -/
   laws : Option Digest32 := none
+  /-- The laws that it may go over to here, if its answer says so and its program was let in under them (Spec 17 §8). -/
+  nextLaws : Option Digest32 := none
   /-- The thing's own program was convicted, and the way out that its laws name (`program`) answers for it, in this ask alone (Spec 17 §6). -/
   instead : Option Instead := none
   /-- What is wanted of it, in its program's own words. -/
@@ -236,10 +238,12 @@ structure Ask where
   /-- Optional signer scope (Spec 18 §6): when present, only these signers are shown in `Question.signers` to this ask. -/
   forSigners : Option (List PrincipalId) := none
   deriving DecidableEq
+/-- The laws that it is asked under, and those that it may go over to. -/
+def Ask.named (a : Ask) : List Digest32 := a.laws.toList ++ a.nextLaws.toList
 /-- The program that the thing has, whichever answers. -/
 def Ask.own (a : Ask) : Digest32 := match a.instead with | none => a.program | some i => i.program
 def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program),
-  ("laws", nullable .bytes a.laws), ("instead", nullable Instead.encode a.instead), ("input", .bytes a.input),
+  ("laws", nullable .bytes a.laws), ("nextLaws", nullable .bytes a.nextLaws), ("instead", nullable Instead.encode a.instead), ("input", .bytes a.input),
   ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
   ("lays", .uint a.lays), ("maxGives", nullable (fun cs => .array (cs.map (·.encode))) a.maxGives),
   ("forSigners", nullable byteStrings a.forSigners)]
@@ -570,9 +574,9 @@ def instead (v : CborVal) : Result Instead := do
   let [p, r] ← record ["program", "rest"] v | throw invalid
   return ⟨← digest p, ← digest r⟩
 def ask (v : CborVal) : Result Ask := do
-  let [t, p, lw, n, i, u, rs, ps, l, mg, fs] ← record ["thing", "program", "laws", "instead", "input", "units", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
+  let [t, p, lw, nl, n, i, u, rs, ps, l, mg, fs] ← record ["thing", "program", "laws", "nextLaws", "instead", "input", "units", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
   return {
-    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, instead := ← opt instead n, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
+    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, nextLaws := ← opt digest nl, instead := ← opt instead n, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
     pays := ← list pays ps, lays := ← u32 l, maxGives := ← opt (list givesCap) mg, forSigners := ← opt (list digest) fs }
 def checkerClaim (v : CborVal) : Result CheckerClaim := do
   let [c, m, s] ← record ["checker", "marks", "statement"] v | throw invalid

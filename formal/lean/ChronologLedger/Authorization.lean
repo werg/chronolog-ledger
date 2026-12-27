@@ -144,7 +144,7 @@ theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) : Says c tx a x
       cases hi : q.instead with
       | none => rw [hi] at prog; exact .inl prog
       | some own =>
-        obtain ⟨_, named⟩ := shape.1 own hi
+        obtain ⟨_, named⟩ := shape.2.1 own hi
         rw [hi] at prog
         rw [checkThingLaws, named] at hlaw
         simp only [hi, requireConvicted] at hlaw
@@ -239,9 +239,9 @@ theorem made_by_leave {g : Go} (hg : g ∈ a.settled.takes) {y : SupplyOf} (made
 
 /-! ## What things have written -/
 
-/-- What a thing's answer says of a key of its own: under the empty one, which program it has from now on, if that changes. -/
+/-- What a thing's answer says of a key of its own: under the empty one, which program and which laws it has from now on, if that changes. -/
 def Heard.writes (x : Heard) (key : ByteArray) : Prop :=
-  (key = .empty ∧ (x.said.over = true ∨ x.said.becomes.isSome ∨ x.thing.ask.thing = none)) ∨ ∃ p ∈ x.said.state, ∃ k, x.thing.ask.reads[p.at_]? = some k ∧ k.at_ = none ∧ k.key = key
+  (key = .empty ∧ (x.said.over = true ∨ x.said.becomes.isSome ∨ x.said.laws.isSome ∨ x.thing.ask.thing = none)) ∨ ∃ p ∈ x.said.state, ∃ k, x.thing.ask.reads[p.at_]? = some k ∧ k.at_ = none ∧ k.key = key
 
 omit h in
 private theorem setSaid_other {said : Said} {k j : PrincipalId × ByteArray} {v : Option ByteArray} (ne : k ≠ j) : look (setSaid said k v) j = look said j := by
@@ -271,20 +271,21 @@ private theorem write_other {x : Heard} {said : Said} {id : PrincipalId} {key : 
         exact ⟨e1, .inr ⟨p, mem, k, hk, by simpa using this, e2⟩⟩
       · rfl
   refine (puts _ _ fun _ h => h).trans ?_
-  have none_ : ∀ v, (x.said.over = true ∨ x.said.becomes.isSome ∨ x.thing.ask.thing = none) → look (setSaid said (x.thing.id, .empty) v) (id, key) = look said (id, key) := fun v changes =>
+  have none_ : ∀ v, (x.said.over = true ∨ x.said.becomes.isSome ∨ x.said.laws.isSome ∨ x.thing.ask.thing = none) → look (setSaid said (x.thing.id, .empty) v) (id, key) = look said (id, key) := fun v changes =>
     setSaid_other fun e => no ⟨(Prod.mk.inj e).1, .inl ⟨(Prod.mk.inj e).2.symm, changes⟩⟩
   split
   · rename_i over; exact none_ _ (.inl over)
   · split
     · rename_i q e
       refine none_ _ ?_
-      cases hb : x.said.becomes with
-      | some => exact .inr (.inl rfl)
-      | none =>
-        rw [hb, Option.none_or] at e
-        split at e
-        · rename_i n; exact .inr (.inr (Option.isNone_iff_eq_none.mp n))
-        · cases e
+      unfold afterAnswer at e
+      split at e
+      · rename_i changes
+        rcases changes with n | b | l
+        · exact .inr (.inr (.inr (Option.isNone_iff_eq_none.mp n)))
+        · exact .inr (.inl b)
+        · exact .inr (.inr (.inl l))
+      · cases e
     · rfl
 
 /-- **What a thing has written changes by its own word alone**: if anything is different afterwards, the thing was asked, the program that speaks for it answered yes,
@@ -308,6 +309,41 @@ theorem state_by_its_word {id : PrincipalId} {key : ByteArray} (new : look a.nex
       have hx := mem x List.mem_cons_self
       rw [List.foldl_cons, ih _ fun y hy => mem y (List.mem_cons_of_mem _ hy), write_other (own x hx) fun ⟨e, w⟩ => no ⟨x, hx, e, (answered_by_its_program h hx).1, w⟩]
   rw [is, all _ _ fun _ h => h]
+
+/-- **A thing goes over only to what was let in**: if its answer gives it another program or other laws, then the program it has from now on was let in
+    under the laws it is under from now on, and is not convicted under them. The laws are those that the entry names. So no thing gets rid of its laws, and
+    the way out can't bring in what nobody has checked either. -/
+theorem goes_over_to_what_was_let_in {x : Heard} (hx : x ∈ a.heard) {program laws : Digest32}
+    (changes : x.said.becomes.isSome ∨ x.said.laws.isSome) (is : afterAnswer x.thing.ask x.said = some (program, some laws)) :
+    (∃ rec, look s.admitted (admittedId laws program) = some rec ∧ rec.convicted = none) ∧ (x.thing.ask.laws = some laws ∨ x.thing.ask.nextLaws = some laws) := by
+  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
+  obtain ⟨_, _, _, _, hears⟩ := (ask_ok (accepted_stages h)).2.2 i x hi
+  have letIn := hears.letIn
+  rw [← hears.thing] at letIn
+  unfold afterAnswer at is
+  split at is
+  · obtain ⟨rfl, after⟩ := Prod.mk.inj (Option.some.inj is)
+    simp only [checkBecomes, after, ite_eq_left changes, requireAdmitted] at letIn
+    refine ⟨?_, ?_⟩
+    · split at letIn
+      · cases letIn
+      · rename_i rec there
+        exact ⟨rec, there, Option.isNone_iff_eq_none.mp (require_ok.mp letIn)⟩
+    · cases l : x.said.laws with
+      | none => rw [l, Option.none_or] at after; exact .inl after
+      | some n =>
+        rw [l, Option.some_or] at after
+        exact .inr (hears.thing ▸ hears.laws laws (by rw [l]; exact after))
+  · cases is
+omit h in
+/-- No thing gets rid of its laws: whatever it answers, it is gone or is under some afterwards. -/
+theorem laws_stay {x : Heard} (had : x.thing.ask.laws.isSome) {program : Digest32} {laws : Option Digest32}
+    (is : afterAnswer x.thing.ask x.said = some (program, laws)) : laws.isSome := by
+  unfold afterAnswer at is
+  split at is
+  · obtain ⟨_, rfl⟩ := Prod.mk.inj (Option.some.inj is)
+    simp [Option.isSome_or, had]
+  · cases is
 
 end leave
 

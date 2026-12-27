@@ -1,6 +1,7 @@
 import ChronologLedger.Asks
 import ChronologLedger.Fees
 import ChronologLedger.Freezing
+import ChronologLedger.Size
 
 /-!
 # The transition kernel (Spec 03)
@@ -80,6 +81,8 @@ structure BatchContext where
   fees : Option Fees := none
   pays : Option PaysFee := none
   right : Option Right := none
+  /-- The ledger where others check this one's steps (Spec 07 §7), if any. -/
+  home : Option Home := none
 
 def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map (·.evidence)).getD []
 def BatchContext.looks (c : BatchContext) : List PrincipalId := (c.findings.map (·.looks)).getD []
@@ -175,6 +178,14 @@ def onlySayers (b : IntentBody) (tx : Digest32) : Prop :=
   hasSay b tx b.once.at_ ∧ ∀ who ∈ b.sources.filterMap (fun | .balance k => some k.1 | _ => none), hasSay b tx who
 instance (b : IntentBody) (tx : Digest32) : Decidable (onlySayers b tx) := by unfold onlySayers; infer_instance
 
+/-- What the size of a step rests on. -/
+def LedgerState.sizes (s : LedgerState) : Sizes :=
+  ⟨fun id => ((s.programs.lookup id).map (·.size)).getD 0, fun id => (s.laid.lookup id).map fun r => resourceOf r.what⟩
+/-- Whether those who check this ledger can be shown the step, if there are any. -/
+def canBeShown (c : BatchContext) (s : LedgerState) (b : IntentBody) (tx : Digest32) (uses : Uses) : Prop :=
+  c.home = none ∨ stepSize s.sizes b tx (b.brings c.bytes) uses.length ≤ maxStepBytes
+instance (c : BatchContext) (s : LedgerState) (b : IntentBody) (tx : Digest32) (uses : Uses) : Decidable (canBeShown c s b tx uses) := by unfold canBeShown; infer_instance
+
 /-- What follows from the bytes alone. -/
 structure Prepared where
   id : Digest32
@@ -193,6 +204,8 @@ def readsBack (b : IntentBody) : Bool := match encodeLedgerCbor (encodeIntentBod
 def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Result Prepared := do
   let b := tx.body
   require (readsBack b = true) Read.invalid
+  -- What no state changes is refused for good
+  require (c.home = none ∨ b.brings c.bytes ≤ maxStepBytes) "bounds:exceeded"
   let id ← recode Read.invalid (txId b)
   let plan ← recode Read.invalid (planId b)
   require (b.logId = s.logId ∧ b.domainId = s.domainId) "intent:wrong_domain"
@@ -209,6 +222,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   checkAskShapes b
   checkAdmissionShapes b.admissions
   require (onlySayers b id) "intent:no_say"
+  require (canBeShown c s b id uses) "bounds:not_checkable"
   -- What consumes nothing could otherwise be repeated: a payment, a mint, or something that approvals let anyone
   -- carry out. Whoever signs it, and whatever statements it relies on, it happens once
   require (¬s.done b.once) "once:done"
@@ -232,8 +246,8 @@ def checkStatement (c : BatchContext) (b : IntentBody) (p : Digest32 × SignedSt
   let digest ← recode Read.invalid (statementDigest core)
   require (digest = p.1) "statement:mismatch"
   require (core.logId = b.logId ∧ core.domainId = b.domainId) "statement:wrong_domain"
-  -- Someone signs every statement but a finding, which nobody does
-  require ((if core.typeId = findingType then core.signers = [] ∧ c.findings.isSome else core.signers ≠ []) ∧ core.signers.length ≤ maxSigners ∧ sortedIds core.signers ∧
+  -- Someone signs every statement but a finding, which nobody does, and which there is none of where others check the steps
+  require ((if core.typeId = findingType then core.signers = [] ∧ c.findings.isSome ∧ c.home = none else core.signers ≠ []) ∧ core.signers.length ≤ maxSigners ∧ sortedIds core.signers ∧
     core.signers.length = p.2.signatures.length ∧ core.payload.size ≤ maxPayloadBytes) "statement:malformed"
   each (checkSignature c p.1) (core.signers.zip p.2.signatures)
   .ok (p.1, core)

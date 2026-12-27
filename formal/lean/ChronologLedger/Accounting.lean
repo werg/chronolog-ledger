@@ -638,13 +638,13 @@ theorem taken_le (t : Go) (ht : t ∈ ts) : t.amount.val ≤ takenFrom t.row (ts
     · have := ih h; omega
 
 /-- **What lies there afterwards:** a row that lay there, with the same asset and no more in it (and its standing schedule advanced if drawn), or one that a take
-    has just laid of what it took (single-lane or split across lanes). Something is in each, and no two have one id. -/
+    has just laid of what it took (single-lane or split across lanes), under an id that none had. Something is in each, and no two have one id. -/
 theorem rows_next {tx : Digest32} {ms : Nat} {ws : List RowWant} (nodup : (laid.map Prod.fst).Nodup) (full : ∀ x ∈ laid, 0 < x.2.n)
     (rests : Rests l a laid srcs rows ts) (dealt : deal ms rows ws ts = .ok after)
     (new : (ts.flatMap (laidIds tx)).Nodup) (apart : ∀ t ∈ ts, ∀ id ∈ laidIds tx t, id ∉ laid.map Prod.fst) :
     ((settleRows ms laid srcs ts tx after).map Prod.fst).Nodup ∧ ∀ x ∈ settleRows ms laid srcs ts tx after, 0 < x.2.n ∧
       ((∃ q ∈ laid, x.1 = q.1 ∧ x.2.what = q.2.what ∧ x.2.n ≤ q.2.n) ∨
-       ∃ t ∈ ts, ∃ r, t.laid.isSome ∧ rows[t.row]? = some r ∧ x.2.what = r.what) := by
+       ∃ t ∈ ts, ∃ r, t.laid.isSome ∧ rows[t.row]? = some r ∧ x.2.what = r.what ∧ x.1 ∉ laid.map Prod.fst) := by
   obtain ⟨is, _⟩ := dealt_is rests.small dealt
   let olds := lyingAdvFrom ms (ts.map (·.law)) 0 (srcs.zip after)
   let news := (ts.zip (after.drop srcs.length)).flatMap fun (t, r) => expandLaid tx t r
@@ -727,8 +727,8 @@ theorem rows_next {tx : Digest32} {ms : Nat} {ws : List RowWant} (nodup : (laid.
       refine ⟨by simpa using pos, ?_⟩
       rcases List.mem_append.mp h with h | h
       · exact .inl (hold x h)
-      · obtain ⟨t, ht, r, hl, hr, _, hw⟩ := hnew x h
-        exact .inr ⟨t, ht, r, hl, hr, hw⟩
+      · obtain ⟨t, ht, r, hl, hr, hid, hw⟩ := hnew x h
+        exact .inr ⟨t, ht, r, hl, hr, hw, apart t ht x.1 hid⟩
     · have h := (List.mem_filter.mp h).1
       exact ⟨full x h, .inl ⟨x, h, rfl, rfl, Nat.le_refl _⟩⟩
 
