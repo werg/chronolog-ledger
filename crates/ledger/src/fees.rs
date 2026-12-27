@@ -6,7 +6,7 @@
 //! What this refuses costs nothing and leaves nothing. Once it has taken what is due, the transaction is judged on what is left, and a refusal then
 //! undoes all but this. It knows nothing of what a transaction does, and the kernel knows nothing of this.
 use crate::cbor::{decode, ensure, Read};
-use crate::ids::{fee_payload, member_id, sha256, Amount, Id, Signature};
+use crate::ids::{can_freeze, fee_payload, member_id, sha256, Amount, Id, Signature};
 use crate::imports::{PathStep, Right};
 use crate::kernel::{lasts, opens, transition, Call, Outcome};
 use crate::record;
@@ -96,9 +96,10 @@ pub const LEAST_LASTS_MS: u64 = 3 * 24 * 60 * 60 * 1000;
 pub const NUMBERS_APART: u64 = 64;
 
 impl Fees {
-    /// No entry costs more than an amount can say.
+    /// No entry costs more than an amount can say, and nobody can keep people from writing by freezing what they pay with.
     pub fn is_valid(&self, max_fuel: u64) -> bool {
-        self.price > Amount::ZERO
+        !can_freeze(&self.asset)
+            && self.price > Amount::ZERO
             && self.price.is_u128()
             && self.price.low().checked_mul(u128::from(max_fuel)).is_some()
             && self.share.as_ref().is_none_or(|s| {

@@ -30,7 +30,7 @@ import { assuming, second } from '../src/second.js'
 import { KNOWN, typeOf } from '../src/translate.js'
 
 const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
-const APPS = ['Board', 'Pay', 'Account', 'Pool', 'Stars', 'RadixStars', 'People', 'Tasks', 'Money'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url), radixFile = new URL('../../../formal/ui/Ui/radix.json', import.meta.url)
+const APPS = ['Board', 'Pay', 'Account', 'Pool', 'Stars', 'RadixStars', 'People', 'Tasks', 'Money', 'AgentControl'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url), radixFile = new URL('../../../formal/ui/Ui/radix.json', import.meta.url)
 /** The package that has the module. */
 const lean = `${formal}${(await readdir(formal)).find(name => existsSync(`${formal}${name}/${module || 'Ui'}.lean`)) ?? 'ui'}/`, out = (name: string) => `${lean}out/${name}`
 const lake = async (...args: string[]) => (await run('lake', args, { cwd: lean, maxBuffer: 2 ** 30, encoding: 'buffer' })).stdout

@@ -11,5 +11,6 @@ import ChronologLedger.Authorization
 import ChronologLedger.Review
 import ChronologLedger.Window
 import ChronologLedger.SupplyHistory
+import ChronologLedger.FreezingSound
 import ChronologLedger.ForGood
 import ChronologLedger.EnterSound

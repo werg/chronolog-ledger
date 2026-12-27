@@ -22,8 +22,8 @@ export interface Start {
   readonly accounts?: NonNullable<GenesisForm['accounts']>
 }
 /** What a genesis says of an asset; its id follows from this and the log. */
-const inGenesis = ({ definition: { issuerPrincipalId, kind, salt, displayDecimals, mintedBy, maxSupply, metadataDigest } }: Asset): NonNullable<GenesisForm['resources']>[number] =>
-  ({ issuer: issuerPrincipalId, kind, salt, displayDecimals, mintedBy, maxSupply, metadataDigest })
+const inGenesis = ({ definition: { issuerPrincipalId, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } }: Asset): NonNullable<GenesisForm['resources']>[number] =>
+  ({ issuer: issuerPrincipalId, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest })
 export const genesisOf = ({ programs = [], assets = [], accounts = [] }: Start): GenesisForm => ({ programs, resources: assets.map(inGenesis), accounts })
 
 /** The buyer's dollars, for so many purchases at 100, and what the two do with one: its money lies in an escrow (`escrow`) that knows the hash of what they agreed on. */

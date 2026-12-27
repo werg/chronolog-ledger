@@ -378,13 +378,43 @@ applies bound_holds by bound_holds (c := tooMany) (s := at_ 1) (intent := raw) (
 applies statements_signed by fun h : Goes bringsIn (at_ 3) brings => And.intro trivial (statements_signed (ran_ok h))
 #guard (did 3).statements.length == 1
 
+/-! ## Freezing -/
+
+/-- Alice can freeze what others have of these, and has frozen Bob, who has nine. -/
+def note : ResourceDescriptor := { asset "note" true (whoIs "alice") .nobody none with freezer := some (whoIs "alice") }
+def ofBob : AccountKey := (whoIs "bob", note.resourceId)
+def noted : Genesis := { start with resources := start.resources ++ [note], accounts := start.accounts ++ [⟨whoIs "bob", ⟨note.resourceId, none⟩, many 9⟩] }
+def warm : LedgerState := done (genesisState noted)
+def freezes : TransitionIntent := ⟨{ body "alice" "freezes" with freezes := [⟨whoIs "bob", ⟨note.resourceId, none⟩, true, named "why"⟩] }, [none]⟩
+def cold : LedgerState := (ran paysIn warm freezes).next
+/-- Bob may only move them to himself. -/
+def takesOwn (to_ : PrincipalId) : TransitionIntent := signedBy "bob" { body "bob" "moves" with
+  sources := [.balance ofBob], takes := [{ row := 0, amount := many 4, by_ := whoIs "bob", to_ := .one to_, laid := none }] }
+#guard (transition (context 2000) warm (takesOwn (whoIs "carol"))).code == "accepted"
+#guard (transition (context 2000) cold (takesOwn (whoIs "carol"))).code == "asset:frozen"
+#guard (transition (context 2000) warm (signedBy "bob" { freezes.body with signers := [whoIs "bob"], once := (body "bob" "tries").once })).code == "freeze:not_allowed"
+#guard canFreeze note.resourceId && !canFreeze coin.resourceId
+theorem ran_cold (h : Works (genesisState noted)) (n : OneName (things warm)) (p : Plays warm [(paysIn, freezes)]) : Good cold := good_run p.run (genesis_sound (works h) n.apart)
+def movedBy : Accepted := ran (context 2000) cold (takesOwn (whoIs "bob"))
+applies frozen_keeps by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (w : Works (genesisState noted)) (n : OneName (things warm)) (p : Plays warm [(paysIn, freezes)])
+  (can : canFreeze ofBob.2 = true) (is : (look cold.frozen ofBob).isSome = true) => frozen_keeps (ran_ok h) (ran_cold w n p) can is
+def itsTake : Go := movedBy.settled.takes.headD nothingTaken
+def itsRow : Rows.Row := movedBy.loaded.rows.headD (Rows.plain 0 0 0)
+applies frozen_stays by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (t : itsTake ∈ movedBy.settled.takes)
+  (f : (takesOwn (whoIs "bob")).body.sources[itsTake.row]? = some (.balance ofBob)) (r : movedBy.loaded.rows[itsTake.row]? = some itsRow)
+  (can : canFreeze (holderOf itsRow).2 = true) (is : (look cold.frozen (holderOf itsRow)).isSome = true) (loose : ¬isBound (2000 / 86400000) itsRow) =>
+  frozen_stays (ran_ok h) t f rfl r can is loose
+applies frozen_by_freezer by fun (h : Goes paysIn warm freezes) (new : look (ran paysIn warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_by_freezer (ran_ok h) new
+applies frozen_is_marked by fun (h : Goes paysIn warm freezes) (new : look (ran paysIn warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_is_marked (ran_ok h) new
+applies canFreeze_marked by fun h : (named "x").size = 32 => canFreeze_marked (named "x") true h
+
 /-! ## From the bytes of a genesis -/
 
 def at_home : Place := { logId := place, creator := whoIs "alice", domainId := "ledger" }
 def rawStart : ByteArray := done <| encodeLedgerCbor <| fields [("things", .array [fields [("state", .array []), ("program", .bytes (programName obeys))]]),
   ("accounts", .array [fields [("owner", .bytes (whoIs "alice")), ("resourceId", .bytes coin.resourceId), ("unit", .null), ("amount", amountBytes 100)]]),
   ("programs", .array [.bytes obeys]),
-  ("resources", .array [fields [("kind", .text "fungible"), ("salt", .bytes coin.salt), ("issuer", .bytes coin.issuerPrincipalId), ("maxSupply", amountBytes 200), ("mintedBy", .text "issuer"),
+  ("resources", .array [fields [("kind", .text "fungible"), ("salt", .bytes coin.salt), ("issuer", .bytes coin.issuerPrincipalId), ("freezer", .null), ("maxSupply", amountBytes 200), ("mintedBy", .text "issuer"),
     ("metadataDigest", .bytes coin.metadataDigest), ("displayDecimals", .uint 0)]])]
 def started : LedgerState := done (startLedger at_home rawStart)
 applies start_sound by fun (h : Works (startLedger at_home rawStart)) (n : OneName (things started)) => start_sound (works h) n.apart

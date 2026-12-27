@@ -21,7 +21,7 @@ Today the ledger is one topic. Chronolog runs entries side by side when they tou
 | `account/<id>` of a person | everything of one person: balances in all currencies, devices and their running numbers, what has been carried out, free transactions used |
 | `account/<id>` of a contract | one contract: which program it has, its state, its own balances in all currencies, and what has been carried out in its name |
 | `asset/<id>` | the definition of a currency or a kind of thing. Its id fixes it |
-| `freezes/<id>` | who is frozen in this asset. Only for one whose id says that it can be frozen (Spec 13 §12.2) |
+| `frozen/<id>` | whether one holder is frozen in one asset, by a hash of both. Only for an asset whose id says that it can be frozen (Spec 13 §12.2) |
 | `supply/<id>` | how much of it circulates, and for unique things a row for each one there ever was, so that no seat 14 is issued twice |
 | `program/<hash>` | the code of a contract, once and for good |
 | `row/<id>` | one row that was laid: what lies in it, whose it is, and its terms ([Spec 17 §2](17-LAWS.md)) |
@@ -94,7 +94,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - **An add never fails.** What circulates of an asset stays below 2^128, so no balance grows too large. That is to be proved for every way in which money comes in, the genesis included. In the module, a balance that is too large is a fault and not a refusal.
 - **An add needs no right in the payee's topic.** Chronolog checks once whether the author may write under names like `account/*` at all. Everything else the accounting decides.
 - **A fee is an add** to the account it goes to, by each entry that pays one, and a write to the account of whoever pays it. A member's share is a write to their own topic, so what different people pay never makes them wait for each other. It is not summed up and booked later: in between it would be in no account. The price for opening an account goes (Spec 13 §8.2), since it would ask about the payee.
-- A freeze concerns the payer only, who shows that there is none. Somebody who is frozen can still be paid (Spec 13 §12).
+- A freeze concerns only whoever something is taken from, and only where the asset's id says that somebody can freeze it. Then the topic that says it is read. Somebody who is frozen can still be paid (Spec 13 §12).
 - **A contract sees the balance** only of those that money leaves. If it saw every balance touched, as today, each deposit would be a read.
 - **Of its own money it sees what it has counted, and not what has merely arrived.** An act takes in a named amount, and is refused if less has arrived ([17-LAWS.md](17-LAWS.md) §4). Otherwise the price of a share would depend on payments that have no place in the contract's history, and nothing would be final there before the whole ledger is closed. Paying out takes from what is counted.
 

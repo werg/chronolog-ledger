@@ -14,6 +14,8 @@ inductive Topic where
   | account (id : PrincipalId)
   | admitted (id : Digest32)
   | asset (id : ResourceId)
+  /-- Whether somebody is frozen in an asset (`frozenId`). -/
+  | frozen (id : Digest32)
   /-- A member of the log: what is used of their share. -/
   | member (id : Digest32)
   | program (ref : Digest32)
@@ -26,6 +28,7 @@ def Topic.name : Topic → String
   | .account id => "account/" ++ lowerHex id
   | .admitted id => "admitted/" ++ lowerHex id
   | .asset id => "asset/" ++ lowerHex id
+  | .frozen id => "frozen/" ++ lowerHex id
   | .member id => "member/" ++ lowerHex id
   | .program id => "program/" ++ lowerHex id
   | .row id => "row/" ++ lowerHex id
@@ -82,6 +85,10 @@ def RowTake.landTopics (tx : Digest32) (t : RowTake × Nat) : List Topic :=
 /-- What a transaction makes or destroys some of. -/
 def IntentBody.supplies (b : IntentBody) : List SupplyOf := b.sources.filterMap (·.supply?) ++ b.takes.filterMap (·.to_.supply?)
 
+/-- The accounts whose freezes it looks at: those that it takes from in an asset that can be frozen. -/
+def IntentBody.looksFrozen (b : IntentBody) : List AccountKey :=
+  (b.sources.filterMap (fun | .balance k => some k | _ => none) ++ b.holders).filter (canFreeze ·.2)
+def frozenTopic (k : AccountKey) : Topic := .frozen (frozenId k.1 k.2)
 /-- What a question to a thing does: it may change the thing, looks at other states, pays accounts and lays rows, no more of them than
     its form allows. -/
 def Ask.uses (tx : Digest32) (a : Ask × Nat) : Uses :=
@@ -97,6 +104,8 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses 
     [(.account b.once.at_, .write)] ++
     looks.map (.account ·, .read) ++
     b.sources.filterMap (·.topic.map (·, .write)) ++
+    b.looksFrozen.map (frozenTopic ·, .read) ++
+    b.freezes.flatMap (fun f => [(frozenTopic f.key, .write), (.asset f.of_.resourceId, .read)]) ++
     (b.takes.zipIdx.flatMap (RowTake.landTopics tx)).map (·, .add) ++
     b.asks.zipIdx.flatMap (Ask.uses tx) ++
     b.asks.flatMap (fun a => match a.laws with
@@ -141,10 +150,10 @@ def toldUses (all : Uses) (b : IntentBody) (tx : Digest32) (looks : List Princip
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | definitions | seat | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work | agreed
+  | balances | definitions | seat | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work | agreed | frozen
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
-  | .balances => 1 | .definitions => 2 | .seat => 3 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12 | .agreed => 13
+  | .balances => 1 | .definitions => 2 | .seat => 3 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12 | .agreed => 13 | .frozen => 14
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
 

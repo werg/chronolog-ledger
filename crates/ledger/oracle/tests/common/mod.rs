@@ -37,7 +37,7 @@ pub fn place() -> Place {
 pub fn defined(salt: u8, issuer: Id, minted_by: MintedBy) -> Definition {
     Definition {
         kind: ResourceKind::Fungible, salt: [salt; 32], minted_by, max_supply: None, origin_log_id: place().log, metadata_digest: [0; 32],
-        origin_domain_id: DomainId::new(&place().domain).unwrap(), display_decimals: 2, issuer,
+        origin_domain_id: DomainId::new(&place().domain).unwrap(), display_decimals: 2, issuer, freezer: None,
     }
 }
 pub fn gold() -> Id {
@@ -55,7 +55,7 @@ pub fn name(kind: &str, i: u8, out: &mut Vec<u8>) {
 pub fn start(programs: &[Bytes]) -> Rows {
     let resource = |salt: u8| {
         let map = Map::new().text("kind", "fungible").bytes("salt", &[salt; 32]).bytes("issuer", &who(0));
-        map.text("mintedBy", "nobody").put("maxSupply", |out| out.push(0xf6)).bytes("metadataDigest", &[0; 32]).number("displayDecimals", 2).encode()
+        map.put("freezer", |out| out.push(0xf6)).text("mintedBy", "nobody").put("maxSupply", |out| out.push(0xf6)).bytes("metadataDigest", &[0; 32]).number("displayDecimals", 2).encode()
     };
     let accounts = [(ALICE, 0), (ALICE, 1), (BOB, 0), (BOB, 1)];
     let raw = Map::new().list("things", &[0u8; 0], |_, _| {}).list("programs", programs, |p, out| p.write(out))
@@ -80,7 +80,7 @@ pub fn ask(thing: Option<Id>, program: &Bytes, input: &impl Cbor, pays: &[(Id, O
 pub fn plan(by: u8, once: u8) -> IntentBody {
     IntentBody {
         asks: vec![], log_id: place().log, domain_id: DomainId::new(&place().domain).unwrap(), once: Once { at: who(by), id: [&[0xff; 4][..], &[once; 28]].concat().try_into().unwrap() },
-        programs: vec![], shows: 0, admissions: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
+        programs: vec![], shows: 0, admissions: vec![], definitions: vec![], freezes: vec![], holders: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
         valid_from_ms: None, valid_until_ms: None, rules: None, signers: vec![who(by)],
     }
 }

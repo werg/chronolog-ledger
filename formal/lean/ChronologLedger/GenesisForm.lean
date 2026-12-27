@@ -137,10 +137,10 @@ def account (v : CborVal) : Result StartAccount := do
 
 /-- A definition, read as the rules read one once what follows is added. -/
 def resource (p : Place) (v : CborVal) : Result ResourceDescriptor := do
-  let [k, s, i, m, pol, about, dec] ← Read.record
-    ["kind", "salt", "issuer", "maxSupply", "mintedBy", "metadataDigest", "displayDecimals"] v | throw Read.invalid
+  let [k, s, i, f, m, pol, about, dec] ← Read.record
+    ["kind", "salt", "issuer", "freezer", "maxSupply", "mintedBy", "metadataDigest", "displayDecimals"] v | throw Read.invalid
   Read.descriptor <| fields [("kind", k),
-    ("originLogId", .bytes p.logId), ("originDomainId", .text p.domainId), ("issuerPrincipalId", i), ("salt", s), ("displayDecimals", dec),
+    ("originLogId", .bytes p.logId), ("originDomainId", .text p.domainId), ("issuerPrincipalId", i), ("freezer", f), ("salt", s), ("displayDecimals", dec),
     ("mintedBy", pol), ("maxSupply", m), ("metadataDigest", about)]
 
 /-- A thing. What stands in its state is any value, so that names can stand in it, and the state holds its bytes. -/

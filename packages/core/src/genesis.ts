@@ -22,7 +22,7 @@ type Id = Bytes32 | GenesisName
 export interface GenesisForm {
   /** Programs in their canonical bytes. */
   readonly programs?: readonly Uint8Array[]
-  readonly resources?: readonly (Pick<Definition, 'kind' | 'displayDecimals' | 'maxSupply' | 'mintedBy'> & { readonly issuer: Id; readonly salt: Id; readonly metadataDigest: Id })[]
+  readonly resources?: readonly (Pick<Definition, 'kind' | 'displayDecimals' | 'maxSupply' | 'mintedBy'> & { readonly issuer: Id; readonly salt: Id; readonly metadataDigest: Id; readonly freezer?: Id | null })[]
   /** So much of an asset, or one `unit` of a collection. */
   readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256; readonly unit?: Id | null }[]
   /** Things, each with what stands in its state from the start: a value and not its bytes, so that names can stand in it. Amounts in it are 32 bytes. */
@@ -62,7 +62,7 @@ export function encodeGenesis(form: GenesisForm): Uint8Array {
   const out: Uint8Array[] = []
   write({
     things: (form.things ?? []).map(t => ({ program: t.program, state: [...t.state ?? []].sort((a, b) => compareBytes(a.key, b.key)) })),
-    programs: form.programs ?? [], resources: (form.resources ?? []).map(r => ({ ...r, maxSupply: amount(r.maxSupply) })),
+    programs: form.programs ?? [], resources: (form.resources ?? []).map(r => ({ ...r, freezer: r.freezer ?? null, maxSupply: amount(r.maxSupply) })),
     accounts: (form.accounts ?? []).map(a => ({ ...a, unit: a.unit ?? null, amount: amount(a.amount) })),
   }, out, 0)
   const size = out.reduce((n, part) => n + part.length, 0), bytes = new Uint8Array(size)

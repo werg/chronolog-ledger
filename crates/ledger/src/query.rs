@@ -1,7 +1,8 @@
 //! What can be asked of a state, and how a device follows it to keep tables of its own (Spec 05 §5).
 use crate::cbor::{ensure, head, whole, write_bytes, Cbor, Malformed, Read, Reader, MAX_PART_BYTES};
 use crate::choice;
-use crate::ids::{admitted_id, Id};
+use crate::freezing::Frozen;
+use crate::ids::{admitted_id, frozen_id, Id};
 use crate::kernel::{Programs, MAX_DEFINITIONS, MAX_PAYLOAD_BYTES, MAX_PROGRAMS, MAX_SIGNERS, MAX_STATEMENTS};
 use crate::messages::Map;
 use crate::program::Config;
@@ -27,6 +28,8 @@ choice! {
         State = "state" { thing: Id = "thing", key: Rc<[u8]> = "rowKey" },
         /// One that was laid; none once nothing is left in it.
         Row = "row" { id: Id = "rowId" },
+        /// Whether somebody is frozen in an asset, or in what a unit of a collection is in rows.
+        Frozen = "frozen" { owner: Id = "owner", resource_id: Id = "resourceId" },
         /// Permanent admission record for `(laws, module)`, if admitted.
         Admitted = "admitted" { laws: Id = "laws", module: Id = "module" },
         /// What a member still has for nothing at this time (`fees::standing`), asked for one of their devices.
@@ -61,6 +64,7 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
             Ok(())
         }
         Question::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),
+        Question::Frozen { owner, resource_id } => row(Topic::Frozen(frozen_id(owner, resource_id)), Table::Frozen, &[]),
         Question::Admitted { laws, module } => row(Topic::Admitted(admitted_id(laws, module)), Table::Admitted, &[]),
         // Once its marks have made place for later ones, nobody can tell from the state any more whether it was carried out
         Question::Mark { mark, topic } => {
@@ -250,6 +254,11 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
                 ("price", BTreeSet::from([r.laid.terms.of])),
                 ("named", named.collect()),
             ])
+        }
+        // Whoever is frozen finds it, and whoever wants to know who is
+        Table::Frozen => {
+            let f: Frozen = crate::cbor::decode(row)?;
+            Vec::from([("owner", BTreeSet::from([f.owner])), ("asset", BTreeSet::from([f.resource_id]))])
         }
         Table::Admitted if key.is_empty() => Vec::from([("admitted", topic)]),
         _ => Vec::new(),

@@ -122,7 +122,7 @@ export const priceOf = ({ laid: { terms: { least, per } } }: LaidRow, amount: bi
 export interface LyingRow { rowId: Uint8Array; row: LaidRow }
 const out = ({ rowId, row }: LyingRow, amount: bigint, to: Uint8Array | Asking, by: Party): Taking => {
   if (amount <= 0n || amount > row.amount) throw new TypeError('row: amount')
-  return { from: { rowId, resourceId: row.resourceId }, amount, to, by }
+  return { from: { rowId, resourceId: row.resourceId, owner: row.owner }, amount, to, by }
 }
 /** Take `amount` out of a row for `by`, and pay its owner what that costs. With `to`, somebody else gets it. */
 export function takeFrom(lying: LyingRow, amount: bigint, by: Party, to?: Uint8Array | Asking): IntentPlan {

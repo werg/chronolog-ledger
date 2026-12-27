@@ -41,9 +41,9 @@ describe('a wallet', () => {
     for (const id of ids.slice(0, 2)) expect(Math.abs(onceUntil(id)! - began - 7 * 24 * 60)).toBeLessThan(2)
   })
   it('reviews what this device holds, and signs what it reviewed', async () => {
-    const { l, wallet, send } = world(), told: IntentReview[] = [], id = new Uint8Array(32).fill(9)
+    const { l, $, wallet, send } = world(), told: IntentReview[] = [], id = new Uint8Array(32).fill(9)
     // A row this device has never seen says so to whoever is asked
-    await wallet(alice, r => { told.push(r); return false }).send({ takes: [{ from: { rowId: id, resourceId: id }, by: a, amount: 1n, to: a }] })
+    await wallet(alice, r => { told.push(r); return false }).send({ takes: [{ from: { rowId: id, resourceId: $(1n).resourceId }, by: a, amount: 1n, to: a }] })
     expect(told[0]!.concerns).toEqual([{ kind: 'unknown-row', rowId: toHex(id) }])
     // An app that changes the intent while the person is reading it gets a signature on what was shown
     const body = buildIntent(l.ref, { ...send(1n), once: { id: onceId(null, new Uint8Array(28)) } }) as unknown as IntentBody & { takes: { to: unknown }[] }

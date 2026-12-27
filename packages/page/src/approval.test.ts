@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { rowId, toHex, txId, type Definition, type LaidRow } from '@chronolog-ledger/core'
-import { acting, asideTerms, asset, byRight, change, decide, defineAsset, forDays, group, join, newAccount, pay, payAll, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan } from '@chronolog-ledger/kit'
+import { acting, asideTerms, asset, byRight, change, decide, defineAsset, forDays, freeze, group, join, newAccount, pay, payAll, release, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan } from '@chronolog-ledger/kit'
 import { draft, program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { describe as words, type Lookup } from './approval.js'
 
@@ -41,6 +41,15 @@ describe('a transaction in the approval window', () => {
     const allow = (more: object) => decide(at, { signers: [me] }, { rights: [right(unit, usd.resourceId, page, more)] })
     expect(shown(allow({ period: { ms: 86_400_000n, amount: 500n }, once: 100n })).all).toContain(`New right: ${toHex(page)} may take at most 1 “usd” [1] at a time and 5 “usd” [1] every day, until you end it`)
     expect(() => shown(allow({}))).toThrow('without any limit')
+  })
+  it('says whom it freezes, in what and why, and who can do that to an asset', () => {
+    const note = asset(TEST_LEDGER, bob, { name: 'note', freezer: me }), why = new Uint8Array(32).fill(9), look: Lookup = { asset: () => ({ definition: note.definition, name: 'note' }), row: () => { throw new Error('no row') } }
+    const says = (plan: IntentPlan) => { const w = words(draft(TEST_LEDGER, plan), me, [account.id], look); return { ...w, all: w.facts.map(([k, v]) => `${k}: ${v}`) } }
+    const w = says(freeze([{ owner: page, resourceId: note.resourceId, reason: why }], me))
+    expect([w.title, w.yes]).toEqual(['Sign this transaction?', 'Sign this transaction'])
+    expect(w.all).toContain(`Freezes: what ${toHex(page)} has of “note” [1]. The reason is the text with the hash ${toHex(why)}`)
+    expect(w.all.find(x => x.startsWith('Asset [1]'))).toMatch(/you can freeze what others have of it$/iu)
+    expect(says(release([{ owner: page, resourceId: note.resourceId, reason: why }], me)).all.find(x => x.startsWith('Releases'))).toContain(toHex(page))
   })
   it('warns of everybody who could then empty the account without this window', () => {
     const own = rules(group(1, me, page)), warned = [`${toHex(page)} can empty this account`]

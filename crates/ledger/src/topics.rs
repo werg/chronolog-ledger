@@ -4,6 +4,7 @@ use crate::cbor::place;
 use crate::ask::{laid_place, thing_of, MAX_OF_ASK};
 use crate::fees::{Fees, Pays};
 use crate::findings::StateAt;
+use crate::freezing::looked_at;
 use crate::ids::{admitted_id, content_ref, lane_row_id, row_id, thing_id, Id};
 use crate::rows::{Goes, Source, MAX_LANES};
 use crate::state::Topic;
@@ -83,6 +84,13 @@ impl Uses {
                 Source::Row { id } => note(Topic::Row(*id), How::Write),
                 Source::Supply { .. } => {}
             }
+        }
+        for id in looked_at(b) {
+            note(Topic::Frozen(id), How::Read);
+        }
+        for f in &b.freezes {
+            note(Topic::Frozen(f.at()), How::Write);
+            note(Topic::Asset(f.resource_id), How::Read);
         }
         for (i, t) in b.takes.iter().enumerate() {
             if let Some(l) = &t.laid {

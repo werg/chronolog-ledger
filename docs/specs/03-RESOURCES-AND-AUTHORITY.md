@@ -45,14 +45,15 @@ interface ResourceDescriptor {
   kind: 'fungible' | 'non-fungible'
   originLogId: Bytes32; originDomainId: string
   issuerPrincipalId: Bytes32
+  freezer: Bytes32 | null                       // who can freeze what others have of it (Spec 13 §12)
   salt: Bytes32
   displayDecimals: number                       // display only; 0 for a collection
   mintedBy: 'nobody' | 'issuer'                 // who may make more of it later
   maxSupply: U256 | null                        // the most there may be at a time
   metadataDigest: Bytes32
 }
-resourceId = SHA-256("chronolog-ledger/asset/v1" || CBOR(ResourceDescriptor))
-unitAsset  = SHA-256("chronolog-ledger/unit/v1" || resourceId || unit)
+resourceId = SHA-256("chronolog-ledger/asset/v1" || CBOR(ResourceDescriptor))    // its last bit: whether there is a freezer
+unitAsset  = SHA-256("chronolog-ledger/unit/v1" || resourceId || unit)             // its last bit: that of the collection
 ```
 
 **An asset is called by all that is said of it**, so nobody can put another definition under its id. It is defined by the genesis or by a transition in which its issuer has a say, as a signer or as a thing that is asked (`resource:issuer_unsigned`), once (`resource:already_defined`), and for this ledger.
@@ -143,6 +144,8 @@ interface IntentBody {
   rows: RowSource[]                   // what the takes take from, each once
   takes: RowTake[]                    // what the signers let go
   wants: RowWant[]                    // what somebody has to get from others in all, beside what their rows say
+  freezes: Freeze[]                   // whom it freezes in an asset or releases (Spec 13 §12)
+  holders: Holder[]                   // whose the laid rows are that it takes from, where that can be frozen
   asks: Ask[]                         // the things whose word it needs (Spec 04 §2)
   shows: number                       // how many bytes of other logs it shows at most (§2.2, Spec 06 §1). 0 for most
   admissions: AdmissionAct[]          // letting a program in under a law, or stopping it (Spec 17 §5, §6)
@@ -165,7 +168,7 @@ interface TransitionIntent { body: IntentBody; signatures: (Uint8Array | null)[]
 | rows, takes | 32 each | asks (Spec 04 §2) | 16 |
 | wants, signers, statements | 16 each | definitions | 8 |
 | programs, admissions | 4 each | topics | 512 |
-| a statement's payload | 4,096 bytes | | |
+| a statement's payload | 4,096 bytes | freezes, holders | 8, 32 |
 
 #### Signed statements
 A statement is something principals signed outside the transaction: an agreement, a vote, a quote.
@@ -209,6 +212,7 @@ Stage 1  Form
   lists sorted and unique, a place for each signer's signature        intent:malformed_inputs
   rows unique, takes and wants above zero and below 2^128, each take
   from a row that is named and to something that can have it          row:malformed
+  nobody frozen twice, and no holder named without need               freeze:malformed
   asks within their bounds, each thing once                           ask:malformed
   whose balance is named, and with whom the mark lies, signs or is
   asked                                                               intent:no_say
@@ -234,9 +238,11 @@ Stage 5  The deal: what the signers said and the things answered (§2.3)
   each take in order: its sayer owns the row and is not bound, or its
   terms allow it; enough is left                                      row:not_allowed | row:too_little
   everybody is paid what their rows and wants say                     row:underpaid
+  nothing leaves whoever is frozen in it (Spec 13 §12)                freeze:holder_not_named | asset:frozen
+  who freezes and releases is the asset's freezer                     freeze:not_freezable | freeze:not_allowed | freeze:not_frozen
   supplies                                                            supply:too_large
   each finding, by its evidence                                       finding:mismatch | finding:not_found
-Stage 6  What is written: balances, rows, supplies, definitions, programs, what the things wrote, and the marks
+Stage 6  What is written: balances, rows, supplies, freezes, definitions, programs, what the things wrote, and the marks
 ```
 
 * Every program of a transition is told the same. There are no calls and no writes, so there is no reentrancy.
@@ -417,6 +423,7 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 | Everybody in whose name something is taken gave leave for that very take, by signing or by an answer that has it. A balance falls only by its owner's leave | `takes_by_leave`, `account_by_owner`, `balance_falls_by_leave` |
 | **What was shown.** No more leaves somebody in a transaction than the approval window showed, and over any history no more than it showed in all they said yes to, each once, beside what they agreed to pay for entries of their own ([Spec 18](18-END-TO-END.md)) | `Review.no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, `Window.never_more_than_shown` |
 | Nothing is made of an asset but as its definition lets it be, and by its issuer's leave; nobody defines one in another's name; how much there is changes only by a take | `made_by_leave`, `defined_by_leave`, `issuer_decides_supply`, `supply_moved` |
+| **Freezing.** What a frozen account has doesn't get less, and what is taken from any row of theirs that isn't bound comes back to them free; only the asset's freezer freezes and releases; an asset whose id says that nobody can freeze it is never frozen for anybody | `frozen_keeps`, `frozen_stays`, `frozen_by_freezer`, `frozen_is_marked`, `canFreeze_marked` |
 | **Things.** What counted as a thing's word is what the program it has answered to a question about this very transition. There is one exception (`WayOut`): once that program is convicted under the thing's laws, what the way out answered that these laws name ([17](17-LAWS.md) §6). What it has written, and which program it has, changes by that word alone | `answered_by_its_program`, `state_by_its_word` |
 | **Bounds.** Nothing counts more than its bound, nor past stage 1 more than the ledger allows | `fuel_counted`, `fuel_bounded`, `bound_holds` |
 | **States.** Every genesis that is accepted gives a state that meets what the theorems over runs ask for, and each transition keeps that; a refusal changes nothing; a transition is for one ledger | `start_sound`, `good_run`, `refused_unchanged`, `transition_stays_home` |

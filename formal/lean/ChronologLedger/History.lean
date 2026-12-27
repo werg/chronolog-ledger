@@ -53,6 +53,7 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
   shows : c.shownSize ≤ tx.body.shows
   formed : wellFormed tx
   shapes : checkRowShapes tx.body = .ok ()
+  freezes : checkFreezeShapes tx.body = .ok ()
   asks : checkAskShapes tx.body = .ok ()
   admissions : checkAdmissionShapes tx.body.admissions = .ok ()
   named : txId tx.body = .ok p.id
@@ -68,10 +69,10 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) : Formed c s tx p := by
   simp only [syntaxStage, bind_ok, require_ok, recode_ok] at h
-  obtain ⟨_, reads, id, named, plan, planned, _, home, _, only, _, begun, _, window, _, tried, _, bounds, _, shows, _, formed, _, shapes, _, asks, _, admissions, _, says, _, first, h⟩ := h
+  obtain ⟨_, reads, id, named, plan, planned, _, home, _, only, _, begun, _, window, _, tried, _, bounds, _, shows, _, formed, _, shapes, _, freezes, _, asks, _, admissions, _, says, _, first, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨home, only, bounds, shows, formed, shapes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
+  refine ⟨home, only, bounds, shows, formed, shapes, freezes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
   simp only [checkOnce, hn, bind_ok, require_ok] at tried
   obtain ⟨_, ⟨t, ht, le⟩, far⟩ := tried
   exact ⟨Nat.le_trans (window t ht) le, far⟩
@@ -527,8 +528,8 @@ theorem what_wide {ds : List ResourceDescriptor} {y : SupplyOf} (h : ∃ d ∈ d
   · refine small _ ?_
     rw [← e, ResourceDescriptor.resourceId]
     simp only [prefixedCbor]
-    cases encodeLedgerCbor d.encode <;> simp [Except.map, prefixedHash, sha256_size]
-  · exact small _ (Nat.le_of_eq (sha256_size _))
+    cases encodeLedgerCbor d.encode <;> simp [Except.map, markedId_size, prefixedHash, sha256_size]
+  · exact small _ (Nat.le_of_eq ((markedId_size _ _).trans (sha256_size _)))
 
 /-- What lies there of some assets, in accounts and in rows. -/
 def LedgerState.held (s : LedgerState) (P : Rows.Asset → Bool) : Nat := inAccounts s.accounts P + inRows s.laid P
@@ -604,7 +605,7 @@ theorem accepted_deals {c : BatchContext} {s : LedgerState} {tx : TransitionInte
   have reads := read_ok st.readOk
   have settled := st.settleOk
   simp only [settleStage, bind_ok, Except.ok.injEq] at settled
-  obtain ⟨after, dealt, supply, supplies, _, _, e⟩ := settled
+  obtain ⟨after, dealt, _, _, _, _, supply, supplies, _, _, e⟩ := settled
   have e0 : a.settled.takes = a.loaded.takes ++ a.heard.flatMap (·.takes) := by rw [← e]
   have e1 : a.settled.after = after := by rw [← e]
   have e2 : a.settled.supply = supply := by rw [← e]

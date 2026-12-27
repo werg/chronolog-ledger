@@ -1,6 +1,6 @@
 import {
   admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, lawsId, ledgerConfig, onceId, rulesHash, sha256, shownSize, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
-  type AdmissionPolicy, type IntentBody, type RowTerms, type SignedStatement,
+  type AdmissionPolicy, type Freeze, type IntentBody, type RowTerms, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { rulesOf } from '@chronolog-ledger/ledger-program/world'
 import { admitLawModule, commitLawCheck, convictLawModule, signLawClaim, signLawRefutation, signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
@@ -540,15 +540,71 @@ export function admissions(): Scenario[] {
   return [disabled, s, t]
 }
 
+/** Who can be frozen in what, by whom, and what still goes on then (Spec 13 §12). */
+export function freezes(): Scenario[] {
+  const w = world(), note = coin(alice, 'note', { freezer: dave.principalId }), stamp = coin(alice, 'stamp', { kind: 'non-fungible', freezer: CHEST }), why = fixed(77)
+  const genesis = { ...w.genesis, assets: [...w.genesis.assets, note, stamp], accounts: [...w.genesis.accounts, has(bob, note, 50n), has(carol, note, 50n), has(CHEST, note, 50n), { ...has(bob, stamp, 1n), unit: unitId(1) }] } satisfies Start
+  const f = (owner: Uint8Array, more: Partial<Freeze> = {}): Freeze => ({ owner, resourceId: note.resourceId, unit: null, freeze: true, reason: why, ...more })
+  const ofBob = f(bob.principalId), free = { ...ofBob, freeze: false }, frozen = 'asset:frozen@5'
+  const s = new Scenario('freezes', genesis)
+  s.run('nobody that is frozen released', { ...by(dave), freezes: [free] }, 'freeze:not_frozen@5')
+  s.run('by the issuer, who is not the freezer', { ...by(alice), freezes: [ofBob] }, 'freeze:not_allowed@5')
+  s.run('of what nobody can freeze', { ...by(alice, dave), freezes: [f(bob.principalId, { resourceId: w.gold.resourceId })] }, 'freeze:not_freezable@5')
+  s.run('of what there is not', { ...by(dave), freezes: [f(bob.principalId, { resourceId: fixed(9) })] }, 'supply:unknown_resource@5')
+  s.run('a unit of what has none', { ...by(dave), freezes: [f(bob.principalId, { unit: unitId(1) })] }, 'supply:wrong_kind@5')
+  s.run('the same one twice', { ...by(dave), freezes: [ofBob, free] }, 'freeze:malformed@1')
+  s.run('nine at once', { ...by(dave), freezes: times(9, i => f(fixed(100 + i))) }, 'bounds:exceeded@1')
+  // Before it: one row anybody can buy, one bound for a day, one that Carol alone can take until then
+  const terms = (more: Partial<RowTerms>): RowTerms => ({ by: null, only: null, of: w.usd.resourceId, per: null, least: 0n, from: 0n, until: { kind: 'day', number: 1000n }, bound: false, ...more }), lay = (more: Partial<RowTerms>) => ({ laid: { terms: terms(more), form: null } })
+  const [open, bound] = s.run('rows laid while nobody is frozen', { takes: [give(bob, note, 5n, bob, lay({})), give(bob, note, 6n, bob, lay({ by: { kind: 'one', principalId: carol.principalId }, bound: true, until: { kind: 'day', number: 2n } }))] }).rows as [Uint8Array, Uint8Array]
+  const from = (rowId: Uint8Array, amount: bigint, who: Signer, to: Signer, owner = bob): Taking => ({ from: { rowId, resourceId: note.resourceId, owner: owner.principalId }, amount, to: to.principalId, by: who.principalId })
+  s.run('a row whose holder is not named', { takes: [from(open, 1n, carol, carol)] }, 'freeze:holder_not_named@5', { edit: b => { b.holders = [] } })
+  s.run('a row that is said to be of another', { takes: [from(open, 1n, carol, carol, dave)] }, 'freeze:holder_not_named@5')
+  s.run('a holder named twice', { takes: [from(open, 1n, carol, carol)] }, 'freeze:malformed@1', { edit: b => { b.holders.push(b.holders[0]!) } })
+  s.run('a holder of what nobody can freeze', nothing, 'freeze:malformed@1', { edit: b => { b.holders = [{ owner: bob.principalId, resourceId: w.usd.resourceId }] } })
+  s.run('taken from a row, with its holder named', { takes: [from(open, 1n, carol, carol)] })
+  s.run('frozen in the entry in which they pay', { takes: [give(bob, note, 1n, carol)], freezes: [ofBob], ...by(dave) })
+
+  s.run('a payment by who is frozen', { takes: [give(bob, note, 1n, carol)] }, frozen)
+  s.run('and in the entry that releases them', { takes: [give(bob, note, 1n, carol)], freezes: [free], ...by(dave) }, frozen)
+  s.run('a row laid by who is frozen', { takes: [give(bob, note, 1n, bob, lay({}))] }, frozen)
+  s.run('destroyed by who is frozen', { takes: [destroy(bob, note, 1n)] }, frozen)
+  s.run('one of two holders is frozen', { takes: [give(carol, note, 1n, alice), give(bob, note, 1n, alice)] }, frozen)
+  s.run('taken from their open row', { takes: [from(open, 1n, carol, carol)] }, frozen)
+  s.run('their open row, back to them', { takes: [from(open, 1n, bob, bob)] })
+  s.run('from their account to themselves', { takes: [give(bob, note, 2n, bob)] })
+  s.run('what they had bound before', { takes: [from(bound, 2n, carol, carol)] })
+  s.run('what they are paid', { takes: [give(carol, note, 3n, bob)] })
+  s.run('what is made for them', { takes: [make(note, 3n, bob)] })
+  s.run('another asset of theirs', { takes: [give(bob, w.gold, 1n, carol)] })
+  s.run('frozen again, for another reason', { ...by(dave), freezes: [{ ...ofBob, reason: fixed(78) }] })
+  s.run('released by themselves', { ...by(bob), freezes: [free] }, 'freeze:not_allowed@5')
+  s.branch('two days on').on(3).run('what was bound is theirs again, and frozen', { takes: [from(bound, 1n, bob, carol)] }, frozen)
+  s.run('released', { ...by(dave), freezes: [free] })
+  s.run('and pays again', { takes: [give(bob, note, 1n, carol)] })
+
+  const t = s.branch('by a thing'), chest = (once: boolean) => ({ asks: [tell(CHEST, { once })] }), one = f(bob.principalId, { resourceId: stamp.resourceId, unit: unitId(1) })
+  t.run('a thing that only says yes', { ...nothing, ...chest(false), freezes: [one] }, 'freeze:not_allowed@5')
+  t.run('one unit, by a thing that decides about all of it', { ...nothing, ...chest(true), freezes: [one] })
+  t.run('the unit is paid on', { takes: [give(bob, unit(stamp, 1), 1n, carol)] }, frozen)
+  t.run('the unit is destroyed', { takes: [destroyUnit(bob, stamp, 1)] }, frozen)
+  t.run('another unit', { takes: [makeUnit(stamp, 2, bob)] })
+  t.run('which can go', { takes: [give(bob, unit(stamp, 2), 1n, carol)] })
+  t.run('a thing is frozen', { ...by(dave), freezes: [f(CHEST)] })
+  t.run('and pays', { ...nothing, takes: [give(tell(CHEST), note, 1n, carol)] }, frozen)
+  t.run('defined with its freezer, who freezes at once', { ...by(carol, dave), definitions: [coin(carol, 'late', { freezer: dave.principalId }).definition], freezes: [f(bob.principalId, { resourceId: coin(carol, 'late', { freezer: dave.principalId }).resourceId })] })
+  return [s, t]
+}
+
 /** Every scenario with an expected outcome for each step. */
-export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted(), ...admissions()]
+export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted(), ...admissions(), ...freezes()]
 
 // ---- Generated transitions --------------------------------------------------------------------
 
 /** A ledger and `length` transitions on it that mostly make sense, each changed a little now and then. */
 export function generated(seed: number, length: number): Scenario {
-  const r = random(seed), w = world(), entering = random(seed + 0x20000)
-  const s = new Scenario('generated ' + seed, { ...w.genesis, accounts: [...w.genesis.accounts.map(a => ({ ...a, amount: 'unit' in a ? 1n : a.amount * 5n })), ...[carol, dave].map(who => has(who, w.gold, 30n))] }, { programs: r.chance(0.5) ? 'open' : 'genesis' })
+  const r = random(seed), known = world(), note = coin(alice, 'note', { freezer: alice.principalId }), w = { ...known, note, genesis: { ...known.genesis, assets: [...known.genesis.assets, note] } }, entering = random(seed + 0x20000)
+  const s = new Scenario('generated ' + seed, { ...w.genesis, accounts: [...w.genesis.accounts.map(a => ({ ...a, amount: 'unit' in a ? 1n : a.amount * 5n })), ...[carol, dave].map(who => has(who, w.gold, 30n)), ...[bob, carol, dave, CHEST].map(who => has(who, note, 40n))] }, { programs: r.chance(0.5) ? 'open' : 'genesis' })
   const things: Uint8Array[] = [CHEST, SHELF], minted = { unit: 10 }, past: Plan[] = []
   for (let i = 0; i < length; i++) {
     // What a thing that is over still had is nobody's
@@ -566,7 +622,7 @@ export function generated(seed: number, length: number): Scenario {
   }
   return s
 }
-function generatedPlan(r: Random, w: World, things: readonly Uint8Array[], held: readonly Holding[], minted: { unit: number }): Plan {
+function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof coin> }, things: readonly Uint8Array[], held: readonly Holding[], minted: { unit: number }): Plan {
   // The question for each thing is made once, with all that this plan wants of it
   const asked = new Map<string, Asking>(), thing = (id: Uint8Array) => things.find(t => equalBytes(t, id))
   const ask = (id: Uint8Array): Asking => {
@@ -599,9 +655,10 @@ function generatedPlan(r: Random, w: World, things: readonly Uint8Array[], held:
     if (from && r.chance(0.7)) takes.push(give({ principalId: from.owner }, from, 1n, begins))
   }
   const wants = r.chance(0.15) ? [{ by: r.pick(SIGNERS).principalId, of: r.pick([w.usd, w.gold]).resourceId, amount: BigInt(1 + r.below(20)) }] : []
-  return { takes, wants, asks, definitions, programs: r.chance(0.05) ? [r.chance(0.8) ? EMPTY_MODULE : encode('x')] : [],
+  const freezes = r.chance(0.12) ? [{ owner: somebody(), resourceId: r.chance(0.95) ? w.note.resourceId : w.gold.resourceId, unit: null, freeze: r.chance(0.6), reason: fixed(77) }] : []
+  return { takes, wants, asks, definitions, freezes, programs: r.chance(0.05) ? [r.chance(0.8) ? EMPTY_MODULE : encode('x')] : [],
     // Somebody signs in any case, so that there is an account to keep the mark
-    signers: [...(definitions.length || r.chance(0.3) || !takes.length ? [alice.principalId] : []), ...(r.chance(0.1) ? [r.pick(SIGNERS).principalId] : []), r.pick(SIGNERS).principalId], ...(r.chance(0.2) ? { once: once(200 + r.below(20)) } : {}) }
+    signers: [...(definitions.length || freezes.length && r.chance(0.9) || r.chance(0.3) || !takes.length ? [alice.principalId] : []), ...(r.chance(0.1) ? [r.pick(SIGNERS).principalId] : []), r.pick(SIGNERS).principalId], ...(r.chance(0.2) ? { once: once(200 + r.below(20)) } : {}) }
 }
 /** One change to a body that a wallet would not make. */
 const change = (r: Random): ((b: Draft) => void) => r.pick<(b: Draft) => void>([
@@ -623,5 +680,7 @@ const change = (r: Random): ((b: Draft) => void) => r.pick<(b: Draft) => void>([
   b => { b.wants.push({ to: r.pick(SIGNERS).principalId, of: fixed(9), amount: 1n, form: null }) },
   b => { b.once.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },
   b => { b.definitions = [] },
+  b => { b.freezes.push(...b.freezes) },
+  b => { b.holders.push({ owner: r.pick(SIGNERS).principalId, resourceId: r.pick([fixed(9), fixed(8)]) }) },
   b => { b.validUntilMs = BigInt(r.below(4000)) },
 ])

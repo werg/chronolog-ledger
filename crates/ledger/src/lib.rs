@@ -17,6 +17,7 @@ pub mod cbor;
 pub mod entry;
 pub mod fees;
 pub mod findings;
+pub mod freezing;
 pub mod genesis;
 pub mod held;
 pub mod ids;

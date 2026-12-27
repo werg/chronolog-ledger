@@ -36,13 +36,13 @@ fn asset(place: &Place) -> Id {
     let domain = DomainId::new(&place.domain).unwrap();
     let definition = Definition {
         kind: ResourceKind::Fungible, salt: [1; 32], minted_by: MintedBy::Nobody, max_supply: None, origin_log_id: place.log, metadata_digest: [0; 32],
-        origin_domain_id: domain, display_decimals: 2, issuer: who(0),
+        origin_domain_id: domain, display_decimals: 2, issuer: who(0), freezer: None,
     };
     definition.id()
 }
 fn genesis() -> Vec<u8> {
     let resource = Map::new().text("kind", "fungible").bytes("salt", &[1; 32]).bytes("issuer", &who(0));
-    let resource = resource.text("mintedBy", "nobody").put("maxSupply", |out| out.push(0xf6)).bytes("metadataDigest", &[0; 32]).number("displayDecimals", 2);
+    let resource = resource.put("freezer", |out| out.push(0xf6)).text("mintedBy", "nobody").put("maxSupply", |out| out.push(0xf6)).bytes("metadataDigest", &[0; 32]).number("displayDecimals", 2);
     // What stands for the first resource
     let name = |out: &mut Vec<u8>| {
         out.extend([0xda, 0x4c, 0x45, 0x44, 0x47, 0x82]);
@@ -107,7 +107,7 @@ fn transaction(place: &Place, p: Plan) -> Transaction {
     let (rows, takes) = p.pay.map(|Pay(from, to, n, laid)| (from, Take { by, to: Goes::One { id: who(to) }, row: 0, laid, n: Amount::of(n) })).into_iter().unzip();
     let body = IntentBody {
         asks: p.ask.into_iter().collect(), log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), once: Once { at: who(p.signer), id: p.once },
-        programs: vec![], shows: 0, admissions: vec![], definitions: vec![], rows, takes, wants: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until, rules: None,
+        programs: vec![], shows: 0, admissions: vec![], definitions: vec![], freezes: vec![], holders: vec![], rows, takes, wants: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until, rules: None,
         signers: vec![who(p.signer)],
     };
     let signature = sign(&by, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));

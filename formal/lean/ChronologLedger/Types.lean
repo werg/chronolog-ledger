@@ -31,6 +31,8 @@ structure ResourceDescriptor where
   originLogId : Digest32
   originDomainId : String
   issuerPrincipalId : PrincipalId
+  /-- Who can freeze what others have of it: somebody who signs, or a thing that is asked. None: nobody ever. -/
+  freezer : Option PrincipalId := none
   salt : Digest32
   displayDecimals : Nat
   mintedBy : MintedBy
@@ -42,13 +44,13 @@ structure ResourceDescriptor where
 def ResourceDescriptor.encode (d : ResourceDescriptor) := fields [
   ("kind", .text (if d.fungible then "fungible" else "non-fungible")),
   ("originLogId", .bytes d.originLogId), ("originDomainId", .text d.originDomainId),
-  ("issuerPrincipalId", .bytes d.issuerPrincipalId), ("salt", .bytes d.salt), ("displayDecimals", .uint d.displayDecimals),
+  ("issuerPrincipalId", .bytes d.issuerPrincipalId), ("freezer", nullable .bytes d.freezer), ("salt", .bytes d.salt), ("displayDecimals", .uint d.displayDecimals),
   ("mintedBy", .text d.mintedBy.name), ("maxSupply", nullable (fun n : U256 => amountBytes n.val) d.maxSupply),
   ("metadataDigest", .bytes d.metadataDigest)]
 
-/-- An asset is called by all that is said of it (Spec 14 §3), so that no other definition can take its place. -/
+/-- An asset is called by all that is said of it (Spec 14 §3), so that no other definition can take its place. The last bit says whether it has a freezer. -/
 def ResourceDescriptor.resourceId (d : ResourceDescriptor) : ResourceId :=
-  match prefixedCbor "chronolog-ledger/asset/v1" d.encode with | .ok id => id | .error _ => ByteArray.empty
+  match prefixedCbor "chronolog-ledger/asset/v1" d.encode with | .ok id => markedId id d.freezer.isSome | .error _ => ByteArray.empty
 
 structure SupplyRecord where
   resourceId : ResourceId
@@ -314,6 +316,27 @@ def admitClaimType : Digest32 := statementType "chronolog-ledger/admit-claim/v1"
 def admitRefuteType : Digest32 := statementType "chronolog-ledger/admit-refute/v1"
 def admitCommitKey (checker : PrincipalId) : ByteArray := ByteArray.empty.push 1 ++ checker
 
+/-! ## Freezing (Spec 13 §12) -/
+
+/-- Freezes an account in an asset, or in one unit of a collection, or releases it. `reason`: the hash of a text that says why. -/
+structure Freeze where
+  owner : PrincipalId
+  of_ : SupplyOf
+  freeze : Bool
+  reason : Digest32
+  deriving DecidableEq
+def Freeze.encode (f : Freeze) : CborVal := fields [("owner", .bytes f.owner), ("resourceId", .bytes f.of_.resourceId), ("unit", nullable .bytes f.of_.unit),
+  ("freeze", .bool f.freeze), ("reason", .bytes f.reason)]
+def Freeze.key (f : Freeze) : AccountKey := (f.owner, f.of_.what)
+/-- That somebody is frozen: since when, and why. -/
+structure Frozen where
+  atMs : Nat
+  reason : Digest32
+  deriving DecidableEq
+def Frozen.encode (k : AccountKey) (f : Frozen) : CborVal := fields [("atMs", .uint f.atMs), ("owner", .bytes k.1), ("reason", .bytes f.reason), ("resourceId", .bytes k.2)]
+/-- Whose a laid row is, and what lies in it. -/
+def encodeHolder (k : AccountKey) : CborVal := fields [("owner", .bytes k.1), ("resourceId", .bytes k.2)]
+
 /-! ## The intent -/
 
 structure IntentBody where
@@ -331,6 +354,9 @@ structure IntentBody where
   /-- All carried out or none. -/
   takes : List RowTake := []
   wants : List RowWant := []
+  freezes : List Freeze := []
+  /-- Whose the laid rows are that it takes from, where what lies there can be frozen. -/
+  holders : List AccountKey := []
   /-- The things whose word it needs. -/
   asks : List Ask := []
   /-- The statements it relies on, by their digests. -/
@@ -348,6 +374,7 @@ def encodeIntentBody (b : IntentBody) := fields [
   ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("rules", nullable .bytes b.rules),
   ("validFromMs", nullable .uint b.validFromMs), ("validUntilMs", nullable .uint b.validUntilMs),
   ("rows", .array (b.sources.map (·.encode))), ("takes", .array (b.takes.map (·.encode))), ("wants", .array (b.wants.map (·.encode))),
+  ("freezes", .array (b.freezes.map (·.encode))), ("holders", .array (b.holders.map encodeHolder)),
   ("once", b.once.encode), ("signers", byteStrings b.signers), ("asks", .array (b.asks.map (·.encode))),
   ("statements", byteStrings b.statements), ("programs", byteStrings b.programs),
   ("admissions", .array (b.admissions.map (·.encode))),
@@ -456,8 +483,8 @@ def once (v : CborVal) : Result Once := do
   return ⟨← digest a, ← digest i⟩
 
 def descriptor (v : CborVal) : Result ResourceDescriptor := do
-  let [k, l, dom, iss, salt, dec, pol, mx, about] ← record ["kind", "originLogId", "originDomainId",
-    "issuerPrincipalId", "salt", "displayDecimals", "mintedBy", "maxSupply", "metadataDigest"] v
+  let [k, l, dom, iss, fr, salt, dec, pol, mx, about] ← record ["kind", "originLogId", "originDomainId",
+    "issuerPrincipalId", "freezer", "salt", "displayDecimals", "mintedBy", "maxSupply", "metadataDigest"] v
     | throw invalid
   let fungible ← match ← text k with
     | "fungible" => pure true
@@ -469,7 +496,7 @@ def descriptor (v : CborVal) : Result ResourceDescriptor := do
     | _ => throw invalid
   return {
     fungible, originLogId := ← digest l, originDomainId := ← domainId dom,
-    issuerPrincipalId := ← digest iss, salt := ← digest salt, displayDecimals := ← u32 dec, mintedBy,
+    issuerPrincipalId := ← digest iss, freezer := ← opt digest fr, salt := ← digest salt, displayDecimals := ← u32 dec, mintedBy,
     maxSupply := ← opt amount mx, metadataDigest := ← digest about }
 
 def named (v : CborVal) : Result Rows.Place := do
@@ -577,11 +604,17 @@ def conviction (v : CborVal) : Result Conviction := do
 def admittedRecord (v : CborVal) : Result AdmittedRecord := do
   let [l, m, p, cs, ms, at_, conv] ← record ["laws", "module", "proof", "claims", "marks", "admittedAtMs", "convicted"] v | throw invalid
   return ⟨← digest l, ← digest m, ← digest p, ← list digest cs, ← list digest ms, ← u64 at_, ← opt conviction conv⟩
+def freeze (v : CborVal) : Result Freeze := do
+  let [o, r, u, f, why] ← record ["owner", "resourceId", "unit", "freeze", "reason"] v | throw invalid
+  return ⟨← digest o, ⟨← digest r, ← opt digest u⟩, ← flag f, ← digest why⟩
+def holder (v : CborVal) : Result AccountKey := do
+  let [o, r] ← record ["owner", "resourceId"] v | throw invalid
+  return (← digest o, ← digest r)
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [rs, sh, ts, ws, as_, l, dom, only, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "shows", "takes", "wants", "asks", "logId", "domainId", "rules",
+  let [rs, sh, ts, ws, fs, hs, as_, l, dom, only, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "shows", "takes", "wants", "freezes", "holders", "asks", "logId", "domainId", "rules",
     "once", "signers", "statements", "programs", "admissions", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
   return {
-    sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, asks := ← list ask as_,
+    sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, freezes := ← list freeze fs, holders := ← list holder hs, asks := ← list ask as_,
     logId := ← digest l, domainId := ← domainId dom, rules := ← opt digest only, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
     signers := ← list digest sig, statements := ← list digest sts, programs := ← list bytes progs,
     admissions := ← list admissionAct adms, definitions := ← list descriptor defs, shows := ← u32 sh }

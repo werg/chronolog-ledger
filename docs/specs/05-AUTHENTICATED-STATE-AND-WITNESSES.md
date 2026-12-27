@@ -33,6 +33,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `admitted` | 11 | admitted | none, or 1 and a checker's id | [Spec 17](17-LAWS.md) |
 | `work` | 12 | member | none | the window's number and what is used in it, 8 bytes each, the lowest first |
 | `agreed` | 13 | account | none | the number after the highest one of a fee that was used, 8 bytes, the lowest first, then 8 bytes of the same kind with a bit for each of the 64 before it that was used, the lowest bit for the highest |
+| `frozen` | 14 | frozen | none | `{ atMs, owner, reason, resourceId }`: since when this holder is frozen in this asset, and why ([Spec 13 §12](13-people.md)). No row while they aren't |
 
 **The key of a mark** is one byte for its kind and then its parts: `0 ‖ once id`, `2 ‖ unit`. The byte is there because people choose the ids of what they carry out.
 
@@ -43,8 +44,9 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | Table | Greatest | Changes | Can its topic or key be guessed? |
 |---|---:|---|---|
 | `balances` | 17 | Yes: anyone can pay in | **Yes**, by whoever knows a member and an asset |
-| `definitions` | 444 | Never | By whoever knows the asset |
+| `definitions` | 486 | Never | By whoever knows the asset |
 | `marks` | 40 | Never, once there | Of an intention, no, if its id is random. Of a unit, **yes**, if an issuer numbers them |
+| `frozen` | 141 | Yes: by the asset's freezer | By whoever knows the holder and the asset |
 | `programs` | 262,144 | Never | **Yes**: the kit's contracts are known to all, so this tells which are used |
 | `rows` | 722 | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
 | `state` | 4,099 | Yes, by whatever lets its program change it | Often: whoever knows the thing and its program knows what its rows are called. So names in it are random where they are nobody else's business |
@@ -166,6 +168,7 @@ A genesis has at most 16 MiB. A test starts the same one in many logs, and the k
 | `state` | `thing`, `rowKey` | a row of its state; under the empty key which program it has, and null if there is no such thing |
 | `resource` | `resourceId` | `{ definition, supply }` |
 | `mark` | `topic`, `mark` | `{ mark, known }`: the mark, or null. `known` is false when marks of its time have made place for later ones: then nobody can tell from the state whether it was carried out |
+| `frozen` | `owner`, `resourceId` | since when and why they are frozen in it, or null. A unit is asked for as the asset it is |
 | `program` | `program`, its id, and `bytes`, whether to send them | the bytes, or true |
 | `limits` | | what a transaction must keep: `maxFuel`, whether programs are `open`, whether the ledger is `checkable`, and the rules' own bounds by name |
 

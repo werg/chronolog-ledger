@@ -1,11 +1,11 @@
 import { admittedId, concatBytes, memberId, toHex } from './ids.js'
 import type { Question } from './questions.js'
-import { markPlace, type Mark } from './transition.js'
+import { frozenId, markPlace, type Mark } from './transition.js'
 import type { Bytes32 } from './types.js'
 
 /** Where a row lies in a ledger's state: its topic, the table there and its key in that (Spec 05 §1). */
 export type RowKey = readonly [topic: string, table: string, key: Uint8Array]
-export const topic = (kind: 'account' | 'admitted' | 'asset' | 'member' | 'program' | 'row' | 'supply', id: Bytes32): string => kind + '/' + toHex(id)
+export const topic = (kind: 'account' | 'admitted' | 'asset' | 'frozen' | 'member' | 'program' | 'row' | 'supply', id: Bytes32): string => kind + '/' + toHex(id)
 /** The place of a mark. */
 export function markKey(topic: string, mark: Mark): RowKey {
   const { table, key } = markPlace(mark)
@@ -30,6 +30,7 @@ export function topicsAsked(questions: readonly Question[]): string[] {
       case 'mark': return [q.topic]
       case 'program': return [topic('program', q.program)]
       case 'state': return [topic('account', q.thing)]
+      case 'frozen': return [topic('frozen', frozenId(q.owner, q.resourceId))]
       case 'row': return [topic('row', q.rowId)]
       case 'admitted': return [topic('admitted', admittedId(q.laws, q.module))]
       case 'share': return [topic('account', q.device), topic('member', memberId(q.seat))]

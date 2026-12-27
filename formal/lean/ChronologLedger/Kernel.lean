@@ -1,5 +1,6 @@
 import ChronologLedger.Asks
 import ChronologLedger.Fees
+import ChronologLedger.Freezing
 
 /-!
 # The transition kernel (Spec 03)
@@ -35,6 +36,8 @@ structure LedgerState where
   admitted : AdmittedMap := []
   /-- Phase-1 anti-copying commitments by `(admittedId, checker)`. -/
   admitCommits : List ((Digest32 × PrincipalId) × Digest32) := []
+  /-- Who is frozen in which asset. -/
+  frozen : FrozenRows := []
   /-- Which seat of the log the key of an account has, and until when the ledger goes by that. -/
   seats : List (PrincipalId × (Nat × Nat)) := []
   /-- What each member used of their share. -/
@@ -123,6 +126,7 @@ def withinBounds (c : BatchContext) (b : IntentBody) (uses : Uses) : Prop :=
   b.signers.length ≤ maxSigners ∧ b.statements.length ≤ maxStatements ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧
   b.sources.length ≤ maxRows ∧ b.takes.length ≤ maxTakes ∧ b.wants.length ≤ maxWants ∧
+  b.freezes.length ≤ maxFreezes ∧ b.holders.length ≤ maxRows ∧
   uses.length ≤ maxNamed ∧ c.count b ≤ c.maxFuel
 instance (c : BatchContext) (b : IntentBody) (uses : Uses) : Decidable (withinBounds c b uses) := by unfold withinBounds; infer_instance
 
@@ -201,6 +205,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   require (c.shownSize ≤ b.shows) "bounds:shown"
   require (wellFormed tx) "intent:malformed_inputs"
   checkRowShapes b
+  checkFreezeShapes b
   checkAskShapes b
   checkAdmissionShapes b.admissions
   require (onlySayers b id) "intent:no_say"
@@ -355,6 +360,10 @@ structure Settled where
   takes : List Go
   after : Rows.State
   supply : List SupplyRecord
+  frozen : List (AccountKey × Option Frozen)
+
+/-- Whose word a freeze needs: that of somebody who signs, or of a thing that decides about all that is carried out here. -/
+def decides (b : IntentBody) (heard : List Heard) (who : PrincipalId) : Bool := who ∈ b.signers ∨ ∃ h ∈ heard, h.thing.id = who ∧ h.said.once = true
 
 /-- The findings among the statements, by their payloads. -/
 def findingsOf (statements : List (Digest32 × StatementCore)) : List ByteArray :=
@@ -370,9 +379,11 @@ def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (statement
     Result Settled := do
   let takes := a.takes ++ heard.flatMap (·.takes)
   let after ← deal c.effectiveTimeMs a.rows (b.wants ++ heard.flatMap (·.wants)) takes
+  checkFrozen s.frozen b a.rows takes (c.effectiveTimeMs / 86400000)
+  let frozen ← collect (settleFreeze s.frozen (s.ledgered b).definitions (decides b heard) c.effectiveTimeMs) b.freezes
   let supply ← settleSupplies (s.ledgered b) takes
   checkFindings c s statements
-  .ok ⟨c.effectiveTimeMs, takes, after, supply⟩
+  .ok ⟨c.effectiveTimeMs, takes, after, supply, frozen⟩
 
 /-! ## Stage 6: commit -/
 
@@ -397,6 +408,7 @@ def commit (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) (heard
     supply := x.supply ++ s.supply.filter fun r => r.resourceId ∉ x.supply.map (·.resourceId)
     programs := p.brought.foldl (fun t (r, q) => put t r q) s.programs
     said := heard.foldl (fun said h => h.write said) s.said
+    frozen := x.frozen.foldl writeFrozen s.frozen
     admitted := a.admitted.foldl applyAdmitted s.admitted
     admitCommits := a.admitted.foldl applyAdmitCommits s.admitCommits }
 
@@ -484,6 +496,7 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
     ← s.admitted.mapM fun (id, r) => row (.admitted id) .admitted .empty r.encode,
     ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm),
+    ← s.frozen.mapM fun (k, f) => row (frozenTopic k) .frozen .empty (f.encode k),
     s.seats.map fun (who, seat, until_) => (.account who, Slot.seat.key .empty, .bytes (lowestFirst 4 seat ++ lowestFirst 8 until_)),
     s.agreed.map fun (who, x) => (.account who, Slot.agreed.key .empty, .bytes (lowestFirst 8 x.next ++ lowestFirst 8 x.marks)),
     s.shares.map fun (id, r) => (.member id, Slot.work.key .empty, .bytes ⟨(Allowance.encodeRow r).toArray⟩)]

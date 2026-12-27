@@ -178,6 +178,23 @@ def prefixedHash (tag : String) (payload : ByteArray) : Digest32 := sha256 (tag.
 def prefixedCbor (tag : String) (v : CborVal) : Result Digest32 :=
   (encodeLedgerCbor v).map (prefixedHash tag)
 
+/-- An asset's id with its last bit set if somebody can freeze what others have of it, and clear if nobody ever can. -/
+def markedId (id : Digest32) (freezable : Bool) : Digest32 :=
+  ⟨id.data.setIfInBounds 31 (id.data[31]?.getD 0 &&& 0xfe ||| if freezable then 1 else 0)⟩
+/-- Whether somebody can freeze what others have of this, told from its id alone. -/
+def canFreeze (what : Digest32) : Bool := what.data[31]?.any (· &&& 1 = 1)
+theorem markedId_size (id : Digest32) (b : Bool) : (markedId id b).size = id.size := Array.size_setIfInBounds
+/-- **The id tells the truth.** -/
+theorem canFreeze_marked (id : Digest32) (b : Bool) (whole : id.size = 32) : canFreeze (markedId id b) = b := by
+  have h : 31 < id.data.size := by have : id.data.size = 32 := whole; omega
+  have bits : ∀ x : UInt8, (x &&& 0xfe ||| if b then 1 else 0) &&& 1 = if b then 1 else 0 := by
+    intro x
+    have split_ : ∀ a c : UInt8, (a ||| c) &&& 1 = a &&& 1 ||| c &&& 1 := fun a c => UInt8.eq_of_toBitVec_eq (by ext i; simp [Bool.and_or_distrib_right])
+    rw [split_, UInt8.and_assoc, show (0xfe : UInt8) &&& 1 = 0 from rfl, UInt8.and_zero, UInt8.zero_or]
+    cases b <;> rfl
+  rw [canFreeze, markedId, Array.getElem?_setIfInBounds_self_of_lt h, Option.any_some, bits]
+  cases b <;> rfl
+
 /-- The thing that begins with ask `index` of a transition. -/
 def thingId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-ledger/thing/v1" (tx ++ uint32be index)
 /-- The row that lies at place `index` among those a transition lays. -/
@@ -188,7 +205,9 @@ def laneRowId (tx : Digest32) (index lane : Nat) : Digest32 :=
 /-- Who an asset is where it gives and takes back what there is of it. It is never the id of a key. -/
 def assetPrincipal (resourceId : Digest32) : Digest32 := prefixedHash "chronolog-ledger/asset-principal/v2" resourceId
 /-- What a unit of a collection is called in rows: an asset of which there is one. -/
-def unitId (collection unit : Digest32) : Digest32 := prefixedHash "chronolog-ledger/unit/v1" (collection ++ unit)
+def unitId (collection unit : Digest32) : Digest32 := markedId (prefixedHash "chronolog-ledger/unit/v1" (collection ++ unit)) (canFreeze collection)
+/-- Whether somebody is frozen in an asset has a topic of its own, which only the asset's freezer ever writes. -/
+def frozenId (owner what : Digest32) : Digest32 := prefixedHash "chronolog-ledger/frozen/v1" (owner ++ what)
 /-- The type of a statement, by its name. -/
 def statementType (name : String) : Digest32 := prefixedHash "chronolog-ledger/statement-type/v1" (framedString name)
 /-- The name of laws: the way out that they name, and the hash of all the rest. -/

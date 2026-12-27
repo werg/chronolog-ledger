@@ -50,7 +50,20 @@ pub fn lane_row_id(tx: &Id, index: u32, lane: u32) -> Id {
 }
 /// What a unit of a collection is called in rows: an asset of which there is one.
 pub fn unit_id(collection: &Id, unit: &Id) -> Id {
-    prefixed("chronolog-ledger/unit/v1", &[*collection, *unit].concat())
+    marked(prefixed("chronolog-ledger/unit/v1", &[*collection, *unit].concat()), can_freeze(collection))
+}
+/// An asset's id with its last bit set if somebody can freeze what others have of it, and clear if nobody ever can. So whoever has the id knows, wherever they are.
+pub fn marked(mut id: Id, freezable: bool) -> Id {
+    id[31] = id[31] & !1 | u8::from(freezable);
+    id
+}
+/// Whether somebody can freeze what others have of this, if it is an asset at all.
+pub fn can_freeze(what: &Id) -> bool {
+    what[31] & 1 == 1
+}
+/// Whether `owner` is frozen in this asset has a topic of its own, which only the asset's freezer ever writes. So nobody waits there for anybody else.
+pub fn frozen_id(owner: &Id, what: &Id) -> Id {
+    prefixed("chronolog-ledger/frozen/v1", &[*owner, *what].concat())
 }
 /// Who an asset is where it gives and takes back what there is of it. It can never be the id of a key.
 pub fn asset_principal(asset: &Id) -> Id {

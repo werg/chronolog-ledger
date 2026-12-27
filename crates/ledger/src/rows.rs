@@ -398,6 +398,10 @@ impl Row {
     fn owned_by(&self, today: u64, who: &Id) -> bool {
         self.owner == *who && self.laid.as_ref().is_none_or(|l| !l.terms.bound || l.terms.until.reached(today))
     }
+    /// Whether its owner gave it out of their hands until a day that hasn't come: only those whom its terms name can take it.
+    pub fn is_bound(&self, today: u64) -> bool {
+        self.laid.as_ref().is_some_and(|l| l.terms.bound && !l.terms.until.reached(today))
+    }
     /// Whether its terms let a take go. Whoever they name may also hand it back early; who isn't named may not, or any stranger could take down
     /// everybody's offers.
     fn lets(&self, today: u64, t: &Go, to: &Id) -> bool {

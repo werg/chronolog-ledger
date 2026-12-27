@@ -5,6 +5,7 @@ use crate::accounts;
 use crate::admission::{self, AdmissionPolicy};
 use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownRow, ShownStatement, ShownTake};
 use crate::findings::FINDING;
+use crate::freezing;
 use crate::ids::{lane_row_id, row_id, signed_payload, Id, Signature};
 use crate::imports::{self, ShownPart};
 use crate::state::{require, Add, Balance, Code, Fault, Host, Rule, State, Stop, Table, Topic, Writes};
@@ -113,6 +114,8 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call) -> Rule<()>
         && b.rows.len() <= rows::MAX_ROWS
         && b.takes.len() <= rows::MAX_TAKES
         && b.wants.len() <= rows::MAX_WANTS
+        && b.freezes.len() <= freezing::MAX_FREEZES
+        && b.holders.len() <= rows::MAX_ROWS
         && call.named.uses.iter().len() > 0
         && call.fuel <= call.max_fuel;
     require(fits, "bounds:exceeded")?;
@@ -122,6 +125,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call) -> Rule<()>
         && !b.statements.iter().enumerate().any(|(i, x)| b.statements[..i].contains(x));
     require(formed, "intent:malformed_inputs")?;
     rows::check_shapes(b)?;
+    freezing::check_shapes(b)?;
     ask::check_shapes(b)?;
     admission::check_shapes(&b.admissions)?;
     // It takes from nobody's balance and leaves its mark with nobody who has no say in it. So no account waits for what can never go through
@@ -292,6 +296,9 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let said: Vec<Go> = takes.into_iter().chain(heard.takes).collect();
     let wants: Vec<rows::Want> = b.wants.iter().cloned().chain(heard.wants).collect();
     let rows::Dealt { left, advanced, rows: landed } = rows::deal(call.effective_time_ms, &lying, &wants, &said)?;
+    freezing::check(state, b, &lying, &said, rows::day(call.effective_time_ms))?;
+    let decides = |id: &Id| signs(id) || things.iter().zip(&heard.said).any(|(t, said)| t.id == *id && said.once);
+    let frozen = freezing::settle(state, &definitions, &b.freezes, decides, call.effective_time_ms)?;
     let supplies = supply::settle(state, &definitions, &said)?;
     let accounts = accounts::touched(state, uses, &lying, &said)?;
     let balances = accounts.iter().map(|a| a.left()).collect::<Rule<Vec<_>>>()?;
@@ -338,6 +345,9 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
                 }
             }
         }
+    }
+    for (id, row) in frozen {
+        writes.rows.insert((Topic::Frozen(id), Table::Frozen, Vec::new()), row.map(|r| encode(&r)));
     }
     for (id, d) in definitions.brought() {
         writes.put(Topic::Asset(*id), Table::Definitions, &[], &**d);

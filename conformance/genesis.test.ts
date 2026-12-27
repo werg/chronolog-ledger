@@ -26,7 +26,7 @@ const thing = (value: unknown = null): Thing => ({ program: PROGRAM, state: [{ k
 /** Things that issue and own what there is, with every name a genesis has. */
 const EVERYTHING: GenesisForm = {
   programs: [program],
-  resources: [asset('coin', { issuer: N.thing(0) }), asset('art', { issuer: N.thing(1), kind: 'non-fungible' })],
+  resources: [asset('coin', { issuer: N.thing(0) }), asset('art', { issuer: N.thing(1), kind: 'non-fungible' }), asset('note', { freezer: N.thing(0) })],
   accounts: [{ owner: N.creator, resourceId: N.resource(0), amount: 105n }, { owner: N.thing(0), resourceId: N.resource(0), amount: 7n },
     ...[fixed(9), fixed(3), N.thing(2)].map(unit => ({ owner: N.creator, resourceId: N.resource(1), unit, amount: 1n }))],
   things: [thing({ log: N.log, self: N.thing(0), members: [N.creator, N.thing(1)], coin: { asset: N.resource(0) }, name: N.domain }), thing(N.resource(1)), { program: PROGRAM }],
@@ -42,7 +42,7 @@ function filled<T>(x: T, p: Place): T {
       case 'thing': return thingId(genesis, i as number)
       default: {
         const { issuer, ...r } = EVERYTHING.resources![i as number]!
-        return assetId({ ...r, issuerPrincipalId: walk(issuer), originLogId: p.logId, originDomainId: p.domainId } as Definition)
+        return assetId({ freezer: null, ...r, issuerPrincipalId: walk(issuer), originLogId: p.logId, originDomainId: p.domainId } as Definition)
       }
     }
   }
@@ -78,7 +78,7 @@ describe('a genesis', () => {
     for (const good of ['x'.repeat(128), '0', 'A.b_c:d-e']) expect(at(good)().code).toBe('accepted')
     for (const bad of ['x'.repeat(129), '', '.a', '-a', ':a', '_a', 'a/b', 'a b', 'ä', 'a\n']) expect(at(bad), JSON.stringify(bad)).toThrow()
     // The writer in TypeScript, on the same edge
-    const { issuer: _, ...a } = asset('a'), described = (originDomainId: string) => () => Definition.encode({ ...a, issuerPrincipalId: fixed(1), originLogId: fixed(1), originDomainId } as Definition)
+    const { issuer: _, ...a } = asset('a'), described = (originDomainId: string) => () => Definition.encode({ freezer: null, ...a, issuerPrincipalId: fixed(1), originLogId: fixed(1), originDomainId } as Definition)
     expect(described('x'.repeat(128))).not.toThrow()
     expect(described('x'.repeat(129))).toThrow('domain id')
   })

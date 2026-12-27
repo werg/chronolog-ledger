@@ -12,7 +12,7 @@ export const over = ({ rules, market, passkey }: { readonly rules: Uint8Array; r
     const who = people.map(p => principalId(p.publicKey)), ledger = LedgerSession.on(app), ref = { logId: fromHex(app.session.logId), domainId: LEDGER_DOMAIN }
     const points = asset(ref, who[0]!, { name: 'points', decimals: 2, supply: 'fixed' })
     const gold = asset(ref, who[1]!, { name: 'gold', decimals: 2, supply: 'fixed' })
-    const resources = [points, gold].map(({ definition: { issuerPrincipalId: issuer, kind, salt, displayDecimals, mintedBy, maxSupply, metadataDigest } }) => ({ issuer, kind, salt, displayDecimals, mintedBy, maxSupply, metadataDigest }))
+    const resources = [points, gold].map(({ definition: { issuerPrincipalId: issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } }) => ({ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }))
     const isPool = module === 'Pool'
     if (isPool && !market) throw new Error('Pool try world requires market.wasm')
     await ledger.bind(rules, {

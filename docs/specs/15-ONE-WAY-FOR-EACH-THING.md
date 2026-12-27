@@ -110,7 +110,7 @@ The ledger's rules depend on neither. Batches of an agreed order keep their cert
 | Topic | Rows |
 |---|---|
 | `account/<id>` | of a person: balances, the person (helpers, what waits), devices, what has been carried out. Of a contract: its program, its state, balances, what has been carried out |
-| `asset/<id>`, `freezes/<id>`, `supply/<id>` | definition; who is frozen; what circulates |
+| `asset/<id>`, `frozen/<id>`, `supply/<id>` | definition; whether one holder is frozen in it; what circulates |
 | `row/<id>`, `program/<hash>` | a row that was laid; code |
 
 Specs 03 and 13 had eighteen tables together. The four for messages and points are Chronolog's and serve every program.

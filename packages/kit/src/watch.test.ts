@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { balanceKey, toHex, Transaction, transactionHash } from '@chronolog-ledger/core'
 import { closeVault, deposit, leaveClaims, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
 import { askAbout, closeQuestion, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
-import { A, B, BOND, C, DAY, FEE, name, P, World } from './watch.fixture.js'
+import { TestLedger } from './testing.js'
+import { A, B, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
 
 const LATE = 'ask:no(10)', EARLY = 'ask:no(11)', NOT_FOUND = 'ask:no(12)', BAD = 'ask:no(9)', NOT_THERE = 'ask:no(4)', NOT_KNOWN = 'ask:no(3)'
 
 describe('a ledger that is checked', () => {
+  it('takes no stake that somebody can freeze, who could then keep others from asking', () => {
+    const { resourceId: asset } = new TestLedger(everybody).asset(carol, 'usd', { freezer: C })
+    expect(() => new World({ asset })).toThrow('ask:no(13)')
+  })
   it('has its state stand once nobody asked for long enough, and a vault pays from it and not before', () => {
     const w = new World()
     w.home.apply(w.post(1))

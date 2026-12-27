@@ -1,6 +1,6 @@
 import {
-  assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
-  type AdmissionAct, type Ask, type Definition, type Gets, type Gives, type GivesCap, type Goes, type Instead, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StandingSpec, type StatementCore, type SupplyOf, type TransitionIntent,
+  assetPrincipal, canFreeze, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
+  type AdmissionAct, type Ask, type Definition, type Freeze, type Gets, type Gives, type GivesCap, type Goes, type Instead, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StandingSpec, type StatementCore, type SupplyOf, type TransitionIntent,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
@@ -57,7 +57,7 @@ const isKey = (p: Party): p is Uint8Array => p instanceof Uint8Array
 /** What there is of an asset, or of one unit of a collection. */
 export interface Supplied { readonly supply: Uint8Array; readonly unit?: Uint8Array }
 /** What somebody has free of an asset, a row that was laid, or what there isn't yet of an asset. */
-export type RowFrom = { readonly owner: Uint8Array; readonly resourceId: Uint8Array } | { readonly rowId: Uint8Array; /** What lies in it. */ readonly resourceId: Uint8Array } | Supplied
+export type RowFrom = { readonly owner: Uint8Array; readonly resourceId: Uint8Array } | { readonly rowId: Uint8Array; /** What lies in it. */ readonly resourceId: Uint8Array; /** Whose it is. Needed where what lies in it can be frozen. */ readonly owner?: Uint8Array } | Supplied
 /** To somebody, to a thing that begins in the plan, or back to the supply. */
 export type RowTo = Uint8Array | Asking | Supplied
 /** Laying terms for a take; `lanes` and `standing` default to `null` when omitted. */
@@ -87,6 +87,8 @@ export interface IntentPlan {
   /** On-log law-governed program admission commits, reveals, and convictions (Spec 17 §5-6). */
   readonly admissions?: readonly AdmissionAct[]
   readonly definitions?: readonly Definition[]
+  /** Whom it freezes in an asset or releases, on the word of the asset's freezer. */
+  readonly freezes?: readonly Freeze[]
   /**
    * What this carries out at most once, and until when it can be tried (`onceId`). The wallet makes one up for a plan that has none. Its mark lies with
    * `at`: somebody who signs, or a thing whose program takes it. By default the first thing that does (`decides`), so that it happens once whoever of its members
@@ -112,6 +114,10 @@ export const carriedBy = (ledger: LedgerId, plan: IntentPlan): Carried => ({ sta
 const supplyOf = ({ supply, unit }: Supplied): { kind: 'supply' } & SupplyOf => ({ kind: 'supply', resourceId: supply, unit: unit ?? null })
 const sourceOf = (from: RowFrom): RowSource => 'supply' in from ? supplyOf(from) : 'rowId' in from ? { kind: 'row', rowId: from.rowId } : { kind: 'balance', owner: from.owner, resourceId: from.resourceId }
 const nameOf = (from: RowFrom) => 'supply' in from ? 'supply' + toHex(from.supply) + toHex(from.unit ?? new Uint8Array()) : 'rowId' in from ? toHex(from.rowId) : toHex(from.owner) + toHex(from.resourceId)
+const holderOf = ({ owner, resourceId }: { readonly owner?: Uint8Array; readonly resourceId: Uint8Array }) => {
+  if (!owner) throw new TypeError('intent: say whose the row is, since what lies in it can be frozen')
+  return { owner, resourceId }
+}
 const unique = <T>(all: readonly T[], name: (x: T) => string): T[] => [...new Map(all.map(x => [name(x), x])).values()]
 /** The same question, however often a plan names it. A new thing is the very object that names it. */
 const same = (a: Asking, b: Asking) => a === b || !!a.thing && !!b.thing && equalBytes(a.thing, b.thing)
@@ -158,6 +164,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     signers: signers.sort(compareBytes), rows: unique(from, nameOf).map(sourceOf),
     takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: normalizeLaid(t.laid) }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
+    freezes: [...plan.freezes ?? []], holders: unique(from.flatMap(f => 'rowId' in f && canFreeze(f.resourceId) ? [holderOf(f)] : []), h => toHex(h.owner) + toHex(h.resourceId)),
     shows: plan.shows ?? shownSize(plan.shown ?? []),
     statements: allStatements(ledger, plan).map(s => statementDigest(s.core)),
     programs: [...plan.programs ?? []], admissions: [...plan.admissions ?? []], definitions: [...plan.definitions ?? []],

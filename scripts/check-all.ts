@@ -341,6 +341,14 @@ async function checkWasm(): Promise<void> {
   ok('wasm', `reproducible and pinned (${/OK.*: (.*)/.exec(wasm.out)?.[1] ?? ''})`)
 }
 
+// --- the modules, which the tests of the crates and those of the packages both run. They are of these very sources, whatever an earlier build left behind -----
+async function buildModules(): Promise<void> {
+  for (const what of ['rules', 'contracts']) {
+    const r = await run('crates/build.sh', [what], { threads: 2 })
+    if (r.status !== 0) fail(`crates/build.sh ${what}\n${r.out.slice(-6000)}`)
+  }
+}
+
 // --- Rust --------------------------------------------------------------------------------------
 /** The tests beside the Rust itself. Every one runs: none is ignored, and none goes unbuilt. */
 async function checkRust(): Promise<void> {
@@ -354,10 +362,10 @@ async function checkRust(): Promise<void> {
 // --- contracts ---------------------------------------------------------------------------------
 async function checkContracts(): Promise<void> {
   const proofs = ['contracts', 'examples'].flatMap(kind => readdirSync(join(root, 'crates', kind)).filter(name => existsSync(join(root, 'crates', kind, name, 'proof')))).sort()
-  const r = await run('scripts/contracts.sh', ['build', 'prove'], { threads: workers })
+  const r = await run('scripts/contracts.sh', ['prove'], { threads: workers })
   const proved = [...r.out.matchAll(/^(\w+): (\d+) theorems$/gm)].map(x => x[1] ?? '').sort()
   if (r.status !== 0 || proofs.length === 0 || proved.join() !== proofs.join()) fail(`contracts\n${r.out.slice(-6000)}`)
-  ok('contracts', `built; proved about the Rust itself: ${r.out.trim().split('\n').filter(l => / theorems$/.test(l)).sort().join(', ')}`)
+  ok('contracts', `proved about the Rust itself: ${r.out.trim().split('\n').filter(l => / theorems$/.test(l)).sort().join(', ')}`)
 }
 
 // --- laws of our TypeScript --------------------------------------------------------------------
@@ -453,7 +461,10 @@ async function checkModels(): Promise<void> {
   ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…) and TLA-ts agree: ${tlcResults.join('; ')}`)
 }
 
-const code = (): Promise<void>[] => [checkTypes(), checkLean().then(checkTests), checkWasm(), checkRust(), checkContracts(), checkSums()]
+const code = (): Promise<void>[] => {
+  const built = buildModules()
+  return [checkTypes(), Promise.all([checkLean(), built]).then(checkTests), checkWasm(), built.then(checkRust), built.then(checkContracts), checkSums()]
+}
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
 console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
 for (const r of results) console.log(`  ok  ${r}`)

@@ -1,6 +1,6 @@
 # People, their devices, and the transaction they sign
 
-Status: design for review, 23 December 2026. **Built in another place than this says:** accounts of several devices and people, with weights, helpers, a waiting time for changes and limited rights, are the contract `account` (`crates/contracts/account`, [CORE.md](../CORE.md)), and the kernel knows only keys and things. So its tables of persons and devices (§3 to §5) will not come into the kernel. **Built in the kernel:** `once`, `rules` in an intent, and who pays for an entry ([20-FOUNDATION-COMPLETENESS.md](20-FOUNDATION-COMPLETENESS.md) §2.5, in place of §8 here). **Not built:** freezing (§12), hidden payments and names that nobody can connect (§10).
+Status: design for review, 23 December 2026. **Built in another place than this says:** accounts of several devices and people, with weights, helpers, a waiting time for changes and limited rights, are the contract `account` (`crates/contracts/account`, [CORE.md](../CORE.md)), and the kernel knows only keys and things. So its tables of persons and devices (§3 to §5) will not come into the kernel. **Built in the kernel:** `once`, `rules` in an intent, freezing (§12), and who pays for an entry ([20-FOUNDATION-COMPLETENESS.md](20-FOUNDATION-COMPLETENESS.md) §2.5, in place of §8 here). **Not built:** hidden payments and names that nobody can connect (§10).
 
 **Written before value lay in rows and contracts became programs** (2026-12-24, [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md)). What it says about persons and devices holds. Where it speaks of the old forms, read:
 
@@ -12,7 +12,7 @@ Status: design for review, 23 December 2026. **Built in another place than this 
 | a capability, a permission with `SpendCap` | a right that an `account` gives, or a row with terms |
 | `requiredSigners` | `signers` |
 | what a person's consumed objects held (§5), the holder of an object (§12.3) | the owner of each row a take is from. A row says whose it is, so nothing has to be looked up |
-| a new term or target of the contracts' language (`canBeFrozen`, `Freeze`) | a field of the question |
+| a new term or target of the contracts' language (`canBeFrozen`, `Freeze`) | the last bit of an asset's id (§12.1) |
 | `closeMs`, `finalMs`, `includeMs`, `posts.ts` | `waitMs` of a vault, and the terms of a `watch` ([06 §3](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md)) |
 
 It rests on Spec 03 (what is owned, and the kernel), Spec 07 (vaults), Spec 12 (changing the program), and on two pages whose rules it does not repeat:
@@ -331,7 +331,7 @@ out     =  own − max(0, back − others),    and never below 0
 | `once` | is there already ([Spec 03 §2.1](03-RESOURCES-AND-AUTHORITY.md)). `at` is a person whose signature is there, or a contract whose answer takes the id |
 | `salt` | new. 16 random bytes, from whoever draws up the body. All who sign or approve it sign them along, since they are in `txId` and `planId`. The ids of new objects follow from `txId`, and without the salt whoever is shown one could test guesses about the whole body |
 | `payer` | new. `null`, or the person who pays the fee in place of the sender (§8.4). They are one of `requiredSigners` |
-| `freezes` | new. 0 to 8 acts of freezing or releasing (§12), sorted by owner and asset |
+| `freezes`, `holders` | are there already: 0 to 8 acts of freezing or releasing, and whose the laid rows are that it takes from, where that matters (§12.2) |
 | `signers` | 0 to 16 **persons**, sorted |
 
 `validUntilMs` may be `null` only where `once.id` is for good. Otherwise it is no later than the end in `once.id`.
@@ -516,7 +516,7 @@ Where anybody can make keys for nothing, a limit for each author limits nobody, 
 ```text
 price: null | { amount, asset, to }
 asset: Id   | ["resource", definition]
-freezer: null | { who, freshMs }
+freezer: null | Id
 issuer, to, who: Id | ["creator"] | ["account", i]
 ```
 
@@ -596,12 +596,12 @@ What gets past all this comes from an account with money or with free transactio
 
 - the sender and each person whose signature is there, for the body or a statement: their device's row. Each once;
 - for an act: the person's row, the row of each device that comes, goes, is switched or renewed, card devices included, and for each helper who signed their person's row;
-- for each entry in `freezes`: the asset's definition, and the holder's row in `freezes/<asset>`;
+- for each entry in `freezes`: the asset's definition, and the topic that says whether the holder is frozen in it;
 - the mark for `once.id`, but for an act on a person, which has none;
 - for a plain payment: the device, the two balances, the mark, and with a price the balance the fee goes to and what the payer has used of the free transactions;
 - in the general form: each balance that the body names, and with a price the sender's and the payer's in the asset of the fee, the one it goes to, and what the sender has used of the free transactions. One that is named anyway counts once.
 
-**One kind of row does not follow from the form:** for each row that was laid, the place of its owner (§12.3) in `freezes/<asset>` if the asset can be frozen, which its id says (§12.1). What was laid never changes its owner or its asset, so still nobody but the author decides whether a request fits.
+**One kind of row does not follow from the form:** for each row that was laid, whether its owner is frozen (§12.3) if the asset can be frozen, which its id says (§12.1). So the transaction names that owner (`holders`), and still nobody but the author decides whether a request fits.
 
 **What each row weighs depends on the paths of the new tree** and is written in here once that is built (§18). The bound stays 524,288 bytes, and the largest cases to be measured against it are: a step with 16 new devices, 16 removed, new helpers, 16 old cards and the yeses of two proofs, 16 devices and 16 helpers; eight freezes by a treasury, agreed by 16 statements; home's committee handed over by 58 (Spec 07); and takes from as many rows of others as fit, each in an asset that can be frozen.
 
@@ -855,66 +855,64 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 
 ## 12. Freezing, chosen by each asset
 
+*Built:* `crates/ledger/src/freezing.rs`, `formal/lean/ChronologLedger/Freezing.lean`, and `freeze` and `release` in the kit. The laws are in `FreezingSound.lean`.
+
 ### 12.1 Who may
 
-A `ResourceDescriptor` gets the field **`freezer: null | { who: Id, freshMs: u64 }`**. It is set when the asset is defined and never changes, as nothing in a definition does. In a genesis `who` can be a name, such as `["account", i]`. `freshMs` is how old a proof that somebody isn't frozen may be (§12.2).
+An asset's definition has the field **`freezer: null | Id`**. It is set when the asset is defined and never changes, as nothing in a definition does. In a genesis it can be a name, such as `["thing", i]`.
 
 - **`null` means that nobody can ever freeze this asset**: not the issuer, not the log's owner, not the voters by an act in the ledger. A new program could, as it could do anything, and it is announced beforehand (Spec 12 §4).
-- Otherwise the id in `who` may freeze and release accounts **in this asset only**. As a rule it is the account of a treasury, so that several people have to agree, and those can change while the id stays. If it is a person whose devices and helpers are all lost, what is frozen stays frozen.
-- **The id of an asset says whether it can be frozen.** Today the id is a hash over log, domain, issuer and salt alone. Now the whole definition is in it (Spec 14 §3), the freezer included, and the last bit of the id tells the rest:
+- Otherwise that id may freeze and release accounts **in this asset only**. As a rule it is the `account` of several people, so that some of them have to agree, and those can change while the id stays. If all who could speak for it are gone, what is frozen stays frozen.
+- **The id of an asset says whether it can be frozen**, by the lowest bit of its last byte. The whole definition is in the hash, the freezer included, so nobody can hold any of an asset whose id has a wrong bit (`canFreeze_marked`):
 
 ```text
-h          = H("chronolog-ledger/resource/v2", log, framed(domain), CBOR(definition))
+h          = SHA-256("chronolog-ledger/asset/v1" || CBOR(definition))
 resourceId = h with the lowest bit of its last byte set to 1 if there is a freezer, and to 0 if there is none
+unit       = SHA-256("chronolog-ledger/unit/v1" || resourceId || unit id), with the bit of the collection
 ```
 
-  A definition is refused unless its id is this one (`resource:invalid_descriptor`), as today. So the bit cannot lie: an id with a wrong bit can never be defined, and nobody can hold any of it. In a genesis `freezer` may not be a `resource`, like `issuer`, and is filled in before the ids of the resources are made. `start` makes those ids by this same formula, and takes none from anybody.
-- **A contract sees it too**, for any id it has: it is the lowest bit of the id's last byte. That reads no row and costs nothing in the size of a step. It works for assets the transaction does not name, and for those of other ledgers with these rules. It tells whether, not who: that is in the definition. And "no" means "if this asset exists, nobody can freeze it". It does not mean that the asset exists. For a stake that is enough, since nobody can pay in an asset that is not defined.
-- **A client shows it with the asset**, before somebody takes it for the first time: "can be frozen by …". `ledger/read/1` has it in the definition.
+- **A contract sees it too**, for any id it has (`can_freeze`): it reads no row for it. It tells whether and not who, which is in the definition. And "no" means "if this asset exists, nobody can freeze it", which is enough for a stake, since nobody can pay in an asset that is not defined.
+- **A client shows it with the asset**, before somebody takes it for the first time. The approval window does, for each asset that a transaction names.
 - Freezing is all it allows. The freezer cannot take, move or burn what is frozen.
 
 ### 12.2 The acts
 
 ```text
-freezes: [ { owner: Id, resourceId: Id, freeze: bool, reason: Id } ]        0 to 8, sorted, each account once
+freezes: [ { owner: Id, resourceId: Id, unit: null | Id, freeze: bool, reason: Id } ]        0 to 8, each account once
+holders: [ { owner: Id, resourceId: Id } ]                                                   whose the laid rows are that it takes from
 ```
 
-- **Freezing and releasing are acts of their own.** A body with `freezes` has only signers, references, statements, imports, redeemers, limits and ids beside it: no inputs, outputs, withdrawals, uses, mints, definitions, programs or act on a person (`freeze:mixed`). So a freeze never comes as a side effect.
-- **Who agrees:** if the freezer is a person, they sign, with a device that may `grant`. If it is a contract, it is asked, and says yes to the list that its question shows. An `account` treats it like whatever its members decide: the threshold must agree, by signatures or by statements over the plan. There is no permission that hands this right on.
+- **Who agrees:** the freezer signs the transaction, or is a thing that is asked and answers that it decides about all of it (`once`, as for the mark of what is carried out). A thing that merely says yes to its own part has not frozen anybody. An `account` treats it like whatever its members decide. There is no right to hand this on.
+- **A freeze may stand beside anything else.** It holds from the end of the transaction that brings it. What the same transaction takes is judged by what was true before, so releasing somebody and paying from their account are two transactions.
 - `reason` is the hash of a text. The text says why, on what ground, and where to object. The ledger does not read it, and the freezer owes it to the person. In a private ledger, and wherever a guess at the reason would hurt somebody, the text begins with 32 random bytes.
-- Freezing what is frozen already replaces time and reason. Releasing what is not frozen is refused (`freeze:not_frozen`). An asset without a freezer: `freeze:not_freezable`. Somebody else than the freezer: `freeze:not_allowed`.
-- **A freeze stands in a topic of the asset, `freezes/<asset>`,** and never in the topic of whoever is frozen. There is a row for each frozen id, with `H("chronolog-ledger/freeze/v1", CBOR({ atMs, reason }))`, and releasing takes it out. *Why:* anybody can define an asset with themselves as its freezer. If freezes stood in the holder's topic, any stranger could take places there again and again, and hold up the payments of somebody who holds none of that asset.
-- Somebody can be frozen before they have anything.
-- **Whoever gives away something of an asset that can be frozen shows that its holder isn't:** the path to that place in `freezes/<asset>`, under a state of that topic that its members have signed. No row there means not frozen. The asset's id says whether this is needed (§12.1), so a payment in ku or any other asset without a freezer brings nothing.
-- **How old that state may be is in the asset's definition (`freshMs`).** It can't be a setting of the payer's topic, or somebody frozen would set it to a year.
-- *What it costs:* such payments are larger by a path. A freeze holds for everything dated more than `freshMs` after it, and before that for whoever shows a newer state.
-- **A fresh signature is given when somebody asks for it.** The payer's device asks the members of `freezes/<asset>` for their word on the last closing (Spec 10 §3), which is the same root again if nothing has changed. So a quiet asset costs nothing, and a device asks ahead for what it pays with often. Only if so many of those members are away that no quorum is left can nobody pay in that asset.
-- Where nobody votes, every device has that topic and looks at the row itself, at the payment's place in the order.
+- Freezing what is frozen already replaces time and reason. Somebody can be frozen before they have anything.
+- **Each pair of holder and asset has a topic of its own,** `frozen/<H("chronolog-ledger/frozen/v1", owner || asset)>`, with one row that is there while they are frozen: since when, whose, of what and why. Only the asset's freezer ever writes there. *Why not in the holder's topic:* anybody can define an asset with themselves as its freezer, and could then take places there again and again, and hold up the payments of somebody who holds none of it. *Why not in one topic for the asset:* each payment in it would wait for every freeze of anybody else, and for whoever decides about that topic.
+- **Whoever takes something of an asset that can be frozen reads the topics of those it is taken from.** The id says whether this is needed, so a payment in any other asset costs nothing more. For a balance the holder stands in the transaction. For a row that was laid, only the row says whose it is, so the transaction names them under `holders`; a wrong or missing name is refused (`freeze:holder_not_named`), and the kit fills them in. So the topics of a transaction still follow from its bytes alone (Spec 14 §3).
+- **A freeze is a transaction like any other, and its place in the order decides.** No signed state that may be some minutes old stands between: whoever judges the payment has that topic at that place, or is shown it as any other row.
 - Every act is in the log with its reason's hash. In a public ledger everybody can count them.
 
 ### 12.3 What a frozen holder can still do
 
-**One rule: in no transaction may what a frozen holder has of this asset become less** (`asset:frozen`). For units that are not interchangeable: each unit they had is still theirs after it.
+**One rule: nothing that a frozen holder has of this asset leaves them, and no terms are attached to it** (`asset:frozen`). Whatever is taken from their balance or a row of theirs has to go back to them, free. So what they have never gets less (`frozen_keeps`).
 
 **Who holds what.** Whoever's id a balance or a row lies under, a person's or a contract's. To stop a contract one freezes its id.
 
-The rule compares, for each frozen holder and asset, all that is theirs before the transaction and after it: the balance and the rows they laid together. *A row that is bound is the exception* ([Spec 17 §2](17-LAWS.md)): its owner gave it out of their hands before, so whoever it was meant for may still take it.
+*A row that is bound is the exception* ([Spec 17 §2](17-LAWS.md)): its owner gave it out of their hands before, until a day that hasn't come, so whoever it was meant for may still take it. Someone who expects to be frozen can bind what they have for somebody they trust, as they could have paid it to them.
 
 | | While frozen in asset A |
 |---|---|
 | Receive A | Yes, from anybody, also a refund or what a contract owes them. It stays there |
-| Send or burn A | No, on balance. If they pay 10 and get 10 from somebody else in the same transaction, they have no less. That gives nobody a way out: the money that moved on is the other person's |
-| Lay A in a row, or take a row of theirs back | Laying no, or yes only if nobody else may take it. Taking back yes |
-| Someone uses a permission on their money | No. The money is the frozen holder's. The permission stays and works again after the release. Its periods go on |
-| They use a permission on somebody else's money | Yes. That is not their money. The freezer can freeze that account too |
-| Put A into a contract | No |
-| A contract that holds A since before | Goes on. The money is the contract's until it pays. It can be paid to others, also with the frozen person's signature. Who wants to stop that freezes the contract |
-| Pay a fee in A | No, or a freeze would leak through the account that fees go to. `pay` refuses, for free. **Somebody else can pay it** (§6.3), so the person can still change their devices, sign, and use other assets |
-| Everything else: other assets, devices, helpers, signing | Yes |
+| Send or burn A, or put it into a contract | No, also not if as much comes back in the same transaction |
+| Lay A in a row | No |
+| Take a row of theirs back | Yes |
+| Somebody buys from an offer of theirs that isn't bound | No |
+| Someone uses a right on their money | No. The right stays and works again after the release |
+| They use a right on somebody else's money | Yes. That is not their money. The freezer can freeze that account too |
+| A contract that holds A since before | Goes on. The money is the contract's until it pays. It can be paid to others, also with the frozen person's signature. Who wants to stop that freezes the contract, with everybody whose money is in it |
+| Everything else: other assets, devices, members, signing | Yes |
 
 - **An id is frozen and not a human being.** Somebody with a second id has a second account, and what left before the freeze is gone.
-- If the asset that fees are paid in has a freezer, that freezer can keep people from writing at all, unless somebody pays for them. A client that sets up a price says so.
-- The daily limit is not touched by a freeze.
+- **Fees are never paid in an asset that can be frozen.** The ledger's rules are refused with one (Spec 20 §2.5). Otherwise its freezer could keep people from writing at all.
 
 ### 12.4 Vaults
 
@@ -922,21 +920,14 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 
 | | |
 |---|---|
-| Somebody frozen **at home** | Can bring in nothing new. An exit is paid into their frozen account: they receive it and cannot send it on. The vault's debt is settled |
-| **The vault itself** frozen at home | It pays nobody until it is released. It can still take a new tip, begin closing and end it, since it has no less by that |
+| Somebody frozen **at home** | Can bring in nothing new. An exit is paid into their frozen account: they receive it and cannot send it on |
+| **The vault itself** frozen at home | It pays nobody until it is released |
 | Somebody frozen **away** | Cannot burn their claim, so cannot leave, and cannot be paid out by a request |
-| The vault closes for good while somebody is frozen away | It pays them at home, to the same id. Nobody could release them any more, since that ledger has ended for the vault. Whether they can move it then is up to home's asset |
-
-**What it does to the promises of Spec 07:**
 
 - **A freeze is a transaction like any other.** It is a step, it needs the freezer's signature or contract, and a post lists it. So the signers of the other ledger cannot invent one.
-- **`Refused` is then a true answer to somebody's request:** the state has their account frozen, and `pay` or the transition refuses. Without a price, the finding holds. With a price, a frozen exit is refused in stage two, so it is charged and is a step (§8.6). The signers answer by carrying it out as such a step, after which `Refused` holds because it was charged. If the fee itself is in the frozen asset, `pay` refuses, and `Refused` holds at once.
-- **So a request is no promise against whoever may freeze the asset.** Spec 07 §5 says it holds for what nobody but the signers of a transaction can make refusable. The freezer can. If they work with the other ledger's signers, those hold the exit back until the freeze is in. A client says so where it shows the vault's terms, before a deposit: whether the asset *away* has a freezer, and who it is.
-- **The stake is in an asset that nobody can freeze.** Questions about a post cost a stake and have to come in time. If the stake were in the vault's own asset, its freezer could freeze those who would ask, or the post itself, until a false post stands, and take what is in the vault together with the other ledger's signers. So the vault's terms name two assets: the one it keeps, and `stake`, in which `bond` and `fee` are paid. **The vault's contract refuses to be opened with a `stake` that can be frozen** (`canBeFrozen`, §12.1), so nobody has to remember to check it. A post and a question hold nothing but `stake`. Then the freezer of the vault's asset can stop neither, a false post is struck as ever, and what is left to them is what freezing means anyway: the vault pays later.
-  - Both may be the same asset if it has no freezer.
-  - The half that goes into the vault, to nobody (Spec 07 §6.1), is in `stake` too. If that is another asset it stays in the vault's account for good.
-  - The stake has to be worth something, or it deters nobody. A home where every asset of value can be frozen has no good stake, and a client says so.
-  - If the fee of home's own transactions can be frozen, somebody else can pay it for whoever asks.
+- **`Refused` is then a true answer to somebody's request** (Spec 07 §5): the state has their account frozen, and the transaction is refused.
+- **So a request is no promise against whoever may freeze the asset.** If they work with the other ledger's signers, those hold the exit back until the freeze is in. A client says so where it shows the vault's terms, before a deposit: whether the asset *away* has a freezer, and who it is.
+- **What is put up in a `watch` is in an asset that nobody can freeze,** or its freezer could keep others from asking until a false post stands. The contract refuses to begin with another one (Spec 07 §6.2), so nobody has to remember to check it.
 
 ### 12.5 Ku
 
@@ -975,7 +966,7 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 | Read a page's session: which key is it, and for whom | `ledger/rows/1` files devices under the labels `person` and `key` |
 | One signature by two or more kinds of envelope | One signature by the sender. The others sign the body |
 
-**What `ledger/read/1` gains:** `person` (the row, by id), `device` (the row, by person and main key), and in `limits` the price and what is free. `balance` answers `{ amount, freeze }` with the freeze's digest from `freezes/<asset>` or `null`; its time and reason come from the entry that made it. `once` answers whether there is a mark at a person for an id, and for which transaction. **`ledger/rows/1` gains** the rows of persons, filed under `owner` and under `helper` for each helper, so that somebody finds the people they help. Rows of devices are filed under `person` and `key`.
+**What `ledger/read/1` gains:** `person` (the row, by id), `device` (the row, by person and main key), and in `limits` the price and what is free. `frozen` answers since when and why somebody is frozen in an asset, or `null` (built). `once` answers whether there is a mark at a person for an id, and for which transaction. **`ledger/rows/1` gains** the rows of persons, filed under `owner` and under `helper` for each helper, so that somebody finds the people they help. Rows of devices are filed under `person` and `key`.
 
 ## 14. Refusals
 
@@ -1013,7 +1004,8 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `payment:other_fee` | a plain payment that costs a fee, in another asset than the fee's | free |
 | `resource:too_many` | more of an asset would circulate than 2^128 − 1 | two |
 | `asset:frozen` | a frozen holder would have less of the asset | pay for the fee, else two |
-| `freeze:mixed` | a body with `freezes` does something else too | form |
+| `freeze:malformed` | the same account twice in `freezes` or `holders`, or a holder of what nobody can freeze | form |
+| `freeze:holder_not_named` | a take from a laid row whose holder does not stand under `holders` | two |
 | `freeze:not_freezable` | the asset has no freezer | two |
 | `freeze:not_allowed` | neither the freezer's signature nor their contract | two |
 | `freeze:not_frozen` | a release of what is not frozen | two |
@@ -1041,7 +1033,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 10. **A flood**: random bytes, right form with a wrong signature, right signature by a key that is no device, a sender without money, many entries of a sender who can pay for one, free acts that are refused, by a standing device and by a card device, and one act with a thousand dates, while the owner switches that device off with another one. How much work each costs a member is measured, and that none gets past a neighbour.
 11. **A name without a signature.** A body names a stranger who never signed: as `once.at`, as `payer`, as an owner. All refused, and the stranger's id is free. The same with a contract as `once.at` that somebody runs for a trifle: refused, and the id of the bill it is to pay is free. Three of five helpers sign, then another three, for the same step: it happens once. Signatures are taken out until one too few is left. All helpers' signatures are taken out of a change that one device could have made alone: refused.
 12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a definition whose id has the wrong bit, or names another freezer than the id was made with. By a freezer of another asset, by the issuer, by a treasury short of one vote. By somebody frozen at 0 who is then paid. Freeze and payment close together, in both orders.
-13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen cannot be opened; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen balance and pays it once.
+13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A watch whose stake can be frozen cannot begin; an exit away is requested and then frozen.
 14. **A plain payment**: each byte of payment and card changed; read as the general form and the other way round; repeated, repeated with the same number and other content, repeated from another device in the general form with the same `once`; over the limit by the fee alone; in an asset other than the fee's; with the largest fee and amount; where `to` is the payer or the payee; one that may cost no fee when nothing is free any more; with every two rows of §6.6 wrong at once, for the code; on another ledger, and after a change of the price.
 15. **The same thing twice**: the same bill from two devices at the same moment, and from a new device after all others were lost. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history. **Paying again after the end**: at once with the same number, with the old try coming in first, second and after a change of orderer that gives up either; after a later entry has counted; from another device, before and after the wait; a fifth time.
 16. **The running number**: a jump to the largest; one more than 1,024 above; renewing after the last number of a card; 1,024 free refusals in a row, then `renew` and a payment that counts, then one of the refused ones again; a late entry with a lower number; an entry dated a year ahead and the one that replaces it, also as a renewal and as the first entry of a card.
@@ -1098,7 +1090,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 - §3: `Refused` means "`pay` refuses it"; `Carried` tells `untilMs` and takes no plain payment. The rule for requests in §5 gets the time limit of §8.6, and that the asking device signs nothing more until the answer.
 - "Fact id, author" becomes the entry's id. There is no author.
 - "A step is an accepted transaction" becomes: a transaction that was accepted or charged.
-- §7.2: the kinds of rows of §9.1. The places in `freezes/<asset>` of those whose rows are taken from are rows of the second kind.
+- §7.2: the kinds of rows of §9.1. Whether those are frozen whose rows are taken from follows from the form too, since `holders` names them.
 - §5: what a freezer does to a request, and to whom one trusts with a vault (§12.4 here). The terms of a vault get `stake`, and `posts.ts` takes `bond` and `fee` in it. The contract refuses a `stake` that can be frozen. The order of refusal in §7.2 gets the holders' balances, with the other rows that follow from an object. Attacks 2 and 22 fall away with the roles.
 
 **Spec 08:** the payment's words become those of Spec 14 §4. The key root is in the device's card and no longer in the account.
@@ -1141,13 +1133,13 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 17. **Only the sender's signature makes an entry valid.** The others are checked at the sender's cost.
 18. **A day in UTC.**
 19. **What has waited is carried out by anybody.** Its content is agreed already.
-20. **One rule for a freeze: the holder has no less afterwards.** A list of forbidden ways would miss one.
+20. **One rule for a freeze: whatever is taken from the holder goes back to them.** A list of forbidden ways would miss one.
 21. **The holder of an object is asked anew after the transaction** (§12.3). Following the object's id whoever owns it would do as well, but would cost a second row for each asset in each own object.
 22. **The bit stands in the asset's id** and not in the context (§12.1). In the context it would need the definition's row, and would say nothing of an asset the transaction does not name. As it is, it is a look at one byte in Rust and in Lean, and a proof opens nothing for it. It costs one bit of the hash.
-23. **A freeze stands in a topic of the asset, as a digest.** In the holder's own topic any stranger could hold up their payments with it (§12.2). A payment needs only "frozen or not". Time and reason are in the entry that froze it.
+23. **Whether one holder is frozen in one asset is a topic of its own.** In the holder's own topic any stranger could hold up their payments with it, and in one of the asset every payment would wait for every freeze (§12.2).
 24. **A step ends all that waits,** since it was made for the old list.
     **The sum of the limits instead of the limits of before** (§4.5). a1d003's search has "the limits from before go on until the wait is over". The sum says it without a time in the state, and holds for card devices too. *Not searched in this form.*
-25. **A freeze ends for a vault with the other ledger.** Otherwise the money would be stuck for good, with nobody left who could release it.
+25. **No fee is paid in an asset that can be frozen.** Otherwise its freezer could keep people from writing at all (§12.3).
 26. **A plain payment has one stage.** All that can go wrong with it is as cheap to find out as what `pay` checks anyway. So there is nothing to charge for.
 27. **Its fee has to be in its own asset.** A second balance of the payer's would make every proof longer for a case that the general form covers.
 

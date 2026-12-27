@@ -4,7 +4,7 @@
 //! has no open question once its time is up stands, and vaults go by it (`stands`).
 use bridge::{row_of, shown, Shown, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
 use contract::account::says;
-use contract::{choice, decode, record, Amount, Claim, Finding, Goes, Id, Look, No, Question, ShownFrom, Yes, FINDING, MALFORMED};
+use contract::{can_freeze, choice, decode, record, Amount, Claim, Finding, Goes, Id, Look, No, Question, ShownFrom, Yes, FINDING, MALFORMED};
 use dispute::{answer as answered, ask, passed, shares, stands, End, Post as Course, Times};
 use std::rc::Rc;
 
@@ -75,6 +75,8 @@ const TOO_LATE: No = No(10);
 const TOO_EARLY: No = No(11);
 /// Nothing here shows it.
 const NOT_FOUND: No = No(12);
+/// Whoever can freeze what is put up could keep others from asking, and so have a false post stand (Spec 07 §6.2).
+const CAN_BE_FROZEN: No = No(13);
 
 const MOST: u128 = 1 << 120;
 /// What this ledger found itself with what the entry brings.
@@ -122,6 +124,9 @@ fn answer(q: &Question) -> Result<Yes, No> {
             let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0;
             if !sound || start.through_ms > q.at_ms || start.clock_ms > start.through_ms {
                 return Err(MALFORMED);
+            }
+            if can_freeze(&terms.asset) {
+                return Err(CAN_BE_FROZEN);
             }
             yes.put(q.place(STANDS)?, &Shown { root: start.root, through_ms: start.through_ms });
             yes.put(at, &Watch { tip: start, terms });

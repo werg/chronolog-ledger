@@ -12,6 +12,8 @@ export interface AssetTerms {
   readonly decimals?: number
   /** `fixed`: never more than what is made with the definition. A number: that much at most at a time. Default: as much as its issuer likes. */
   readonly supply?: 'fixed' | bigint
+  /** Who can freeze what others have of it (`freeze`): a key, or a thing. Once and for good. Default: nobody ever. */
+  readonly freezer?: Uint8Array
   /** Hash of the terms or the picture the asset stands for; default, of its name. */
   readonly metadataDigest?: Uint8Array
 }
@@ -20,7 +22,7 @@ export interface Asset { readonly resourceId: Uint8Array; readonly definition: D
 export const assetOf = (definition: Definition): Asset => ({ resourceId: assetId(definition), definition })
 export function asset(ledger: LedgerId, issuer: Uint8Array, t: AssetTerms): Asset {
   const salt = sha256(utf8(t.name)), maxSupply = typeof t.supply === 'bigint' ? t.supply : null
-  return assetOf({ kind: t.kind ?? 'fungible', originLogId: ledger.logId, originDomainId: ledger.domainId, issuerPrincipalId: issuer, salt, displayDecimals: t.decimals ?? 0, maxSupply,
+  return assetOf({ kind: t.kind ?? 'fungible', originLogId: ledger.logId, originDomainId: ledger.domainId, issuerPrincipalId: issuer, freezer: t.freezer ?? null, salt, displayDecimals: t.decimals ?? 0, maxSupply,
     mintedBy: t.supply === 'fixed' ? 'nobody' : 'issuer', metadataDigest: t.metadataDigest ?? salt })
 }
 
@@ -51,3 +53,11 @@ export const defineAsset = (a: Asset, by: Party, first: readonly Issue[] = []): 
 /** Destroy something of one's own. */
 export const burn = ({ resourceId }: Pick<Asset, 'resourceId'>, from: Party, what: Quantity): IntentPlan => ({ takes: [{ from: { owner: accountOf(from),
   resourceId: 'unit' in what ? unitAsset(resourceId, what.unit) : resourceId }, amount: howMuch(what), to: supplied(resourceId, what), by: from }] })
+
+/** Whose, of what, and why: the hash of a text for them that says it, and where they can object. */
+export interface Freezing { readonly owner: Uint8Array; readonly resourceId: Uint8Array; readonly unit?: Uint8Array; readonly reason: Uint8Array }
+const frozen = (all: readonly Freezing[], by: Party, freeze: boolean): IntentPlan =>
+  ({ freezes: all.map(f => ({ owner: f.owner, resourceId: f.resourceId, unit: f.unit ?? null, freeze, reason: f.reason })), ...by instanceof Uint8Array ? { signers: [by] } : { asks: [by] } })
+/** Nothing that these have of the asset leaves them from now on. `by`: the asset's freezer. A thing has to decide about the whole transaction, as an account of several people does. */
+export const freeze = (all: readonly Freezing[], by: Party): IntentPlan => frozen(all, by, true)
+export const release = (all: readonly Freezing[], by: Party): IntentPlan => frozen(all, by, false)

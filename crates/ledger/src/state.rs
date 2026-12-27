@@ -70,6 +70,8 @@ pub enum Topic {
     Admitted(Id),
     /// What an asset is. It never changes.
     Asset(Id),
+    /// Whether somebody is frozen in an asset (`ids::frozen_id`).
+    Frozen(Id),
     /// A member of the log, as far as they have work for nothing here (`fees.rs`).
     Member(Id),
     Program(Id),
@@ -80,17 +82,18 @@ pub enum Topic {
 }
 impl Topic {
     /// In the order of the names.
-    const KINDS: [(&'static str, fn(Id) -> Self); 7] = [
+    const KINDS: [(&'static str, fn(Id) -> Self); 8] = [
         ("account/", Self::Account),
         ("admitted/", Self::Admitted),
         ("asset/", Self::Asset),
+        ("frozen/", Self::Frozen),
         ("member/", Self::Member),
         ("program/", Self::Program),
         ("row/", Self::Row),
         ("supply/", Self::Supply),
     ];
     pub fn id(&self) -> &Id {
-        let (Self::Account(id) | Self::Admitted(id) | Self::Asset(id) | Self::Member(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
+        let (Self::Account(id) | Self::Admitted(id) | Self::Asset(id) | Self::Frozen(id) | Self::Member(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
         id
     }
     pub fn name(&self) -> String {
@@ -98,10 +101,11 @@ impl Topic {
             Self::Account(id) => (0, id),
             Self::Admitted(id) => (1, id),
             Self::Asset(id) => (2, id),
-            Self::Member(id) => (3, id),
-            Self::Program(id) => (4, id),
-            Self::Row(id) => (5, id),
-            Self::Supply(id) => (6, id),
+            Self::Frozen(id) => (3, id),
+            Self::Member(id) => (4, id),
+            Self::Program(id) => (5, id),
+            Self::Row(id) => (6, id),
+            Self::Supply(id) => (7, id),
         };
         [Self::KINDS[kind].0, &hex(id)].concat()
     }
@@ -156,6 +160,8 @@ tables! {
     Work = 12, "work",
     /// Of an account, its one row: which numbers of fees its key signed for entries of others were used, 16 bytes (`fees::Used`).
     Agreed = 13, "agreed",
+    /// Whether an account is frozen in an asset: its one row, and none if it isn't (`freezing::Frozen`).
+    Frozen = 14, "frozen",
 }
 impl Table {
     /// Whether its rows are bytes, and no CBOR.

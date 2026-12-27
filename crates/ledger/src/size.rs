@@ -5,6 +5,7 @@
 use crate::admission::{commit_key, AdmissionAct, MAX_ADMISSION_ROW_BYTES};
 use crate::ask::{laid_place, thing_of, MAX_VALUE_BYTES};
 use crate::cbor::place;
+use crate::freezing::looked_at;
 use crate::ids::{admitted_id, lane_row_id, row_id, thing_id, Id};
 use crate::rows::{Goes, Source, MAX_LANES};
 use crate::state::{Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
@@ -24,7 +25,7 @@ pub const TOPIC: usize = 9_300;
 pub fn greatest(table: Table) -> usize {
     match table {
         Table::Balances => 17,
-        Table::Definitions => 444,
+        Table::Definitions => 486,
         Table::Agreed => 16,
         Table::Seat => 12,
         Table::Marks | Table::MarksEven | Table::MarksOdd => 40,
@@ -34,6 +35,7 @@ pub fn greatest(table: Table) -> usize {
         Table::Programs => 0,
         Table::Admitted => MAX_ADMISSION_ROW_BYTES,
         Table::Work => 16,
+        Table::Frozen => 141,
     }
 }
 
@@ -61,6 +63,9 @@ pub fn most_rows(b: &IntentBody, looks: usize) -> usize {
             .iter()
             .map(|t| t.laid.as_ref().and_then(|l| l.lanes).map_or(1, |k| (k as usize).min(MAX_LANES as usize)))
             .sum::<usize>()
+        // Whether they are frozen, and who may freeze
+        + looked_at(b).count()
+        + 2 * b.freezes.len()
         // Definition, supply, and that a unit was made
         + 3 * supplies(b).count()
         + 2 * b.definitions.len()
@@ -214,6 +219,13 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<()
             Source::Row { id } => sum.row(Topic::Row(*id), Table::Rows, &[])?,
             Source::Supply { .. } => {}
         }
+    }
+    for id in looked_at(b) {
+        sum.row(Topic::Frozen(id), Table::Frozen, &[])?;
+    }
+    for f in &b.freezes {
+        sum.row(Topic::Asset(f.resource_id), Table::Definitions, &[])?;
+        sum.row(Topic::Frozen(f.at()), Table::Frozen, &[])?;
     }
     for t in b.takes.iter().filter(|t| t.laid.is_none()) {
         let to = match &t.to {

@@ -1,4 +1,4 @@
-import ChronologLedger.Rules
+import ChronologLedger.Topics
 
 /-!
 # What a transition costs whoever runs it (`crates/ledger/src/work.rs`; Spec 03 §2.2)
@@ -37,9 +37,10 @@ def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
 def RowTake.laidRows (t : RowTake) : Nat := match t.laid with
   | some l => match l.lanes with | some k => min k maxLanes | none => 1
   | none => 1
-/-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions, and admissions. -/
+/-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions, admissions, and freezes. -/
 def IntentBody.rows (b : IntentBody) : Nat :=
-  b.sources.length + (b.takes.map (·.laidRows)).sum + b.wants.length + b.definitions.length + (b.admissions.map (·.rows)).sum
+  b.sources.length + (b.takes.map (·.laidRows)).sum + b.wants.length + b.definitions.length + (b.admissions.map (·.rows)).sum +
+  b.looksFrozen.length + b.freezes.length
 /-- All that a transition brings beside evidence: its bytes, and what it says that it shows of other logs. -/
 def IntentBody.brings (b : IntentBody) (bytes : Nat) : Nat := bytes + b.shows
 /-- The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on
@@ -85,6 +86,8 @@ def IntentBody.supplied (b : IntentBody) : Nat := (b.sources.filterMap (·.suppl
 def IntentBody.mostRows (b : IntentBody) (looks : Nat) : Nat :=
   -- The mark of what it carries out, and the period of the marks beside it
   2 + looks + b.sources.length + (b.takes.map (·.laidRows)).sum +
+  -- Whether they are frozen, and who may freeze
+  b.looksFrozen.length + 2 * b.freezes.length +
   -- Definition, supply, and that a unit was made
   3 * b.supplied + 2 * b.definitions.length + b.programs.length +
   -- Law-governed admission rows

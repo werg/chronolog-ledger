@@ -48,7 +48,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   const ends = (person: (id: Uint8Array) => string) => {
     if (look.cost) fact('Entering it costs you at most', `${some(look.cost.most, look.cost.asset)}, also if the ledger refuses it`)
     for (const [i, [id, a]] of [...seen].entries()) {
-      fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}`)
+      fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}${a.definition.freezer === null ? '' : `. ${person(a.definition.freezer)} can freeze what others have of it`}`)
       if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
     }
     fact('Ledger', `${toHex(body.logId)}/${body.domainId}`)
@@ -62,7 +62,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
     return { title: `${yes} for entering something?`, yes, facts, words, warnings }
   }
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
-  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, rules: _rules, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows,
+  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, rules: _rules, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows, freezes: _freezes, holders: _holders,
     statements, programs, admissions, ...unknown } = body
   unknown satisfies Record<string, never>
   if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
@@ -161,6 +161,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
     const id = assetId(d)
     fact('Defines', `${label(id)}, ${d.mintedBy === 'nobody' ? 'never more than is made here' : 'its issuer can make more'}${d.maxSupply === null ? '' : `, at most ${formatAmount(d.maxSupply, d.displayDecimals)}`}`)
   }
+  for (const f of body.freezes) fact(f.freeze ? 'Freezes' : 'Releases', `what ${person(f.owner)} ${isMe(f.owner) ? 'have' : 'has'} of ${label(f.unit ? unitAsset(f.resourceId, f.unit) : f.resourceId)}. The reason is the text with the hash ${toHex(f.reason)}`)
   for (const { thing, begins, wish, speaksToMe } of asks) {
     if (!speaksToMe) { fact('Other account (not signed by you)', toHex(thing)); continue }
     fact(begins ? 'Begins the account' : 'In the account', toHex(thing)); wished(wish!)
@@ -175,7 +176,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
   const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
   const plain = only && lines.length === 1 && lays.length === 0 && (asks.length === 0 ? isMe(only.from) : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.thing) && justPays(asks[0]!.wish))
-  const yes = plain ? `Pay ${sum(only)}` : lines.length > 0 ? 'Sign this transaction' : 'Change the account'
+  const yes = plain ? `Pay ${sum(only)}` : lines.length + body.freezes.length > 0 ? 'Sign this transaction' : 'Change the account'
   return { title: `${yes}?`, yes, facts, words, warnings }
 }
 function textOf(bytes: Uint8Array): string {

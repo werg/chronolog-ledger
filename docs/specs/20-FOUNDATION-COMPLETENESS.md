@@ -70,7 +70,7 @@ interface EntryPays {      // beside the transaction, in the entry's payload
 
 The last four can change, so such an entry may be tried again. The others are for good.
 
-What is paid goes to an account and is never destroyed: to destroy it would write the asset's supply with every entry, and no two could run side by side. A ledger that others can check (Spec 07) takes no fees.
+What is paid goes to an account and is never destroyed: to destroy it would write the asset's supply with every entry, and no two could run side by side. A ledger that others can check (Spec 07) takes no fees. No ledger takes them in an asset that somebody can freeze ([Spec 13 §12](13-people.md)): the rules are refused with one.
 
 **Proved** over the model, for every state and every entry (`EnterSound.lean`): it never costs more than `most`, and whoever pays wrote the entry or signed for just that (`never_dearer`); a signed fee is paid once, whatever the ledger goes through after it (`agreed_once`); a refusal leaves everything but the payment as it was (`refused_leaves_payment`); there is no work that nobody paid or had free (`no_work_unpaid`). What there is of each asset stays the same with fees too, over any history.
 
@@ -142,7 +142,7 @@ Row 3, 4 (cross-ledger shown certificates), Row 7 (log-authority role revocation
 | :-- | :-- | :-- |
 | **Spec 07 (§3.2, §8.1–8.2)** | Chunked `adopt` step judging in `crates/ledger/src/judge.rs`; vault auto-follow on authority export (`>= 4 days` notice); home's own invariant reader (`read`/`place`) verifying conservation, owner signatures, and conversion preservation; external security audit of watch/dispute path | **Yes** (no watch-backed vault holds real money before §8.2 and external review) |
 | **Spec 12 (§4–§9)** | The waiting time, `adopts` and `adopt` are built. An intent can name the only rules it is good under (`rules`). Missing: Lean proofs that a conversion keeps the ledger and that vaults survive a change | **Yes** (required before first multi-user ledger upgrade) |
-| **Spec 13 & Spec 15** | Persons & devices table (`people` / `devices`) with 4-byte monotonic running numbers replacing `charges0`/`charges1`/key numbers; asset freeze topic (`freezes/<id>`) with watch refusal for freezable bond assets; open jobs (`out/<receiver>/<id>`), value messages without expiry; collapse seven ordering presets into `members` and `agreed` | **Yes** for production multi-device personal ledgers and public fee-bearing ledgers |
+| **Spec 13 & Spec 15** | Persons & devices table (`people` / `devices`) with 4-byte monotonic running numbers replacing `charges0`/`charges1`/key numbers; open jobs (`out/<receiver>/<id>`), value messages without expiry; collapse seven ordering presets into `members` and `agreed` | **Yes** for production multi-device personal ledgers and public fee-bearing ledgers |
 | **Spec 19** | Multi-party account provable app (`formal/ui`); route Tendriller's own device/people management window through the Guard; on-log `nanoda` second proof checker | **Yes** for multi-party governance UIs and defense-in-depth proof checking |
 | **`CORE.md`** | Convergence benchmark proving the stock account program has zero size/latency regression against bare key payments; act-by-act migration verification ensuring zero Spec 13 capabilities are lost; multi-topic TLA+ model with hostile writers and timed-out rounds | **Yes** before collapsing device tables into unified writer rows |
 

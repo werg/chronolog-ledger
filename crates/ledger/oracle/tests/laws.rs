@@ -85,6 +85,8 @@ fn law_governed_contract_admission_and_conviction() {
             programs: vec![],
             shows: 0,
             admissions: vec![],
+            freezes: Vec::new(),
+            holders: Vec::new(),
             definitions: vec![],
             rows: vec![],
             takes: vec![],

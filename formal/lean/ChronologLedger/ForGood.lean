@@ -127,6 +127,7 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
   refine passes_bind (passes_require (.inl f.shows)) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.formed)) fun _ _ => ?_
   refine passes_bind (passes_of f.shapes) fun _ _ => ?_
+  refine passes_bind (passes_of f.freezes) fun _ _ => ?_
   refine passes_bind (passes_of f.asks) fun _ _ => ?_
   refine passes_bind (passes_of f.admissions) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.says)) fun _ _ => ?_

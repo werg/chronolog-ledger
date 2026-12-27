@@ -1,7 +1,7 @@
 import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
 import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u32, u64, type Codec, type Of } from './codec.js'
 import { Fees } from './findings.js'
-import { AdmittedRecord, Definition, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
+import { AdmittedRecord, Definition, Frozen, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
 
 /** What a ledger's program answers about a state, whichever replica holds it (`crates/ledger/src/query.rs`). Whoever asks brings the topics it is about; the program says which one is lacking. */
 export const LEDGER_QUESTIONS = 'ledger/read/1'
@@ -16,6 +16,8 @@ export const Question = choice({
   /** What stands in a thing's state, or under an empty key which program it has. */
   state: { thing: id, rowKey: raw },
   row: { rowId: id },
+  /** Whether somebody is frozen in an asset, or in what a unit of a collection is in rows (`unitAsset`). */
+  frozen: { owner: id, resourceId: id },
   /** Permanent admission record for `(laws, module)`, if admitted. */
   admitted: { laws: id, module: id },
   /** What a member of the log, by their seat, still has for nothing at a time, and until when the ledger knows this device as theirs. */
@@ -37,6 +39,7 @@ const Answers = {
   state: nullable(raw),
   /** One that was laid, as long as something is left in it. */
   row: nullable(LaidRow),
+  frozen: nullable(Frozen),
   /** Permanent admission record for `(laws, module)`, if admitted. */
   admitted: nullable(AdmittedRecord),
   /** None where the ledger gives nobody a share. `again`: when the next window begins. `until`: null for a device it was never shown. */

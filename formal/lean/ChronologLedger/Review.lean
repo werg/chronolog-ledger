@@ -182,7 +182,7 @@ theorem same_asset {look : Look} (honest : Honest look s.laid) {g : Go} {l : Lin
 theorem takes_split : a.settled.takes = tx.body.gos a.prepared.id ++ a.heard.flatMap (·.takes) := by
   have settled := (accepted_stages h).settleOk
   simp only [settleStage, bind_ok, Except.ok.injEq] at settled
-  obtain ⟨_, _, _, _, _, _, e⟩ := settled
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, e⟩ := settled
   rw [← e, ← (read_ok (accepted_stages h).readOk).takes]
 
 /-- What the things answered takes nothing from somebody whom none of them speaks for. -/

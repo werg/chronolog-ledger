@@ -10,6 +10,8 @@ export const Definition = record({
   originLogId: id, originDomainId: domainId,
   /** Somebody, or a thing. */
   issuerPrincipalId: id,
+  /** Who can freeze what others have of it: somebody who signs, or a thing that is asked. Null: nobody ever. */
+  freezer: nullable(id),
   salt: id,
   displayDecimals: u32,
   /** Who may make more of it: only the transition that defines it, or its issuer, who signs or is a thing that is asked. */
@@ -19,8 +21,18 @@ export const Definition = record({
   metadataDigest: id,
 })
 export type Definition = Of<typeof Definition>
-/** An asset is called by all that is said of it, so nobody can put another in its place. */
-export const assetId = (d: Definition): Bytes32 => prefixedHash('chronolog-ledger/asset/v1', Definition.encode(d))
+/** An asset's id with its last bit set if somebody can freeze what others have of it, and clear if nobody ever can. */
+function marked(id: Bytes32, freezable: boolean): Bytes32 {
+  const out = Uint8Array.from(id)
+  out[31] = out[31]! & ~1 | Number(freezable)
+  return out
+}
+/** Whether somebody can freeze what others have of this, told from its id alone. */
+export const canFreeze = (what: Bytes32): boolean => (fixedBytes(what)[31]! & 1) === 1
+/** Whether `owner` is frozen in this asset has a topic of its own, which only the asset's freezer ever writes. */
+export const frozenId = (owner: Bytes32, what: Bytes32): Bytes32 => prefixedHash('chronolog-ledger/frozen/v1', fixedBytes(owner), fixedBytes(what))
+/** An asset is called by all that is said of it, so nobody can put another in its place. The last bit says whether it has a freezer. */
+export const assetId = (d: Definition): Bytes32 => marked(prefixedHash('chronolog-ledger/asset/v1', Definition.encode(d)), d.freezer !== null)
 export const SupplyRecord = record({ totalMinted: amount, totalBurned: amount, circulating: amount })
 export type SupplyRecord = Of<typeof SupplyRecord>
 
@@ -170,6 +182,13 @@ export type AdmittedRecord = Of<typeof AdmittedRecord>
 export const Once = record({ at: id, id })
 export type Once = Of<typeof Once>
 
+/** Freezes an account in an asset, or in one unit of a collection, or releases it. `reason`: the hash of a text that says why, and where to object. */
+export const Freeze = record({ owner: id, resourceId: id, unit: nullable(id), freeze: flag, reason: id })
+export type Freeze = Of<typeof Freeze>
+/** That somebody is frozen, as its topic keeps it. `resourceId`: for a unit, what lies in rows of it (`unitAsset`). */
+export const Frozen = record({ atMs: u64, owner: id, reason: id, resourceId: id })
+export type Frozen = Of<typeof Frozen>
+
 export const IntentBody = record({
   /** The things whose word it needs, each once. */
   asks: list(Ask),
@@ -185,6 +204,9 @@ export const IntentBody = record({
   /** All carried out or none. */
   takes: list(RowTake),
   wants: list(RowWant),
+  freezes: list(Freeze),
+  /** Whose the laid rows are that it takes from, where what lies there can be frozen. */
+  holders: list(record({ owner: id, resourceId: id })),
   /**
    * How many bytes of other logs it shows at most (`shownSize`). They count once, and once more for each ask, since each is given all of them. The transition names them itself,
    * so that whoever puts it in order and another ledger that judges it later count the same. What shows more is refused.
@@ -242,7 +264,7 @@ export function decodeBalance(row: Uint8Array): U256 {
 /** Who an asset is where it gives and takes back what there is of it. It can never be a key's `principalId`. */
 export const assetPrincipal = (asset: Bytes32): Bytes32 => prefixedHash('chronolog-ledger/asset-principal/v2', fixedBytes(asset))
 /** What a unit of a collection is called in rows: an asset of which there is one. */
-export const unitAsset = (collection: Bytes32, unit: Bytes32): Bytes32 => prefixedHash('chronolog-ledger/unit/v1', fixedBytes(collection), fixedBytes(unit))
+export const unitAsset = (collection: Bytes32, unit: Bytes32): Bytes32 => marked(prefixedHash('chronolog-ledger/unit/v1', fixedBytes(collection), fixedBytes(unit)), canFreeze(collection))
 /** What of a supply lies in rows. */
 export const suppliedAsset = (s: SupplyOf): Bytes32 => s.unit ? unitAsset(s.resourceId, s.unit) : s.resourceId
 

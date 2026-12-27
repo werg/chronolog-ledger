@@ -27,7 +27,7 @@ def mainTheorems : List Name := [
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown,
   ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word,
-  ``fuel_bounded, ``fuel_counted, ``shown_counted, ``bound_holds, ``definition_stays, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
+  ``fuel_bounded, ``fuel_counted, ``shown_counted, ``bound_holds, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state,
   ``Allowance.row_roundtrip, ``Allowance.spend_bounds, ``Allowance.spend_zero_unchanged,
   ``never_dearer, ``refused_leaves_payment, ``no_work_unpaid, ``free_is_shared, ``agreed_once, ``paid_balance, ``entered_run, ``entered_for_good,

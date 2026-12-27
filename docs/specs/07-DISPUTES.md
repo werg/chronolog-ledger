@@ -210,10 +210,10 @@ A post puts up 2×`bond`, a question 2×`fee`, in the asset the terms name. `fee
 
 ### 6.2 A vault for money that somebody can freeze
 
-*The freezer of [Spec 13 §12](13-people.md) is design.* An asset may name somebody who can freeze an account. If bonds and fees were paid in it, that person could stop everybody else from posting, asking and answering, and so let a false state of their own stand. So:
+An asset may name somebody who can freeze what others have of it ([Spec 13 §12](13-people.md)). If bonds and fees were paid in it, that person could stop everybody else from posting, asking and answering, and so let a false state of their own stand. So:
 
-- A watch names its own asset for `bond` and `fee`, which need not be a vault's. That is built. Both are fixed numbers in it, and a client shows them before a deposit.
-- A watch is refused if anybody can freeze that asset. Whether anybody can is part of the asset's definition.
+- A watch names its own asset for `bond` and `fee`, which need not be a vault's. Both are fixed numbers in it, and a client shows them before a deposit.
+- A watch refuses to begin if anybody can freeze that asset, which its id says.
 - Posting, asking, answering, striking and closing must all be payable without holding the asset that can be frozen. Otherwise its freezer is trusted with the whole vault, and a client has to say so.
 
 What a freezer can still do is what the asset promises everybody: delay a payout to somebody whose account is frozen, and freeze the money after it has been paid. It cannot make a false state stand, or take what others hold.

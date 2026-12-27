@@ -2,7 +2,8 @@
 use crate::admission::AdmissionAct;
 use crate::ask::Ask;
 use crate::cbor::{encode, Canonical};
-use crate::ids::{prefixed, Amount, DomainId, Id, Signature};
+use crate::freezing::{Freeze, Holder};
+use crate::ids::{marked, prefixed, Amount, DomainId, Id, Signature};
 use crate::rows::{Source, Take, Want};
 use crate::state::{Table, Topic};
 use crate::{choice, names, record};
@@ -21,6 +22,8 @@ names! {
 record! { Definition {
     kind: ResourceKind = "kind",
     salt: Id = "salt",
+    /// Who can freeze what others have of it: somebody who signs, or a thing that is asked. None: nobody ever.
+    freezer: Option<Id> = "freezer",
     minted_by: MintedBy = "mintedBy",
     /// The most of it there may be at a time.
     max_supply: Option<Amount> = "maxSupply",
@@ -31,9 +34,9 @@ record! { Definition {
     issuer: Id = "issuerPrincipalId",
 } }
 impl Definition {
-    /// An asset is called by all that is said of it, so nobody can put another in its place.
+    /// An asset is called by all that is said of it, so nobody can put another in its place. The last bit says whether it has a freezer.
     pub fn id(&self) -> Id {
-        prefixed("chronolog-ledger/asset/v1", &encode(self))
+        marked(prefixed("chronolog-ledger/asset/v1", &encode(self)), self.freezer.is_some())
     }
 }
 record! { SupplyRecord {
@@ -104,6 +107,9 @@ record! { IntentBody {
     /// All carried out or none (`rows::deal`).
     takes: Vec<Take> = "takes",
     wants: Vec<Want> = "wants",
+    freezes: Vec<Freeze> = "freezes",
+    /// Whose the laid rows are that it takes from, where what lies there can be frozen. The bytes of a balance say that themselves.
+    holders: Vec<Holder> = "holders",
     signers: Vec<Id> = "signers",
     domain_id: DomainId = "domainId",
     /// Programs this transition adds to the ledger's.

@@ -57,7 +57,7 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 | Whoever holds one of my keys, a helper too, to ask for a change of my list | one waits for each of three keys |
 | Anybody, to carry out a change that has waited, or one that my keys have signed | once: only one that goes through takes a place |
 
-*An asset's issuer isn't among them.* Who is frozen stands in a topic of the asset, and a payment in such an asset brings the path to it.
+*An asset's issuer isn't among them.* Whether somebody is frozen in it stands in a topic of its own, which only the asset's freezer writes, and never in theirs.
 
 *The reason is a search* (Namlu session, 2026-12-23; I ran it again): whoever may write often can hold up my own payment with each entry they have left, and break no rule. It takes 2 to 5 messages undisturbed, 17 to 23 if all three of the table come at once, and against 20 entries of an agent it would take 82 to 125.
 

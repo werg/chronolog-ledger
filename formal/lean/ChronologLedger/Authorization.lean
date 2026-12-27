@@ -188,7 +188,7 @@ theorem defined_by_leave {d : ResourceDescriptor} (hd : d ∈ tx.body.definition
 private theorem takes_are {g : Go} (hg : g ∈ a.settled.takes) : g ∈ a.loaded.takes ∨ g ∈ a.heard.flatMap (·.takes) := by
   have settled := (accepted_stages h).settleOk
   simp only [settleStage, bind_ok, Except.ok.injEq] at settled
-  obtain ⟨_, _, _, _, _, _, e⟩ := settled
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, e⟩ := settled
   rw [← e] at hg
   exact List.mem_append.mp hg
 private theorem heard_leave {g : Go} (hg : g ∈ a.heard.flatMap (·.takes)) : ∃ x ∈ a.heard, Leave c s tx a g x.thing.id ∧
@@ -323,6 +323,7 @@ structure Sized (b : IntentBody) : Prop where
   takes : ∀ t ∈ b.takes, t.by_.size = 32
   sources : ∀ x ∈ b.sources, x.sized
   things : ∀ q ∈ b.asks, ∀ id ∈ q.thing, id.size = 32
+  freezes : ∀ f ∈ b.freezes, f.of_.resourceId.size = 32
 
 theorem listed_read {α : Type} {read : CborVal → Result α} {v : CborVal} {xs : List α} (h : Read.list read v = .ok xs) : ∀ x ∈ xs, ∃ w, read w = .ok x := by
   unfold Read.list at h
@@ -359,11 +360,11 @@ theorem read_sized {v : CborVal} {b : IntentBody} (h : Read.intentBody v = .ok b
   obtain ⟨fs, _, h⟩ := h
   split at h
   · simp only [bind_ok] at h
-    obtain ⟨sources, hs, takes, ht, _, _, asks, hq, h⟩ := h
-    have same : b.sources = sources ∧ b.takes = takes ∧ b.asks = asks := by
+    obtain ⟨sources, hs, takes, ht, _, _, freezes, hf, _, _, asks, hq, h⟩ := h
+    have same : b.sources = sources ∧ b.takes = takes ∧ b.asks = asks ∧ b.freezes = freezes := by
       repeat (obtain ⟨_, _, h⟩ := h)
-      exact ⟨rfl, rfl, rfl⟩
-    refine ⟨fun t m => ?_, fun x m => ?_, fun q m id hid => ?_⟩
+      exact ⟨rfl, rfl, rfl, rfl⟩
+    refine ⟨fun t m => ?_, fun x m => ?_, fun q m id hid => ?_, fun f m => ?_⟩
     · obtain ⟨w, hw⟩ := listed_read ht t (same.2.1 ▸ m)
       simp only [Read.rowTake, bind_ok] at hw
       obtain ⟨_, _, hw⟩ := hw
@@ -399,10 +400,10 @@ theorem read_sized {v : CborVal} {b : IntentBody} (h : Read.intentBody v = .ok b
           unfold SupplyOf.what
           split
           · exact digest_size hr
-          · exact sha256_size _
+          · exact (markedId_size _ _).trans (sha256_size _)
         · cases hy
       · cases hw
-    · obtain ⟨w, hw⟩ := listed_read hq q (same.2.2 ▸ m)
+    · obtain ⟨w, hw⟩ := listed_read hq q (same.2.2.1 ▸ m)
       simp only [Read.ask, bind_ok] at hw
       obtain ⟨_, _, hw⟩ := hw
       split at hw
@@ -412,6 +413,14 @@ theorem read_sized {v : CborVal} {b : IntentBody} (h : Read.intentBody v = .ok b
           repeat (obtain ⟨_, _, hw⟩ := hw)
           rfl
         exact opt_size ht id (this ▸ hid)
+      · cases hw
+    · obtain ⟨w, hw⟩ := listed_read hf f (same.2.2.2 ▸ m)
+      simp only [Read.freeze, bind_ok] at hw
+      obtain ⟨_, _, hw⟩ := hw
+      split at hw
+      · simp only [bind_ok] at hw
+        obtain ⟨_, _, r, hr, _, _, _, _, _, _, hw⟩ := hw
+        cases hw; exact digest_size hr
       · cases hw
   · cases h
 

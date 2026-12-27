@@ -4,6 +4,7 @@
 //! One unit of a program is `UNIT` instructions of its metered module. Every part whose size the sender chooses has a price, each for its
 //! dearest kind, so that no transition takes a replica much longer than its count says. How much longer is
 //! measured (`conformance/work.test.ts`).
+use crate::freezing;
 use crate::admission::AdmissionAct;
 use crate::cbor::{decode_part, whole};
 use crate::judge::CHECKABLE_FUEL;
@@ -47,7 +48,8 @@ fn work(b: &IntentBody, bytes: usize) -> u64 {
         .iter()
         .map(|t| t.laid.as_ref().and_then(|l| l.lanes).map_or(1, |k| (k as usize).min(MAX_LANES as usize)))
         .sum();
-    let rows = b.rows.len() + take_rows + b.wants.len() + b.definitions.len() + admit_rows;
+    let frozen = freezing::looked_at(b).count() + b.freezes.len();
+    let rows = b.rows.len() + take_rows + frozen + b.wants.len() + b.definitions.len() + admit_rows;
     let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64 + u64::from(x.laws.is_some()))).sum();
     asked + BYTE * u64::from(b.shows) + BYTE * brings(b, bytes) * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
 }
