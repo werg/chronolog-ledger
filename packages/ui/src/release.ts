@@ -1,6 +1,6 @@
 /**
  * The topic that says which app a log runs. It takes a release only if a proof comes with it, and the proof is checked where the log is computed: each device runs the check or goes by
- * what others say came of it, as the log has it for any derivation. What is asked of a release is fixed when the topic is bound (`Spec`), so whoever may hand in releases can change how
+ * what others say came of it, as the log has it for any derivation. Two kernels look at it that share no code, and both have to take it. What is asked of a release is fixed when the topic is bound (`Spec`), so whoever may hand in releases can change how
  * the app is made and looks, and not what its commands mean.
  *
  * Whoever may write but not release can hand one in, and with it what it is to be held to (`handIn`). It waits until an owner lets it in on a sheet (`formal/ui/Releases.lean`, `takeRelease`).
@@ -75,10 +75,13 @@ export default {
     }
     if (!isRef(release)) return { ok: false, code: 'app:not_a_release' };
     if (!ctx.can('publisher')) return { ok: false, code: 'app:not_yours_to_release' };
-    // The same question whoever asks, so that one answer serves everybody
-    const said = derive({ fn: ctx.config.derive.descriptors[0], inputs: { args: ['lean-program', 'check', '/pkg/spec/spec.json'], env: {}, stdinRef: release }, context: null });
-    if (said.rejected) return { ok: false, code: 'app:not_checked', detail: String(said.rejected) };
-    if (said.exitCode !== 0) return { ok: false, code: 'app:not_proved', detail: said.stderr.slice(0, 300) };
+    // The same questions whoever asks, so that one answer serves everybody
+    const pins = '/pkg/spec/spec.json', [checker, second] = ctx.config.derive.descriptors;
+    const [said, too] = [[checker, ['lean-program', 'check', pins]], [second, ['lean-second', pins]]].map(([fn, args]) => derive({ fn, inputs: { args, env: {}, stdinRef: release }, context: null }));
+    for (const it of [said, too]) {
+      if (it.rejected) return { ok: false, code: 'app:not_checked', detail: String(it.rejected) };
+      if (it.exitCode !== 0) return { ok: false, code: 'app:not_proved', detail: it.stderr.slice(0, 300) };
+    }
     const still = holds === true && state && state.waits && state.waits.release === release ? { waits: state.waits } : {};
     return { ok: true, state: { release, program: said.stdoutRef, by: tx.account ?? tx.author, at: tx.authorTimestampMs, ...still } };
   },
@@ -86,7 +89,13 @@ export default {
 };
 `
 
-/** What a log asks of a release, as one reference: the checker, and the spec that it holds releases to. */
+/**
+ * `checker`: lean-program.wasm, which says that a release is what its spec asks for, by the kernel nanoda. `second`: lean-second.wasm, which has con-ron look at the same proofs. Both are
+ * Chronolog's (its specs/lean).
+ */
+export interface Checkers { readonly checker: Uint8Array; readonly second: Uint8Array }
+
+/** What a log asks of a release, as one reference: a checker, and the spec that it holds releases to. */
 export async function putChecker(cas: ContentAddressedStore, checker: Uint8Array, spec: Uint8Array): Promise<string> {
   const program = await putBlobDag(cas, checker, 'public'), pins = await putTreeDag(cas, { 'spec.json': spec }, 'public')
   return await putWasiProcV3Descriptor(cas, {
@@ -94,16 +103,16 @@ export async function putChecker(cas: ContentAddressedStore, checker: Uint8Array
   })
 }
 
-/** What the topic of the releases is bound with. `spec` and `checker` say of what the descriptor was made, so that another one can be made of the same checker. */
-export interface Asks { readonly derive: { readonly descriptors: readonly [string] }; readonly spec: string; readonly checker: string }
-export async function asksOf(cas: ContentAddressedStore, checker: Uint8Array, spec: Uint8Array): Promise<Asks> {
+/** What the topic of the releases is bound with. `spec`, `checker` and `second` say of what the descriptors were made, so that others can be made of the same checkers. */
+export interface Asks { readonly derive: { readonly descriptors: readonly [string, string] }; readonly spec: string; readonly checker: string; readonly second: string }
+export async function asksOf(cas: ContentAddressedStore, { checker, second }: Checkers, spec: Uint8Array): Promise<Asks> {
   const put = async (bytes: Uint8Array): Promise<string> => casRef((await putBlobDag(cas, bytes, 'public')).hash)
-  return { derive: { descriptors: [await putChecker(cas, checker, spec)] }, spec: await put(spec), checker: await put(checker) }
+  return { derive: { descriptors: [await putChecker(cas, checker, spec), await putChecker(cas, second, spec)] }, spec: await put(spec), checker: await put(checker), second: await put(second) }
 }
 
-/** Binds the topic, for an owner or administrator. `checker`: wasm/lean-program.wasm. `spec`: what `ui spec` made. */
-export async function bindReleases(app: LogApplicationSession, topic: string, checker: Uint8Array, spec: Uint8Array): Promise<void> {
-  const config = await asksOf(app.cas, checker, spec), module = casRef(await app.cas.put(new TextEncoder().encode(RELEASE_REDUCER), [], 'public')), bound = { topic, module, config }
+/** Binds the topic, for an owner or administrator. `spec`: what `ui spec` made. */
+export async function bindReleases(app: LogApplicationSession, topic: string, checkers: Checkers, spec: Uint8Array): Promise<void> {
+  const config = await asksOf(app.cas, checkers, spec), module = casRef(await app.cas.put(new TextEncoder().encode(RELEASE_REDUCER), [], 'public')), bound = { topic, module, config }
   if (isBound(app, topic)) await app.rebindTopic(bound)
   else await app.bindTopic(bound)
 }
@@ -177,13 +186,13 @@ export async function takeRelease(app: LogApplicationSession, { releases, rules,
   if (is?.waits?.release !== release || is.waits.spec !== spec) throw new Error('Another version waits by now. Please look again')
   if (is.now !== release) {
     if (spec !== was.spec) {
-      const [checker, before, after] = await Promise.all([was.checker, was.spec, spec].map(async ref => {
+      const [checker, second, before, after] = await Promise.all([was.checker, was.second, was.spec, spec].map(async ref => {
         const bytes = ref === undefined ? null : await app.content.get(parseCasRef(ref)) ?? await bytesOf(app, releases, ref)
         if (!bytes) throw new Error('This device does not have all of the new version yet')
         return bytes
-      })) as [Uint8Array, Uint8Array, Uint8Array]
+      })) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array]
       onlyItsWords(before, after)
-      await rebind(app, releases, { config: await asksOf(app.cas, checker, after) })
+      await rebind(app, releases, { config: await asksOf(app.cas, { checker, second }, after) })
     }
     try { await say(app, releases, id(), 'release', { release, holds: true }, [parseCasRef(release)]) } catch (error) {
       if (spec !== was.spec) await rebind(app, releases, { config: was })

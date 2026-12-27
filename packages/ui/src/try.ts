@@ -10,9 +10,9 @@ import type { AppModule } from './app.js'
 import { bindRules } from './bind.js'
 import { bundled, ofTopic, provedApp, type MakeWorld, type WorkerContext } from './device.js'
 import { serveApp } from './serve.js'
-import { bindReleases, release, released } from './release.js'
+import { bindReleases, release, released, type Checkers } from './release.js'
 
-export interface Given { readonly checker: Uint8Array; readonly spec: Uint8Array; readonly release: Uint8Array }
+export interface Given extends Checkers { readonly spec: Uint8Array; readonly release: Uint8Array }
 /** What an app is over here. `domains`: those that its log has beside the one for releases. `setUp`: with the first person's device, before the others know of anything. */
 export interface TryWorld {
   readonly domains: readonly DomainOptions[]
@@ -37,7 +37,7 @@ export async function tryApp({ lean, code }: { readonly lean: AppModule; readonl
   })))
   await apps[0]!.sync()
   const world = await over.setUp(apps[0]!, people)
-  if (given) { await bindReleases(apps[0]!, RELEASES, given.checker, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
+  if (given) { await bindReleases(apps[0]!, RELEASES, given, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
   await apps[0]!.sync(); await apps[1]!.sync()
   const served = await Promise.all(apps.map((app, i) => provedApp(given ? released(RELEASES, module) : bundled(lean, code), world)({ app, identity: people[i]! })))
   answer = ({ person, port }) => { serveApp(apps[person]!, port as unknown as LogOwnerPort, served[person]!) }

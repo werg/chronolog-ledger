@@ -1,12 +1,12 @@
 # 24 · Axiom-Guided Agent Programming & Provable UI Axiom Kit
 
-Status: The axiom kit (`formal/ui/Ui/Axioms.lean`) and one interface that uses it (`formal/pay/AgentControl.lean`) are there and proved. **§3, §5 and §6 are design, not built:** the admission code for generated interfaces (`packages/ui/src/agent-ui.ts`) took a proof's verdict from whoever submitted it and was removed on 2026-12-26. `AgentControl` is the app of whoever owns an agent's purse (Spec 22): its commands are the bytes that `agent.wasm` takes.
+Status: built, but for §5.2. The kit is `formal/ui/Ui/Axioms.lean`, the app that uses it `formal/pay/AgentControl.lean`. An app that anybody or anything wrote is let in by its proofs alone (§3): on a log by `packages/ui/src/release.ts`, on a device by `verifyAlternativeUi`.
 
 Builds directly on:
 - **Spec 01 (`01-COMPUTATION-AND-EVIDENCE.md`)**: relying parties bring their own pins; missing verification is refusal, never tacit acceptance.
 - **Spec 17 (`17-LAWS.md`)**: contract laws (`wayOut`, `my_share_keeps`, Rattle/Aeneas proofs).
 - **Spec 18 (`18-END-TO-END.md`)**: epistemic finality and equivocation dispute guarantees (`S2` truthful finality, `S3` loud dispute & outbound halt).
-- **Spec 19 (`19-PROVABLE-UI.md`)**: `World`/`Rules`/`Signed`, truthful `means`, `SameEffect`, `Guard.Run`, Rattle-proved `guard.wasm`, Tendriller signed shell, and independent checking via `lean-program.wasm` and `nanoda`.
+- **Spec 19 (`19-PROVABLE-UI.md`)**: `World`/`Rules`/`Signed`, truthful `means`, `SameEffect`, `Guard.Run`, Rattle-proved `guard.wasm`, Tendriller signed shell, and the two checkers of a release (§8 there).
 
 ---
 
@@ -16,7 +16,7 @@ When an autonomous coding agent generates a bespoke UI or treasury controller on
 
 1. **The log owner and the user state axioms ("Constitutions")**, not UI layouts. Each axiom is a machine-checked Lean 4 proposition over `Ui.Guard.Run`, `Ui.World.means`, and `Ui.View`.
 2. **Any agent (or human) may synthesize a UI**, using JSX-in-Lean (`Ui.Jsx`) over pinned library packs (`elements.json`, `radix.json`), together with proofs that the UI satisfies every required axiom.
-3. **The user's device checks the proofs locally under two independent proof kernels** (`lean-program.wasm` and `nanoda`) against pinned `rulesHash`, `libraryPackHash`, `guardWasmHash`, and Lean's strict three-axiom allowlist (`propext`, `Classical.choice`, `Quot.sound`).
+3. **The user's device checks the proofs by itself**, with two kernels that share no code, against every spec that the user holds it to (§3).
 4. **Even if an agent writes hostile layout code**, the isolated Rattle-proved `guard.wasm` beside the key enforces `means` and one-gesture-one-command, while the checked constitution guarantees whole-history liveness, mandatory disclosure, anti-dark-pattern parity, dispute truth, and 2-run non-interference.
 
 ---
@@ -34,60 +34,43 @@ When an autonomous coding agent generates a bespoke UI or treasury controller on
 | **Leak-Freedom & 2-Run Non-Interference** | `quietLinksAndMedia`, `boundedLinksAndMedia`, `twoRunNonInterference`, `twoRunFullNonInterference`, `twoRunNonInterference_of_quiet` | Bounds all outbound links and CAS image fetches across every trace event, and proves relational 2-run non-interference: any two `Guard.Run` traces with aligned public observations emit identical side-channel observations (`links`, `fetches`) and public traces (`TraceEvent.public`), regardless of private state differences. |
 | **Truthful Finality & Loud Dispute** | `Finality.TruthfulFinality`, `Finality.LoudDispute`, `Finality.HaltedOnDispute`, `Ui.Axioms.noDisputedOutbound` | Provisional balances disclose their exact finality cut (S2); certified equivocation disputes appear unmasked on every reachable screen (S3); outbound transfers halt while emergency exits/kill-switches stay open. |
 
-### 2.1 Composing Log Constitutions with User Personal Constitutions
+### 2.1 A log's laws and one's own
 
-A log publishes its default `UiAxiomBundle` alongside `rules` and `means`. A user's device maintains a personal `UiAxiomBundle` (for example, always requiring an unconditional kill-switch, strict quietness, and dual-kernel verification).
+What somebody asks of an app is a **spec** (Spec 19 §8): one theorem by its name and statement, and the pins of all that its words rest on. The log's owner makes one (`ui spec Board`), and so does whoever has a law of their own: a theorem in a module of theirs about the same app, `ui spec Board mine`.
 
-`composeAxiomPolicy(logBundle, userBundle)` merges both bundles fail-closed:
-- **Pin agreement:** `rulesHash` and `libraryPackHash` MUST match across both bundles; if both specify `guardWasmHash`, they MUST match (if only one pins it, the non-null pin is adopted).
-- **Axiom union:** The effective constitution requires the **union** of all log axioms and all user axioms (rejecting any conflicting `id → theorem/category` mapping).
-- **Foundational axiom intersection:** `allowedAxioms` is the **intersection** of `logBundle.checkerPolicy.allowedAxioms`, `userBundle.checkerPolicy.allowedAxioms`, and `STANDARD_LEAN_AXIOMS` (`propext`, `Classical.choice`, `Quot.sound`). Neither bundle may introduce a non-standard axiom (`sorryAx`, `Lean.ofReduceBool`, custom axioms).
-- **Dual-kernel floor:** `requiredCheckers` always includes **both** `'lean'` and `'nanoda'`, regardless of whether one bundle asked for only one checker.
-- **Strictest safety flags:** `requireSameEffect` and `requireGuardWasmPin` are combined with logical OR.
+A device holds an app to as many specs as it likes, and **every one has to pass over the same bytes**. Nothing has to be merged for that:
 
----
+- **Rules, libraries and the Guard's functions are pinned in each spec.** Two specs that mean different things by one name can't both be met, so an app over other rules than the log's is refused by the log's spec, whatever the other says.
+- **Both laws hold for each run of the app,** since both theorems are about it. `conjoinAll` says the same inside Lean, for whoever would rather prove one theorem.
+- **No axioms but Lean's three, in any of them.** The checkers take no others, whatever a spec says.
+- **`same_effect` is the owner's to prove,** and `ui spec` makes no spec without it.
 
-## 3. Just-In-Time Generative Verified UIs
-
-End-to-end flow for rendering an agent-synthesized bespoke interface on a user's device without trusting the LLM or the generated code:
+## 3. Letting in an app that nobody trusts
 
 ```
-User Goal + Log Constitution + User Personal Constitution
-  │
-  ▼  1. composeAxiomPolicy(logBundle, userBundle)
-Pinned Effective Policy (rulesHash, libraryPackHash, guardWasmHash, Log ∧ User Axioms, lean + nanoda)
-  │
-  ▼  2. Autonomous Agent Synthesis (untrusted)
-JSX-in-Lean Module (`Ui.Jsx`) + Lean 4 Proofs of `SameEffect` & Merged Axioms
-  │
-  ▼  3. Canonical Proposal Packaging
-`GenerativeUiProposal` (canonical CBOR: moduleName, rulesHash, libraryPackHash, guardWasmHash, leanExportHash, claimedAxioms)
-  │
-  ▼  4. Local Dual-Kernel Verification (on user's device, fail-closed)
-  ├─ Kernel A: `lean-program.wasm` (`packages/ui/src/lean.ts`)
-  └─ Kernel B: independent Rust `nanoda` kernel (`packages/ui/src/second.ts`)
-  │
-  ▼  5. evaluateGenerativeProposal(proposal, policy, verifications)
-  ├─ refused → typed `ProposalRefusal[]` (never loaded, never rendered)
-  └─ admitted → compile checked program in App Worker (`localVerified`)
-  │
-  ▼  6. Isolated Execution & Signing
-Tendriller Signed Shell (`tendril verify`) + App Worker + Rattle-Proved `guard.wasm` (`ProvedGuardWasm`)
+What the user wants, the log's rules, the laws of both
+  │  an agent writes the app in Lean, with its proofs (`Ui.Jsx`)
+  ▼
+Release: the export of the app and its theorems, packed (`ui release Board keeps mine`)
+  │  on the device: verifyAlternativeUi({ module, release, specs })
+  ├─ for each spec: `lean-program` (nanoda) compares every pin and the statement, and checks the proofs
+  ├─ for each spec: `lean-second` (con-ron) checks the same proofs
+  ▼
+The program as the kernel read it: the same bytes for each spec, or nothing at all
+  │  localVerified
+  ▼
+The app's own Worker, with the Guard beside the key as for every app (`guard.wasm`)
 ```
 
-### 3.1 Admission Invariants (Fail-Closed)
+There is no form for an agent to fill in. Which rules, which library and which laws an app is for is in what the checkers read, so there is nothing it could say about itself that anybody would have to compare. Whatever is missing, differs or isn't proved is an error, and then no code comes out.
 
-`evaluateGenerativeProposal` MUST refuse any proposal if ANY of the following fail:
-1. `proposal.rulesHash ≠ policy.rulesHash` (`rules_hash_mismatch`).
-2. `proposal.libraryPackHash ≠ policy.libraryPackHash` (`library_pack_hash_mismatch`).
-3. `policy.requireGuardWasmPin` or `policy.guardWasmHash ≠ null` and `proposal.guardWasmHash` is missing or mismatches (`guard_wasm_hash_mismatch`).
-4. Any required axiom in `policy.axioms` is not claimed by `proposal.claimedAxioms` (`unclaimed_required_axiom`).
-5. Duplicate verification reports exist for the same checker kernel (`duplicate_checker_report`).
-6. Any required checker in `policy.checkerPolicy.requiredCheckers` (always both `lean` and `nanoda` when produced by `composeAxiomPolicy`) is absent (`missing_checker_verification`).
-7. Any verification report has `ok === false` (`checker_failed`), verifies a different `proposalExportHash` (`export_hash_mismatch`), or verifies a different `rulesHash` (`rules_hash_mismatch`).
-8. Any verification report uses ANY axiom outside `STANDARD_LEAN_AXIOMS ∩ policy.checkerPolicy.allowedAxioms` (`forbidden_axiom`).
-9. `policy.checkerPolicy.requireSameEffect` is `true` and any verification report has `sameEffectProved === false` (`missing_same_effect_proof`).
-10. Any required axiom in `policy.axioms` is missing from any verification report's `provedAxioms` (`missing_proved_axiom`).
+| Asked of an app | What holds it to that |
+|---|---|
+| The log's rules, and its words for each command | pins of `rules` and of all that it rests on |
+| The library that the device has | pins of `Ui.` and of the element tables, where `closed` refuses any name that a spec doesn't know |
+| Each law of the log and of the user | the theorem of each spec, with just that statement |
+| No axiom but Lean's three | both kernels |
+| The Guard | the device's own. An app brings none |
 
 ---
 
@@ -113,17 +96,17 @@ Proved, on Lean's three axioms alone:
 
 ---
 
-## 5. Proof-Carrying Agent Pull Requests & TCB Shrinkage Roadmap
+## 5. Proof-Carrying Agent Pull Requests & What Is Left to Trust
 
 ### 5.1 Proof-Carrying Agent Pull Requests
 
 When an agent proposes an update to a log's shared app (rather than a device-local JIT UI), it submits a **Proof-Carrying Pull Request** via the log's `releases` topic (`packages/ui/src/release.ts`, `formal/ui/Releases.lean`):
-1. The agent hands in `(releaseExport, spec)` (`handIn`) along with its `GenerativeUiProposal` metadata.
+1. The agent hands in `(releaseExport, spec)` (`handIn`).
 2. `onlyItsWords(beforeSpec, afterSpec)` enforces that library packs, theorem statements, and closed `Ui` definitions cannot silently drift.
-3. Both `lean-program.wasm` (deterministic log derivation) and `nanoda` (device-local second checker) verify the release export and every theorem in the constitution.
+3. The log derives the verdict of both checkers over the release, and takes it only if both say yes.
 4. An administrator reviews the Guard-rendered `Releases` sheet (`Releases.says_which`, flagging whether `means` changed) and signs admission (`takeRelease`).
 
-### 5.2 Roadmap for Shrinking the Remaining TCB
+### 5.2 What could still go from what is trusted (not built)
 
 Today's command-meaning and history-law TCB is documented in Spec 19 §8. The following staged eliminations shrink it toward a minimal, end-to-end verified binary core:
 
@@ -136,78 +119,6 @@ Today's command-meaning and history-law TCB is documented in Spec 19 §8. The fo
 
 ---
 
-## 6. Canonical Schemas (design)
+## 6. What was planned otherwise
 
-All structures use canonical ledger CBOR (`@chronolog-ledger/core` `codec.record`), with strict field counts (unknown or missing fields are refused), UTF-8 text map keys, 32-byte SHA-256 digests (`codec.id`), unsigned 64-bit integer timestamps (`codec.u64`), and zero floating-point values.
-
-### 6.1 `DualCheckerPolicy`
-
-```text
-DualCheckerPolicy = {
-  version:             "v1",
-  requiredCheckers:    Array<"lean" | "nanoda">,
-  allowedAxioms:       Array<NonEmptyText>,      // strict subset of ["propext", "Classical.choice", "Quot.sound"]
-  requireSameEffect:   Bool,
-  requireGuardWasmPin: Bool,
-}
-```
-
-Content digest domain: `SHA-256("chronolog-ledger/dual-checker-policy/v1" || cbor(DualCheckerPolicy))`.
-
-### 6.2 `UiAxiomBundle`
-
-```text
-AxiomSpec = {
-  id:          NonEmptyText,
-  theorem:     NonEmptyText,
-  category:    "liveness" | "disclosure" | "anti-dark-pattern" | "non-interference" | "finality" | "dispute" | "custom",
-  description: Text,
-}
-
-UiAxiomBundle = {
-  version:         "v1",
-  name:            NonEmptyText,
-  rulesHash:       Bytes32,
-  libraryPackHash: Bytes32,
-  guardWasmHash:   Bytes32 | null,
-  axioms:          Array<AxiomSpec>,
-  checkerPolicy:   DualCheckerPolicy,
-}
-```
-
-Content digest domain: `SHA-256("chronolog-ledger/ui-axiom-bundle/v1" || cbor(UiAxiomBundle))`.
-
-### 6.3 `GenerativeUiProposal`
-
-```text
-GenerativeUiProposal = {
-  version:         "v1",
-  proposalId:      NonEmptyText,
-  moduleName:      NonEmptyText,
-  rulesHash:       Bytes32,
-  libraryPackHash: Bytes32,
-  guardWasmHash:   Bytes32 | null,
-  leanExportHash:  Bytes32,
-  authorAgent:     NonEmptyText,
-  claimedAxioms:   Array<NonEmptyText>,
-  createdAtMs:     U64,
-}
-```
-
-Content digest domain: `SHA-256("chronolog-ledger/generative-ui-proposal/v1" || cbor(GenerativeUiProposal))`.
-
-### 6.4 `CheckerVerification`
-
-```text
-CheckerVerification = {
-  checker:            "lean" | "nanoda",
-  checkerBinaryHash:  Bytes32,
-  proposalExportHash: Bytes32,
-  rulesHash:          Bytes32,
-  provedAxioms:       Array<NonEmptyText>,
-  usedAxioms:         Array<NonEmptyText>,
-  sameEffectProved:   Bool,
-  ok:                 Bool,
-  error:              Text | null,
-}
-```
+There were to be bundles of axioms, proposals and verdicts as records of their own (`UiAxiomBundle`, `GenerativeUiProposal`, `CheckerVerification`, `composeAxiomPolicy`). Each of their abilities is in what is there: pins and laws in a spec, the union of laws in holding an app to several, the author's claims in the export itself, a verdict in what a checker says when the device or the log runs it. A record in which somebody writes that a check passed is evidence of nothing (Spec 01), and none is left.

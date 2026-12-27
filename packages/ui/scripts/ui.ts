@@ -4,11 +4,12 @@
  *
  *   try Board ["Tasks"]   the app by itself, for two people, whether or not it is proved yet. Open the address that it says
  *   take Board            Board.program: what the app is made of, not checked
- *   spec Board            Board.spec.json: what a log asks of each release of it. The owner's `same_effect` has to be proved for it. For the owner of a log, whenever the rules, the promise or the libraries change
- *   release Board         Board.release: the app with its proof, held to that spec here before anybody else does it
+ *   spec Board [law]      Board.spec.json: what a log asks of each release of it. The owner's `same_effect` has to be proved for it, and a second kernel (Lean's own `con-ron`) has to take all that it pins.
+ *                         For the owner of a log, whenever the rules, the promise or the libraries change. With another theorem of the module than `keeps` it is Board.law.spec.json, for
+ *                         whoever holds an app to a law of their own beside the log's (`verifyAlternativeUi`)
+ *   release Board [law…]  Board.release: the app with its proof, held to that spec here before anybody else does it, and to those of the other theorems too
  *   page Board <folder> ["Tasks"]   take, spec and release, and of them a page's folder for Tendriller: put it in a workspace's pages/ and `tendril page publish` it. Only the
  *                         files in it that are made are written, so its tendril.json stays as it is once it is there
- *   second Board          has another proof checker look at the same proofs (`second.ts`). NANODA says where it is.
  *   tendriller <folder>   what Tendriller has of this package (its docs/tutorial/shared/vendor/verified-app)
  *   all                   what the tests read: the libraries, and take, spec and release of each app that is here. It fails if elements.json isn't of the libraries that are installed
  *   elements              formal/ui/Ui/elements.json: what the libraries have, by their types
@@ -16,21 +17,24 @@
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzipSync, gzip, gzipSync } from 'node:zlib'
 import { makeApp, namesOf, programOf } from '../src/app.js'
 import { buildForTendriller, buildTry } from '../src/build.js'
 import { radixTableOf, tableOf, written } from '../src/elements.js'
-import { check, leanProgram } from '../src/lean.js'
+import { check } from '../src/check.js'
+import { checkers, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
-import { assuming, second } from '../src/second.js'
 import { KNOWN, typeOf } from '../src/translate.js'
 
 const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
 const APPS = ['Board', 'Pay', 'Account', 'Pool', 'Stars', 'RadixStars', 'People', 'Tasks', 'Money', 'AgentControl', 'Shared'], run = promisify(execFile), self = fileURLToPath(import.meta.url), elementsFile = new URL('../../../formal/ui/Ui/elements.json', import.meta.url), radixFile = new URL('../../../formal/ui/Ui/radix.json', import.meta.url)
+/** Laws that a person may ask beside the log's, for the tests: an agent's owner wants to be able to stop it, whatever app they use. */
+const OWN: Readonly<Record<string, readonly string[]>> = { AgentControl: ['always_can_stop'] }
 /** What an app needs on the ledger it is tried on. */
 const CONTRACTS = { Pool: 'market', AgentControl: 'agent', Shared: 'account' } as const
 /** The package that has the module. */
@@ -51,7 +55,18 @@ async function sameEffect(module: string): Promise<void> {
   const more = (/depends on axioms: \[([^\]]*)\]/u.exec(said)?.[1] ?? '').split(',').map(a => a.trim()).filter(a => a && !['propext', 'Classical.choice', 'Quot.sound'].includes(a))
   if (more.length > 0) throw new Error(`${module}.same_effect rests on ${more.join(', ')}`)
 }
+/** Whatever a spec pins, no release has to prove again. So the second kernel looks at all of it here, as `lean-program spec` does with the first. The one that a log asks is too slow for this. */
+async function second(exported: Uint8Array): Promise<void> {
+  const bin = (await run('lake', ['env', 'lean', '--print-prefix'], { cwd: lean })).stdout.trim(), dir = await mkdtemp(`${tmpdir()}/spec-`)
+  try {
+    await writeFile(`${dir}/all.ndjson`, gunzipSync(exported))
+    await run(`${bin}/bin/con-ron`, ['--jobs=2', `${dir}/all.ndjson`]).catch((error: { stdout: string; stderr: string }) => { throw new Error(`The second kernel refuses this: ${(error.stderr || error.stdout || String(error)).trim().slice(0, 600)}`) })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}
 const save = async (name: string, bytes: Uint8Array | string) => { await mkdir(out(''), { recursive: true }); await writeFile(out(name), bytes); console.log(`${out(name)}  ${Math.ceil(bytes.length / 1024)} KB`) }
+/** What is asked for: theorems of the module, by their names in it. */
+const theorems = (names: readonly string[]) => names.length === 0 ? [keeps] : names.map(name => `${module}.${name}`)
+const specOf = (law: string) => law === keeps ? `${module}.spec.json` : `${law}.spec.json`
 const take = async (module: string) => leanProgram(['take', ...programOf(module)], await exported(module, programOf(module), false))
 
 try {
@@ -68,7 +83,7 @@ try {
     // Each `leanexport` + `lean-program` can peak at ~3 GB; cap lanes tightly (max 2, or UI_WORKERS) so the machine never OOMs
     const cap = Number(process.env['UI_WORKERS'] ?? 2)
     const left = [...APPS], lanes = Math.max(1, Math.min(left.length, cap, Math.floor(process.availableMemory() / 6e9)))
-    await Promise.all(Array.from({ length: lanes }, async () => { for (let name; (name = left.shift()) !== undefined;) for (const step of ['spec', 'take', 'release']) await one(step, name) }))
+    await Promise.all(Array.from({ length: lanes }, async () => { for (let name; (name = left.shift()) !== undefined;) for (const [step, ...laws] of [['spec'], ...(OWN[name] ?? []).map(law => ['spec', law]), ['take'], ['release', ...OWN[name] ?? []]]) await one(step!, name, ...laws) }))
   } else if (command === 'take') {
     const program = await take(module)
     // So that whoever writes an app hears here of what a device would refuse
@@ -76,22 +91,16 @@ try {
     await save(`${module}.program`, program)
   }
   else if (command === 'spec') {
-    const exports = await exported(module, [keeps, ...programOf(module)], true)
+    const law = theorems(process.argv.slice(4))[0]!, exports = await exported(module, [keeps, law, ...programOf(module)], true)
     await sameEffect(module)
-    await save(`${module}.spec.json`, await leanProgram(['spec', keeps, ...programOf(module), '--', ...KNOWN, 'Ui.'], exports))
+    await second(exports)
+    await save(specOf(law), await leanProgram(['spec', law, ...programOf(module), '--', ...KNOWN, 'Ui.'], exports))
   }
   else if (command === 'release') {
-    const spec = new Uint8Array(await readFile(out(`${module}.spec.json`))), roots = [keeps, ...programOf(module)]
-    const release = new Uint8Array(gzipSync(pack(gunzipSync(await exported(module, roots, false)).toString(), JSON.parse(new TextDecoder().decode(spec)), roots), { level: 9 }))
-    await check(release, spec)
+    const laws = [...new Set([keeps, ...theorems(process.argv.slice(4))])], specs = await Promise.all(laws.map(async law => new Uint8Array(await readFile(out(specOf(law)))))), roots = [...laws, ...programOf(module)]
+    const release = new Uint8Array(gzipSync(pack(gunzipSync(await exported(module, roots, false)).toString(), specs.map(spec => JSON.parse(new TextDecoder().decode(spec))), roots), { level: 9 })), both = await checkers()
+    for (const spec of specs) await check(both, release, spec)
     await save(`${module}.release`, release)
-  } else if (command === 'second') {
-    const binary = process.env['NANODA']
-    if (!binary) throw new Error('Say in NANODA where nanoda_bin is (https://github.com/ammkrn/nanoda_lib, cargo build --release)')
-    const whole = gunzipSync(await exported(module, [keeps, `${module}.same_effect`, ...programOf(module)], true)), spec = JSON.parse(await readFile(out(`${module}.spec.json`), 'utf8')) as { pins: Record<string, string | null> }
-    const { exported: released, axioms } = assuming(gunzipSync(await readFile(out(`${module}.release`))).toString(), spec)
-    await Promise.all([second(binary, whole), second(binary, released, axioms)])
-    console.log(`${module}: a second checker takes the proofs, with all of Lean's library that they rest on, and those of the release`)
   } else if (command === 'lists') {
     const more = ['instBEqOfDecidableEq', 'instDecidableEqNat', 'Ui.holds', 'Ui.upTo', 'Ui.sorted']
     await save('Ui.program', await leanProgram(['take', ...KNOWN, ...more], await exported('Ui', more, true)))
@@ -131,5 +140,5 @@ try {
       }
     }
     for (const [name, bytes] of Object.entries(built)) { await writeFile(`${module}/${name}`, bytes); console.log(`${module}/${name}  ${Math.ceil(bytes.length / 1024)} KB`) }
-  } else throw new Error('try, take, spec, release, second, page <module>, tendriller <folder>, elements, lists, or all')
+  } else throw new Error('try, take, spec, release, page <module>, tendriller <folder>, elements, lists, or all')
 } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1 }

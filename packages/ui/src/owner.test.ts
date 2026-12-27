@@ -6,7 +6,7 @@ import { createLog, LogApplicationSession, LogService } from '@chronolog/peer-se
 import { afterEach, beforeAll, expect, it } from 'vitest'
 import { makeApp } from './app.js'
 import { bindRules } from './bind.js'
-import { checker } from './lean.js'
+import { checkers } from './lean.js'
 import { ownerOf, type Members } from './owner.js'
 import { bindReleases, handIn, onlyItsWords, release, type Asks, type Released } from './release.js'
 
@@ -34,7 +34,7 @@ async function page() {
     closing.push(() => app.close())
     return app
   })) as [LogApplicationSession, LogApplicationSession]
-  await a.sync(); await bindReleases(a, 'app', await checker(), spec); await bindRules(a, 'tasks', `// Long ago\n${reducer}`); await release(a, 'app', id(), first); await a.sync(); await b.sync()
+  await a.sync(); await bindReleases(a, 'app', await checkers(), spec); await bindRules(a, 'tasks', `// Long ago\n${reducer}`); await release(a, 'app', id(), first); await a.sync(); await b.sync()
   const bound = (topic: string) => a.session.bindings().find(it => it.topics.includes(topic))!
   return { a, b, owner: ownerOf(a, nobody, { module: 'Board', topic: 'tasks', releases: 'app' }), bound, sync: async () => { for (const app of [a, b, a, b]) await app.sync() }, now: async () => await a.query('app', null) as unknown as Released }
 }

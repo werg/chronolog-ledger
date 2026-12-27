@@ -10,7 +10,7 @@ Status: built, but for what this table names. How to write an app is in [`formal
 | Laws over histories (§5) | Whole traces, `CanSend`, no leaks through links and pictures, and finality/dispute laws (`Finality.lean`: `TruthfulFinality` S2, `LoudDispute` S3, `LoudChange` for a change of the rules that waits, `HaltedOnDispute` S3 wired to `LedgerSession.dispute()`); proved for the apps that are here | |
 | Libraries (§6) | Material UI (with charts and trees) and Radix UI (`@radix-ui/react-*` in `Ui/radix.json`, lazy-loaded, showcased in `RadixStars.lean`), both by `.d.ts` generation; themes for light and dark; pictures from the log | |
 | Other interfaces (§7) | Checking on the device, one app over a ledger, a topic and an owner's acts (`Ui.Together`), and the Guard's sheet for any code that asks (`app.propose`) | A place where people find them |
-| Checkers (§8) | `lean-program` on the log. `ui second` puts the same proofs before nanoda, with all of Lean's library that they rest on | nanoda as something that a log asks for |
+| Checkers (§8) | A log takes a release only if two kernels take its proofs that share no code: `lean-program` (nanoda) and `lean-second` (con-ron). A device does the same with an app from elsewhere, for as many specs as it holds it to. `ui spec` has con-ron look at all of Lean's library that the spec pins | |
 
 ## 1. What it is for, and the core inversion
 
@@ -27,7 +27,7 @@ A proof that "the right words stood *somewhere* on the screen" (`View.Says`) is 
 |---|---|---|
 | **Owner (`Rules` / `Signed` + `means`)** | State, commands, preconditions, truthful structured `means` (including owner actions), and optional history laws | Owner's one-time proof that `means` describes the effect of `apply` / the ledger, and that same words mean the same effect |
 | **Guard Worker (isolated, beside the key)** | Checking `means`, enforcing one gesture → at most one command, signing/submitting only checked commands | Small, isolated codebase; target for compilation with our proved **Rattle** fork down to Wasm bytes |
-| **App Worker (isolated from tab and Guard)** | Running the app (`Model`, `view`, `next`), keeping untrusted/complex app computation out of both the tab and the Guard | Checked on the log (or device) by Lean's kernel (`lean-program.wasm`) against the owner's history laws |
+| **App Worker (isolated from tab and Guard)** | Running the app (`Model`, `view`, `next`), keeping untrusted/complex app computation out of both the tab and the Guard | Checked on the log (or device) by two kernels (§8) against the owner's history laws |
 | **Tab (`screen.ts`, `seen.ts`)** | Drawing pinned library packs, filling sending places from `means`, checking real hand gestures and visibility/covering | `.d.ts`-generated library tables, targeted hostile browser tests in three browsers, Tendriller signed shell (`tendril verify`) |
 
 ## 2. The owner's words (`means`), preconditions, and the four sending places
@@ -128,13 +128,13 @@ Whoever relies on an interface brings their own pins (Spec 01). A log's `release
 For a log's default app (or a curated UI registry topic), the owner pins: `rules` (or `Signed`), `means` (with its truthfulness and same-words-same-effect proofs), optional history laws, and the checker(s). A log may also pin recommended Library Pack hashes for its default release; for alternative UIs, the user's device decides which signed Library Packs it trusts (§7).
 
 - **A release** carries the app, its proof of the owner's history laws (if any), and the pinned Library Pack hash it targets.
-- **The log checks it** as a deterministic derivation (`lean-program.wasm`). Whoever doesn't want to go by one kernel has nanoda look at the same proofs (`ui second`). Releases using new axioms beyond Lean's three, mismatched pinned names, or malformed pack references are refused.
+- **The log checks it** as two deterministic derivations. `lean-program.wasm` compares every pin and the statement, and has nanoda check the proofs. `lean-second.wasm` has con-ron check the same proofs: a kernel in Rust that follows con-leche, which is proved in Lean to take no proof of `False`. Both have to say yes. The second goes by the first for what a pinned name means, and by nobody for the proofs. A wrong proof gets in only if both kernels are wrong about it. Releases using new axioms beyond Lean's three, mismatched pinned names, or malformed pack references are refused.
 - **Signed platform shell:** Tendriller signs the platform's document, renderer (`screen.ts`), App Worker host, Guard Worker, and pinned Library Pack bundles, verified with `tendril verify` (Tendriller `e330c5ea`). Strict CSP forbids inline scripts, `eval`, and external network fetches; the host refuses any app publication containing its own HTML or JS.
 
 | Trusted for **command meaning** (`means`) | Additional trust for **history laws** |
 |---|---|
 | The browser and device; ML-DSA and SHA-256 | `translate.ts` running the app in the App Worker |
-| The Guard Worker (small; target for our Rattle fork) | The Lean proof checker (`lean-program.wasm`) |
+| The Guard Worker (small; target for our Rattle fork) | `lean-program.wasm` for what is asked, and that not both kernels take the same wrong proof |
 | **How `means` runs:** for `Rules` topics, `translate.ts` running `means` (until `means` too is Rattle-compiled); for the ledger, the kit's `reviewIntent` (held to Lean's `Review.lean` by `review-parity`) | Authenticated `World` feeding `StateTree` / finality cuts from Chronolog |
 | `screen.ts` + `seen.ts` (signed platform shell, `tendril verify`) and pinned Library Pack builds | |
 | Owner's proofs that `means` matches `apply` / the ledger | |

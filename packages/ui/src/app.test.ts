@@ -1,4 +1,4 @@
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,11 +14,12 @@ import { bundled, ofTopic, provedApp, type Known, type Shown } from './device.js
 import type { PortLike } from './app-side.js'
 import { CommandGuard } from './guard.js'
 import { GuardWorkerController } from './workers.js'
+import { second } from './check.js'
+import { checkers } from './lean.js'
 import { localVerified, verifyAlternativeUi } from './local-verify.js'
 import { serveApp } from './serve.js'
 import { QUICK, translate, type Lean } from './translate.js'
 import { find, labelled, readOf, textsOf, Trial, type Which } from './testing.js'
-import { assuming } from './second.js'
 
 const read = (name: string) => readFile(new URL(`../../../formal/ui/out/${name}.program`, import.meta.url), 'utf8')
 const readBytes = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
@@ -187,22 +188,27 @@ describe('the Guard', () => {
   })
 
   it('verifies alternative UIs locally on the device without needing publisher rights', async () => {
-    const [release, spec] = await Promise.all([readBytes('Board.release'), readBytes('Board.spec.json')]), verified = await verifyAlternativeUi({ module: 'Board', release, spec })
+    const [release, spec] = await Promise.all([readBytes('Board.release'), readBytes('Board.spec.json')]), verified = await verifyAlternativeUi({ module: 'Board', release, specs: [spec], checkers: await checkers() })
     expect(verified.program).toBe(await read('Board'))
     const src = localVerified(verified, async code => ({ code }) as unknown as AppModule)
     expect(((await src.get(null as never)) as unknown as { code: string }).code).toBe(verified.code)
   }, 60_000)
 
-  it('hands a second checker a release with nothing assumed but what its spec has pinned', async () => {
-    const spec = JSON.parse(new TextDecoder().decode(await readBytes('Stars.spec.json'))) as { pins: Record<string, string | null> }, release = gunzipSync(await readBytes('Stars.release')).toString()
-    const { axioms, exported } = assuming(release, spec), theorems = (text: string) => text.split('\n').filter(l => l.startsWith('{"thm"')).length
-    expect(axioms.length).toBeGreaterThan(0)
-    expect(axioms.filter(name => !spec.pins[name])).toEqual([])
-    expect(theorems(release) - theorems(exported)).toBe(axioms.length)
-    // What an app proves itself is still to be proved
-    expect(axioms.filter(name => name.startsWith('Stars.'))).toEqual([])
-    expect(assuming(release, { pins: {} }).axioms).toEqual([])
-  })
+  it('is looked at by a second kernel, which takes no proof on trust but those that its spec has pinned', async () => {
+    const [release, spec, both] = await Promise.all([readBytes('Stars.release'), readBytes('Stars.spec.json'), checkers()]), rows = gunzipSync(release).toString().trim().split('\n'), names = ['']
+    const { pins } = JSON.parse(new TextDecoder().decode(spec)) as { pins: Record<string, string | null> }
+    for (const row of rows) { const r = JSON.parse(row) as { in?: number; str?: { pre: number; str: string }; num?: { pre: number; i: number } }, n = r.str ?? r.num; if (r.in !== undefined && n) names[r.in] = (n.pre === 0 ? '' : `${names[n.pre]}.`) + ('str' in n ? n.str : n.i) }
+    /** With the statement in place of the proof of whatever is called so. */
+    const without = (which: (name: string) => boolean) => new Uint8Array(gzipSync(rows.map(row => {
+      const { thm } = JSON.parse(row) as { thm?: { name: number; type: number; value: number } }
+      return thm && which(names[thm.name]!) ? JSON.stringify({ thm: { ...thm, value: thm.type } }) : row
+    }).join('\n') + '\n'))
+    await second(both, release, spec)
+    await expect(second(both, without(name => name === 'Stars.keeps'), spec)).rejects.toThrow('not_proved:')
+    await expect(second(both, release, new TextEncoder().encode(JSON.stringify({ theorem: 'Stars.keeps', pins: {} })))).rejects.toThrow('not_proved:')
+    // What it computes by itself has to come with its proofs, though the first one goes by the pins
+    await expect(second(both, without(name => Boolean(pins[name])), spec)).rejects.toThrow('not_known:')
+  }, 60_000)
 
   it('rests on nothing that can\'t be computed', async () => {
     const rows = (await read('Board')).split('\n'), name = rows.map(r => /^\{"in":(\d+),"str":\{"pre":\d+,"str":"lanes"\}\}/u.exec(r)?.[1]).find(Boolean)!

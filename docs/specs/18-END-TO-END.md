@@ -75,7 +75,7 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 
 | Take | For what | Licence, and what to know |
 |---|---|---|
-| Lean's own second look at proofs, with `nanoda` (we run it as Wasm already) and `lean4lean` | the checker shouldn't be one program. Kernel bugs were found in 2026, and `nanoda` refused those proofs | free licences |
+| Lean's own second look at proofs: `con-ron`, which its toolchain has (we run it as Wasm beside `nanoda`) | the checker shouldn't be one program. Kernel bugs were found in 2026, and `nanoda` refused those proofs | free licences |
 | Charon and Aeneas | more of our Rust in Lean: first the account's program, then the review and the kernel's stages | Apache-2.0; in use here |
 | The format of WAICT lists, and WEBCAT | a list of a page's files, scripts and Wasm, that a browser or an extension checks | only a trial in Firefox when read, and not looked at since May 2026. Its signatures aren't post-quantum, so our list is signed in the log |
 | Veil 2 | proofs about the log's protocols in Lean, in place of some of the TLA models | Apache-2.0 |

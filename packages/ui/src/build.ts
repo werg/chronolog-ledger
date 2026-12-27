@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { casRef, ContentAddressedStore, MemoryBytesStore, putBlobDag } from '@chronolog/peer-session/kernel'
 import { makeApp } from './app.js'
-import { checker } from './lean.js'
+import { checkers } from './lean.js'
 
 export interface TryAsked {
   /** What `lean-program` gave for it. */
@@ -60,8 +60,8 @@ export async function buildForTendriller(): Promise<Readonly<Record<string, stri
   const runtime = await import('../../runtime/src/index.js'), program = await runtime.loadLedgerProgram(), account = runtime.loadContract('account').bytes
   const [behind, tab] = await Promise.all([buildBehindTab(), inTab({ tab: here('./tendriller/tab.ts') }, '.js')])
   const types = await Promise.all(['worker', 'owner', 'tab', 'approve', 'money'].map(async name => [`${name}.d.ts`, await readFile(here(`./tendriller/types/${name}.d.ts`), 'utf8')] as const))
-  const guardWasm = await readFile(here('../wasm/guard.wasm'))
-  return { ...behind, ...tab, ...Object.fromEntries(types), 'lean-program.wasm': await checker(), 'ledger.wasm': program, 'account.wasm': account, 'guard.wasm': new Uint8Array(guardWasm) }
+  const { checker, second } = await checkers(), guardWasm = await readFile(here('../wasm/guard.wasm'))
+  return { ...behind, ...tab, ...Object.fromEntries(types), 'lean-program.wasm': checker, 'lean-second.wasm': second, 'ledger.wasm': program, 'account.wasm': account, 'guard.wasm': new Uint8Array(guardWasm) }
 }
 
 /** The app by itself (`tryApp`): two people's screens on one page, on a log that is only there. Any server of files will do. */
@@ -70,7 +70,7 @@ export async function buildTry(asked: TryAsked): Promise<Readonly<Record<string,
   if (made.reducer === null && !over) throw new Error(`${asked.module} is over no topic of its own, so it has to be said what it is over`)
   const [worker, page] = await Promise.all([
     bundle(`import * as lean from 'made:device'\nimport code from 'made:code'\n${over ? `import { over } from ${JSON.stringify(over.module)}\n${Object.keys(over.files).map((name, i) => `import f${i} from ${JSON.stringify(`made:${name}`)}\n`).join('')}` : "import reducer from 'made:reducer'\n"}import quickJs from ${JSON.stringify(quickJs)}\nimport { overTopic, tryApp } from './try.js'\n${given ? "import checker from 'made:checker'\nimport spec from 'made:spec'\nimport release from 'made:release'\n" : ''}await tryApp({ lean, code }, ${over ? `over({ ${Object.keys(over.files).map((name, i) => `${JSON.stringify(name)}: f${i}`).join(', ')} }, ${JSON.stringify(asked.module)})` : "overTopic('app', reducer)"}, { module: ${JSON.stringify(asked.module)}${given ? ', release: { checker, spec, release }' : ''} }, quickJs)`,
-      { ...(given ? { ...given, checker: await checker() } : {}), ...over?.files, device: made.device, code: `export default ${JSON.stringify(made.device)}`, reducer: `export default ${JSON.stringify(made.reducer)}` }),
+      { ...(given ? { ...given, ...await checkers() } : {}), ...over?.files, device: made.device, code: `export default ${JSON.stringify(made.device)}`, reducer: `export default ${JSON.stringify(made.reducer)}` }),
     inTab({ page: here('./try-page.ts') }, '.mjs'),
   ])
   const title = asked.title.replace(/[&<>]/gu, c => `&#${c.charCodeAt(0)};`)

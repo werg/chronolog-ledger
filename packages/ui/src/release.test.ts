@@ -5,14 +5,14 @@ import { MemoryBytesStore, parseCasRef } from '@chronolog/peer-session/kernel'
 import { createLog, LogApplicationSession, LogService } from '@chronolog/peer-session/log-service'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { makeApp, type AppModule } from './app.js'
-import { checker } from './lean.js'
-import { bindReleases, release, released } from './release.js'
+import { checkers } from './lean.js'
+import { bindReleases, release, released, type Checkers } from './release.js'
 
 // `packages/ui/scripts/ui.ts` makes them: `spec Board`, then `release Board` and `take Board`
 const made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
 type Row = Record<string, any>
-let good: Uint8Array, spec: Uint8Array, program: string, wasm: Uint8Array
-beforeAll(async () => { [good, spec, wasm] = [await made('Board.release'), await made('Board.spec.json'), await checker()]; program = new TextDecoder().decode(await made('Board.program')) })
+let good: Uint8Array, spec: Uint8Array, program: string, both: Checkers
+beforeAll(async () => { [good, spec, both] = [await made('Board.release'), await made('Board.spec.json'), await checkers()]; program = new TextDecoder().decode(await made('Board.program')) })
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
@@ -35,7 +35,7 @@ async function log() {
     closing.push(() => app.close())
     return app
   })) as [LogApplicationSession, LogApplicationSession]
-  await ann.sync(); await bindReleases(ann, 'app', wasm, spec); await ann.sync(); await ben.sync()
+  await ann.sync(); await bindReleases(ann, 'app', both, spec); await ann.sync(); await ben.sync()
   return { ann, ben }
 }
 /** A log that only its members can read. A device opened by `open` goes by the states that an administrator signed. */
@@ -66,7 +66,7 @@ describe('a log that asks for a proof', () => {
 
   it('has it in a private log too, on a device that never ran the check', async () => {
     const open = await sealed(), first = await open()
-    await bindReleases(first, 'app', wasm, spec); await release(first, 'app', id(), good); await first.sync(); await first.publishCheckpoint()
+    await bindReleases(first, 'app', both, spec); await release(first, 'app', id(), good); await first.sync(); await first.publishCheckpoint()
     const later = await open(), app = await released('app', 'Board', async code => ({ code }) as unknown as AppModule).get(later)
     expect(app?.code).toBe(makeApp(program, 'Board').device)
   }, 60_000)
@@ -79,6 +79,10 @@ describe('a log that asks for a proof', () => {
       const name = Math.max(...rows.map(r => r['in'] ?? 0)) + 1; rows.push({ in: name, str: { pre: id('Ui'), str: 'mine' } }, { def: { ...of('def', 'Ui.View.comes')['def'], name, all: [name] } })
     })],
     ['no proof', 'app:not_proved: missing:Board.keeps', () => forged((rows, _, of) => { rows.splice(rows.indexOf(of('thm', 'Board.keeps')), 1) })],
+    // The first kernel goes by its pins for these. The second takes what it computes by itself only with the proofs
+    ['less than the second kernel asks', 'app:not_proved: not_known:', () => { const { pins } = JSON.parse(new TextDecoder().decode(spec)) as { pins: Record<string, string | null> }; return forged((rows, id) => {
+      const pinned = new Set(Object.keys(pins).flatMap(name => { try { return [id(name)] } catch { return [] } })); for (const { thm } of rows) if (thm && pinned.has(thm.name)) thm.value = thm.type
+    }) }],
     ['something that is no export', 'app:not_proved: ', () => new Uint8Array(gzipSync('hello\n'))], ['something that isn\'t even compressed', 'app:not_proved: ', () => new TextEncoder().encode('hello')],
   ]
   it('has no app before there is a release, bound or not', async () => {

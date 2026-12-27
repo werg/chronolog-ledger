@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +14,8 @@ import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadC
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
 import { bundled, CONFIRM, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
-import { checker } from '@chronolog-ledger/ui/lean'
+import { checkers } from '@chronolog-ledger/ui/lean'
+import { verifyAlternativeUi } from '@chronolog-ledger/ui/local-verify'
 import { bindReleases, release, released } from '@chronolog-ledger/ui/release'
 import { serveApp } from '@chronolog-ledger/ui/serve'
 import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog-ledger/ui/testing'
@@ -147,7 +149,7 @@ async function devices(onLog = false, passkeys = false, decimals = 2, fees = fal
   }
   const a = await open(ada), b = await open(bea)
   await a.ledger.bind(await loadLedgerProgram(), genesisOf({ assets: fees ? [points, gas] : [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }, ...(fees ? [{ owner: who[0], resourceId: gas.resourceId, amount: 1_000_000n }] : [])] }), fees ? { fees: { to: key(7), asset: gas.resourceId, price: 1n, share: null } } : {})
-  if (onLog) { await bindReleases(a.app, 'releases', await checker(), await made('Pay.spec.json')); await release(a.app, 'releases', '1'.repeat(32), await made('Pay.release')) }
+  if (onLog) { await bindReleases(a.app, 'releases', await checkers(), await made('Pay.spec.json')); await release(a.app, 'releases', '1'.repeat(32), await made('Pay.release')) }
   await a.app.sync(); await b.app.sync()
   const has = async (on: typeof a) => Promise.all(who.map(async w => (await on.ledger.balances(w)).get(toHex(points.resourceId)) ?? 0n))
   const gasOf = async (w: Uint8Array) => (await a.ledger.balances(w)).get(toHex(gas.resourceId)) ?? 0n
@@ -571,4 +573,19 @@ describe('on a ledger', () => {
     expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...collect(slow, book, ticket, waits, who[0]), once: { id: once } }).body)))
     expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toContain('no(7)')
   }, 60_000)
+})
+
+describe('an app that nobody trusts', () => {
+  it('has to have a proof of what the log asks and of what its user asks, about the same app', async () => {
+    const [release, log, own, other, both] = await Promise.all([made('AgentControl.release'), made('AgentControl.spec.json'), made('AgentControl.always_can_stop.spec.json'), made('Pay.spec.json'), checkers()])
+    const held = (release: Uint8Array, ...specs: Uint8Array[]) => verifyAlternativeUi({ module: 'AgentControl', release, specs, checkers: both })
+    expect((await held(release, log, own)).program).toBe(new TextDecoder().decode(await made('AgentControl.program')))
+    // By an author who leaves out that the owner can always stop the agent, and says nothing of it
+    const rows = gunzipSync(release).toString().trim().split('\n'), at = rows.findIndex(row => /"str":"always_can_stop"/u.test(row)), id = (JSON.parse(rows[at]!) as { in: number }).in
+    const without = new Uint8Array(gzipSync(rows.filter(row => !row.startsWith('{"thm"') || (JSON.parse(row) as { thm: { name: number } }).thm.name !== id).join('\n') + '\n'))
+    await held(without, log)
+    await expect(held(without, log, own)).rejects.toThrow('missing:AgentControl.always_can_stop')
+    await expect(held(release, log, other)).rejects.toThrow()
+    await expect(held(release)).rejects.toThrow('Nothing is asked')
+  }, 120_000)
 })
