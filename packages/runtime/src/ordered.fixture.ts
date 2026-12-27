@@ -47,10 +47,10 @@ export const disk = (): Disk => ({ replica: new MemoryBytesStore(), signed: new 
 
 /**
  * A log whose ledger `kind` orders: alice (its owner) and bob with a replica each, one replica a member,
- * and `more` replicas of others who belong to the log and could order it later. Nothing is bound yet. Time stands still but for the test.
+ * and `more` replicas of others who belong to the log and could order it later. Nothing is bound yet. Time stands still but for the test, from `startMs` on.
  */
-export async function openLog(kind: Kind, more = 0) {
-  const clock = new ManualClock(1_000_000), net = new LedgerNetwork(clock)
+export async function openLog(kind: Kind, more = 0, startMs = 1_000_000) {
+  const clock = new ManualClock(startMs), net = new LedgerNetwork(clock)
   networks.push(net)
   const alice = createLogIdentity(), passkey = createLogIdentity(), bob = createLogIdentity(), rest = Array.from({ length: kind.members + more }, member), members = rest.slice(0, kind.members)
   const profile = kind.profile(members.map(orderer), alice.publicKeyHex)

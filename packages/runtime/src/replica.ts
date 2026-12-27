@@ -111,8 +111,9 @@ export interface LedgerSessionOptions {
 /** A replica this process holds itself; its peers get the entry when someone reconciles. */
 const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore, domain: string): LedgerHost => ({
   session, genesis, cas,
-  async write(topic, input, write) {
-    const { factId } = await session.authorCommand({ domain, topic, command: TRANSITION, input, ...write, approved: true })
+  async write(topic, input, { commandId, ...write }) {
+    const own = await session.ownEntryFor(commandId)
+    const factId = own?.entry.id ?? (await session.authorCommand({ domain, topic, command: TRANSITION, input, ...write, request: { id: commandId }, approved: true })).factId
     await session.foldsHeld()
     return factId
   },

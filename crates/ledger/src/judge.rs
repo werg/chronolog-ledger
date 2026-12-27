@@ -5,15 +5,14 @@ use crate::findings::{
     StepInput, StepLeaf, Transaction,
 };
 use crate::ids::Id;
-use crate::imports::{parse_tree_row, ShownPart};
+use crate::fees::ACCEPTED;
+use crate::imports::{parse_tree_row, Right, ShownPart};
 use crate::messages::{judge_message, payload, read_verdict, Shown};
 use crate::state::{require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Table, Topic, Verdict};
 use crate::size;
 use alloc::{rc::Rc, vec::Vec};
 use chronolog_tree::{layout, Edit, EditKeys, Error, Keys, Limits, Store, What};
 
-/// The code of what is not refused.
-pub const ACCEPTED: &str = "accepted";
 /// The code of what brings a row of this ledger that is not so.
 const NOT_SO: &str = "import:not_so";
 /// The most fuel a ledger may allow whose steps can be shown, and what each step shown costs at home: that cannot count a transaction whose form
@@ -114,6 +113,8 @@ pub struct Fact {
     pub author: Option<Id>,
     /// What Chronolog showed this fact of other logs (`docs/SHOWN.md`).
     pub shown: Vec<ShownPart>,
+    /// And of its own.
+    pub right: Option<Right>,
 }
 impl<H: Host> Judge<'_, H> {
     /// What another ledger's own program says of a transaction over a witness of its topics.
@@ -162,7 +163,7 @@ impl<H: Host> Judge<'_, H> {
         if !above.topics.iter().any(|topic| topic.name == s.entry.command.topic) || !self.host.verify(&s.entry.by, &message, &s.entry.seal.signature)? {
             return Ok(false);
         }
-        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by), shown: s.shown };
+        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by), shown: s.shown, right: None };
         let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: *committed };
         let Some(names) = Names::open(&from, above)? else { return Ok(false) };
         match self.run(rules, &claim.rules, above, &s.transaction, &fact, &shown)? {
@@ -194,7 +195,7 @@ impl<H: Host> Judge<'_, H> {
                     return Ok(false);
                 }
                 // Nobody signed an entry for it, and effects are named only by what is accepted
-                let fact = Fact { at_ms: *clock_ms, id: *input, author: None, shown: Vec::new() };
+                let fact = Fact { at_ms: *clock_ms, id: *input, author: None, shown: Vec::new(), right: None };
                 let shown = Shown { witness, edit_keys: None, committed: None };
                 // Whatever may be asked for and no honest ledger can take has to be shown as refused, or every post would fall for it (Spec 07 §7.1).
                 // Malformed evidence shows nothing.

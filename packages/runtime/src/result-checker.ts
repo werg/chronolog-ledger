@@ -37,7 +37,7 @@ export interface CheckProcessResultOptions {
   readonly approvals?: readonly SignedStatement[]
   /** Whole public keys of peer signers (e.g. peers whose `approvals` are attached) so the session can verify them. */
   readonly keys?: readonly Uint8Array[]
-  /** Optional retryable command id when submitting (`mode === 'record'`). Defaults to `'result/' + hex(once.id)`. */
+  /** Optional retryable command id when submitting (`mode === 'record'`). Defaults to `'result:' + hex(once.id)`. */
   readonly commandId?: string
   readonly authorTimeMs?: number
 }
@@ -164,7 +164,7 @@ export async function checkProcessResult(options: CheckProcessResultOptions): Pr
 
   const transition = signTransition(terms, plan, allSigners, body)
   const keys = dedupeBytes([...allSigners.map(s => s.publicKey), ...(options.keys ?? [])])
-  const commandId = options.commandId ?? 'result/' + toHex(body.once.id)
+  const commandId = options.commandId ?? 'result:' + toHex(body.once.id)
   const { factId, outcome } = await ledger.submit(transition, {
     commandId,
     keys,

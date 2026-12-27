@@ -155,22 +155,25 @@ end step
 
 /-! ## Over a history -/
 
-theorem governed_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) (governed : Governed s) : Governed t := by
+theorem governed_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) (governed : Governed s) : Governed t := by
   induction run with
   | nil => exact governed
+  | paid _ _ _ ih => exact ih ⟨governed.described, governed.within⟩
   | step accepted _ _ ih => exact ih (governed_next accepted governed)
 
-theorem definition_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {r : ResourceId} {d : ResourceDescriptor}
+theorem definition_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {r : ResourceId} {d : ResourceDescriptor}
     (known : s.definition? r = some d) : t.definition? r = some d := by
   induction run with
   | nil => exact known
+  | paid _ _ _ ih => exact ih known
   | step accepted _ _ ih => exact ih (definition_stays accepted known)
 
 /-- **No run makes any of what nobody makes.** -/
-theorem fixed_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {r : ResourceId} {d : ResourceDescriptor}
+theorem fixed_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {r : ResourceId} {d : ResourceDescriptor}
     (known : s.definition? r = some d) (fixed : d.mintedBy = .nobody) : (t.supplyRecord r).totalMinted = (s.supplyRecord r).totalMinted := by
   induction run with
   | nil => rfl
+  | paid _ _ _ ih => exact ih known
   | step accepted _ _ ih => exact (ih (definition_stays accepted known)).trans (fixed_supply accepted known fixed)
 
 /-! ## What a ledger starts from -/
@@ -231,7 +234,7 @@ theorem start_governed {p : Place} {raw : ByteArray} {s : LedgerState} (h : star
   exact genesis_governed h
 
 /-- **There is never more of an asset than its definition lets there be**, in whatever a ledger comes to. -/
-theorem never_too_much {p : Place} {raw : ByteArray} {s t : LedgerState} (start : startLedger p raw = .ok s) {txs : List Step} (run : Run s txs t)
+theorem never_too_much {p : Place} {raw : ByteArray} {s t : LedgerState} (start : startLedger p raw = .ok s) {txs : List Step} (run : Run s txs os t)
     {r : ResourceId} {d : ResourceDescriptor} (known : t.definition? r = some d) {m : U256} (most : d.maxSupply = some m) :
     (t.supplyRecord r).circulating ≤ m.val :=
   (governed_run run (start_governed start)).within r d known m most

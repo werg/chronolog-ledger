@@ -50,6 +50,15 @@ record! {
     }
 }
 
+/// What the log itself says of its people, for whoever pays (`fees.rs`). No contract sees it, and the transaction says nothing of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Right {
+    pub through_ms: u64,
+    pub rows: Vec<ShownEntryRow>,
+}
+/// The domain of a log's own record.
+const AUTHORITY: &str = "authority";
+
 /// How many bytes a transaction shows: as many as each thing that is asked is given of it.
 pub fn size(shown: &[ShownPart]) -> usize {
     if shown.is_empty() { 0 } else { encode(&shown.to_vec()).len() }
@@ -82,106 +91,134 @@ fn write_path(path: &[PathStep], out: &mut Vec<u8>) {
 }
 
 /// Reads Chronolog's `shown` field on a fact in `run`/`judge` (`batch-messages.ts`).
-pub fn read_shown_parts(f: &mut Fields<'_>) -> Read<Vec<ShownPart>> {
-    f.maps("shown", |s| {
-        let of_raw = s.raw("of").ok_or(Malformed)?;
-        let of = all_of(of_raw, |r| match r.kind() {
-            Some(3) => Ok(ShownFrom::Source { name: r.text()?.into() }),
-            Some(4) => {
-                r.tuple(2)?;
-                Ok(ShownFrom::Log { log_id: Id::read(r)?, domain_id: DomainId::read(r)? })
+/// Of the log's own domains it takes one part, of the log's record, which is for whoever pays.
+pub fn read_shown_parts(f: &mut Fields<'_>) -> Read<(Vec<ShownPart>, Option<Right>)> {
+    let (mut shown, mut own) = (Vec::new(), None);
+    for (of, root, through_ms, rows) in f.maps("shown", read_part)? {
+        match of {
+            Some(of) => shown.push(ShownPart { of, root, through_ms, rows }),
+            None => ensure(own.replace(Right { through_ms: through_ms.ok_or(Malformed)?, rows }).is_none())?,
+        }
+    }
+    Ok((shown, own))
+}
+/// None as whose it is: the log's own record.
+type ReadPart = (Option<ShownFrom>, Id, Option<u64>, Vec<ShownEntryRow>);
+fn read_part(s: &mut Fields<'_>) -> Read<ReadPart> {
+    let of_raw = s.raw("of").ok_or(Malformed)?;
+    let of = all_of(of_raw, |r| match r.kind() {
+        Some(3) => Ok(Some(ShownFrom::Source { name: r.text()?.into() })),
+        Some(4) => {
+            r.tuple(2)?;
+            if r.kind() == Some(3) {
+                ensure(r.text()? == "self" && r.text()? == AUTHORITY)?;
+                return Ok(None);
             }
+            Ok(Some(ShownFrom::Log { log_id: Id::read(r)?, domain_id: DomainId::read(r)? }))
+        }
+        Some(7) => {
+            ensure(!r.some())?;
+            Ok(Some(ShownFrom::None {}))
+        }
+        _ => Err(Malformed),
+    })?;
+    let root: Id = s.get("root")?;
+    let through_ms = if s.has("by") {
+        Some(s.map("by", |by| {
+            let through_ms: u64 = by.get("throughMs")?;
+            let _: u64 = by.get("authorityMs")?;
+            by.map("step", |st| {
+                let _: u64 = st.get("number")?;
+                let _: Id = st.get("hash")?;
+                Ok(())
+            })?;
+            let _: u64 = by.get("weight")?;
+            Ok(through_ms)
+        })?)
+    } else {
+        None
+    };
+    let rows = s.maps("rows", |row| {
+        let path = all_of(row.raw("path").ok_or(Malformed)?, read_path)?;
+        let found_raw = row.raw("found").ok_or(Malformed)?;
+        let found = all_of(found_raw, |r| match r.kind() {
             Some(7) => {
-                ensure(!r.some())?;
-                Ok(ShownFrom::None {})
+                ensure(!r.boolean()?)?;
+                Ok(false)
+            }
+            Some(3) => {
+                let _ = r.text()?;
+                Ok(true)
             }
             _ => Err(Malformed),
         })?;
-        let root: Id = s.get("root")?;
-        let through_ms = if s.has("by") {
-            Some(s.map("by", |by| {
-                let through_ms: u64 = by.get("throughMs")?;
-                let _: u64 = by.get("authorityMs")?;
-                by.map("step", |st| {
-                    let _: u64 = st.get("number")?;
-                    let _: Id = st.get("hash")?;
-                    Ok(())
-                })?;
-                let _: u64 = by.get("weight")?;
-                Ok(through_ms)
-            })?)
-        } else {
+        let val_raw = row.raw("value").ok_or(Malformed)?;
+        let value = if !found {
             None
+        } else {
+            // Ledger rows are stored as CBOR byte strings; keep raw bytes for byte strings and raw CBOR otherwise.
+            Some(all_of(val_raw, |r| if r.kind() == Some(2) { r.bytes() } else { r.any() })?.into())
         };
-        let rows = s.maps("rows", |row| {
-            let path = all_of(row.raw("path").ok_or(Malformed)?, read_path)?;
-            let found_raw = row.raw("found").ok_or(Malformed)?;
-            let found = all_of(found_raw, |r| match r.kind() {
-                Some(7) => {
-                    ensure(!r.boolean()?)?;
-                    Ok(false)
-                }
-                Some(3) => {
-                    let _ = r.text()?;
-                    Ok(true)
-                }
-                _ => Err(Malformed),
-            })?;
-            let val_raw = row.raw("value").ok_or(Malformed)?;
-            let value = if !found {
-                None
-            } else {
-                // Ledger rows are stored as CBOR byte strings; keep raw bytes for byte strings and raw CBOR otherwise.
-                Some(all_of(val_raw, |r| if r.kind() == Some(2) { Ok(r.bytes()?.into()) } else { Ok(val_raw.into()) })?)
-            };
-            let taken_raw = row.raw("taken").ok_or(Malformed)?;
-            let taken = all_of(taken_raw, |r| if r.some() { read_path(r).map(Some) } else { Ok(None) })?;
-            Ok(ShownEntryRow { path, value, taken })
-        })?;
-        Ok(ShownPart { of, root, through_ms, rows })
-    })
+        let taken_raw = row.raw("taken").ok_or(Malformed)?;
+        let taken = all_of(taken_raw, |r| if r.some() { read_path(r).map(Some) } else { Ok(None) })?;
+        Ok(ShownEntryRow { path, value, taken })
+    })?;
+    Ok((of, root, through_ms, rows))
 }
 
-/// Writes `shown` parts in Chronolog's `batch-messages.ts` format (for `judge_message` and test hosts).
-pub fn write_shown_parts(parts: &[ShownPart], out: &mut Vec<u8>) {
-    head(out, 4, parts.len() as u64);
+/// Writes `shown` parts in Chronolog's `batch-messages.ts` format (for `judge_message` and test hosts). `right`: what the log says itself, after the others.
+pub fn write_shown_parts(parts: &[ShownPart], right: Option<&Right>, out: &mut Vec<u8>) {
+    head(out, 4, parts.len() as u64 + u64::from(right.is_some()));
     for p in parts {
-        let m = Map::new()
-            .put("of", |out| match &p.of {
-                ShownFrom::Source { name } => write_text(out, name),
-                ShownFrom::Log { log_id, domain_id } => {
-                    head(out, 4, 2);
-                    write_bytes(out, log_id);
-                    write_text(out, domain_id);
-                }
-                ShownFrom::None {} => out.push(0xf6),
-            })
-            .bytes("root", &p.root);
-        let m = match p.through_ms {
-            Some(through_ms) => m.put("by", |out| {
-                Map::new()
-                    .number("throughMs", through_ms)
-                    .number("authorityMs", through_ms)
-                    .put("step", |out| Map::new().number("number", 0).bytes("hash", &[0; 32]).write(out))
-                    .number("weight", 1)
-                    .write(out);
-            }),
-            None => m,
+        write_part(Some(&p.of), &p.root, p.through_ms, &p.rows, out);
+    }
+    if let Some(right) = right {
+        write_part(None, &[0; 32], Some(right.through_ms), &right.rows, out);
+    }
+}
+fn write_part(of: Option<&ShownFrom>, root: &Id, through_ms: Option<u64>, rows: &[ShownEntryRow], out: &mut Vec<u8>) {
+    let m = Map::new()
+        .put("of", |out| match of {
+            Some(ShownFrom::Source { name }) => write_text(out, name),
+            Some(ShownFrom::Log { log_id, domain_id }) => {
+                head(out, 4, 2);
+                write_bytes(out, log_id);
+                write_text(out, domain_id);
+            }
+            Some(ShownFrom::None {}) => out.push(0xf6),
+            None => {
+                head(out, 4, 2);
+                write_text(out, "self");
+                write_text(out, AUTHORITY);
+            }
+        })
+        .bytes("root", root);
+    let m = match through_ms {
+        Some(through_ms) => m.put("by", |out| {
+            Map::new()
+                .number("throughMs", through_ms)
+                .number("authorityMs", through_ms)
+                .put("step", |out| Map::new().number("number", 0).bytes("hash", &[0; 32]).write(out))
+                .number("weight", 1)
+                .write(out);
+        }),
+        None => m,
+    };
+    m.list("rows", rows, |row, out| {
+        let rm = Map::new().put("path", |out| write_path(&row.path, out));
+        let rm = match &row.value {
+            None => rm.value("found", &false).put("value", |out| out.push(0xf6)),
+            // In the log's own record all but its records of 64 bytes are plain values
+            Some(value) if of.is_none() && value.len() != 64 => rm.text("found", "value").put("value", |out| out.extend_from_slice(value)),
+            Some(bytes) => rm.text("found", "value").bytes("value", bytes),
         };
-        m.list("rows", &p.rows, |row, out| {
-            let rm = Map::new().put("path", |out| write_path(&row.path, out));
-            let rm = match &row.value {
-                None => rm.value("found", &false).put("value", |out| out.push(0xf6)),
-                Some(bytes) => rm.text("found", "value").bytes("value", bytes),
-            };
-            rm.put("taken", |out| match &row.taken {
-                None => out.push(0xf6),
-                Some(path) => write_path(path, out),
-            })
-            .write(out);
+        rm.put("taken", |out| match &row.taken {
+            None => out.push(0xf6),
+            Some(path) => write_path(path, out),
         })
         .write(out);
-    }
+    })
+    .write(out);
 }
 
 /// Parses a Ledger domain-tree path `["tree", "<topic>", bytes([tableTag, ...key])]` into `(Topic, Table, key)`.

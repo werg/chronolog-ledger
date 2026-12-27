@@ -1,7 +1,7 @@
 //! Whoever runs the program: it keeps the nodes, answers what the program asks for, and refuses what no host would take.
 use ledger::cbor::{decode, ensure, write_bytes, Cbor, Malformed, Read};
 use ledger::ids::{content_ref, hex, sha256, Id};
-use ledger::imports::{write_shown_parts, ShownPart};
+use ledger::imports::{write_shown_parts, Right, ShownPart};
 use ledger::messages::{write_nodes, Fields, Map, NewNode};
 use ledger::program::Program;
 use ledger::tree::Tree;
@@ -70,11 +70,12 @@ pub struct Fact {
     pub author: Option<Vec<u8>>,
     pub payload: Vec<u8>,
     pub shown: Vec<ShownPart>,
+    pub right: Option<Right>,
 }
 impl Fact {
     pub fn write(&self, out: &mut Vec<u8>) {
         let m = Map::new().bytes("id", &self.id).maybe("author", self.author.as_deref()).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]);
-        if self.shown.is_empty() { m } else { m.put("shown", |out| write_shown_parts(&self.shown, out)) }.write(out);
+        if self.shown.is_empty() && self.right.is_none() { m } else { m.put("shown", |out| write_shown_parts(&self.shown, self.right.as_ref(), out)) }.write(out);
     }
 }
 

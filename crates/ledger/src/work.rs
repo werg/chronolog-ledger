@@ -23,6 +23,8 @@ pub const ROW: u64 = 1_000;
 pub const UNIT: u64 = 500;
 /// Making an instance of a program, or taking in a new one. Each thing that is asked is shown all that the transition brings, so its bytes count once more for each.
 pub const ASK: u64 = 40_000;
+/// Showing that somebody is a member: everybody checks the signatures of the log's signers under it, and two ways up a seat.
+pub const RIGHT: u64 = 4 * ENTRY;
 /// All that a transition brings beside evidence: its bytes, and what it says that it shows of other logs.
 pub fn brings(b: &IntentBody, bytes: usize) -> u64 {
     bytes as u64 + u64::from(b.shows)

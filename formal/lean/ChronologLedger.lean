@@ -12,4 +12,4 @@ import ChronologLedger.Review
 import ChronologLedger.Window
 import ChronologLedger.SupplyHistory
 import ChronologLedger.ForGood
-import ChronologLedger.Allowance
+import ChronologLedger.EnterSound

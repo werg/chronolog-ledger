@@ -166,24 +166,6 @@ def touchedAccounts (sources : List RowSource) (rows : Rows.State) (ts : List Go
 def settleAccounts (a : Accounts) (sources : List RowSource) (rows : Rows.State) (ts : List Go) : Accounts :=
   (touchedAccounts sources rows ts).foldl (fun t k => setBalance t k (balanceOf a k - takenOut sources ts k + paidIn rows ts k)) a
 
-/-- Deducts `fee` from `(payer, f.asset)` and, if `f.collector = some c`, credits `fee` to `(c, f.asset)`
-    (checked against `2^128` overflow). When `fee = 0`, returns `a` unchanged. -/
-def applyFeeAccounts (f : FeeSchedule) (payer : PrincipalId) (fee : Nat) (a : Accounts) : Result Accounts :=
-  if fee = 0 then .ok a
-  else
-    let pKey : AccountKey := (payer, f.asset)
-    let pBal := balanceOf a pKey
-    if fee ≤ pBal then
-      let a1 := setBalance a pKey (pBal - fee)
-      match f.collector with
-      | none => .ok a1
-      | some c =>
-        let cKey : AccountKey := (c, f.asset)
-        let cBal := balanceOf a1 cKey
-        if cBal + fee < 2^128 then .ok (setBalance a1 cKey (cBal + fee))
-        else .error "fee:overflow"
-    else .error "fee:insufficient_balance"
-
 /-- How a balance lies in the state (Spec 13 §2.3): 16 bytes, the lowest first. Always as many, so an amount has one form. -/
 def balanceRow (n : Nat) : ByteArray :=
   ⟨((List.range 16).map fun i => (n >>> (8 * i)).toUInt8).toArray⟩

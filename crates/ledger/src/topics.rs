@@ -2,7 +2,7 @@
 //! knows which of them can go side by side, and needs no state for it.
 use crate::cbor::place;
 use crate::ask::{laid_place, thing_of, MAX_OF_ASK};
-use crate::fees::FeeSchedule;
+use crate::fees::{Fees, Pays};
 use crate::findings::StateAt;
 use crate::ids::{admitted_id, content_ref, lane_row_id, row_id, thing_id, Id};
 use crate::rows::{Goes, Source, MAX_LANES};
@@ -35,9 +35,9 @@ pub struct Named {
 }
 impl Named {
     /// What it says that makes no sense is left out here, and refused when it is judged.
-    pub fn of(b: &IntentBody, looks: Vec<StateAt>, fees: Option<&FeeSchedule>) -> Self {
+    pub fn of(b: &IntentBody, looks: Vec<StateAt>, paid: Option<(&Fees, &Pays)>) -> Self {
         let (tx_id, programs) = (b.tx_id(), b.programs.iter().map(|p| content_ref(p)).collect::<Vec<_>>());
-        let uses = Uses::of(b, &tx_id, &programs, &looks, fees);
+        let uses = Uses::of(b, &tx_id, &programs, &looks, paid);
         Self { uses: if uses.iter().len() <= MAX_NAMED { uses } else { Uses::default() }, tx_id, programs, looks }
     }
 }
@@ -63,7 +63,7 @@ pub struct Told {
     pub turn: u64,
 }
 impl Uses {
-    fn of(b: &IntentBody, tx: &Id, brought: &[Id], looks: &[StateAt], fees: Option<&FeeSchedule>) -> Self {
+    fn of(b: &IntentBody, tx: &Id, brought: &[Id], looks: &[StateAt], paid: Option<(&Fees, &Pays)>) -> Self {
         let mut all = Self {
             asked: b.asks.iter().enumerate().map(|(i, x)| thing_of(x, tx, i)).collect(),
             looked: looks.iter().map(|(thing, _)| *thing).chain(b.asks.iter().flat_map(|x| x.reads.iter().filter_map(|r| r.at))).collect(),
@@ -141,10 +141,11 @@ impl Uses {
             note(Topic::Asset(id), How::Write);
             note(Topic::Supply(id), How::Write);
         }
-        if let Some(f) = fees {
-            match f.collector {
-                Some(collector) => note(account(&collector), How::Add),
-                None => note(Topic::Supply(f.asset), How::Write),
+        if let Some((fees, pays)) = paid {
+            note(account(&pays.by), How::Write);
+            note(account(&fees.to), How::Add);
+            if let Some(member) = pays.member(fees) {
+                note(member, How::Write);
             }
         }
         all
@@ -159,7 +160,7 @@ impl Uses {
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Topic, How)> {
         self.all.iter().map(|(topic, how)| (topic, *how))
     }
-    /// In the order of their names. First come the accounts of its signers, then the things it asks one after the other, so that no two wait for each other, and
+    /// In the order of their names. First come the accounts of its signers and whoever pays, then the things it asks one after the other, so that no two wait for each other, and
     /// then all else together: what can't go through keeps nobody else waiting.
     ///
     /// Programs and assets never change once they are there (`fixed`). Whoever has enough has enough with more as well (`spend`), but what a thing does with more, or
@@ -176,6 +177,7 @@ impl Uses {
             let turn = match topic {
                 _ if !matches!(how, "write" | "spend") => 0,
                 Topic::Account(id) => self.asked.iter().position(|asked| asked == id).map_or(0, |i| i + 1),
+                Topic::Member(_) => 0,
                 _ => self.asked.len() + 1,
             };
             Told { name: topic.name(), how, turn: turn as u64 }

@@ -5,7 +5,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, equalBytes, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync } from '@chronolog-ledger/core'
 import { AccountRules, BOOK_KEY, group, newOnce, PoolBook, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
-import { LedgerSession } from '@chronolog-ledger/runtime/page'
+import { LedgerSession, transitionPayload } from '@chronolog-ledger/runtime/page'
 import type { MakeWorld } from '@chronolog-ledger/ui/device'
 import { TRANSACTION } from './asked.js'
 import { askingFor } from './asking.js'
@@ -108,10 +108,12 @@ const ledgerTransport = (
         // Beside a passkey this device has its own key, for what was laid aside for it. That needs no window
         const own = body.signers.every(s => equalBytes(s, principalId(identity.publicKey))), key = own ? identity.publicKey : payer()
         if (key === null || !body.signers.every(s => equalBytes(s, principalId(key)))) return 'This is to be paid by another key than the one in use here'
+        const asks = passkey !== undefined && !own, cost = await ledger.cost(transitionPayload({ intent: { body, signatures: [asks ? new Uint8Array(3309) : null] } }))
+        if (cost && !asks) return 'Your share of what this ledger does for nothing is used up for now, and this app can\'t ask you to pay for more'
         let signature: Uint8Array | null = null
-        if (passkey && !own) {
+        if (asks) {
           let answer: Signature
-          try { answer = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(key), { names: await namesFor(app) })) as Signature }
+          try { answer = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(key), { names: await namesFor(app), cost })) as Signature }
           catch (error) { return `It was not approved. ${error instanceof Error ? error.message : String(error)}` }
           if (!(answer?.signature instanceof Uint8Array) || !verifyMLDSA65Sync(key, sigPayload(body.logId, body.domainId, txId(body)), answer.signature)) return 'What came back is no signature of your passkey for this. Nothing was sent'
           signature = answer.signature
@@ -121,7 +123,7 @@ const ledgerTransport = (
         sent.set(id, it)
         for (const old of [...sent.keys()].slice(0, -SENT)) sent.delete(old)
         try {
-          it.factId = (await ledger.submit({ intent: { body, signatures: [signature] } }, { commandId: toHex(it.once), keys: [key], approved: it.name })).factId
+          it.factId = (await ledger.submit({ intent: { body, signatures: [signature] } }, { commandId: toHex(it.once), keys: [key], approved: it.name, ...(cost && { most: cost.most }) })).factId
           if (it.said === undefined) await check(id, it)
         } catch (error) {
           sent.delete(id)

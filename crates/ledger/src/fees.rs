@@ -1,201 +1,283 @@
-//! In-kernel per-period work allowance and fee schedule (`Config.fees`).
+//! Who pays for the work of an entry, where the ledger's config asks for it (Spec 20 §2.5).
 //!
-//! Each account tracks its work consumed in the current period bucket (`at_ms / period_ms`) in a single
-//! bounded 16-byte row (`Table::Work`, key `&[]`, little-endian `[bucket: u64, used: u64]`), so the state
-//! tree never accumulates historical period keys (Spec 07 §7.2). Only work exceeding `free_work_per_period`
-//! in the current bucket is billed at `base_fuel_price` per unit, either credited to `collector` or burned
-//! from total supply when `collector` is `None`.
-use crate::accounts::Touched;
-use crate::ids::{Amount, Id};
+//! Every member of the log may cause so much work in each window for nothing. Whatever is beyond that costs its price, out of the money of whoever wrote
+//! the entry, and never of anybody else. So being a member may make work free, and never decides whose money moves.
+//!
+//! What this refuses costs nothing and leaves nothing. Once it has taken what is due, the transaction is judged on what is left, and a refusal then
+//! undoes all but this. It knows nothing of what a transaction does, and the kernel knows nothing of this.
+use crate::cbor::{decode, ensure, Read};
+use crate::ids::{member_id, sha256, Amount, Id};
+use crate::imports::{PathStep, Right};
+use crate::kernel::{lasts, opens, transition, Call, Outcome};
 use crate::record;
-use crate::state::{require, Fault, OrRefuse, Rule, State, Stop, Topic};
-use crate::topics::{How, Uses};
-use crate::types::SupplyRecord;
-use alloc::vec::Vec;
+use crate::state::{refuse, require, Add, Balance, Code, Fault, Host, Key, OrRefuse, Rule, State, Stop, Table, Tables, Topic, Writes};
+use crate::topics::Uses;
+use crate::types::TransitionIntent;
+use alloc::{collections::BTreeMap, rc::Rc, string::ToString, vec::Vec};
+use chronolog_tree::{allowance, seat};
 
 record! {
-    /// Canonical fee schedule configured on a ledger (`Config.fees`).
-    ///
-    /// Canonical CBOR keys sorted length-first then lexicographically:
-    /// `"asset"` (5), `"periodMs"` (8), `"collector"` (9), `"baseFuelPrice"` (13), `"freeWorkPerPeriod"` (17).
-    FeeSchedule {
-        /// Canonical asset id in which excess work fees are denominated.
+    /// What work costs, of a ledger's config.
+    Fees {
+        /// The account that gets what is paid.
+        to: Id = "to",
+        /// What is paid with.
         asset: Id = "asset",
-        /// Period length in milliseconds (must be > 0).
-        period_ms: u64 = "periodMs",
-        /// Fee recipient (`None` = burn from total supply; `Some(actor)` = credit to `actor`'s balance).
-        collector: Option<Id> = "collector",
-        /// Price per unit of chargeable work above the free period allowance (must fit in `u128`).
-        base_fuel_price: Amount = "baseFuelPrice",
-        /// Work units granted free per account in each `period_ms` bucket.
-        free_work_per_period: u64 = "freeWorkPerPeriod",
+        /// For each unit that is not free.
+        price: Amount = "price",
+        share: Option<Share> = "share",
+    }
+}
+record! {
+    /// What every member of the log may cause for nothing. It counts for the person, whichever of their devices writes. What is not used is gone.
+    Share {
+        /// In each window.
+        units: u64 = "units",
+        /// For how long the ledger goes by what the log said of a member. Whoever left the log has their share for no longer than that.
+        lasts_ms: u64 = "lastsMs",
+        /// Which of the log's audiences are its members (Chronolog's docs/AUTHORITY_MODEL.md §2.10).
+        audience: Rc<str> = "audience",
+        window_ms: u64 = "windowMs",
+    }
+}
+record! {
+    /// How an entry pays. It lies beside the transaction, under the signature of the entry alone: nobody else who signs the transaction has to do with it.
+    Pays {
+        /// Who wrote the entry. Its bytes have to say so, since whose account it touches follows from them.
+        by: Id = "by",
+        /// More than this it never costs.
+        most: Amount = "most",
+        /// Whose share it uses first.
+        seat: Option<Seat> = "seat",
+    }
+}
+record! {
+    /// A member, by the number of their seat in the log.
+    Seat {
+        /// What shows that this device is theirs. Not needed while the ledger still goes by what it was shown before.
+        opens: Option<Opens> = "opens",
+        number: u32 = "number",
+    }
+}
+record! {
+    /// Two slots of the seat that the entry shows: that of the device, and that of the cohort which makes somebody a member.
+    Opens { slots: Rc<[u8]> = "slots", until: u32 = "until", cohort: u32 = "cohort", }
+}
+
+/// The log's list of its people, and those of them who may do something.
+const SEATS: &str = "seats";
+const AUDIENCE: &str = "audience";
+const COHORTS: &str = "cohorts";
+/// How a seat names a device that somebody only signed in on.
+const ON_SIGN_IN: &[u8] = b"chronolog/seat/on-a-sign-in/v1";
+const MINUTE: u64 = 60_000;
+/// The most that Chronolog counts of anything, and so of work.
+const MAX_UNITS: u64 = (1 << 53) - 1;
+/// Two slots at the end of the longest way.
+const MAX_SLOTS_BYTES: usize = 1 + 2 * (36 + 32 * (seat::MAX_STEPS - 1));
+/// The rows that paying can reach: what there is of the payer's money, and of whoever gets it, until when the device is known, and what is used of the share.
+pub const ROWS: usize = 4;
+
+impl Fees {
+    /// No entry costs more than an amount can say.
+    pub fn is_valid(&self, max_fuel: u64) -> bool {
+        self.price > Amount::ZERO
+            && self.price.is_u128()
+            && self.price.low().checked_mul(u128::from(max_fuel)).is_some()
+            && self.share.as_ref().is_none_or(|s| {
+                max_fuel <= MAX_UNITS
+                    && (1..=MAX_UNITS).contains(&s.units)
+                    && (1..=allowance::MAX_WINDOW).contains(&s.window_ms)
+                    && (1..=allowance::MAX_WINDOW).contains(&s.lasts_ms)
+            })
+    }
+}
+impl Pays {
+    pub fn is_formed(&self) -> Read<()> {
+        let opens = self.seat.as_ref().and_then(|s| s.opens.as_ref());
+        ensure(self.most.is_u128() && opens.is_none_or(|o| o.slots.len() <= MAX_SLOTS_BYTES))
+    }
+    /// Whether the entry brings rows of the log that every device has to check first.
+    pub fn shows(&self) -> bool {
+        self.seat.as_ref().is_some_and(|s| s.opens.is_some())
+    }
+    /// The topic of whose share it uses, where the ledger gives any.
+    pub fn member(&self, fees: &Fees) -> Option<Topic> {
+        self.seat.as_ref().filter(|_| fees.share.is_some()).map(|s| Topic::Member(member_id(s.number)))
+    }
+}
+/// All that paying may read.
+pub fn rows(fees: &Fees, pays: &Pays, uses: &Uses) -> Vec<Key> {
+    let money = |who: Id| (Topic::Account(who), Table::Balances, fees.asset.to_vec());
+    let mut rows = Vec::from([money(pays.by)]);
+    if uses.sees(&Topic::Account(fees.to)) {
+        rows.push(money(fees.to));
+    }
+    if let Some(member) = pays.member(fees) {
+        rows.extend([(member, Table::Devices, pays.by.to_vec()), (member, Table::Work, Vec::new())]);
+    }
+    rows
+}
+
+/// A state once something was paid.
+struct After<'a> {
+    before: &'a dyn Tables,
+    paid: &'a BTreeMap<Key, Option<Vec<u8>>>,
+}
+impl Tables for After<'_> {
+    fn get(&self, key: &Key) -> Rule<Option<Vec<u8>>> {
+        self.paid.get(key).map_or_else(|| self.before.get(key), |row| Ok(row.clone()))
+    }
+    fn size_of(&self, key: &Key) -> Rule<Option<usize>> {
+        self.paid.get(key).map_or_else(|| self.before.size_of(key), |row| Ok(row.as_ref().map(Vec::len)))
     }
 }
 
-impl FeeSchedule {
-    pub fn is_valid(&self) -> bool {
-        self.period_ms > 0 && self.base_fuel_price.is_u128()
-    }
-    /// Period bucket index for `at_ms`. Caller must ensure `self.period_ms > 0`.
-    pub fn bucket(&self, at_ms: u64) -> u64 {
-        at_ms / self.period_ms
-    }
-    /// Returns `(work_after_tx, chargeable_work)` for adding `fuel` on top of `work_before_tx`.
-    pub fn chargeable_work(&self, work_before_tx: u64, fuel: u64) -> Rule<(u64, u64)> {
-        let work_after_tx = work_before_tx.checked_add(fuel).or_refuse("fee:overflow")?;
-        let chargeable = work_after_tx
-            .saturating_sub(self.free_work_per_period)
-            - work_before_tx.saturating_sub(self.free_work_per_period);
-        Ok((work_after_tx, chargeable))
-    }
-    /// Total fee in `self.asset` for `chargeable_work` units, checked against `u128` overflow.
-    pub fn fee_amount(&self, chargeable_work: u64) -> Rule<u128> {
-        u128::from(chargeable_work)
-            .checked_mul(self.base_fuel_price.low())
-            .or_refuse("fee:overflow")
-    }
-}
-
-/// Per-account period work counter stored at `(Topic::Account(who), Table::Work, &[])`:
-/// 16 bytes little-endian (`bucket: u64` followed by `used: u64`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorkUsage {
-    pub bucket: u64,
-    pub used: u64,
-}
-
-impl WorkUsage {
-    pub fn read(row: Option<&[u8]>) -> Rule<Option<Self>> {
-        let Some(row) = row else { return Ok(None) };
-        let bytes: [u8; 16] = row.try_into().map_err(|_| Stop::Fault(Fault::State("work")))?;
-        let bucket = u64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]);
-        let used = u64::from_le_bytes([
-            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-        ]);
-        Ok(Some(Self { bucket, used }))
-    }
-    pub fn row(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(16);
-        out.extend_from_slice(&self.bucket.to_le_bytes());
-        out.extend_from_slice(&self.used.to_le_bytes());
-        out
-    }
-    pub fn used_in(&self, bucket: u64) -> u64 {
-        if self.bucket == bucket { self.used } else { 0 }
-    }
-}
-
-/// Settled fee writes for one accepted transition when `Config.fees` is enabled.
-pub struct FeeSettlement {
-    pub payer: Id,
-    pub asset: Id,
-    pub bucket: u64,
-    pub work_after: u64,
-    pub fee: u128,
-    pub payer_balance_after: Option<Amount>,
-    pub collector: Option<Id>,
-    /// `Some(bal)` when collector was opened for write; `None` when collector is `How::Add` (emit `Add::Money`).
-    pub collector_balance_after: Option<Amount>,
-    /// Updated supply record when `collector` is `None`, `fee > 0`, and a supply record exists for `asset`.
-    pub supply_after: Option<SupplyRecord>,
-}
-
-/// Settles period work accounting and excess-work fee deduction/collection/burn on post-deal balances.
-#[allow(clippy::too_many_arguments)]
-pub fn settle(
-    state: &State,
-    uses: &Uses,
-    fees: Option<&FeeSchedule>,
-    payer: &Id,
-    at_ms: u64,
-    fuel: u64,
-    accounts: &[Touched],
-    balances: &[Option<Amount>],
-    supplies: &[(Id, SupplyRecord)],
-) -> Rule<Option<FeeSettlement>> {
-    let Some(f) = fees else { return Ok(None) };
-    require(f.is_valid(), "fee:overflow")?;
-    let bucket = f.bucket(at_ms);
-    let work_before = state.work_usage(payer)?.map_or(0, |w| w.used_in(bucket));
-    let (work_after, chargeable) = f.chargeable_work(work_before, fuel)?;
-    let fee = f.fee_amount(chargeable)?;
-
-    if fee == 0 {
-        return Ok(Some(FeeSettlement {
-            payer: *payer,
-            asset: f.asset,
-            bucket,
-            work_after,
-            fee: 0,
-            payer_balance_after: None,
-            collector: f.collector,
-            collector_balance_after: None,
-            supply_after: None,
-        }));
-    }
-
-    let post_deal_balance = |who: &Id| -> Rule<Amount> {
-        if let Some((_, bal)) = accounts
-            .iter()
-            .zip(balances)
-            .find(|(a, _)| a.owner == *who && a.resource_id == f.asset)
-        {
-            match bal {
-                Some(amt) => Ok(*amt),
-                None => Err(Stop::Fault(Fault::State("balances"))),
-            }
-        } else {
-            Ok(state.balance(who, &f.asset)?.amount)
-        }
+/// Until when the log says that the holder of the key `by` is a member. None if it does not say so by this.
+fn member_until(share: &Share, number: u32, opens: &Opens, right: &Right, by: &Id) -> Option<u64> {
+    let [seat_row, cohort_row] = &right.rows[..] else { return None };
+    let [PathStep::Text { value: seats }, PathStep::Index { value: at }] = &seat_row.path[..] else { return None };
+    let [PathStep::Text { value: audience }, PathStep::Text { value: name }, PathStep::Text { value: cohorts }, PathStep::Text { value: cohort }] = &cohort_row.path[..] else {
+        return None;
     };
+    let named = &**seats == SEATS
+        && *at == u64::from(number)
+        && &**audience == AUDIENCE
+        && *name == share.audience
+        && &**cohorts == COHORTS
+        && **cohort == *opens.cohort.to_string();
+    let record: &[u8; 64] = seat_row.value.as_deref()?.try_into().ok()?;
+    let root: Id = record[32..].try_into().ok()?;
+    let (slots, signed_in) = (seat::read_slots(&opens.slots)?, sha256(&[ON_SIGN_IN, by].concat()));
+    let theirs = |device: &Id| seat::in_slots(&root, &slots, device, opens.cohort, opens.until);
+    if !named || !(theirs(by) || theirs(&signed_in)) {
+        return None;
+    }
+    let end = |minute: u32| if minute == seat::NO_END { u64::MAX } else { u64::from(minute) * MINUTE };
+    Some(right.through_ms.saturating_add(share.lasts_ms).min(end(opens.until)).min(end(decode(cohort_row.value.as_deref()?).ok()?)))
+}
+fn member_row(row: Option<Vec<u8>>) -> Rule<Option<u64>> {
+    let of = |row: Vec<u8>| row.try_into().map(u64::from_le_bytes).map_err(|_| Stop::Fault(Fault::State("devices")));
+    row.map(of).transpose()
+}
 
-    let fee_amt = Amount::from_u128(fee);
-    let payer_before_fee = post_deal_balance(payer)?;
-    let payer_after_deduct = payer_before_fee.minus(fee_amt).or_refuse("fee:insufficient_balance")?;
-
-    let (payer_balance_after, collector_balance_after, supply_after) = match f.collector {
-        Some(collector) if collector == *payer => {
-            // Self-collection still required payer_before_fee >= fee_amt above; net balance is unchanged.
-            (Some(payer_before_fee), None, None)
-        }
-        Some(collector) => {
-            let col_bal = if uses.how(&Topic::Account(collector)) == Some(How::Write) {
-                let before = post_deal_balance(&collector)?;
-                let after = before.plus(fee_amt).filter(Amount::is_u128).or_refuse("fee:overflow")?;
-                Some(after)
-            } else {
-                None
-            };
-            (Some(payer_after_deduct), col_bal, None)
-        }
-        None => {
-            let current_supply = match supplies.iter().find(|(id, _)| *id == f.asset) {
-                Some((_, sr)) => Some(sr.clone()),
-                None => state.supply(&f.asset)?,
-            };
-            let next_supply = match current_supply {
-                Some(mut sr) => {
-                    sr.circulating = sr.circulating.minus(fee_amt).or_refuse("fee:insufficient_balance")?;
-                    sr.total_burned = sr.total_burned.plus(fee_amt).filter(Amount::is_u128).or_refuse("fee:overflow")?;
-                    Some(sr)
+/// Takes what an entry owes that counts `fuel`: first of the share, then of the money.
+fn pay(state: &State, fees: &Fees, pays: &Pays, right: Option<&Right>, uses: &Uses, at_ms: u64, fuel: u64) -> Rule<Writes> {
+    let mut paid = Writes::default();
+    let mut free = 0;
+    if let (Some(share), Some(seat), Some(member)) = (&fees.share, &pays.seat, pays.member(fees)) {
+        let device = (member, Table::Devices, pays.by.to_vec());
+        let until = match (&seat.opens, right) {
+            (Some(opens), Some(right)) => {
+                let until = member_until(share, seat.number, opens, right, &pays.by).or_refuse("fee:right_not_shown")?;
+                if at_ms <= until {
+                    paid.rows.insert(device, Some(until.to_le_bytes().to_vec()));
                 }
-                None => None,
-            };
-            (Some(payer_after_deduct), None, next_supply)
+                Some(until)
+            }
+            _ => member_row(state.tables.get(&device)?)?,
+        };
+        if until.is_some_and(|until| at_ms <= until) {
+            let work = (member, Table::Work, Vec::new());
+            let row = state.tables.get(&work)?.map(|row| row.try_into().map_err(|_| Stop::Fault(Fault::State("work")))).transpose()?;
+            let spent = allowance::spend(row.as_ref(), at_ms, fuel, share.window_ms, share.units).ok_or(Stop::Fault(Fault::Time))?;
+            free = spent.free;
+            if let Some(row) = spent.row.filter(|_| free > 0) {
+                paid.rows.insert(work, Some(row.to_vec()));
+            }
         }
-    };
+    }
+    // It fits, by the config (`is_valid`)
+    let due = u128::from(fuel - free).checked_mul(fees.price.low()).map(Amount::from_u128).ok_or(Stop::Fault(Fault::State("fees")))?;
+    require(due <= pays.most, "fee:above_most")?;
+    if due > Amount::ZERO {
+        let money = |who: Id| (Topic::Account(who), Table::Balances, fees.asset.to_vec());
+        let left = state.balance(&pays.by, &fees.asset)?.amount.minus(due).or_refuse("fee:not_covered")?;
+        paid.rows.insert(money(pays.by), Balance { amount: left }.row());
+        if uses.sees(&Topic::Account(fees.to)) {
+            let before = if fees.to == pays.by { left } else { state.balance(&fees.to, &fees.asset)?.amount };
+            let after = before.plus(due).filter(Amount::is_u128).ok_or(Stop::Fault(Fault::State("balances")))?;
+            paid.rows.insert(money(fees.to), Balance { amount: after }.row());
+        } else {
+            paid.adds.insert(Topic::Account(fees.to), Vec::from([Add::Money(fees.asset, due)]));
+        }
+    }
+    Ok(paid)
+}
 
-    Ok(Some(FeeSettlement {
-        payer: *payer,
-        asset: f.asset,
-        bucket,
-        work_after,
-        fee,
-        payer_balance_after,
-        collector: f.collector,
-        collector_balance_after,
-        supply_after,
-    }))
+/// What an entry comes to with what it paid.
+pub struct Entered {
+    pub code: Code,
+    pub stage: u8,
+    pub fuel: u64,
+    /// The hash of the transaction's body, where it was accepted.
+    pub tx_id: Option<Id>,
+    /// Whether it is refused for good, and nothing rests on it.
+    pub lasts: bool,
+    /// Of a refused one, what it paid.
+    pub writes: Writes,
+}
+pub const ACCEPTED: &str = "accepted";
+impl Entered {
+    fn refused(code: Code, stage: u8, fuel: u64, paid: Writes) -> Self {
+        Self { lasts: lasts(&code, stage) && paid == Writes::default(), code, stage, fuel, tx_id: None, writes: paid }
+    }
+}
+/// What is due, if the entry says right how it pays.
+fn due<'a>(fees: Option<&'a Fees>, pays: Option<&'a Pays>, right: Option<&Right>, author: Option<&Id>) -> Rule<Option<(&'a Fees, &'a Pays)>> {
+    let Some(fees) = fees else {
+        require(pays.is_none() && right.is_none(), "fee:not_taken")?;
+        return Ok(None);
+    };
+    let Some(pays) = pays else { return refuse("fee:not_offered") };
+    require(author == Some(&pays.by), "fee:not_by_author")?;
+    require(pays.shows() == right.is_some(), "fee:right_not_shown")?;
+    Ok(Some((fees, pays)))
+}
+/// Judges an entry: what costs nothing to refuse, then what it pays, then its transaction.
+pub fn enter(state: &State, intent: &TransitionIntent, call: &Call, fees: Option<&Fees>, pays: Option<&Pays>, right: Option<&Right>, host: &impl Host) -> Result<Entered, Fault> {
+    let taken = || match due(fees, pays, right, call.author)? {
+        Some((fees, pays)) => {
+            opens(state, intent, call)?;
+            pay(state, fees, pays, right, &call.named.uses, call.effective_time_ms, call.fuel)
+        }
+        None => Ok(Writes::default()),
+    };
+    let mut paid = match taken() {
+        Ok(paid) => paid,
+        Err(Stop::Refused(code)) => return Ok(Entered::refused(code, 1, call.fuel, Writes::default())),
+        Err(Stop::Fault(fault)) => return Err(fault),
+    };
+    Ok(match transition(&State { tables: &After { before: state.tables, paid: &paid.rows }, ..*state }, intent, call, host)? {
+        Outcome::Refused { code, stage } => Entered::refused(code, stage, call.fuel, paid),
+        Outcome::Accepted(a) => {
+            // It read what the payment had left, so where both wrote, its row counts
+            paid.rows.extend(a.writes.rows);
+            paid.emptied.extend(a.writes.emptied);
+            for (topic, adds) in a.writes.adds {
+                paid.adds.entry(topic).or_default().extend(adds);
+            }
+            Entered { code: ACCEPTED.into(), stage: 6, fuel: call.fuel, tx_id: Some(a.tx_id), lasts: false, writes: paid }
+        }
+    })
+}
+
+record! {
+    /// What a member still has for nothing.
+    Standing {
+        left: u64 = "left",
+        /// When the next window begins.
+        again: u64 = "again",
+        /// Until when the ledger goes by what it was shown of this device; none if it was never shown.
+        until: Option<u64> = "until",
+    }
+}
+/// What the holder of the key `device` in this seat has at `at_ms`. None where the ledger gives nobody a share.
+pub fn standing(state: &State, fees: Option<&Fees>, seat: u32, device: &Id, at_ms: u64) -> Rule<Option<Standing>> {
+    let Some(share) = fees.and_then(|f| f.share.as_ref()) else { return Ok(None) };
+    let member = Topic::Member(member_id(seat));
+    let until = member_row(state.tables.get(&(member, Table::Devices, device.to_vec()))?)?;
+    let row = state.tables.get(&(member, Table::Work, Vec::new()))?.map(|row| row.try_into().map_err(|_| Stop::Fault(Fault::State("work")))).transpose()?;
+    let spent = allowance::spend(row.as_ref(), at_ms, 0, share.window_ms, share.units).ok_or(Stop::Fault(Fault::Time))?;
+    Ok(Some(Standing { left: spent.left, again: spent.again, until }))
 }

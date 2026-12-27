@@ -3,44 +3,46 @@ import { amount, choice, domainId, id, list, nullable, oneOf, raw, record, str, 
 import { ShownPart } from './imports.js'
 import { AdmissionPolicy, SignedStatement, TransitionIntent } from './transition.js'
 import type { Bytes32 } from './types.js'
-import { checkedUint } from './u256.js'
 
 /**
  * What one ledger can establish itself about another by running its rules (Spec 07): that steps lead
  * from one state to another, or that a state refuses a transaction.
  */
 
-/** What work costs above what each account has free in a period. `collector`: who is paid; with none, it is destroyed. */
-export const FeeSchedule = record({
-  asset: id,
-  periodMs: u64,
-  collector: nullable(id),
-  baseFuelPrice: amount,
-  freeWorkPerPeriod: u64,
+/** What every member of the log may cause for nothing in each window. It counts for the person, whichever of their devices writes, and what is not used is gone. */
+export const Share = record({
+  units: u64,
+  /** For how long the ledger goes by what the log said of a member. Whoever left the log has their share for no longer than that. */
+  lastsMs: u64,
+  /** Which of the log's audiences are its members (Chronolog's `docs/AUTHORITY_MODEL.md` §2.10). */
+  audience: str,
+  windowMs: u64,
 })
-export type FeeSchedule = Of<typeof FeeSchedule>
+export type Share = Of<typeof Share>
+/** What work costs: `price` for each unit that is not of somebody's share. Whoever writes an entry pays for it, to the account `to`. */
+export const Fees = record({ to: id, asset: id, price: amount, share: nullable(Share) })
+export type Fees = Of<typeof Fees>
+/** What it costs at most to enter something, beyond what is free. */
+export interface Cost { readonly asset: Uint8Array; readonly most: bigint }
 
-/** Encodes a per-account period work counter (`Table::Work`, 16 bytes LE: `bucket`, `used`). */
-export function encodeWorkUsage(bucket: bigint, used: bigint): Uint8Array {
-  checkedUint(bucket)
-  checkedUint(used)
-  const out = new Uint8Array(16)
-  const view = new DataView(out.buffer)
-  view.setBigUint64(0, bucket, true)
-  view.setBigUint64(8, used, true)
-  return out
-}
-
-/** Decodes a 16-byte LE per-account period work counter (`Table::Work`). */
-export function decodeWorkUsage(row: Uint8Array): { readonly bucket: bigint; readonly used: bigint } {
-  if (!(row instanceof Uint8Array) || row.length !== 16) throw new TypeError('work usage requires 16 bytes')
-  const view = new DataView(row.buffer, row.byteOffset, row.byteLength)
-  return { bucket: view.getBigUint64(0, true), used: view.getBigUint64(8, true) }
-}
+/** Two slots of a seat, which the entry shows: that of the device, and that of the cohort which makes somebody a member. */
+export const SeatOpens = record({ slots: raw, until: u32, cohort: u32 })
+export type SeatOpens = Of<typeof SeatOpens>
+/** How an entry pays. It lies beside the transaction, under the signature of the entry alone: nobody else who signs the transaction has to do with it. */
+export const EntryPays = record({
+  /** Who writes the entry. */
+  by: id,
+  /** More than this it never costs. */
+  most: amount,
+  /** Whose share it uses first, by the number of their seat in the log. `opens`: what shows that this device is theirs, not needed while the ledger still goes by what it was shown before. */
+  seat: nullable(record({ opens: nullable(SeatOpens), number: u32 })),
+})
+export type EntryPays = Of<typeof EntryPays>
 
 /** What a ledger's config says, as its binding has it. */
 export const LedgerConfig = record({
-  fees: nullable(FeeSchedule),
+  /** None: work costs nothing. Not for one whose steps others check. */
+  fees: nullable(Fees),
   format: oneOf('chronolog-ledger/config/1'),
   /** The most a transaction may count. */
   maxFuel: u64,
@@ -68,8 +70,8 @@ export const rulesHash = (r: LedgerRules): Bytes32 => prefixedHash('chronolog-le
  */
 export const Transaction = record({ intent: TransitionIntent, statements: list(SignedStatement) })
 export type Transaction = Of<typeof Transaction>
-/** What a fact brings: a transaction, whose bytes a step commits to, and what shows the findings among its statements. */
-export const Payload = record({ transaction: raw, evidence: list(raw) })
+/** What a fact brings: a transaction, whose bytes a step commits to, what shows the findings among its statements, and how it pays where work costs something. */
+export const Payload = record({ pays: nullable(EntryPays), evidence: list(raw), transaction: raw })
 export type Payload = Of<typeof Payload>
 export const transactionHash = (encoded: Uint8Array): Bytes32 => prefixedHash('chronolog-ledger/transaction/v1', encoded)
 

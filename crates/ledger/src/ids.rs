@@ -68,6 +68,10 @@ pub fn laws_id(exit: &Id, rest: &Id) -> Id {
 pub fn admitted_id(laws: &Id, module: &Id) -> Id {
     prefixed("chronolog-ledger/admitted/v1", &[*laws, *module].concat())
 }
+/// The topic of a member of the log, by the number of their seat there.
+pub fn member_id(seat: u32) -> Id {
+    Preimage::new("chronolog-ledger/member/v1").index(seat).hash()
+}
 /// Anti-copying commit hash for a checker's proof-check run (`Spec 17 §6`).
 pub fn admit_commit(laws: &Id, module: &Id, proof: &Id, checker: &Id, marks: &Id) -> Id {
     Preimage::new("chronolog-ledger/admit-commit/v1").raw(laws).raw(module).raw(proof).raw(checker).raw(marks).hash()

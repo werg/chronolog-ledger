@@ -509,6 +509,8 @@ What a transaction did is answered from the log's list of outcomes, and not from
 
 Where anybody can make keys for nothing, a limit for each author limits nobody, and a flood crowds out everyone else. So an open ledger charges for the work a transaction asks for. How many units of work are free for whom, and the ceiling for what a plain payment may ever cost, are in Spec 14 §3.
 
+*What is built is [Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md), and simpler: the author of an entry pays, names the most it may cost beside the transaction, and has a share for nothing as a member of the log. Where this section says otherwise, it is a design for the table of people, and has to give way when that is built.*
+
 ### 8.2 In the config
 
 ```text

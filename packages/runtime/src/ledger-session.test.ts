@@ -42,7 +42,7 @@ async function log() {
   }
   let count = 0
   const sign = (plan: IntentPlan, others: readonly Signer[] = [], on = a) => signTransition({ ...ref, author: on.author }, { ...plan, once: { id: onceNo(++count), ...plan.once } }, [alice, bob, ...others])
-  const submit = (on: LedgerSession, transition: ReturnType<typeof sign>, others: readonly Signer[] = []) => enter(on, transition, { commandId: toHex(transition.intent.body.once.id), authorTimeMs: ++clock.t, keys: [alice, bob, ...others].map(s => s.publicKey) })
+  const submit = (on: LedgerSession, transition: ReturnType<typeof sign>, others: readonly Signer[] = [], commandId = toHex(transition.intent.body.once.id)) => enter(on, transition, { commandId, authorTimeMs: ++clock.t, keys: [alice, bob, ...others].map(s => s.publicKey) })
   const run = (plan: IntentPlan, on = a, others: readonly Signer[] = []) => submit(on, sign(plan, others, on), others)
   return { clock, a, b, ref, alice, bob, owner, bind, sync, settle, sign, submit, run }
 }
@@ -86,7 +86,8 @@ describe('the ledger on a page log', () => {
 
   it('refuses a second use of an escrow and a forged signature, leaving the state as it was', async () => {
     const { a, b, p, document, sign, submit, run, fund, escrow } = await setup()
-    expect((await submit(a, fund)).outcome).toBe('accepted')
+    const first = await submit(a, fund)
+    expect(first.outcome).toBe('accepted')
     expect((await run(p.release(escrow))).outcome).toBe('accepted')
     const before = await a.balances(p.buyer.principalId)
     expect((await run(p.release(escrow))).outcome).toBe('row:too_little')
@@ -95,9 +96,10 @@ describe('the ledger on a page log', () => {
     expect((await submit(b, as(onB, theirs.intent))).outcome).toBe('auth:invalid_signature')
     // Whoever enters it has signed by that, and nobody else has
     const onA = sign(p.lock(document))
-    expect([onA.intent.signatures, (await submit(b, as(onB, onA.intent))).outcome, (await submit(a, as(onA, onB.intent))).outcome]).toEqual([[null], 'auth:not_signed', 'auth:signed_twice'])
-    // The same intention twice is one
+    expect([onA.intent.signatures, (await submit(b, as(onB, onA.intent), [], 'unsigned')).outcome, (await submit(a, as(onA, onB.intent))).outcome]).toEqual([[null], 'auth:not_signed', 'auth:signed_twice'])
+    // The same intention twice is one, and the same request twice is one entry
     expect((await enter(a, fund, { commandId: 'again' })).outcome).toBe('once:done')
+    expect(await submit(a, fund)).toMatchObject({ outcome: 'accepted', factId: first.factId })
     expect(await a.balances(p.buyer.principalId)).toEqual(before)
   })
 

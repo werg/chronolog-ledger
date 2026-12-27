@@ -25,6 +25,7 @@ Today the ledger is one topic. Chronolog runs entries side by side when they tou
 | `supply/<id>` | how much of it circulates, and for unique things a row for each one there ever was, so that no seat 14 is issued twice |
 | `program/<hash>` | the code of a contract, once and for good |
 | `row/<id>` | one row that was laid: what lies in it, whose it is, and its terms ([Spec 17 §2](17-LAWS.md)) |
+| `member/<id>` | one member of the log, by the hash of their seat's number, where work costs something ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)): which devices the log said are theirs and until when that counts (`devices`), and what they have used of their share (`work`) |
 
 - **Persons and contracts share one kind of name.** A payment holds 32 bytes that do not say which of the two it pays. Money paid to a contract's id under another kind of name would be lost.
 - *A contract's topic* bears its id, and money is paid to that same id.
@@ -92,7 +93,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - *A list of running totals*, for hidden proofs of what somebody was paid, is a topic of its own (`totals/<account>/<asset>`) for accounts that ask for it. No payment waits because of it.
 - **An add never fails.** What circulates of an asset stays below 2^128, so no balance grows too large. That is to be proved for every way in which money comes in, the genesis included. In the module, a balance that is too large is a fault and not a refusal.
 - **An add needs no right in the payee's topic.** Chronolog checks once whether the author may write under names like `account/*` at all. Everything else the accounting decides.
-- **A fee is an add**, by each payment. It is not summed up and booked later: in between it would be in no account. The price for opening an account goes (Spec 13 §8.2), since it would ask about the payee.
+- **A fee is an add** to the account it goes to, by each entry that pays one, and a write to the account of whoever entered it. A member's share is a write to their own topic, so what different people pay never makes them wait for each other. It is not summed up and booked later: in between it would be in no account. The price for opening an account goes (Spec 13 §8.2), since it would ask about the payee.
 - A freeze concerns the payer only, who shows that there is none. Somebody who is frozen can still be paid (Spec 13 §12).
 - **A contract sees the balance** only of those that money leaves. If it saw every balance touched, as today, each deposit would be a read.
 - **Of its own money it sees what it has counted, and not what has merely arrived.** An act takes in a named amount, and is refused if less has arrived ([17-LAWS.md](17-LAWS.md) §4). Otherwise the price of a share would depend on payments that have no place in the contract's history, and nothing would be final there before the whole ledger is closed. Paying out takes from what is counted.

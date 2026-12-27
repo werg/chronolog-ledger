@@ -52,12 +52,13 @@ theorem Writes.bounded {r : Signed} (w : Writes r) (k : AccountKey) (takes : r.S
       simp only [List.map_cons, List.sum_cons]
       omega
 
-/-- **What leaves somebody is at most what was sent takes from them**, whatever else anybody does on the ledger meanwhile. -/
+/-- **What leaves somebody is at most what was sent takes from them**, and what was taken for entries they wrote, whatever else anybody does on the ledger meanwhile. That is nothing for a key
+    that writes no entries, as a passkey in the window, and never more than whoever writes one says there (`never_dearer`). -/
 theorem Writes.most {r : Signed} (w : Writes r) {s t : LedgerState} {me : PrincipalId} (asset : ResourceId) (takes : r.State → r.Command → Nat)
     (is : ∀ s c once m, w.make s c once = some m → leaves (me, asset) m.lines ≤ takes s c)
-    (sent : List (Sent r)) (onces : List Digest32) {txs : List Step} {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
+    (sent : List (Sent r)) (onces : List Digest32) {txs : List Step} {os : List Owed} {ms : Nat} (history : ChronologLedger.Run s txs os t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
     (only : OnlyMade me (w.all sent onces) txs) :
-    balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => takes x.known.state x.command).sum := by
+    balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => takes x.known.state x.command).sum + charged (me, asset) os := by
   let yes : List Window.Yes := (w.all sent onces).map fun m => ⟨nameOf m.bytes, m.body, m.look, m.lines⟩
   have window : OnlyWindow me yes txs := by
     refine ⟨fun v hv => ?_, fun z hz u => ?_, fun z hz v hv e => ?_, only.key⟩
@@ -149,14 +150,14 @@ def Payment.from_ (p : Payment) (at_ : Where) (k : AccountKey) : Nat := if (at_.
 
 /-- **From the press to the ledger, for any app under the Guard.**
     Whatever app it is, whatever somebody did there, and whatever anybody else did on the ledger meanwhile:
-    what leaves an account of theirs is at most the sum of the payments from it that passed the Guard,
+    what leaves an account of theirs is at most the sum of the payments from it that passed the Guard, and what was taken for entries they wrote,
     and each of those is what the owner says of it: this much, of this currency, to this person. -/
 theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
     (run : Guard.Run p tr sent k m) (onces : List Digest32)
-    {me : PrincipalId} {txs : List Step} {t : LedgerState} {ms : Nat}
-    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
+    {me : PrincipalId} {txs : List Step} {os : List Owed} {t : LedgerState} {ms : Nat}
+    (history : ChronologLedger.Run s txs os t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
     (only : OnlyMade me (writes.all sent onces) txs) :
-    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => Payment.from_ x.command (State.at_ x.known.state) (me, asset)).sum) ∧
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => Payment.from_ x.command (State.at_ x.known.state) (me, asset)).sum + charged (me, asset) os) ∧
     ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none, "en"⟩ ∧
       0 < x.command.much ∧ x.command.much ≤ x.known.state.me.has := by
   refine ⟨fun asset => writes.most asset (fun s p => Payment.from_ p s.at_ (me, asset)) (fun s p once m e => ?_) sent onces history good timely forward only, fun x hx => ?_⟩
@@ -210,11 +211,11 @@ def writes : Writes rules where
     split <;> rename_i e <;> simp only [e, Option.map_none, Option.bind_none, Option.bind_some]
     split <;> rename_i e <;> simp [e, Except.toOption]
 
-/-- **From the press to the ledger**, for any app over these rules: what leaves what somebody has free is at most what the commands take that passed the Guard, and each of them is what the owner says. -/
+/-- **From the press to the ledger**, for any app over these rules: what leaves what somebody has free is at most what the commands take that passed the Guard, with what was taken for entries they wrote (`charged`), and each of them is what the owner says. -/
 theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
-    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {ms : Nat}
-    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
-    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum) ∧
+    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {os : List Owed} {ms : Nat}
+    (history : ChronologLedger.Run s txs os t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum + charged (me, asset) os) ∧
     ∀ x ∈ sent, means x.known.state x.known.me x.command = some x.sentence := by
   refine ⟨fun asset => writes.most asset (fun s c => s.takes (me, asset) c) (fun s c once m e => ?_) sent onces history good timely forward only, fun x hx => Guard.always_means run x hx⟩
   simp only [writes, make] at e
@@ -280,11 +281,11 @@ def writes : Writes rules where
 
 /-- **From the press to the ledger, for ANY pool app under the Guard:**
     what leaves any of `me`'s accounts (input assets or pool shares) is at most the sum of swaps and leaves that passed
-    the Guard, and every one carried the owner's truthful `Pool.means` sheet. -/
+    the Guard, with what was taken for entries they wrote, and every one carried the owner's truthful `Pool.means` sheet. -/
 theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
-    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {ms : Nat}
-    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
-    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum) ∧
+    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {os : List Owed} {ms : Nat}
+    (history : ChronologLedger.Run s txs os t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum + charged (me, asset) os) ∧
     ∀ x ∈ sent, means x.known.state x.known.me x.command = some x.sentence := by
   refine ⟨fun asset => writes.most asset (fun s c => s.takes (me, asset) c) (fun s c once m e => ?_) sent onces history good timely forward only, fun x hx => Guard.always_means run x hx⟩
   simp only [writes, make] at e
@@ -366,12 +367,12 @@ def writes : Writes rules where
     split <;> rename_i e <;> simp only [e, Option.map_none, Option.bind_none, Option.bind_some]
     split <;> rename_i e <;> simp [e, Except.toOption]
 
-/-- **From the press to the ledger**, for any app over these rules: what leaves the passkey's balance is at most what they put in for the device and what they paid in the window. What
+/-- **From the press to the ledger**, for any app over these rules: what leaves the passkey's balance is at most what they put in for the device, what they paid in the window and what was taken for entries they wrote. What
     the device pays by itself takes nothing from it (`State.free`), and each command is what the owner says of it. How much that is in a day the account's program holds. -/
 theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
-    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {ms : Nat}
-    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
-    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum) ∧
+    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {os : List Owed} {ms : Nat}
+    (history : ChronologLedger.Run s txs os t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum + charged (me, asset) os) ∧
     ∀ x ∈ sent, means x.known.state x.known.me x.command = some x.sentence := by
   refine ⟨fun asset => writes.most asset (fun s c => s.takes (me, asset) c) (fun s c once m e => ?_) sent onces history good timely forward only, fun x hx => Guard.always_means run x hx⟩
   simp only [writes, make] at e

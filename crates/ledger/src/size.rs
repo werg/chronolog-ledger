@@ -5,7 +5,6 @@
 use crate::admission::{commit_key, AdmissionAct, MAX_ADMISSION_ROW_BYTES};
 use crate::ask::{laid_place, thing_of, MAX_VALUE_BYTES};
 use crate::cbor::place;
-use crate::fees::FeeSchedule;
 use crate::ids::{admitted_id, lane_row_id, row_id, thing_id, Id};
 use crate::rows::{Goes, Source, MAX_LANES};
 use crate::state::{Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
@@ -26,7 +25,7 @@ pub fn greatest(table: Table) -> usize {
     match table {
         Table::Balances => 17,
         Table::Definitions => 444,
-        Table::Devices => 64,
+        Table::Devices => 8,
         Table::Marks | Table::MarksEven | Table::MarksOdd => 40,
         Table::Supply => 138,
         Table::Rows => 817,
@@ -52,11 +51,9 @@ pub fn room(bytes: u64, rows: usize) -> u64 {
 }
 /// The most rows that a step can reach, whatever is there and whether or not it is right: a sum over its parts, so that anybody can work it out from the
 /// transaction alone (`Work.lean`). A row that two of them reach counts twice.
-pub fn most_rows(b: &IntentBody, looks: usize, fees: bool) -> usize {
+pub fn most_rows(b: &IntentBody, looks: usize) -> usize {
     // The mark of what it carries out, and the period of the marks beside it
     2 + looks
-        // What the author has worked, what they pay for it, and who has that
-        + if fees { 3 } else { 0 }
         // Where it lands
         + b.rows.len()
         + b.takes
@@ -155,27 +152,27 @@ impl Tables for Counted<'_> {
 }
 
 /// The rows that a step names, as far as they can be told from what is there: what to load before it is judged.
-pub fn named_rows(state: &State, b: &IntentBody, named: &Named, fees: Option<&FeeSchedule>) -> Vec<Key> {
+pub fn named_rows(state: &State, b: &IntentBody, named: &Named) -> Vec<Key> {
     let mut sum = Sum { uses: &named.uses, left: usize::MAX, rows: BTreeMap::new() };
     // One that is refused half way is refused by the kernel too, and what was found until then does no harm
-    let _ = enter(&mut sum, state, b, named, fees);
+    let _ = enter(&mut sum, state, b, named);
     sum.rows.into_keys().collect()
 }
 
 /// Counts a step whose form and parts are right. With `bytes`, all that it brings, of a ledger whose steps can be shown, it is refused with one code as soon as it is
 /// over the bound, before anything costs much.
-pub fn count<'a>(state: &State<'a>, b: &IntentBody, named: &'a Named, bytes: Option<u64>, fees: Option<&FeeSchedule>) -> Rule<Counted<'a>> {
+pub fn count<'a>(state: &State<'a>, b: &IntentBody, named: &'a Named, bytes: Option<u64>) -> Rule<Counted<'a>> {
     let uses = &named.uses;
     let mut sum = Sum { uses, left: bytes.map_or(usize::MAX, |_| BOUND), rows: BTreeMap::new() };
     if let Some(bytes) = bytes {
         sum.take(usize::try_from(bytes).unwrap_or(usize::MAX))?;
         sum.take(TOPIC.saturating_mul(uses.iter().len()))?;
     }
-    enter(&mut sum, state, b, named, fees)?;
+    enter(&mut sum, state, b, named)?;
     Ok(Counted { tables: state.tables, uses, rows: sum.rows })
 }
 /// All rows in the order of the spec.
-fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named, fees: Option<&FeeSchedule>) -> Rule<()> {
+fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<()> {
     let account = |id: &Id| Topic::Account(*id);
     // What follows from its form alone, whether it is good for anything or not
     let (topic, once) = b.once.mark();
@@ -281,14 +278,6 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named, fees: Opti
                 }
             }
             AdmissionAct::Convict { .. } => {}
-        }
-    }
-    if let Some(f) = fees {
-        sum.row(account(&b.once.at), Table::Work, &[])?;
-        sum.row(account(&b.once.at), Table::Balances, &f.asset)?;
-        match f.collector {
-            Some(collector) => sum.row(account(&collector), Table::Balances, &f.asset)?,
-            None => sum.row(Topic::Supply(f.asset), Table::Supply, &[])?,
         }
     }
     Ok(())

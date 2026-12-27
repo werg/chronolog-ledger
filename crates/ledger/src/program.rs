@@ -2,13 +2,13 @@
 //! new one gives the same answers.
 use crate::admission::AdmissionPolicy;
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
-use crate::fees::FeeSchedule;
+use crate::fees::{self, Entered, Fees, Pays};
 use crate::findings::{looked_up, signers, Home, Transaction};
 use crate::genesis::{start, Place};
 use crate::ids::{sha256, signed_payload, DomainId, Id};
 use crate::imports::{parse_tree_row, read_shown_parts};
-use crate::judge::{finding_holds, Fact, ACCEPTED, CHECKABLE_FUEL};
-use crate::kernel::{syntax, transition, Call, Findings, Outcome, Programs, MAX_STATEMENTS};
+use crate::judge::{finding_holds, Fact, CHECKABLE_FUEL};
+use crate::kernel::{lasts, syntax, Call, Findings, Programs, MAX_STATEMENTS};
 use crate::held::{keys_hash, read_add, within, write_add, Given, StepKeys, Topics};
 use crate::messages::{fault, outcome, read_evidence, stage, verdict, write_evidence, write_nodes, write_roots, Fields, Map, NewNode};
 use crate::state::{added, Add, Fault, Host, Key, Module, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
@@ -34,8 +34,8 @@ record! { Checkable { home: Home = "home", } }
 record! {
     /// What a binding says of its ledger (Spec 05 §5).
     Config {
-        /// What work costs above what everybody has free, where it costs anything.
-        fees: Option<FeeSchedule> = "fees",
+        /// What work costs, where it costs anything (Spec 20 §2.5).
+        fees: Option<Fees> = "fees",
         format: ConfigFormat = "format",
         max_fuel: u64 = "maxFuel",
         programs: Programs = "programs",
@@ -50,35 +50,41 @@ impl Config {
         let c: Self = decode(bytes)?;
         ensure(c.max_fuel >= 1 && (c.checkable.is_none() || c.max_fuel <= CHECKABLE_FUEL))?;
         ensure(c.admission.as_ref().is_none_or(AdmissionPolicy::is_valid))?;
-        ensure(c.fees.as_ref().is_none_or(FeeSchedule::is_valid))?;
+        // What a step elsewhere rests on is judged without what the log says of its people
+        ensure(c.fees.as_ref().is_none_or(|f| f.is_valid(c.max_fuel) && c.checkable.is_none()))?;
         Ok(c)
     }
 }
 record! {
-    /// What a fact brings: a transaction, whose bytes a step commits to, and what shows the findings among its statements.
-    Payload { evidence: Vec<Rc<[u8]>> = "evidence", transaction: Rc<[u8]> = "transaction", }
+    /// What a fact brings: how it pays, where work costs something; a transaction, whose bytes a step commits to; and what shows the findings among its
+    /// statements.
+    Payload { pays: Option<Pays> = "pays", evidence: Vec<Rc<[u8]>> = "evidence", transaction: Rc<[u8]> = "transaction", }
 }
 
 /// A payload that is worth judging.
 pub struct Brought {
+    pub pays: Option<Pays>,
     pub transaction: Transaction,
     pub evidence: Vec<Rc<[u8]>>,
     pub named: Named,
+    /// What it counts.
+    pub fuel: u64,
     /// Of the transaction.
     pub bytes: usize,
 }
 /// What costs too much by its bytes alone is not decoded, and what does not decode costs its bytes.
-pub fn open_payload(max_fuel: u64, fees: Option<&FeeSchedule>, payload: &[u8]) -> Result<Brought, (&'static str, u64)> {
-    let raw: Read<Payload> = decode(payload);
+pub fn open_payload(max_fuel: u64, fees: Option<&Fees>, payload: &[u8]) -> Result<Brought, (&'static str, u64)> {
+    let raw = decode(payload).and_then(|p: Payload| p.pays.as_ref().map_or(Ok(()), Pays::is_formed).map(|()| p));
     let weight = raw.as_ref().map_or(work::of_bytes(payload.len(), &[]), |p| work::of_bytes(p.transaction.len(), &p.evidence));
     if weight > max_fuel {
         return Err(("bounds:exceeded", weight));
     }
-    let decoded = raw.and_then(|Payload { evidence, transaction }| {
+    let decoded = raw.and_then(|Payload { pays, evidence, transaction }| {
         ensure(evidence.len() <= MAX_STATEMENTS && evidence.iter().all(|e| e.len() <= MAX_PART_BYTES))?;
         let (bytes, transaction) = (transaction.len(), decode_part::<Transaction>(&transaction)?);
-        let named = Named::of(&transaction.intent.body, looked_up(&transaction.intent.body, &evidence), fees);
-        Ok(Brought { named, transaction, evidence, bytes })
+        let named = Named::of(&transaction.intent.body, looked_up(&transaction.intent.body, &evidence), fees.zip(pays.as_ref()));
+        let fuel = work::count(&transaction.intent.body, bytes, &evidence) + if pays.as_ref().is_some_and(Pays::shows) { work::RIGHT } else { 0 };
+        Ok(Brought { pays, named, fuel, transaction, evidence, bytes })
     });
     decoded.map_err(|_| ("codec:invalid_cbor", weight))
 }
@@ -93,14 +99,14 @@ pub struct Bound {
     /// Whose signatures it holds beside its author's.
     pub signers: BTreeSet<Id>,
 }
-pub fn bound(max_fuel: u64, fees: Option<&FeeSchedule>, payload: &[u8]) -> Bound {
+pub fn bound(max_fuel: u64, fees: Option<&Fees>, payload: &[u8]) -> Bound {
     match open_payload(max_fuel, fees, payload) {
         Err((_, fuel)) => Bound { fuel, room: size::room(payload.len() as u64, 0), uses: Uses::default(), signers: BTreeSet::new() },
         Ok(x) => {
             let b = &x.transaction.intent.body;
             Bound {
-                fuel: work::count(b, x.bytes, &x.evidence),
-                room: size::room(work::brings(b, payload.len()), size::most_rows(b, x.named.looks.len(), fees.is_some())),
+                fuel: x.fuel,
+                room: size::room(work::brings(b, payload.len()), size::most_rows(b, x.named.looks.len()) + if x.pays.is_some() { fees::ROWS } else { 0 }),
                 uses: x.named.uses,
                 signers: signers(&x.transaction, &x.evidence),
             }
@@ -118,11 +124,12 @@ struct Judged {
     fuel: u64,
     /// The hash of the transaction's body, for its author.
     answer: Vec<u8>,
-    /// None if it was refused.
-    writes: Option<Writes>,
+    /// Whether it is refused for good.
+    lasts: bool,
+    writes: Writes,
 }
 fn refused(code: &'static str, stage: u8, fuel: u64) -> Judged {
-    Judged { code: code.into(), stage, fuel, answer: Vec::new(), writes: None }
+    Judged { lasts: lasts(code, stage), code: code.into(), stage, fuel, answer: Vec::new(), writes: Writes::default() }
 }
 
 /// A ledger at its place, with its rules.
@@ -148,7 +155,7 @@ impl Ledger {
             bytes: x.bytes,
             checkable: self.config.checkable.is_some(),
             admission: self.config.admission.as_ref(),
-            fees: self.config.fees.as_ref(),
+            fuel: x.fuel,
         }
     }
     /// Judges one fact on these tables. The same for a replica and for whoever is shown the step.
@@ -157,9 +164,8 @@ impl Ledger {
             Ok(x) => x,
             Err((code, fuel)) => return Ok(refused(code, 0, *fuel)),
         };
-        let b = &x.transaction.intent.body;
         if let Some(Checkable { home }) = &self.config.checkable {
-            let fuel = work::count(b, x.bytes, &x.evidence);
+            let fuel = x.fuel;
             // No finding stands there: a transaction that rests on one could not be judged elsewhere without its evidence
             if !x.evidence.is_empty() {
                 return Ok(refused("finding:mismatch", 1, fuel));
@@ -174,16 +180,16 @@ impl Ledger {
         }
         let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, host);
         let findings = self.config.checkable.is_none().then_some(Findings { evidence: &x.evidence, holds: &holds });
-        Ok(match transition(&self.state(tables), &x.transaction.intent, &self.call(x, fact, findings), host).map_err(Stop::Fault)? {
-            Outcome::Refused { code, stage, fuel } => Judged { code, stage, fuel, answer: Vec::new(), writes: None },
-            Outcome::Accepted(a) => Judged { code: ACCEPTED.into(), stage: 6, fuel: a.fuel, answer: a.tx_id.to_vec(), writes: Some(a.writes) },
-        })
+        let (intent, call) = (&x.transaction.intent, self.call(x, fact, findings));
+        let Entered { code, stage, fuel, tx_id, lasts, writes } =
+            fees::enter(&self.state(tables), intent, &call, self.config.fees.as_ref(), x.pays.as_ref(), fact.right.as_ref(), host).map_err(Stop::Fault)?;
+        Ok(Judged { code, stage, fuel, answer: tx_id.map_or_else(Vec::new, |id| id.to_vec()), lasts, writes })
     }
     /// Asks for all that judging a fact is known to need. False if there may be more to ask for once it came.
     fn gather(&self, topics: &Topics, x: &Brought, fact: &Fact, asked: &Asked) -> Rule<bool> {
         let t = &x.transaction;
         // What is refused by its form reads nothing
-        match syntax(&self.state(topics), &t.intent, &self.call(x, fact, None), work::count(&t.intent.body, x.bytes, &x.evidence)) {
+        match syntax(&self.state(topics), &t.intent, &self.call(x, fact, None)) {
             Ok(_) => {}
             Err(Stop::Refused(_)) => return Ok(true),
             Err(stop) => return Err(stop),
@@ -191,7 +197,10 @@ impl Ledger {
         let uses = &x.named.uses;
         let seen = Seen { topics, wanted: RefCell::new(BTreeSet::new()) };
         let state = self.state(&seen);
-        let rows = size::named_rows(&state, &t.intent.body, &x.named, self.config.fees.as_ref());
+        let mut rows = size::named_rows(&state, &t.intent.body, &x.named);
+        if let Some((fees, pays)) = self.config.fees.as_ref().zip(x.pays.as_ref()) {
+            rows.extend(fees::rows(fees, pays, uses));
+        }
         // Where nobody looks what is there, nothing is needed either
         for key in rows.iter().filter(|(topic, ..)| uses.sees(topic) || topics.sees(topic)) {
             seen.there(key)?;
@@ -433,19 +442,15 @@ fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
     ensure(all.iter().map(|g| g.topic).collect::<BTreeSet<_>>().len() == all.len())?;
     Ok(all)
 }
-fn fact_of(f: &mut Fields, max_fuel: u64, fees: Option<&FeeSchedule>) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
-    let fact = Fact {
-        id: f.get("id")?,
-        at_ms: f.get("atMs")?,
-        author: f.some("author")?,
-        shown: read_shown_parts(f)?,
-    };
+fn fact_of(f: &mut Fields, max_fuel: u64, fees: Option<&Fees>) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
+    let (id, at_ms, author, (shown, right)) = (f.get("id")?, f.get("atMs")?, f.some("author")?, read_shown_parts(f)?);
+    let fact = Fact { at_ms, id, author, shown, right };
     // What its author declares. The host gives no verdict of another module, and this program asks for what is shown and lets the host say so
     f.raw("content");
     Ok((fact, payload_of(f, max_fuel, fees)?))
 }
 /// Nothing that this program takes is proved beside its payload.
-fn payload_of(f: &mut Fields, max_fuel: u64, fees: Option<&FeeSchedule>) -> Read<Result<Brought, (&'static str, u64)>> {
+fn payload_of(f: &mut Fields, max_fuel: u64, fees: Option<&Fees>) -> Read<Result<Brought, (&'static str, u64)>> {
     let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
     Ok(if seal.is_empty() { open_payload(max_fuel, fees, payload) } else { Err(("codec:invalid_cbor", work::of_bytes(payload.len() + seal.len(), &[]))) })
 }
@@ -953,7 +958,7 @@ impl Program {
         self.asked.fact.set(run.at);
         let topics = &mut self.topics;
         let judged = ledger.judge(topics, x, fact, &self.asked).and_then(|mut j| {
-            let writes = j.writes.take().unwrap_or_default();
+            let writes = core::mem::take(&mut j.writes);
             let mut adds = Vec::new();
             for (topic, all) in &writes.adds {
                 let at = self.given.iter().position(|g| g.topic == *topic).ok_or_else(|| Stop::Fault(Fault::Topic(topic.name())))?;
@@ -979,7 +984,7 @@ impl Program {
                 run.at += 1;
                 run.adds.push(adds);
                 run.pending = run.singly().then_some(uses);
-                outcome(&j.code, j.stage, j.fuel, &j.answer)
+                outcome(&j.code, j.stage, j.fuel, &j.answer, j.lasts)
             }
         }))
     }
@@ -1004,7 +1009,7 @@ impl Program {
     fn verdict(&mut self, j: &mut Judging) -> Result<Result<Verdict, Vec<u8>>, No> {
         let Judging { ledger, fact, brought, names, topics, keys, .. } = j;
         let judged = ledger.judge(topics, brought, fact, &self.asked).and_then(|mut judged| {
-            topics.write(judged.writes.take().unwrap_or_default())?;
+            topics.write(core::mem::take(&mut judged.writes))?;
             let mut roots = Vec::with_capacity(names.len());
             // Nobody signed that a step of a private ledger was taken who committed to no keys. Where all of its topics are new, only whoever has the roots of
             // all others can tell that it is one (judge.rs)

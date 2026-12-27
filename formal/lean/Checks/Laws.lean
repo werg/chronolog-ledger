@@ -108,7 +108,7 @@ def Plays : LedgerState → Script → Prop
 instance decidePlays : (s : LedgerState) → (xs : Script) → Decidable (Plays s xs)
   | _, [] => isTrue trivial
   | s, (c, tx) :: rest => have := decidePlays (ran c s tx).next rest; inferInstanceAs (Decidable (_ ∧ _ ∧ _))
-theorem Plays.run : ∀ {xs : Script} {s : LedgerState}, Plays s xs → Run s (steps s xs) (after_ s xs)
+theorem Plays.run : ∀ {xs : Script} {s : LedgerState}, Plays s xs → Run s (steps s xs) [] (after_ s xs)
   | [], s, _ => .nil s
   | (_, _) :: _, _, ⟨goes, clear, rest⟩ => .step (ran_ok goes) clear.apart rest.run
 
@@ -246,7 +246,7 @@ def fuelled := (transition paysIn (at_ 1) pays).fuel
 def rest := script.drop 1
 abbrev Goes_on : Prop := Plays (at_ 1) rest ∧ (∀ x ∈ (at_ 1).timed, x.2.period ≤ paysIn.effectiveTimeMs / 60000 / oncePeriod + 1) ∧
   Forward paysIn.effectiveTimeMs (steps (at_ 1) rest) ∧ (∀ x ∈ steps (at_ 1) rest, x.context.effectiveTimeMs ≤ 9000) ∧ paysIn.effectiveTimeMs ≤ 9000
-theorem Goes_on.later (h : Goes_on) : Later paysIn (at_ 1) (steps (at_ 1) rest) (after_ (at_ 1) rest) 9000 := ⟨h.1.run, timely_ h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+theorem Goes_on.later (h : Goes_on) : Later paysIn (at_ 1) (steps (at_ 1) rest) [] (after_ (at_ 1) rest) 9000 := ⟨h.1.run, timely_ h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
 applies refused_for_good by fun (h : Goes_on) (r : codeOf (transition paysIn (at_ 1) pays) = some ("once:done", 1, fuelled)) (l : lasts "once:done" 1 = true) =>
   refused_for_good h.later (codeOf_ok r) l (did 0)
 applies received_for_good by fun (h : Goes_on) (r : codeOf (receive paysIn (at_ 1) (named "nothing") true) = some (Read.invalid, 0, bytesCost paysIn.bytes paysIn.evidence))
@@ -470,5 +470,54 @@ applies Allowance.spend_zero_unchanged by Allowance.spend_zero_unchanged (row :=
 applies Allowance.spend_same_window_additive by Allowance.spend_same_window_additive (row := none) (at₁ := allowAt) (at₂ := allowAt) (u₁ := 3) (u₂ := 4) (window := allowWin) (most := 100) (s₁ := allowS1) (s₂ := allowS2)
 applies Allowance.spend_next_window_resets by Allowance.spend_next_window_resets (row := none) (at₁ := allowAt) (at₂ := allowS1.again) (u₁ := 3) (u₂ := 5) (window := allowWin) (most := 100) (s₁ := allowS1) (s₂ := allowNext)
 applies Allowance.spend_window_cap by Allowance.spend_window_cap allowRun (allowAt / allowWin)
+
+/-! ## Who pays for work (`Enter.lean`)
+
+Bob writes the entry of what others signed, and pays: a coin for each thousand units or part of his share. -/
+def costs (price units : Nat) (small : price < 2 ^ 256 := by decide) : Fees := ⟨gate, coin.resourceId, ⟨price, small⟩, some ⟨units, 1000000, "writer", 86400000⟩⟩
+def bobPays (most : Nat) (seat : Option Seat := none) (small : most < 2 ^ 256 := by decide) : PaysFee := ⟨whoIs "bob", ⟨most, small⟩, seat⟩
+/-- What Alice signed, when Bob brings it. -/
+def forAlice : TransitionIntent := signedBy "alice" pays.body
+def broughtIn (f : Fees) (p : PaysFee) : BatchContext := { context 1000 with author := some (whoIs "bob"), fees := some f, pays := some p }
+/-- As the start is, but Bob has money for the fee and his device is known as a member's. -/
+def rich : LedgerState := { first with accounts := setBalance first.accounts (whoIs "bob", coin.resourceId) (10 ^ 12), devices := [((memberId 7, whoIs "bob"), 5000)] }
+def dear := broughtIn (costs 3 1000) (bobPays (10 ^ 10))
+def shared := broughtIn (costs 3 10000) (bobPays (10 ^ 10) (some ⟨none, 7⟩))
+def unsignedOne : TransitionIntent := { forAlice with signatures := [some (signed (whoIs "bob") (named "x"))] }
+def owedOf (e : Entered) : Nat := (e.owed.map (·.due)).getD 0
+def codeAt (e : Entered) : String × Nat := (e.outcome.code, e.outcome.stage)
+-- It costs its price, for a refused one too, and less by what is free
+#guard codeAt (enter dear rich forAlice) == ("accepted", 6) && owedOf (enter dear rich forAlice) == 3 * dear.count forAlice.body
+#guard codeAt (enter dear rich unsignedOne) == ("auth:invalid_signature", 2) && owedOf (enter dear rich unsignedOne) == 3 * dear.count forAlice.body
+#guard codeAt (enter shared rich forAlice) == ("accepted", 6) && owedOf (enter shared rich forAlice) == 3 * (dear.count forAlice.body - 10000)
+#guard codeAt (enter dear first forAlice) == ("fee:not_covered", 1)
+#guard codeAt (enter (broughtIn (costs 3 1000) (bobPays 5)) rich forAlice) == ("fee:above_most", 1)
+#guard codeAt (enter { dear with pays := none } rich forAlice) == ("fee:not_offered", 1)
+#guard codeAt (enter { dear with fees := none } rich forAlice) == ("fee:not_taken", 1)
+#guard codeAt (enter { dear with author := some (whoIs "carol") } rich forAlice) == ("fee:not_by_author", 1)
+
+def owes (e : Entered) : Owed := e.owed.getD ⟨.empty, .empty, .empty, 0, none, none⟩
+theorem owes_ {e : Entered} (h : e.owed.isSome) : e.owed = some (owes e) := by
+  obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp h; simp [owes, ho]
+theorem not_accepted {o : Outcome} (h : (accepted o).isNone) : ∀ a, o ≠ .accepted a := fun a e => by rw [e] at h; cases h
+applies never_dearer by fun h : (enter dear rich unsignedOne).owed.isSome => never_dearer (owes_ h)
+applies never_dearer by fun h : (enter shared rich forAlice).owed.isSome => never_dearer (owes_ h)
+applies refused_leaves_payment by fun h : (accepted (enter dear rich unsignedOne).outcome).isNone => refused_leaves_payment (not_accepted h)
+applies refused_leaves_payment by fun h : (accepted (enter dear first forAlice).outcome).isNone => refused_leaves_payment (not_accepted h)
+applies no_work_unpaid by fun (f : dear.fees.isSome) (h : (enter dear rich unsignedOne).outcome.stage ≠ 1) => no_work_unpaid f h
+/-- What Bob's share comes to. -/
+def shareOwed : Result Owed := owe shared (costs 3 10000) (bobPays (10 ^ 10) (some ⟨none, 7⟩)) rich 30000
+instance : Inhabited Owed := ⟨⟨.empty, .empty, .empty, 0, none, none⟩⟩
+applies free_is_shared by fun (h : Works shareOwed) (less : (done shareOwed).due < 30000 * (costs 3 10000).price.val) => free_is_shared (works h) less
+applies paid_balance by fun h : (done shareOwed).due ≤ balanceOf rich.accounts ((done shareOwed).by_, (done shareOwed).asset) => paid_balance (s := rich) (done shareOwed) h (whoIs "bob", coin.resourceId)
+-- A refused entry that paid, and then nothing: a history of one payment
+applies entered_run by fun h : (accepted (enter dear rich unsignedOne).outcome).isNone =>
+  entered_run (txs := []) (os := []) (.nil (enter dear rich unsignedOne).state) fun a e => absurd e (not_accepted h a)
+/-- Alice's payment once more, now that the ledger takes fees: it is refused for good, and costs Bob nothing. -/
+def feesNow : BatchContext := { dear with effectiveTimeMs := paysIn.effectiveTimeMs }
+applies entered_for_good by fun (h : Plays (at_ 1) rest) (t : ∀ x ∈ (at_ 1).timed, x.2.period ≤ feesNow.effectiveTimeMs / 60000 / oncePeriod + 1)
+  (f : Forward feesNow.effectiveTimeMs (steps (at_ 1) rest)) (b : ∀ x ∈ steps (at_ 1) rest, x.context.effectiveTimeMs ≤ 9000) (l : feesNow.effectiveTimeMs ≤ 9000)
+  (no : (accepted (enter feesNow (at_ 1) forAlice).outcome).isNone) (good : (enter feesNow (at_ 1) forAlice).lasts = true) =>
+  entered_for_good ⟨h.run, timely_ t, f, b, l⟩ (not_accepted no) good (did 0)
 
 end Checks

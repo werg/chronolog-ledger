@@ -70,6 +70,8 @@ pub enum Topic {
     Admitted(Id),
     /// What an asset is. It never changes.
     Asset(Id),
+    /// A member of the log, as far as they have work for nothing here (`fees.rs`).
+    Member(Id),
     Program(Id),
     /// So much of something that belongs to somebody, and under which terms it may leave them.
     Row(Id),
@@ -78,16 +80,17 @@ pub enum Topic {
 }
 impl Topic {
     /// In the order of the names.
-    const KINDS: [(&'static str, fn(Id) -> Self); 6] = [
+    const KINDS: [(&'static str, fn(Id) -> Self); 7] = [
         ("account/", Self::Account),
         ("admitted/", Self::Admitted),
         ("asset/", Self::Asset),
+        ("member/", Self::Member),
         ("program/", Self::Program),
         ("row/", Self::Row),
         ("supply/", Self::Supply),
     ];
     pub fn id(&self) -> &Id {
-        let (Self::Account(id) | Self::Admitted(id) | Self::Asset(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
+        let (Self::Account(id) | Self::Admitted(id) | Self::Asset(id) | Self::Member(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
         id
     }
     pub fn name(&self) -> String {
@@ -95,9 +98,10 @@ impl Topic {
             Self::Account(id) => (0, id),
             Self::Admitted(id) => (1, id),
             Self::Asset(id) => (2, id),
-            Self::Program(id) => (3, id),
-            Self::Row(id) => (4, id),
-            Self::Supply(id) => (5, id),
+            Self::Member(id) => (3, id),
+            Self::Program(id) => (4, id),
+            Self::Row(id) => (5, id),
+            Self::Supply(id) => (6, id),
         };
         [Self::KINDS[kind].0, &hex(id)].concat()
     }
@@ -131,7 +135,7 @@ tables! {
     Balances = 1, "balances",
     /// Of an asset, its one row.
     Definitions = 2, "definitions",
-    /// Of a person, by the id of a device's main key: what counts of the device now, and what it spent today.
+    /// Of a member, by the id of a device's key: until when the ledger goes by what the log said of it, 8 bytes, the lowest first.
     Devices = 3, "devices",
     /// Of an account or a supply: what has happened there and cannot happen again (`Mark`).
     Marks = 4, "marks",
@@ -148,14 +152,10 @@ tables! {
     Supply = 10, "supply",
     /// Of an `admitted/<hash>` topic: the permanent admission record (`&[]`) and per-checker commitments (`[1, ..checker]`).
     Admitted = 11, "admitted",
-    /// Of an account, its one 16-byte row (`bucket_le_8 || used_le_8`) tracking work consumed in the current fee period.
+    /// Of a member, its one row: what is used of their share (`chronolog_tree::allowance`).
     Work = 12, "work",
 }
 impl Table {
-    /// Whether its rows are records of 64 bytes, each in one hash of its own.
-    pub fn has_records(self) -> bool {
-        self == Self::Devices
-    }
     /// Whether its rows are bytes, and no CBOR.
     pub fn has_bytes(self) -> bool {
         matches!(self, Self::Balances | Self::Devices | Self::Programs | Self::State | Self::Work)
@@ -309,9 +309,6 @@ impl State<'_> {
     }
     pub fn balance(&self, owner: &Id, asset: &Id) -> Rule<Balance> {
         Balance::read(self.tables.get(&(Topic::Account(*owner), Table::Balances, asset.to_vec()))?.as_deref())
-    }
-    pub fn work_usage(&self, owner: &Id) -> Rule<Option<crate::fees::WorkUsage>> {
-        crate::fees::WorkUsage::read(self.tables.get(&(Topic::Account(*owner), Table::Work, Vec::new()))?.as_deref())
     }
     pub fn row(&self, id: &Id) -> Rule<Option<Lying>> {
         self.read(Topic::Row(*id), Table::Rows, &[])

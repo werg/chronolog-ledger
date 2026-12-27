@@ -6,7 +6,7 @@ The ledger's rules are one WebAssembly module. It takes several entries at once,
 
 - **The module is a function.** The same roots and the same entries give the same outcomes and the same new roots. It has no imports: no clock, no randomness, no store.
 - **It says what it lacks.** Instead of an answer it may return a list of what it needs: nodes of a state, signatures to check, what a contract's program answers, and what another ledger's program says to a step. The host brings them, all at once, and goes on with the call.
-- **It knows nothing of the log's authority**, neither roles nor members. Who may do what in the ledger stands in the ledger's state. So nobody gets a power over a ledger by administering its log.
+- **The log's authority gives nobody a power in it.** Who may do what in the ledger stands in the ledger's state. An entry can show it that its author is a member of the log, and that makes some work free where the ledger takes fees ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)). So whoever administers a log can take away somebody's share of free work, and never their money.
 - **How entries are cut into batches changes nothing,** and nor does it matter whether an instance is warm or fresh.
 
 ## 2. The messages

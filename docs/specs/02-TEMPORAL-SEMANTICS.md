@@ -127,7 +127,7 @@ Here the order comes from evidence: batches of fact ids, one a height, each nami
 
 ### 4.2 Authority
 
-The log's authority decides who may write into the ledger's domain and which program and config it has. *It decides nothing inside the ledger*, and the program is told nothing of it, neither roles nor members:
+The log's authority decides who may write into the ledger's domain and which program and config it has. *It decides nothing inside the ledger*. The program is told of no roles, and of members only where some work is free for them ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)), which never decides whose money moves:
 
 1. **Keys prove themselves.** A signer's principal id is the hash of the ML-DSA-65 key that comes with the transaction, so no key directory is read.
 2. **Who may do what stands in the ledger's state:** the rules of an `account`, the rights it gave, whoever has the unit of a key ([Spec 04 §7](04-PROGRAMS.md)). It changes by transactions, and so in the same order as everything it governs.

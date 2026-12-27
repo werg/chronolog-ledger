@@ -124,11 +124,11 @@ impl Ledger {
         let signs = |id: &Id| people[1..].iter().any(|n| who(*n) == *id);
         let signatures = body.signers.iter().map(|id| signs(id).then(|| decode(&encode(&bytes(&sign(id, &signed)))).unwrap())).collect();
         let transaction = encode(&Transaction { intent: TransitionIntent { body, signatures }, statements });
-        let payload = encode(&Payload { evidence: vec![], transaction: bytes(&transaction) });
+        let payload = encode(&Payload { pays: None, evidence: vec![], transaction: bytes(&transaction) });
         let topic = Topic::Account(by).name();
         let (id, message, mut entry) = entries::entry(&place().log, &place().domain, &by, self.now, &topic, &payload);
         entry.seal.signature = sign(&by, &message).into();
-        let fact = Fact { id, at_ms: self.now, author: Some(by.to_vec()), payload, shown: vec![] };
+        let fact = Fact { id, at_ms: self.now, author: Some(by.to_vec()), payload, shown: vec![], right: None };
         let ran = self.world.run(self.at, &place(), &fact, true);
         let step = Step { from: self.at, transaction: transaction.into(), entry, at_ms: self.now, ran };
         self.at = step.ran.state;

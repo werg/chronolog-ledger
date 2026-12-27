@@ -14,6 +14,8 @@ inductive Topic where
   | account (id : PrincipalId)
   | admitted (id : Digest32)
   | asset (id : ResourceId)
+  /-- A member of the log: until when their devices are known, and what is used of their share. -/
+  | member (id : Digest32)
   | program (ref : Digest32)
   /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
   | row (id : Digest32)
@@ -24,6 +26,7 @@ def Topic.name : Topic → String
   | .account id => "account/" ++ lowerHex id
   | .admitted id => "admitted/" ++ lowerHex id
   | .asset id => "asset/" ++ lowerHex id
+  | .member id => "member/" ++ lowerHex id
   | .program id => "program/" ++ lowerHex id
   | .row id => "row/" ++ lowerHex id
   | .supply id => "supply/" ++ lowerHex id
@@ -106,15 +109,6 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses 
     ((b.asks.map (·.program)).filter (· ∉ brought)).map (.program ·, .read) ++
     b.definitions.flatMap fun d => let id := d.resourceId; [(.asset id, .write), (.supply id, .write)]
   all.foldl Uses.use []
-/-- Same as `topicsOf`, also including the fee collector or fee asset supply topic when `Config.fees` is enabled. -/
-def topicsOfWithFees (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) (fees : Option FeeSchedule) : Uses :=
-  let base := topicsOf b tx looks
-  match fees with
-  | none => base
-  | some f =>
-    match f.collector with
-    | some c => base.use (.account c, .add)
-    | none => base.use (.supply f.asset, .write)
 /-- How many topics a transaction may name. What names more is refused. -/
 def maxNamed : Nat := 512
 
@@ -126,17 +120,17 @@ structure TopicUse where
   how : String
   turn : Nat
 
-/-- First come the accounts of the signers, then the things that are asked one after the other by their names, then all else
+/-- Of all uses that an entry has with this transaction. First come the accounts of the signers and whoever pays, then the things that are asked one after the other by their names, then all else
     together. A program and an asset never change once they are there. Whoever pays from an account of theirs can do so with more
     in it as well, but nobody can say beforehand what a thing does with more, or whoever looks at an account. -/
-def toldUses (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List TopicUse :=
-  let all := topicsOf b tx looks
+def toldUses (all : Uses) (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List TopicUse :=
   let asked := b.asks.zipIdx.map fun (a, i) => lowerHex (a.id tx i)
   let sensitive := asked ++ (looks ++ b.asks.flatMap (·.reads.filterMap (·.at_))).map lowerHex
   let one : Topic × How → TopicUse := fun (t, how) =>
     let last := asked.eraseDups.length + 1
     let turn := match t with
       | .account id => if lowerHex id ∈ asked then (asked.eraseDups.filter (· < lowerHex id)).length + 1 else 0
+      | .member _ => 0
       | _ => last
     match how, t with
     | .add, _ => ⟨t.name, "add", 0⟩
@@ -148,11 +142,10 @@ def toldUses (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List 
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work
+  | balances | definitions | devices | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
-  -- 3 is that of the devices of people
-  | .balances => 1 | .definitions => 2 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12
+  | .balances => 1 | .definitions => 2 | .devices => 3 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
 

@@ -64,8 +64,8 @@ fn law_governed_contract_admission_and_conviction() {
             .map(|id| (*id != author).then(|| decode(&encode(&bytes(&sign(id, &payload_sig)))).unwrap()))
             .collect();
         let t = Transaction { intent: TransitionIntent { body, signatures }, statements: stmts };
-        let raw = encode(&Payload { evidence: vec![], transaction: encode(&t).into() });
-        let fact = Fact { id: sha256(&raw), at_ms: l.now, author: Some(author.to_vec()), payload: raw, shown: vec![] };
+        let raw = encode(&Payload { pays: None, evidence: vec![], transaction: encode(&t).into() });
+        let fact = Fact { id: sha256(&raw), at_ms: l.now, author: Some(author.to_vec()), payload: raw, shown: vec![], right: None };
         let ran = l.world.run(l.at, &place_with_policy, &fact, false);
         if ran.code == "accepted" {
             l.at = ran.state;

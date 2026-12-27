@@ -2,7 +2,7 @@
 
 **Status:** Authoritative completeness specification and engineering blueprint (26 December 2026). **Built in this layer:** the pure `#![no_std]` upgrade timelock and static step-size base (`crates/contracts/upgrade`), canonical CBOR codecs, verifier, chunked adoption planner, and client posture summary (`packages/kit/src/upgrade.ts`), and the Rust Wasm kernel benchmark harness (`bench/rust-kernel.ts`). Everything else in §5 is the exact production closure matrix across Specs 00, 07, 09, 12, 13, 15, 17, 18, 19, [`CORE.md`](../CORE.md), and [`NATIVE.md`](../NATIVE.md).
 
-> **Owns** `UpgradeNotice`, `AdoptionPlan`, `AdoptionChunk`, `StaticStepBound`, and `FeeSchedule` (Strict Ledger CBOR; hash preimage tags `chronolog-ledger/upgrade-notice/v1` and `chronolog-ledger/adopt-chunk/v1`), the formal Spec 12 upgrade timelock transition law (`crates/contracts/upgrade`, `packages/kit/src/upgrade.ts`), and the parametric Spec 07 §7.2 static worst-case step-size formula.
+> **Owns** `UpgradeNotice`, `AdoptionPlan`, `AdoptionChunk`, `StaticStepBound`, `Fees` and `EntryPays` (Strict Ledger CBOR; hash preimage tags `chronolog-ledger/upgrade-notice/v1` and `chronolog-ledger/adopt-chunk/v1`), the formal Spec 12 upgrade timelock transition law (`crates/contracts/upgrade`, `packages/kit/src/upgrade.ts`), and the parametric Spec 07 §7.2 static worst-case step-size formula.
 
 ---
 
@@ -105,29 +105,55 @@ interface StaticStepBound {
 }
 ```
 
-### 2.5 `FeeSchedule`
+### 2.5 `Fees`: what work costs
 
-What work costs on a ledger, part of its config (`Config.fees`; none: work is free). Enforced by the kernel, `crates/ledger/src/fees.rs`:
+Every device of a ledger does the work of every entry. Where strangers can reach a ledger, or members have reason to write without end, its config says what that costs (`Config.fees`; null, the default: nothing). The rule is `crates/ledger/src/fees.rs`, and its model `formal/lean/ChronologLedger/Fees.lean` and `Enter.lean`.
 
 ```ts
-interface FeeSchedule {
-  asset: Bytes32             // what fees are paid in
-  periodMs: U64              // length of a period (> 0)
-  collector: Bytes32 | null  // who is paid; with none, the fee is destroyed and the asset's supply falls
-  baseFuelPrice: U256        // for each unit of work above what is free (< 2^128)
-  freeWorkPerPeriod: U64     // what each account has free in a period
+interface Fees {
+  to: Bytes32              // the account that gets what is paid
+  asset: Bytes32           // what is paid with
+  price: U256              // for each unit of work that is not free (> 0, and price × maxFuel < 2^128)
+  share: null | {          // what each member of the log may cause for nothing
+    units: U64             // so much work
+    windowMs: U64          // in each window of this length, such as a day
+    audience: string       // which of the log's audiences are its members (Chronolog's AUTHORITY_MODEL §2.10)
+    lastsMs: U64           // for how long the ledger goes by what the log said of a member
+  }
+}
+interface EntryPays {      // beside the transaction, in the entry's payload
+  by: Bytes32              // whoever writes the entry
+  most: U256               // more than this it never costs
+  seat: null | { number: U32, opens: null | { slots: bytes, until: U32, cohort: U32 } }
 }
 ```
 
-An account's work is counted in one row of 16 bytes at its own topic, for the present period only.
+**Whoever enters a transaction pays for its work,** and nobody else ever does. `by` has to be the author of the entry. Those who sign the transaction beside them have nothing to do with it, and their signatures say nothing of it. So a shop can enter what its customer signed, and pay for it.
 
-**Open.** This schedule does by itself what Chronolog has a way for (`docs/BATCH_PROGRAMS.md`, "Keys without a right" and "Units that are free"), and is to be replaced by that:
+**First the share, then money.** The work of an entry is what it counts ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)), which follows from its bytes. It comes off the member's share of the present window. What is beyond that costs `price` a unit, out of the balance of `by`. If that is more than `most`, or more than there is, the entry is refused before any contract runs. The share is a count of work and no money: nobody can hand it on, and what isn't used is gone.
 
-- *A transaction that is refused pays nothing.* A stranger's never gets into the log, since every device tries it first and drops it. A member's does, and costs everybody its work.
-- *Free work goes to every key.* On an encrypted ledger only those who may write there get that far. On one that isn't, a stranger's transaction reaches the program, and one that is accepted counts: whoever makes new keys has new free work.
-- *The payer is `once.at`,* and not whoever entered the transaction.
-- *Nobody signs the most they'd pay,* so a change of config may raise the price of what is signed already ([Spec 12 §6](12-CHANGING-THE-PROGRAM.md)).
-- *With no collector* every paying transaction writes the asset's supply, so none of them can run side by side.
+**What it costs to be refused.** Checks that cost next to nothing come first: form, limits, time, whether it was carried out before, and whether it can be paid. What fails there costs nothing and leaves nothing. Of a stranger's entry the devices then keep nothing either (Chronolog's `BATCH_PROGRAMS.md`, "Keys without a right"). After that it has paid. A refusal undoes everything but the payment and the count of the share.
+
+**Who is a member, the log says,** and not a key: anybody can make keys. An entry shows two rows of the log's own list of people, under a root that enough of the log's signers signed: the member's seat, and that their cohort is in `audience`. In `slots` it opens the two places of the seat that name this device and the cohort. That counts 20,000 units more, so the ledger remembers it for this device for `lastsMs` from the time of that root, and later entries name only the seat's number. All devices of a person have one share. The signers sign anew once a day, so `lastsMs` should be some days.
+
+**Being a member may make work free, and never decides whose money moves.** Whoever leaves the log has no share after `lastsMs` at the latest. They keep all their money, and pay from it like everybody else. This is all that the ledger learns of the log's authority.
+
+| Code | When | Stage |
+| :-- | :-- | :-- |
+| `fee:not_taken` | It pays, and this ledger takes nothing | 1 |
+| `fee:not_offered` | It doesn't say who pays | 1 |
+| `fee:not_by_author` | `by` didn't write the entry | 1 |
+| `fee:right_not_shown` | What it shows of the log doesn't make this device a member's | 1 |
+| `fee:above_most` | It would cost more than `most` | 1 |
+| `fee:not_covered` | `by` has less than that | 1 |
+
+What is paid goes to an account and is never destroyed: to destroy it would write the asset's supply with every entry, and no two could run side by side. A ledger that others can check (Spec 07) takes no fees.
+
+**Proved** over the model, for every state and every entry (`EnterSound.lean`): it never costs more than `most` (`never_dearer`); a refusal leaves everything but the payment as it was (`refused_leaves_payment`); there is no work that nobody paid or had free (`no_work_unpaid`). What there is of each asset stays the same with fees too, over any history.
+
+**In a session** (`LedgerSession`): `cost` says beforehand what an entry costs beyond the share, `submit` takes `most`, and without it only enters what is free. It shows the seat by itself, and again when half of `lastsMs` is over. A `Wallet` says the cost to its person before they sign. The approval window shows it as the page's words, since it isn't paid from the account that the window signs for but from that of the page's own key.
+
+**Left open.** Chronolog tries an entry before it keeps it only if its key has no right in the log. A member who has neither share nor money can still put entries on the log that are refused at once.
 
 ---
 
@@ -284,7 +310,7 @@ Row 3, 4 (cross-ledger shown certificates), Row 7 (log-authority role revocation
 | :-- | :-- | :-- |
 | **Spec 07 (§3.2, §8.1–8.2)** | Chunked `adopt` step judging in `crates/ledger/src/judge.rs`; vault auto-follow on authority export (`>= 4 days` notice); home's own invariant reader (`read`/`place`) verifying conservation, owner signatures, and conversion preservation; external security audit of watch/dispute path | **Yes** (no watch-backed vault holds real money before §8.2 and external review) |
 | **Spec 12 (§4–§9)** | Chronolog upstream `noticeMs` in `DomainRecord`, effective-time batch cut, `about.adopts` + `adopt` host verb, foreign-module `judge` `needs`, historical module retention; `rules/<hash>` state topic and intent `rules` pinning (`chronolog-ledger/rules-only/v1`); Lean proofs of timelock, adoption preservation, and vault survival; TLA+ switch-point agreement model | **Yes** (required before first multi-user ledger upgrade) |
-| **Spec 13 & Spec 15** | Persons & devices table (`people` / `devices`) with 4-byte monotonic running numbers replacing `charges0`/`charges1`/key numbers; `FeeSchedule` enforcement; asset freeze topic (`freezes/<id>`) with watch refusal for freezable bond assets; open jobs (`out/<receiver>/<id>`), value messages without expiry; collapse seven ordering presets into `members` and `agreed` | **Yes** for production multi-device personal ledgers and public fee-bearing ledgers |
+| **Spec 13 & Spec 15** | Persons & devices table (`people` / `devices`) with 4-byte monotonic running numbers replacing `charges0`/`charges1`/key numbers; asset freeze topic (`freezes/<id>`) with watch refusal for freezable bond assets; open jobs (`out/<receiver>/<id>`), value messages without expiry; collapse seven ordering presets into `members` and `agreed` | **Yes** for production multi-device personal ledgers and public fee-bearing ledgers |
 | **Spec 19** | Multi-party account provable app (`formal/ui`); route Tendriller's own device/people management window through the Guard; on-log `nanoda` second proof checker | **Yes** for multi-party governance UIs and defense-in-depth proof checking |
 | **`CORE.md`** | Convergence benchmark proving the stock account program has zero size/latency regression against bare key payments; act-by-act migration verification ensuring zero Spec 13 capabilities are lost; multi-topic TLA+ model with hostile writers and timed-out rounds | **Yes** before collapsing device tables into unified writer rows |
 

@@ -19,12 +19,17 @@ export const takeSeat = (ledger: LedgerSession, options: SeatOptions = {}): Prom
  */
 export function runMember(ledger: LedgerSession, options: { readonly now?: () => number; readonly onError?: (error: unknown) => void } = {}): () => Promise<void> {
   const { session } = ledger, now = options.now ?? Date.now
-  let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, running: Promise<void> | null = null, again = false
+  let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, running: Promise<void> | null = null, again = false, rightsAt = now()
   const run = async () => {
     try {
       await session.publishVotes()
       await session.publishBatches()
-    } catch (error) { if (!stopped) options.onError?.(error) }
+      // Where a ledger gives members a share, they show it by the log's list of them, which its signers sign
+      rightsAt = now() + (await session.signRights() ?? RIGHTS_MS)
+    } catch (error) {
+      rightsAt = now() + RIGHTS_MS
+      if (!stopped) options.onError?.(error)
+    }
   }
   const work = () => {
     clearTimeout(timer)
@@ -38,8 +43,8 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
   const plan = () => {
     clearTimeout(timer)
     if (stopped || running) return
-    const due = session.nextVoteDueAt()
-    if (due !== null) timer = setTimeout(work, Math.min(Math.max(due - now(), MIN_WAIT_MS), 2 ** 31 - 1))
+    const due = Math.min(session.nextVoteDueAt() ?? rightsAt, rightsAt)
+    timer = setTimeout(work, Math.min(Math.max(due - now(), MIN_WAIT_MS), 2 ** 31 - 1))
   }
   const off = [session.onChange(plan), session.onSequence(plan)]
   plan()
@@ -50,5 +55,7 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
     await running
   }
 }
+/** A log that nobody writes to is looked after too, so that its members can show their seats. The signers sign once a day. */
+const RIGHTS_MS = 3_600_000
 /** What is due now waits this long, so that entries that come together are signed together. */
 const MIN_WAIT_MS = 5

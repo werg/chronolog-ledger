@@ -33,7 +33,7 @@ theorem fuel_bounded {c : BatchContext} {s : LedgerState} {tx : TransitionIntent
 /-- **Nothing counts more than its bytes said it could**, whatever they are and whatever the state: so whoever
     bounds the sum of what the transitions of a batch say bounds what the batch takes. -/
 theorem bound_holds {c : BatchContext} {s : LedgerState} {intent : ByteArray} {whole : Bool} :
-    (receive c s intent whole).fuel ≤ workBound c.maxFuel intent c.bytes c.evidence := by
+    (receive c s intent whole).fuel ≤ workBound c.maxFuel intent c.bytes c.evidence c.shownRight := by
   unfold receive workBound
   simp only
   split
@@ -44,7 +44,7 @@ theorem bound_holds {c : BatchContext} {s : LedgerState} {intent : ByteArray} {w
     exact Nat.le_of_eq fuel_counted
   · split
     · exact Nat.le_refl _
-    · exact bytes_counted _ _ _
+    · exact Nat.le_trans (bytes_counted _ _ _) (Nat.le_add_right _ _)
 
 /-- **What is shown of other logs is paid for**, and paid again for each thing that is asked, since each is given all of it: nothing that goes past
     its first stage shows more than it counts. -/

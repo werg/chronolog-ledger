@@ -1,4 +1,4 @@
-import ChronologLedger.Kernel
+import ChronologLedger.Enter
 import ChronologLedger.Accounting
 
 /-!
@@ -47,7 +47,7 @@ theorem refused_unchanged (c : BatchContext) (s : LedgerState) (tx : TransitionI
 
 structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p : Prepared) : Prop where
   home : tx.body.logId = s.logId ∧ tx.body.domainId = s.domainId
-  bounds : withinBounds c tx.body (topicsOf tx.body p.id c.looks)
+  bounds : withinBounds c tx.body (c.uses tx.body p.id)
   shows : c.shownSize ≤ tx.body.shows
   formed : wellFormed tx
   shapes : checkRowShapes tx.body = .ok ()
@@ -55,7 +55,7 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
   admissions : checkAdmissionShapes tx.body.admissions = .ok ()
   named : txId tx.body = .ok p.id
   planned : planId tx.body = .ok p.plan
-  uses : p.uses = topicsOf tx.body p.id c.looks
+  uses : p.uses = c.uses tx.body p.id
   brought : p.brought = tx.body.programs.map fun q => (programName q, q)
   reads : readsBack tx.body = true
   first : ¬s.done tx.body.once
@@ -1021,16 +1021,93 @@ structure Step where
   tx : TransitionIntent
   did : Accepted
 
-/-- A run of accepted transitions, oldest first, each in its own context. -/
-inductive Run : LedgerState → List Step → LedgerState → Prop
-  | nil (s : LedgerState) : Run s [] s
-  | step {c : BatchContext} {s t : LedgerState} {tx : TransitionIntent} {a : Accepted} {rest : List Step}
-      (accepted : transition c s tx = .accepted a) (apart : NoCollision s tx a) (more : Run a.next rest t) :
-      Run s (⟨c, tx, a⟩ :: rest) t
+/-! ### Paying for work
 
-theorem good_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) (good : Good s) : Good t := by
+Between transitions somebody may pay for their entries (`Enter.lean`). That moves money of theirs and counts for them, and touches nothing else. -/
+
+theorem paid_accounts {s : LedgerState} (o : Owed) (covered : o.due ≤ balanceOf s.accounts (o.by_, o.asset)) (tidy : Tidy s.accounts) (P : Rows.Asset → Bool) :
+    Tidy (s.paid o).accounts ∧ inAccounts (s.paid o).accounts P = inAccounts s.accounts P := by
+  simp only [LedgerState.paid]
+  split
+  · exact ⟨tidy, rfl⟩
+  · have one := setBalance_tidy tidy (o.by_, o.asset) (balanceOf s.accounts (o.by_, o.asset) - o.due)
+    have a := setBalance_sum tidy (o.by_, o.asset) (balanceOf s.accounts (o.by_, o.asset) - o.due) P
+    have b := setBalance_sum one (o.to_, o.asset) (balanceOf (setBalance s.accounts (o.by_, o.asset) (balanceOf s.accounts (o.by_, o.asset) - o.due)) (o.to_, o.asset) + o.due) P
+    refine ⟨setBalance_tidy one _ _, ?_⟩
+    simp only at a b
+    split at a <;> simp_all <;> omega
+
+/-- **What is paid comes from whoever pays and goes to whom the config names**, and no other balance changes. -/
+theorem paid_balance {s : LedgerState} (o : Owed) (covered : o.due ≤ balanceOf s.accounts (o.by_, o.asset)) (k : AccountKey) :
+    balanceOf (s.paid o).accounts k + (if (o.by_, o.asset) = k then o.due else 0) = balanceOf s.accounts k + (if (o.to_, o.asset) = k then o.due else 0) := by
+  simp only [LedgerState.paid]
+  split
+  · simp_all
+  · simp only [balance_set]
+    by_cases a : (o.by_, o.asset) = k <;> by_cases b : (o.to_, o.asset) = k
+    · have : (o.by_, o.asset) = (o.to_, o.asset) := a.trans b.symm
+      simp only [a, b, ↓reduceIte] at *
+      omega
+    · simp only [a, b, ↓reduceIte] at *; omega
+    · have : ¬ (o.by_, o.asset) = (o.to_, o.asset) := fun e => a (e.trans b)
+      subst b
+      rw [ite_eq_right this, ite_eq_right a]; simp
+    · simp only [a, b, ↓reduceIte] at *
+
+/-- Paying makes nothing and destroys nothing. -/
+theorem paid_held {s : LedgerState} (o : Owed) (covered : o.due ≤ balanceOf s.accounts (o.by_, o.asset)) (tidy : Tidy s.accounts) (P : Rows.Asset → Bool) :
+    (s.paid o).held P = s.held P := by
+  show inAccounts _ P + _ = inAccounts _ P + _
+  rw [(paid_accounts o covered tidy P).2]; rfl
+
+theorem good_paid {s : LedgerState} (o : Owed) (covered : o.due ≤ balanceOf s.accounts (o.by_, o.asset)) (good : Good s) : Good (s.paid o) := by
+  have held := fun P => paid_held o covered good.accounts P
+  refine ⟨(paid_accounts o covered good.accounts fun _ => true).1, good.laid, ⟨fun x hx => ?_, good.lies.2⟩, fun y hy u => ?_, fun r => ?_⟩
+  · -- Whoever gets it gets of what somebody had
+    have mem : ∀ {a : Accounts} {k : AccountKey} {n : Nat}, x ∈ setBalance a k n → x ∈ a ∨ x.1 = k ∧ n ≠ 0 := by
+      intro a k n h
+      unfold setBalance at h
+      split at h
+      · exact .inl (List.mem_filter.mp h).1
+      · rename_i pos
+        simp only [put, List.mem_cons] at h
+        rcases h with rfl | h
+        · exact .inr ⟨rfl, pos⟩
+        · exact .inl (List.mem_filter.mp h).1
+    have mine : o.due ≠ 0 → ∃ y, s.known y ∧ assetOf y.what = assetOf o.asset := fun pos => by
+      have : balanceOf s.accounts (o.by_, o.asset) ≠ 0 := by omega
+      by_cases there : (o.by_, o.asset) ∈ s.accounts.map Prod.fst
+      · obtain ⟨z, hz, e⟩ := List.mem_map.mp there
+        obtain ⟨y, hy, same⟩ := good.lies.1 z hz
+        exact ⟨y, hy, by rw [same, e]⟩
+      · exact absurd (balance_absent there) this
+    simp only [LedgerState.paid] at hx
+    split at hx
+    · exact good.lies.1 x hx
+    · rename_i pos
+      rcases mem hx with h | ⟨e, _⟩
+      · rcases mem h with h | ⟨e, _⟩
+        · exact good.lies.1 x h
+        · rw [e]; exact mine pos
+      · rw [e]; exact mine pos
+  · rw [held]; exact good.units y hy u
+  · have := good.supply r
+    rw [held]; exact this
+
+/-- A run of accepted transitions, oldest first, each in its own context, and of what was paid in between. What is refused leaves nothing else, so
+    this is all that a ledger goes through (`entered_run`). -/
+inductive Run : LedgerState → List Step → List Owed → LedgerState → Prop
+  | nil (s : LedgerState) : Run s [] [] s
+  | paid {s t : LedgerState} {txs : List Step} {os : List Owed} (o : Owed) (covered : o.due ≤ balanceOf s.accounts (o.by_, o.asset)) (more : Run (s.paid o) txs os t) :
+      Run s txs (o :: os) t
+  | step {c : BatchContext} {s t : LedgerState} {tx : TransitionIntent} {a : Accepted} {rest : List Step} {os : List Owed}
+      (accepted : transition c s tx = .accepted a) (apart : NoCollision s tx a) (more : Run a.next rest os t) :
+      Run s (⟨c, tx, a⟩ :: rest) os t
+
+theorem good_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) (good : Good s) : Good t := by
   induction run with
   | nil => exact good
+  | paid o covered _ ih => exact ih (good_paid o covered good)
   | step accepted apart _ ih => exact ih (good_next good accepted apart)
 
 /-- What a step makes and destroys of some assets. -/
@@ -1039,10 +1116,11 @@ def Step.burned (x : Step) (P : Rows.Asset → Bool) : Nat := burnedOf P x.did.s
 
 /-- **Conservation over a history.** Of any assets, what lies in accounts and rows after a run, with everything it destroyed, is what
     lay there before with everything it made. -/
-theorem run_conservation {s t : LedgerState} {txs : List Step} (run : Run s txs t) (good : Good s) (P : Rows.Asset → Bool) :
+theorem run_conservation {s t : LedgerState} {txs : List Step} (run : Run s txs os t) (good : Good s) (P : Rows.Asset → Bool) :
     t.held P + (txs.map (·.burned P)).sum = s.held P + (txs.map (·.minted P)).sum := by
   induction run with
   | nil => simp
+  | paid o covered _ ih => rw [ih (good_paid o covered good), paid_held o covered good.accounts]
   | step accepted apart _ ih =>
     have one := state_conservation good (accepted_deals accepted) P
     have more := ih (good_next good accepted apart)
@@ -1052,21 +1130,23 @@ theorem run_conservation {s t : LedgerState} {txs : List Step} (run : Run s txs 
 /-! ### What happens once -/
 
 /-- **A mark stays.** What happened for good has happened in every later state. -/
-theorem marks_stay {s t : LedgerState} {txs : List Step} (run : Run s txs t) (p : Topic) {m : Mark} (kept : m.half = none)
+theorem marks_stay {s t : LedgerState} {txs : List Step} (run : Run s txs os t) (p : Topic) {m : Mark} (kept : m.half = none)
     (h : (s.marked p m).isSome = true) : (t.marked p m).isSome = true := by
   induction run with
   | nil => exact h
+  | paid _ _ _ ih => exact ih h
   | step accepted _ _ ih => exact ih (by rw [(accepted_stages accepted).nextIs]; exact (marked_next p kept).mpr (.inr h))
 
 /-- Something that every step of a kind finds undone, and leaves done, no two steps of a run do. -/
-theorem once_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) (does : Step → List (Topic × Mark))
+theorem once_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) (does : Step → List (Topic × Mark))
     (kept : ∀ x, ∀ m ∈ does x, m.2.half = none)
     (finds : ∀ {c : BatchContext} {s : LedgerState} {tx a}, transition c s tx = .accepted a → (does ⟨c, tx, a⟩).Nodup ∧ ∀ m ∈ does ⟨c, tx, a⟩, (s.marked m.1 m.2).isSome = false)
     (leaves : ∀ {c : BatchContext} {s : LedgerState} {tx a}, transition c s tx = .accepted a → ∀ m ∈ does ⟨c, tx, a⟩, ∃ y, (m.1, m.2, y) ∈ marksOf tx.body a.prepared.id a.settled) :
     (txs.flatMap does).Nodup ∧ ∀ m ∈ txs.flatMap does, (s.marked m.1 m.2).isSome = false := by
   induction run with
   | nil => simp
-  | @step c s t tx a rest accepted _ _ ih =>
+  | paid _ _ _ ih => exact ih
+  | @step c s t tx a rest os accepted _ _ ih =>
     have next : ∀ m : Topic × Mark, m.2.half = none → ((a.next.marked m.1 m.2).isSome = true ↔ (∃ y, (m.1, m.2, y) ∈ marksOf tx.body a.prepared.id a.settled) ∨ (s.marked m.1 m.2).isSome = true) := fun m k => by
       rw [(accepted_stages accepted).nextIs]; exact marked_next m.1 k
     obtain ⟨nodup, fresh⟩ := finds accepted
@@ -1087,7 +1167,7 @@ theorem once_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) (d
 
 /-- **What is for good is carried out once.** Whoever signs it and whatever statements it relies on: what members approved happens at
     most once. What has a time is in `once_until`. -/
-theorem carried_out_once {s t : LedgerState} {txs : List Step} (run : Run s txs t) :
+theorem carried_out_once {s t : LedgerState} {txs : List Step} (run : Run s txs os t) :
     ((txs.filter fun x => x.tx.body.once.until_ = none).map fun x => x.tx.body.once.mark).Nodup ∧
     ∀ x ∈ txs, x.tx.body.once.until_ = none → ¬s.done x.tx.body.once := by
   have := once_in_run run (fun x => if x.tx.body.once.until_ = none then [x.tx.body.once.mark] else []) (fun x m hm => ?_) (fun {c s tx a} h => ⟨?_, fun m hm => ?_⟩) (fun {c s tx a} h m hm => ?_)
@@ -1222,10 +1302,11 @@ theorem past_next {o : Once} {n : Nat} (time : o.until_ = some n) {c : BatchCont
     exact .inr (Nat.lt_of_lt_of_le late l)
 
 /-- **What has a time is carried out once**, too: after it was done, no later transition of a run does it again. -/
-theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) : ∀ {txs : List Step} {s t : LedgerState} {ms : Nat}, Run s txs t → Timely s ms → Forward ms txs →
+theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) : ∀ {txs : List Step} {os : List Owed} {s t : LedgerState} {ms : Nat}, Run s txs os t → Timely s ms → Forward ms txs →
     (s.done o ∨ n * 60000 < ms) → ∀ x ∈ txs, x.tx.body.once ≠ o
-  | [], _, _, _, _, _, _, _ => by simp
-  | ⟨c, tx, a⟩ :: rest, s, t, ms, .step accepted apart more, timely, ⟨later, forward⟩, past => by
+  | [], _, _, _, _, _, _, _, _ => by simp
+  | _ :: _, _ :: _, _, _, _, .paid _ _ more, timely, forward, past => once_until (o := o) time more timely forward past
+  | ⟨c, tx, a⟩ :: rest, _, s, t, ms, .step accepted apart more, timely, ⟨later, forward⟩, past => by
     have st := accepted_stages accepted
     have formed := syntax_ok st.syntaxOk
     intro x hx

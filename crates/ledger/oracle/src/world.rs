@@ -4,13 +4,13 @@ use crate::entries;
 use crate::host::{Fact, Host, Known, Place, Shelf, State, Verify, Wants};
 use crate::Rowed;
 use chronolog_tree::nodes::Nodes;
+use chronolog_tree::seat::{slots_bytes, Person};
 use chronolog_tree::{layout, Edit, Error, Store, What};
 use ledger::cbor::{decode, write_bytes, Cbor, Malformed, Read};
 use ledger::entry::ShownEntry;
 use ledger::findings::{Above, TopicRoot};
 use ledger::ids::Id;
 use ledger::imports::ShownPart;
-use ledger::judge::ACCEPTED;
 use ledger::messages::{Fields, Map};
 use ledger::state::{Fault, Rule, Stop, Table, Topic};
 use ledger::tree::{path, Part, Tree};
@@ -169,9 +169,9 @@ impl World {
         let mut done = self.host.run(&mut self.shelf, place, &before, std::slice::from_ref(fact), wants);
         let judged = done.judged.remove(0);
         let shown = shows.then(|| Seen { above: self.above(at, &done.topics, &done.state), witness: done.trace.remove(0).witness.unwrap_or_default().into() });
-        // What was refused leaves everything as it was
-        let state = if judged.code == ACCEPTED { self.keep(done.state, done.made) } else { at };
-        Ran { code: judged.code, stage: judged.stage, fuel: judged.fuel, state, shown }
+        // What was refused leaves everything as it was, but for what it paid
+        let state = if done.state == before { at } else { self.keep(done.state, done.made) };
+        Ran { code: judged.code, stage: judged.stage, fuel: judged.fuel, lasts: judged.lasts, state, shown }
     }
 
     /// The answer to one request: a map with its `kind` and what that takes.
@@ -231,10 +231,16 @@ impl World {
                 let is = entry.among(&log, domain, f.bytes("input")?, &f.list("others", Cbor::read)?);
                 Map::new().maybe("id", is.as_ref().map(|(id, _)| &id[..])).maybe("message", is.as_ref().map(|(_, message)| &message[..])).encode()
             }
+            // The seat that a log has for a person: its record in the list, and the two slots that one of their devices shows for a cohort
+            "seat" => {
+                let person = Person { fact: f.get("fact")?, seat: f.get("seat")?, devices: f.get("devices")?, cohorts: Vec::from([(f.get("cohort")?, f.get("until")?)]) };
+                let slots = person.show(&f.get("device")?, person.cohorts[0].0).ok_or(Malformed)?;
+                Map::new().bytes("record", &person.record(&[0; 64]).ok_or(Malformed)?).bytes("slots", &slots_bytes(&slots)).encode()
+            }
             "run" => {
                 let place = place(&mut f)?;
                 let shown: Vec<ShownPart> = f.some::<Vec<std::rc::Rc<[u8]>>>("shown")?.unwrap_or_default().into_iter().map(|b| decode(&b)).collect::<Read<_>>()?;
-                let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.maybe_bytes("author")?.map(<[u8]>::to_vec), payload: f.bytes("payload")?.into(), shown };
+                let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.maybe_bytes("author")?.map(<[u8]>::to_vec), payload: f.bytes("payload")?.into(), shown, right: None };
                 let ran = self.run(at, &place, &fact, f.get("shows")?);
                 let said = Map::new().text("code", &ran.code).text("stage", &ran.stage).number("fuel", ran.fuel).put("after", |out| out.extend(is(self, ran.state)));
                 match &ran.shown {
@@ -266,6 +272,7 @@ pub struct Ran {
     pub code: String,
     pub stage: String,
     pub fuel: u64,
+    pub lasts: bool,
     pub state: usize,
     pub shown: Option<Seen>,
 }

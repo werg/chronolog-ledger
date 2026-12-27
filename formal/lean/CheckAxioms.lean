@@ -30,6 +30,7 @@ def mainTheorems : List Name := [
   ``fuel_bounded, ``fuel_counted, ``shown_counted, ``bound_holds, ``definition_stays, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state,
   ``Allowance.row_roundtrip, ``Allowance.spend_bounds, ``Allowance.spend_zero_unchanged,
+  ``never_dearer, ``refused_leaves_payment, ``no_work_unpaid, ``free_is_shared, ``paid_balance, ``entered_run, ``entered_for_good,
   ``Allowance.spend_same_window_additive, ``Allowance.spend_next_window_resets, ``Allowance.spend_window_cap]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
@@ -79,7 +80,9 @@ def lookedAt : List Name := [
   -- That it signs nothing else; and that what was settled is what the votes shown allow, which asks nothing of any other answer
   ``Places.one_state, ``Places.one_answer,
   -- That it was not accepted
-  ``refused_unchanged,
+  ``refused_unchanged, ``refused_leaves_payment, ``entered_for_good,
+  -- Of the one outcome that this entry has
+  ``entered_run,
   -- That what a window knows of a laid row is so. It looks at the rows that one transaction names, and gets each from a replica
   ``Review.Honest,
   -- What is due is due for some row or want of the deal, and nothing is due of anything else: `okB` tells it for all by looking at those

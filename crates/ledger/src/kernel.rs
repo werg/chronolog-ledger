@@ -4,9 +4,8 @@
 use crate::accounts;
 use crate::admission::{self, AdmissionPolicy};
 use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownRow, ShownStatement, ShownTake};
-use crate::fees::{self, FeeSchedule, WorkUsage};
 use crate::findings::FINDING;
-use crate::ids::{lane_row_id, row_id, signed_payload, Amount, Id, Signature};
+use crate::ids::{lane_row_id, row_id, signed_payload, Id, Signature};
 use crate::imports::{self, ShownPart};
 use crate::state::{require, Add, Balance, Code, Fault, Host, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
@@ -58,22 +57,21 @@ pub struct Call<'a> {
     pub checkable: bool,
     /// Optional enrolled checker policy for law-governed program admission (Spec 17 §5-6).
     pub admission: Option<&'a AdmissionPolicy>,
-    /// Optional in-kernel fee schedule (`Config.fees`).
-    pub fees: Option<&'a FeeSchedule>,
+    /// What the entry counts (`work::count`).
+    pub fuel: u64,
 }
 
 pub struct Accepted {
     pub tx_id: Id,
-    pub fuel: u64,
     pub writes: Writes,
 }
 pub enum Outcome {
     Accepted(Accepted),
-    Refused { code: Code, stage: u8, fuel: u64 },
+    Refused { code: Code, stage: u8 },
 }
 
 /// What a later state or a later time may still make good, of all that is refused before the programs are asked.
-const CHANGES: [&str; 13] = [
+const CHANGES: [&str; 15] = [
     "admit:not_admitted",
     "admit:uncommitted",
     "ask:absent",
@@ -81,6 +79,8 @@ const CHANGES: [&str; 13] = [
     "ask:other_program",
     "bounds:not_checkable",
     "bounds:not_yet",
+    "fee:above_most",
+    "fee:not_covered",
     "once:too_far",
     "program:not_admitted",
     "program:not_convicted",
@@ -95,7 +95,7 @@ pub fn lasts(code: &str, stage: u8) -> bool {
 }
 
 /// Stage 1: the intent is well formed, for this ledger, and in its window.
-pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<()> {
+pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call) -> Rule<()> {
     let b = &intent.body;
     require(b.log_id == *state.log_id && &*b.domain_id == state.domain_id, "intent:wrong_domain")?;
     require(b.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n), "bounds:not_yet")?;
@@ -109,7 +109,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && b.takes.len() <= rows::MAX_TAKES
         && b.wants.len() <= rows::MAX_WANTS
         && call.named.uses.iter().len() > 0
-        && count <= call.max_fuel;
+        && call.fuel <= call.max_fuel;
     require(fits, "bounds:exceeded")?;
     require(imports::size(call.shown) <= b.shows as usize, "bounds:shown")?;
     let formed = strictly_sorted(&b.signers)
@@ -197,24 +197,28 @@ fn check_findings(state: &State, statements: &[(Id, &StatementCore)], call: &Cal
 
 /// Decide one transition. A fault is no refusal: nothing was decided.
 pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host) -> Result<Outcome, Fault> {
-    let evidence = call.findings.as_ref().map_or(&[][..], |f| f.evidence);
-    let (mut stage, fuel) = (1, work::count(&intent.body, call.bytes, evidence));
-    match run(state, intent, call, host, &mut stage, fuel) {
+    let mut stage = 1;
+    match run(state, intent, call, host, &mut stage) {
         Ok(accepted) => Ok(Outcome::Accepted(accepted)),
-        Err(Stop::Refused(code)) => Ok(Outcome::Refused { code, stage, fuel }),
+        Err(Stop::Refused(code)) => Ok(Outcome::Refused { code, stage }),
         Err(Stop::Fault(fault)) => Err(fault),
     }
 }
-fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: u64) -> Rule<Accepted> {
+/// All of stage 1. The rows that were counted: from here on only these are read, so that the outcome rests on nothing but their values.
+pub fn opens<'a>(state: &State<'a>, intent: &TransitionIntent, call: &Call<'a>) -> Rule<size::Counted<'a>> {
     let b = &intent.body;
     require(!call.checkable || work::brings(b, call.bytes) <= size::BOUND as u64, "bounds:exceeded")?;
-    syntax(state, intent, call, fuel)?;
+    syntax(state, intent, call)?;
+    let counted = size::count(state, b, call.named, call.checkable.then(|| work::brings(b, call.bytes)))?;
+    is_new(&State { tables: &counted, ..*state }, &b.once)?;
+    Ok(counted)
+}
+fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8) -> Rule<Accepted> {
+    let b = &intent.body;
     let Named { tx_id, programs: brought, uses, .. } = call.named;
     let tx_id = *tx_id;
-    // From here on only rows that were counted are read. So the outcome rests on nothing but the values of these rows
-    let counted = size::count(state, b, call.named, call.checkable.then(|| work::brings(b, call.bytes)), call.fees)?;
+    let counted = opens(state, intent, call)?;
     let state = &State { tables: &counted, ..*state };
-    is_new(state, &b.once)?;
 
     *stage = 2;
     let statements = authenticate(intent, &tx_id, call, host)?;
@@ -287,7 +291,6 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let accounts = accounts::touched(state, uses, &lying, &said)?;
     let balances = accounts.iter().map(|a| a.left()).collect::<Rule<Vec<_>>>()?;
     check_findings(state, &statements, call)?;
-    let fee_settled = fees::settle(state, uses, call.fees, &b.once.at, call.effective_time_ms, fuel, &accounts, &balances, &supplies)?;
 
     *stage = 6;
     let mut writes = Writes::default();
@@ -363,39 +366,6 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             }
         }
     }
-    if let Some(fs) = fee_settled {
-        writes.rows.insert(
-            (Topic::Account(fs.payer), Table::Work, Vec::new()),
-            Some(WorkUsage { bucket: fs.bucket, used: fs.work_after }.row()),
-        );
-        if fs.fee > 0 {
-            if let Some(bal) = fs.payer_balance_after {
-                writes.rows.insert(
-                    (Topic::Account(fs.payer), Table::Balances, fs.asset.to_vec()),
-                    Balance { amount: bal }.row(),
-                );
-            }
-            if let Some(collector) = fs.collector {
-                if collector != fs.payer {
-                    if let Some(bal) = fs.collector_balance_after {
-                        writes.rows.insert(
-                            (Topic::Account(collector), Table::Balances, fs.asset.to_vec()),
-                            Balance { amount: bal }.row(),
-                        );
-                    } else {
-                        writes
-                            .adds
-                            .entry(Topic::Account(collector))
-                            .or_default()
-                            .push(Add::Money(fs.asset, Amount::from_u128(fs.fee)));
-                    }
-                }
-            }
-            if let Some(sr) = &fs.supply_after {
-                writes.put(Topic::Supply(fs.asset), Table::Supply, &[], sr);
-            }
-        }
-    }
     counted.covers(&writes)?;
-    Ok(Accepted { tx_id, fuel, writes })
+    Ok(Accepted { tx_id, writes })
 }

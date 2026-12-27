@@ -51,6 +51,13 @@ export { balanceKey, markKey, rowKey, stateKey, topic }
 export type { RowKey }
 export type Row = readonly [...RowKey, row: Uint8Array]
 
+/** A person in a log, as its list `seats` has them, and what one of their devices shows of it: that it is theirs, and that they are in a cohort until some minute. */
+export interface Person { readonly seat: number; readonly devices: readonly Uint8Array[]; readonly cohort: number; readonly until: number; readonly device: Uint8Array }
+export function seatOf(person: Person): { readonly record: Uint8Array; readonly slots: Uint8Array } {
+  const { record, slots } = ask('seat', 0, { fact: MODULE, ...person })
+  return { record: raw(record), slots: raw(slots) }
+}
+
 /** One state of a ledger. */
 export class LedgerState {
   private constructor(private readonly at: number, readonly root: Bytes32) {}
@@ -101,7 +108,7 @@ export class LedgerState {
 
   /** One transaction more. `shows`: with what a member keeps of it for others. */
   run(rules: LedgerRules, { transaction, author, shown, ...fact }: Entered, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
-    const payload = Payload.encode({ transaction, evidence })
+    const payload = Payload.encode({ pays: null, transaction, evidence })
     const r = ask('run', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, ...fact, payload, shows, ...author && { author }, ...shown?.length && { shown: shown.map(s => ShownPart.encode(s)) } })
     const code = text(r.code), ok = code === 'accepted', state = ok ? LedgerState.of(asRecord(r.after!)) : this
     return { ok, code, stage: text(r.stage), fuel: expectTag(r.fuel!, 'uint').value, state, shown: shows ? { above: readAbove(r.above!), witness: raw(r.witness) } : null }
@@ -113,7 +120,7 @@ export interface Entered { readonly transaction: Uint8Array; readonly id: Bytes3
 export function enter(ledger: { logId: Bytes32; domainId: string }, transaction: Uint8Array, author: { readonly principalId: Uint8Array; sign(message: Uint8Array): Uint8Array }, atMs: bigint): ShownEntry {
   // A log takes it only under a topic that it touches
   const about = topic('account', Transaction.decode(transaction).intent.body.once.at)
-  const r = ask('entry', 0, { log: ledger.logId, domain: ledger.domainId, by: author.principalId, atMs, topic: about, payload: Payload.encode({ transaction, evidence: [] }) }), entry = ShownEntry.read(r.entry!)
+  const r = ask('entry', 0, { log: ledger.logId, domain: ledger.domainId, by: author.principalId, atMs, topic: about, payload: Payload.encode({ pays: null, transaction, evidence: [] }) }), entry = ShownEntry.read(r.entry!)
   return { ...entry, seal: { ...entry.seal, signature: author.sign(raw(r.message)) } }
 }
 /** The id of an entry shown with its input, in canonical CBOR, and what its author signed; null if there is none. That the signature holds is for `verify`. `others`: the leaves of its other commands, of which a ledger's entry has none. */
@@ -123,7 +130,7 @@ export function entered(ledger: { logId: Bytes32; domainId: string }, entry: Sho
 }
 /** What the program is told of a step's entry, or null if its author never signed that. */
 export function stepEntered(rules: LedgerRules, { transaction, atMs, entry, shown }: StepInput): Entered | null {
-  const is = entered(rules, entry, encodeLedgerCbor(toCbor(Payload.encode({ transaction, evidence: [] }))))
+  const is = entered(rules, entry, encodeLedgerCbor(toCbor(Payload.encode({ pays: null, transaction, evidence: [] }))))
   return is && verify(entry.by, is.message, entry.seal.signature) ? { transaction, atMs, id: is.id, author: entry.by, shown } : null
 }
 const readAbove = (v: CborVal): Above => {

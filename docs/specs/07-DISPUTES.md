@@ -120,7 +120,7 @@ From this the kernel has the entry's id, by which the effects are named, and its
 
 An entry under a pseudonym holds another, which its author signed. Programs go by the one inside, so that is the one a step shows, and the one around it is left out. `conformance/entry-seals.test.ts` checks all this against Chronolog's vectors.
 
-The evidence beside a transaction is no part of a step. An entry that carried some has another input than the step says, so in a checkable ledger no transaction may bring any.
+The evidence beside a transaction is no part of a step. An entry that carried some has another input than the step says, so in a checkable ledger no transaction may bring any. Who pays for entering a transaction (Spec 20 §2.5) stands beside it too, so a checkable ledger takes no fees: a config with both is none.
 
 ### 3.2 When the program changes
 

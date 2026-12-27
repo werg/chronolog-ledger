@@ -314,41 +314,6 @@ def admitClaimType : Digest32 := statementType "chronolog-ledger/admit-claim/v1"
 def admitRefuteType : Digest32 := statementType "chronolog-ledger/admit-refute/v1"
 def admitCommitKey (checker : PrincipalId) : ByteArray := ByteArray.empty.push 1 ++ checker
 
-/-! ## In-kernel fee schedule (`Config.fees`) -/
-
-/-- Canonical per-period work allowance and fee schedule (`crates/ledger/src/fees.rs`).
-    Canonical CBOR keys: `"asset"` (5), `"periodMs"` (8), `"collector"` (9), `"baseFuelPrice"` (13), `"freeWorkPerPeriod"` (17). -/
-structure FeeSchedule where
-  asset : ResourceId
-  periodMs : Nat
-  collector : Option PrincipalId
-  baseFuelPrice : U256
-  freeWorkPerPeriod : Nat
-  deriving DecidableEq
-def FeeSchedule.encode (f : FeeSchedule) : CborVal := fields [
-  ("asset", .bytes f.asset), ("periodMs", .uint f.periodMs),
-  ("collector", nullable .bytes f.collector),
-  ("baseFuelPrice", amountBytes f.baseFuelPrice.val),
-  ("freeWorkPerPeriod", .uint f.freeWorkPerPeriod)]
-def FeeSchedule.isValid (f : FeeSchedule) : Bool :=
-  decide (0 < f.periodMs ∧ f.baseFuelPrice.val < 2^128)
-
-/-- Per-account period work counter stored at `(Topic.account who, Slot.work, .empty)`: 16 bytes LE (`bucket`, `used`). -/
-structure PeriodWork where
-  bucket : Nat
-  used : Nat
-  deriving DecidableEq
-def encodeLeU64 (n : Nat) : ByteArray :=
-  ⟨((List.range 8).map fun i => (n >>> (8 * i)).toUInt8).toArray⟩
-def decodeLeU64 (b : ByteArray) : Nat :=
-  b.data.toList.foldr (fun x acc => x.toNat + 256 * acc) 0
-def workUsageRow (w : PeriodWork) : ByteArray :=
-  encodeLeU64 w.bucket ++ encodeLeU64 w.used
-def decodeWorkUsageRow (b : ByteArray) : Option PeriodWork :=
-  if b.size = 16 then
-    some ⟨decodeLeU64 ⟨(b.data.toList.take 8).toArray⟩, decodeLeU64 ⟨(b.data.toList.drop 8).toArray⟩⟩
-  else none
-
 /-! ## The intent -/
 
 structure IntentBody where
@@ -598,9 +563,6 @@ def admissionAct (v : CborVal) : Result AdmissionAct := do
 def admissionPolicy (v : CborVal) : Result AdmissionPolicy := do
   let [l, cs] ← record ["liars", "checkers"] v | throw invalid
   return ⟨← u32 l, ← list digest cs⟩
-def feeSchedule (v : CborVal) : Result FeeSchedule := do
-  let [a, p, c, b, f] ← record ["asset", "periodMs", "collector", "baseFuelPrice", "freeWorkPerPeriod"] v | throw invalid
-  return ⟨← digest a, ← u64 p, ← opt digest c, ← amount b, ← u64 f⟩
 def admitClaimPayload (v : CborVal) : Result AdmitClaimPayload := do
   let [l, m, p, mk, ok] ← record ["laws", "module", "proof", "marks", "passed"] v | throw invalid
   return ⟨← digest l, ← digest m, ← digest p, ← digest mk, ← flag ok⟩

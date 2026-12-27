@@ -44,7 +44,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 04** | What an ask names, the question a program gets, its answer, and the contracts there are. |
 | **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
 | **Spec 06** | How the ledger reads the rows Chronolog shows it of another log, and the bridge. |
-| **Spec 20** | Foundation completeness schemas: `UpgradeNotice`, `AdoptionPlan`, `AdoptionChunk`, `StaticStepBound`, `FeeSchedule` (Spec 12 timelock/adoption & Spec 07 §7.2 static step bounds). |
+| **Spec 20** | Foundation completeness schemas: `UpgradeNotice`, `AdoptionPlan`, `AdoptionChunk`, `StaticStepBound`; what work costs: `Fees`, `EntryPays` (Spec 12 timelock/adoption & Spec 07 §7.2 static step bounds). |
 | **Spec 21** | Full-stack on-log platform schemas: `ProofAttestation`, `ArtifactClaim`, `TrustReceipt`, `TrustPolicy`, `RegistryEntry`, `ReleaseManifest`, `WorkbenchDerivation`. |
 | **Spec 22** | Autonomous agent economy schemas: `AgentConstitution`, `AgentState`, `AgentSubtask`, `SubtaskVerdict`, `AgentWish`. |
 | **Spec 23** | Verified compute market schemas: `ComputeMarketConfig`, `ComputeProvider`, `ComputeJob`, `ZkComputeReceipt`, `TeeComputeAttestation`, `ComputeDisputeVerdict`, `FingerprintAudit`, `PromptCommitment`, `ComputeWish`. |
@@ -119,7 +119,7 @@ On the `authored-order` lane entries count in the order of their authors' times,
 
 * **A transaction's effective time** is the signed time of its entry. One dated in a time that the signers have closed is refused as `late`, and one dated too far ahead waits. A contract with a deadline is exact on the author's clock, and how far that can be set back depends on what is closed: about a second while the ledger is in use, and any time since the last entry where nobody writes ([Spec 02 §1.1](02-TEMPORAL-SEMANTICS.md)).
 * **Without a replica.** Somebody outside checks what the members certified, which is a final state (`checkShown`). Or they run the ledger's record and believe nobody (`replayRecord`).
-* **The ledger knows nothing of the log's authority.** Neither roles nor members are told to the program. Who may do what in a ledger stands in the ledger.
+* **The log's authority decides nothing in the ledger.** Who may do what there stands in the ledger, and the program is told of no roles. The one thing it can be shown is that whoever writes an entry is a member of the log, where a ledger does some work for its members for nothing ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)). That never decides whose money moves.
 
 ### 3.4 Ledgers whose members agree on an order
 

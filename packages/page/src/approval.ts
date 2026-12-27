@@ -7,7 +7,7 @@
  */
 import { checkedRows, approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import {
-  assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Goes, type Laying, type Named, type RowTerms,
+  assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Cost, type Goes, type Laying, type Named, type RowTerms,
 } from '@chronolog-ledger/core'
 import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
 import { rowPath, TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
@@ -17,6 +17,8 @@ import type { Signature } from './worker.js'
 export interface Lookup {
   asset(id: string): AssetNamed
   row(id: string): LaidRow
+  /** What the page says that entering it costs at most. */
+  readonly cost?: Cost | null
 }
 const MAX_NAME = 200
 /** An issuer may name an asset what they like. A name with the marks that names stand in here, or with something nobody sees, is shown as words. */
@@ -151,6 +153,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   if (others.length > 0) fact('Signs too', others.map(toHex).join(', '))
   if (body.validFromMs !== null) fact('Not before', timeText(body.validFromMs))
   if (body.validUntilMs !== null) fact('Until', timeText(body.validUntilMs))
+  if (look.cost) words.push({ who: 'The page says that entering this costs at most', text: `${some(look.cost.most, look.cost.asset)}, from the page's own account` })
   // Last, since every amount above gives its asset a number
   for (const [i, [id, a]] of [...seen].entries()) {
     fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}`)
@@ -176,8 +179,9 @@ const unreadable = () => new NotShown('The page asks for something that can\'t b
 export const transactionKind = (accountPrograms: readonly Uint8Array[]): ApprovalKind => ({
   kind: TRANSACTION,
   async show({ of }) {
-    const { creator, who: asked, body: bytes, assets: given, rows, names = {} } = (of ?? {}) as TransactionAsked
-    if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(bytes instanceof Uint8Array) || !Array.isArray(given)) throw unreadable()
+    const { creator, who: asked, body: bytes, assets: given, rows, names = {}, cost = null } = (of ?? {}) as TransactionAsked
+    if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(bytes instanceof Uint8Array) || !Array.isArray(given)
+      || cost !== null && !(cost.asset instanceof Uint8Array && typeof cost.most === 'bigint' && cost.most >= 0n)) throw unreadable()
     // Copies: what is shown is what is signed, whatever the page still holds
     const who = Uint8Array.from(asked)
     let body: IntentBody, assets: Map<string, AssetNamed>
@@ -191,6 +195,7 @@ export const transactionKind = (accountPrograms: readonly Uint8Array[]): Approva
     const log = toHex(body.logId), laid = new Map<string, unknown>()
     if (rows !== null) for (const { path, found, value } of checkedRows(rows, log, body.domainId).rows) if (found !== false) laid.set(pathName(path), value)
     const shown = describe(body, who, accountPrograms, {
+      cost: cost && { asset: Uint8Array.from(cost.asset), most: cost.most },
       asset(id) {
         const a = assets.get(id)
         if (!a) throw new NotShown('The page doesn\'t say which asset this is about.')

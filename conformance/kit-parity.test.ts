@@ -23,7 +23,7 @@ suite.ran = (ledger, { transaction, id, atMs, author, shown }, evidence, r) => {
   // One that a test put together, which nothing leads to; and what only a member who follows both ledgers can tell
   if (!before || r.code === 'import:not_so') return
   if (!past.has(state)) { past.set(state, before); all.push(before) }
-  const steps = [...before.steps, [Payload.encode({ transaction, evidence }), atMs, id, author ?? null, programs === 'open', maxFuel, shown ?? [], ...(admission ? [admission] : [])]], came = [...before.came, { code: r.code, fuel: r.fuel, root: toHex(r.state.root) }]
+  const steps = [...before.steps, [Payload.encode({ pays: null, transaction, evidence }), atMs, id, author ?? null, programs === 'open', maxFuel, shown ?? [], ...(admission ? [admission] : [])]], came = [...before.came, { code: r.code, fuel: r.fuel, root: toHex(r.state.root) }]
   if (!r.ok) { Object.assign(before, { steps, came, followed: false }); return }
   const after: Told = { ...before, steps, came, followed: false }
   before.followed = true

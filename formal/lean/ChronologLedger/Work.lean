@@ -66,13 +66,13 @@ def IntentBody.count (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) 
   bytesCost bytes evidence + b.work bytes + (evidence.map shownCost).sum
 
 /-- The most a transition can count, told from its bytes alone, before anything is checked and whatever they
-    are. Who puts transitions in order keeps the sum of these in bounds. -/
-def workBound (limit : Nat) (intent : ByteArray) (bytes : Nat) (evidence : List ByteArray) : Nat :=
+    are. `right`: what it costs to check what the entry shows of its author. Who puts transitions in order keeps the sum of these in bounds. -/
+def workBound (limit : Nat) (intent : ByteArray) (bytes : Nat) (evidence : List ByteArray) (right : Nat := 0) : Nat :=
   let least := bytesCost bytes evidence
   if limit < least then least
   else match decodePart Read.transitionIntent intent with
     | .error _ => least
-    | .ok x => x.body.count bytes evidence
+    | .ok x => x.body.count bytes evidence + right
 
 /-! ## How much memory it takes
 

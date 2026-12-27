@@ -31,6 +31,8 @@ choice! {
         Admitted = "admitted" { laws: Id = "laws", module: Id = "module" },
         /// Canonical review of an intent body against the ledger's state tree (Spec 18 §6, Spec 19 §5).
         Review = "review" { intent: IntentBody = "intent", principals: Vec<Id> = "principals" },
+        /// What a member still has for nothing at this time (`fees::standing`), asked for one of their devices.
+        Share = "share" { seat: u32 = "seat", now_ms: u64 = "nowMs", device: Id = "device" },
         Limits = "limits" {},
     }
 }
@@ -92,6 +94,10 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
             state.has(Topic::Program(*program), Table::Programs, &[])?.write(out);
             Ok(())
         }
+        Question::Share { seat, now_ms, device } => {
+            crate::fees::standing(state, config.fees.as_ref(), *seat, device, *now_ms)?.write(out);
+            Ok(())
+        }
         Question::Limits {} => {
             limits(config, out);
             Ok(())
@@ -119,7 +125,7 @@ fn limits(config: &Config, out: &mut Vec<u8>) {
     ];
     let bounds = |out: &mut Vec<u8>| bounds.into_iter().fold(Map::new(), |map, (name, n)| map.number(name, n as u64)).write(out);
     let map = Map::new().number("maxFuel", config.max_fuel).value("open", &(config.programs == Programs::Open));
-    map.value("checkable", &config.checkable.is_some()).put("bounds", bounds).write(out);
+    map.value("checkable", &config.checkable.is_some()).value("fees", &config.fees).put("bounds", bounds).write(out);
 }
 
 /// Rows of one answer, and the bytes after which it is full.

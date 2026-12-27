@@ -47,6 +47,8 @@ export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
 export const contentRef = (content: Uint8Array): Uint8Array =>
   prefixedHash('', encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), encodeLedgerCbor(array([bytes(content), array([])])))
 /** The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`. */
+/** What a ledger has of a member of its log lies under this, by the number of their seat there. */
+export const memberId = (seat: number): Uint8Array => prefixedHash('chronolog-ledger/member/v1', uint32be(seat))
 export const admittedId = (laws: Uint8Array, module: Uint8Array): Uint8Array =>
   prefixedHash('chronolog-ledger/admitted/v1', fixedBytes(laws), fixedBytes(module))
 /** Anti-copying commit hash for a checker's proof-check run (Spec 17 §6). */

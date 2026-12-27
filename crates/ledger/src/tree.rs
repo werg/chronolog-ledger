@@ -386,7 +386,6 @@ fn nodes(keys: Option<&StateKeys>) -> Rule<Nodes> {
 enum New {
     Gone,
     Value(Vec<u8>),
-    Record([u8; 64]),
 }
 type Encoded = Vec<(Vec<Vec<u8>>, New)>;
 /// The edits for some rows. A table that was emptied is set anew, with all of its rows.
@@ -394,14 +393,11 @@ fn encoded(written: &BTreeMap<Place, Option<Vec<u8>>>, emptied: &BTreeSet<Table>
     let single = written.iter().filter(|((table, _), _)| !emptied.contains(table)).map(|((table, key), row)| {
         let new = match row {
             None => New::Gone,
-            Some(row) => match <[u8; 64]>::try_from(&row[..]) {
-                Ok(record) if table.has_records() => New::Record(record),
-                _ => {
-                    let mut out = Vec::with_capacity(row.len() + 5);
-                    write_bytes(&mut out, row);
-                    New::Value(out)
-                }
-            },
+            Some(row) => {
+                let mut out = Vec::with_capacity(row.len() + 5);
+                write_bytes(&mut out, row);
+                New::Value(out)
+            }
         };
         (path(*table, key), new)
     });
@@ -423,7 +419,6 @@ fn edits(new: &Encoded) -> Vec<Edit<'_>> {
     let what = |new| match new {
         &New::Gone => What::Gone,
         New::Value(value) => What::Value(value),
-        New::Record(record) => What::Record(record),
     };
     new.iter().map(|(path, new)| Edit { path, what: what(new) }).collect()
 }

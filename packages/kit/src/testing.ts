@@ -146,7 +146,7 @@ export class TestLedger {
   /** Whose signatures a plan brings beside that of who enters it, by names in hex. */
   signersOf(plan: IntentPlan): string[] {
     const { transaction, evidence } = this.sign(plan)
-    return boundOf(this.rules, Payload.encode({ transaction: Transaction.encode(transaction), evidence })).signers.map(toHex)
+    return boundOf(this.rules, Payload.encode({ pays: null, transaction: Transaction.encode(transaction), evidence })).signers.map(toHex)
   }
   /**
    * Build a `ShownPart` representing rows of this ledger's state, as Chronolog's checked `shown` passes them to a reading ledger.

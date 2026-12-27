@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   AdmissionPolicy, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, SignedStatement, suppliedAsset, thingId, toCbor, toHex, toPathSteps, TransitionIntent, txId,
-  unitAsset, utf8, type Once, type ShownPart, type SignatureVerifier,
+  unitAsset, utf8, u256ToBytes, type EntryPays, type Fees, type Once, type ShownEntryRow, type ShownPart, type SignatureVerifier,
 } from '@chronolog-ledger/core'
 import { asset, buildIntent, DAY_MS, signIntent, type Asking, type AssetTerms, type IntentPlan, type LedgerId, type Party, type RowTo, type Signer, type Taking } from '@chronolog-ledger/kit'
 import { program, startRows, type Start } from '@chronolog-ledger/kit/testing'
@@ -12,7 +12,7 @@ import { inModule, Ledger, native, RUST_COMMANDS } from './rust-oracle.js'
 
 /**
  * What the Lean parity suites share. A `Scenario` is what a ledger starts from and the facts that run on it, one after
- * another; a refused one leaves the state as it was. The model in Lean and the rules in Rust get the same bytes
+ * another; a refused one leaves the state as it was, but for what it paid. The model in Lean and the rules in Rust get the same bytes
  * (`leanRows`), and `rust-parity.test.ts` sends them to the program a replica runs.
  */
 export const repeated = (n: number, b: number) => new Uint8Array(n).fill(b)
@@ -104,7 +104,7 @@ export const shownRows = (n: number, size: number, from = 0): ShownPart => ({
 
 // ---- Scenarios --------------------------------------------------------------------------------
 /** What a ledger's rules say beside its state, as far as a transition can tell. */
-export interface Binding { readonly programs: 'open' | 'genesis'; readonly maxFuel: bigint; readonly admission?: AdmissionPolicy | null }
+export interface Binding { readonly programs: 'open' | 'genesis'; readonly maxFuel: bigint; readonly admission?: AdmissionPolicy | null; readonly fees?: Fees | null }
 const BINDING: Binding = { programs: 'genesis', maxFuel: 4_000_000n, admission: null }
 
 type Mutable<T> = T extends Uint8Array ? T : T extends readonly (infer X)[] ? Mutable<X>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
@@ -126,11 +126,16 @@ export interface StepOptions {
   shown?: readonly ShownPart[]
   /** What is to show the findings among the statements. */
   evidence?: readonly Uint8Array[]
+  /** How the entry pays, and what the log's own list of members says beside it. */
+  pays?: EntryPays
+  right?: Right
   /** Change the body before it is signed. */
   edit?: (body: Draft) => void
   /** Change the signed transition. */
   tamper?: (intent: TransitionIntent) => TransitionIntent
 }
+/** Rows of the log's list of members, as Chronolog gives them to the program once it has checked them, and until when they are known to be so. */
+export type Right = readonly [throughMs: bigint, rows: readonly ShownEntryRow[]]
 export interface Step {
   name: string
   /** `accepted`, or `<code>@<stage>`; stage 0 is a transition that does not decode. Null in a generated scenario. */
@@ -141,6 +146,8 @@ export interface Step {
   transaction: Uint8Array
   evidence: readonly Uint8Array[]
   shown: readonly ShownPart[]
+  pays: EntryPays | null
+  right: Right | null
   time: bigint
   factId: Uint8Array
   author: Uint8Array | null
@@ -158,9 +165,9 @@ export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Arra
   cat(Uint8Array.of(0xa2), encode('intent'), intent, encode('statements'), listOf(statements))
 const written = <T extends object>(all: readonly (T | Uint8Array)[], of: codec.Codec<T>) => all.map(x => x instanceof Uint8Array ? x : of.encode(x))
 
-const stepOf = ({ evidence, transaction, time, factId, author, binding: b, shown }: Step) => [
-  Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel, shown,
-  ...(b.admission ? [b.admission] : []),
+const stepOf = ({ evidence, transaction, time, factId, author, binding: b, shown, pays, right }: Step) => [
+  Payload.encode({ pays, evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel, shown,
+  ...(b.fees || pays || right ? [b.admission ?? null, b.fees ? { ...b.fees, price: u256ToBytes(b.fees.price) } : null, right] : b.admission ? [b.admission] : []),
 ]
 /** What came of a plan: the things that began, by the places of the asks, and the row of each of the plan's takes that lays one. */
 export interface Done { readonly things: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
@@ -246,7 +253,7 @@ export class Scenario {
   /** Add a transition from its bytes. */
   add(name: string, intent: Uint8Array, expected: string | null, o: StepOptions = {}): void {
     const time = o.time ?? this.now, id = this.name + ' ' + this.steps.length
-    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], shown: o.shown ?? [], time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
+    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], shown: o.shown ?? [], pays: o.pays ?? null, right: o.right ?? null, time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
       transaction: transactionOf(intent, written(o.statements ?? [], SignedStatement)) }
     this.last = rowOf(this.state().step(encode(stepOf(step))) as RustRow)
     this.steps.push(step)

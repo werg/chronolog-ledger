@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { named, rustRows, type Scenario } from './ledger-fixtures.js'
+import { fees, generatedFees } from './fee-scenarios.js'
 import { generated, vectors } from './ledger-scenarios.js'
 import { generatedDeals, rowVectors } from './row-scenarios.js'
 import { alike, inModule } from './rust-oracle.js'
@@ -12,8 +13,8 @@ import { turn } from './turn.js'
  * the same count from its evidence alone. That the rules decide as Lean does is checked wherever a suite asks
  * for `leanRows`.
  */
-const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...rowVectors()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))],
-  ['generated deals', () => Array.from({ length: 8 }, (_, i) => generatedDeals(i, 40))]]
+const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...rowVectors(), ...fees()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))],
+  ['generated entries that pay', () => Array.from({ length: 8 }, (_, i) => generatedFees(i, 25))], ['generated deals', () => Array.from({ length: 8 }, (_, i) => generatedDeals(i, 40))]]
 
 it.each(cases)('answers every message alike natively and as a module: %s', async (_, make) => {
   // The program is never told of a time before the last one
@@ -24,12 +25,13 @@ it.each(cases)('answers every message alike natively and as a module: %s', async
     expect(did.messages, s.name).toBeGreaterThan(0)
     messages += did.messages
     judged += did.judged
-    steps += s.steps.length
+    // A ledger that takes fees shows nobody its steps
+    steps += s.binding.fees ? 0 : s.steps.length
     await turn()
   }
   expect(messages).toBeGreaterThan(100)
   // All but what brings evidence, cannot be read or is larger than anybody would run for others
-  expect(judged / steps).toBeGreaterThan(0.9)
+  if (steps > 0) expect(judged / steps).toBeGreaterThan(0.9)
 }, 240_000)
 
 it.each(cases)('decides alike natively and as a module: %s', async (_, make) => {

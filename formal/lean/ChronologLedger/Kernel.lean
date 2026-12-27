@@ -1,4 +1,5 @@
 import ChronologLedger.Asks
+import ChronologLedger.Fees
 
 /-!
 # The transition kernel (Spec 03)
@@ -34,8 +35,10 @@ structure LedgerState where
   admitted : AdmittedMap := []
   /-- Phase-1 anti-copying commitments by `(admittedId, checker)`. -/
   admitCommits : List ((Digest32 × PrincipalId) × Digest32) := []
-  /-- Per-account period work counters (`Table::Work`, 16 bytes LE `[bucket, used]`). -/
-  periodWork : List (PrincipalId × PeriodWork) := []
+  /-- Until when a device is known to be of a member of the log, by the member and the device. -/
+  devices : List ((Digest32 × PrincipalId) × Nat) := []
+  /-- What each member used of their share. -/
+  shares : List (Digest32 × Allowance.Row) := []
 
 /-- What this ledger can find out itself: whether a finding holds by its evidence, in its state. -/
 structure Findings where
@@ -66,11 +69,22 @@ structure BatchContext where
   bytes : Nat := 0
   /-- Optional enrolled proof-checker policy for law-governed program admission (Spec 17 §5–§6). -/
   admission : Option AdmissionPolicy := none
+  /-- What the ledger takes for work, how the entry pays, and what the log says of its author (`Enter.lean`). -/
+  fees : Option Fees := none
+  pays : Option PaysFee := none
+  right : Option Right := none
 
 def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map (·.evidence)).getD []
 def BatchContext.looks (c : BatchContext) : List PrincipalId := (c.findings.map (·.looks)).getD []
+/-- What it costs to check what the entry shows of the log's members. -/
+def BatchContext.shownRight (c : BatchContext) : Nat := if c.pays.any (·.shows) then rightWork else 0
+/-- All that the entry does with topics, with what it pays. -/
+def BatchContext.uses (c : BatchContext) (b : IntentBody) (id : Digest32) : Uses :=
+  (match c.fees, c.pays with
+    | some f, some p => feeUses f p
+    | _, _ => []).foldl Uses.use (topicsOf b id c.looks)
 /-- What the transition counts (`Work.lean`). -/
-def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence
+def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence + c.shownRight
 
 /-- How many bytes the fact shows: as many as each thing that is asked is given of it. -/
 def BatchContext.shownSize (c : BatchContext) : Nat :=
@@ -177,7 +191,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   require (∀ t ∈ b.validFromMs, t ≤ c.effectiveTimeMs) "bounds:not_yet"
   require (∀ t ∈ b.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:over"
   checkOnce b c.effectiveTimeMs
-  let uses := topicsOf b id c.looks
+  let uses := c.uses b id
   require (withinBounds c b uses) "bounds:exceeded"
   require (c.shownSize ≤ b.shows) "bounds:shown"
   require (wellFormed tx) "intent:malformed_inputs"
@@ -422,60 +436,6 @@ def receive (c : BatchContext) (s : LedgerState) (intent : ByteArray) (whole : B
     | .ok tx, true => transition c s tx
     | _, _ => .rejected Read.invalid 0 bytes
 
-/-! ## In-kernel fee settlement (`Config.fees`) -/
-
-/-- Work already used by `who` in `bucket` (0 if absent or from an earlier bucket). -/
-def periodWorkOf (pw : List (PrincipalId × PeriodWork)) (who : PrincipalId) (bucket : Nat) : Nat :=
-  match look pw who with
-  | some w => if w.bucket = bucket then w.used else 0
-  | none => 0
-
-/-- Work exceeding `free` added by a transaction consuming `fuel` on top of `workBefore`. -/
-def chargeableWork (free workBefore fuel : Nat) : Nat :=
-  (workBefore + fuel - free) - (workBefore - free)
-
-/-- Updates supply record when a positive fee is burned (`f.collector = none`). -/
-def applyFeeSupply (f : FeeSchedule) (fee : Nat) (supply : List SupplyRecord) : Result (List SupplyRecord) :=
-  if fee = 0 ∨ f.collector.isSome then .ok supply
-  else match supplyOf supply f.asset with
-    | none => .ok supply
-    | some sr =>
-      if fee ≤ sr.circulating then
-        if sr.totalBurned + fee < 2^128 then
-          let sr' : SupplyRecord := { sr with circulating := sr.circulating - fee, totalBurned := sr.totalBurned + fee }
-          .ok (sr' :: supply.filter (·.resourceId ≠ f.asset))
-        else .error "fee:overflow"
-      else .error "fee:insufficient_balance"
-
-/-- Applies `FeeSchedule` settlement to a post-deal `LedgerState`, returning `(nextState, burnedFee)`. -/
-def applyFee (f : FeeSchedule) (payer : PrincipalId) (atMs fuel : Nat) (s : LedgerState) : Result (LedgerState × Nat) := do
-  require (f.isValid = true) "fee:overflow"
-  let bucket := atMs / f.periodMs
-  let workBefore := periodWorkOf s.periodWork payer bucket
-  let workAfter := workBefore + fuel
-  require (workAfter < 2^64) "fee:overflow"
-  let chargeable := chargeableWork f.freeWorkPerPeriod workBefore fuel
-  let fee := chargeable * f.baseFuelPrice.val
-  require (fee < 2^128) "fee:overflow"
-  let accts ← applyFeeAccounts f payer fee s.accounts
-  let sup ← applyFeeSupply f fee s.supply
-  let pw := put s.periodWork payer ⟨bucket, workAfter⟩
-  let burned := if f.collector.isNone then fee else 0
-  .ok ({ s with accounts := accts, supply := sup, periodWork := pw }, burned)
-
-/-- Transition with optional in-kernel fee schedule (`Config.fees`).
-    When `fees = none`, this is definitionally identical to `transition c s tx`. -/
-def transitionWithFees (c : BatchContext) (fees : Option FeeSchedule) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
-  match fees with
-  | none => transition c s tx
-  | some f =>
-    match transition c s tx with
-    | .rejected code stage fuel => .rejected code stage fuel
-    | .accepted a =>
-      match applyFee f tx.body.once.at_ c.effectiveTimeMs a.fuel a.next with
-      | .error code => .rejected code 5 a.fuel
-      | .ok (next', _) => .accepted { a with next := next' }
-
 /-- The state after a transition, accepted or not. -/
 def Outcome.state (s : LedgerState) : Outcome → LedgerState
   | .accepted a => a.next
@@ -494,7 +454,7 @@ def Outcome.fuel : Outcome → Nat
 
 /-- What a later state or a later time may still make good, of all that is refused before the programs are asked. -/
 def changes : List String :=
-  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "program:not_admitted", "program:not_convicted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
+  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "fee:above_most", "fee:not_covered", "once:too_far", "program:not_admitted", "program:not_convicted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
 /-- Whether a refusal is for good (`refused_for_good`). -/
 def lasts (code : String) (stage : Nat) : Bool := stage ≤ 3 ∧ code ∉ changes
 
@@ -519,7 +479,8 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
     ← s.admitted.mapM fun (id, r) => row (.admitted id) .admitted .empty r.encode,
     ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm),
-    s.periodWork.map fun (p, w) => (.account p, Slot.work.key .empty, .bytes (workUsageRow w))]
+    s.devices.map fun ((id, device), until_) => (.member id, Slot.devices.key device, .bytes (lowestFirst 8 until_)),
+    s.shares.map fun (id, r) => (.member id, Slot.work.key .empty, .bytes ⟨(Allowance.encodeRow r).toArray⟩)]
 
 /-- The rows by topic, each topic once. -/
 def LedgerState.tables (s : LedgerState) : Result Tables := do

@@ -186,13 +186,15 @@ One type has no signer: a **finding** (`chronolog-ledger/finding/v1`), which the
 Whoever something is taken from has a say, and the kernel derives who that is from the rows. A person says it by signing. A thing says it by its program's answer to an ask, and a take in its name comes from there and from nowhere else. An ask for a thing that isn't needed does no harm: its program can still refuse.
 
 #### The six stages
-`transition(state, intent, call, host)` (`crates/ledger/src/kernel.rs`) is the kernel. The first check that fails decides the code; it is reported with its stage, and the state stays as it was. The kernel knows no module.
+`transition(state, intent, call, host)` (`crates/ledger/src/kernel.rs`) is the kernel. The first check that fails decides the code; it is reported with its stage, and the state stays as it was, but for what the entry paid. The kernel knows no module.
 
 ```text
 Stage 0  Bytes
   no more than maxFuel, before anything is decoded                    bounds:exceeded
   the intent, the statements, what is shown and the evidence decode   codec:invalid_cbor
 Stage 1  Form
+  where work costs something (Spec 20 §2.5), it says how it pays        fee:not_taken | fee:not_offered | fee:not_by_author |
+                                                                      fee:right_not_shown
   in a checkable ledger, nothing of its home that isn't so there, and
   the size of its step (Spec 07 §7)                                   import:not_checkable | bounds:not_checkable
   this ledger                                                         intent:wrong_domain
@@ -207,6 +209,8 @@ Stage 1  Form
   whose balance is named, and with whom the mark lies, signs or is
   asked                                                               intent:no_say
   it was not carried out before                                       once:done
+  it is paid for, no dearer than its author signed. From here on a
+  refusal leaves the payment                                          fee:right_not_shown | fee:above_most | fee:not_covered
 Stage 2  Signatures
   each signer signed the body or else the entry, and never both       auth:not_signed | auth:signed_twice | auth:invalid_signature
   each named statement: digest, ledger, shape, and every signature    statement:mismatch | statement:wrong_domain | statement:malformed
@@ -233,7 +237,7 @@ Stage 6  What is written: balances, rows, supplies, definitions, programs, what 
 * Every program of a transition is told the same. There are no calls and no writes, so there is no reentrancy.
 * The kernel reads rows only through what was counted before. A row that was forgotten is a fault, and never a silent read. A fault is no refusal: nothing was decided.
 * What it counts is reported on refusal too.
-* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came in stages 0 to 3 and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`ask:absent`, `ask:other_program`, `row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `bounds:not_checkable`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the programs answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same program and config (`refused_for_good` in Lean, for any programs). So nobody who votes has to wait for it.
+* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came in stages 0 to 3 and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`ask:absent`, `ask:other_program`, `row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `bounds:not_checkable`) or whoever pays (`fee:above_most`, `fee:not_covered`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the programs answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same program and config (`refused_for_good` in Lean, for any programs). One that has paid is never reported so, since its payment rests on where it stands. So nobody who votes has to wait for it.
 
 #### What a transition counts
 Everything whose size the sender chooses costs replicas work, not only programs. So all of it has a price, in *units* of 500 instructions, and the binding's `maxFuel` bounds the sum (`crates/ledger/src/work.rs`, `formal/lean/ChronologLedger/Work.lean`):
@@ -241,6 +245,7 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 | What | Price |
 |---|---:|
 | An entry, also one that cannot be read | 5,000 |
+| Showing that its author is a member of the log (Spec 20 §2.5) | 20,000 |
 | Each byte of the intent and the statements, and each byte of other logs that it says it shows (`shows`), once and then once more for each ask. Every signature brings 3,309 of them | 1 |
 | Each byte of evidence | 3 |
 | Each row, take, want and definition, each row that an ask reads, may pay or may lay, and each that an admission writes | 1,000 |
@@ -405,7 +410,7 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 | **Once.** No intention is carried out twice, marks stay | `carried_out_once`, `once_until`, `marks_stay` |
 | **Leave.** Every signer signed the body or the entry and never both; every statement was signed by all it names. A mark lies only with a signer, or with a thing whose program took it | `signers_signed`, `author_unsigned`, `statements_signed`, `once_by_leave` |
 | Everybody in whose name something is taken gave leave for that very take, by signing or by an answer that has it. A balance falls only by its owner's leave | `takes_by_leave`, `account_by_owner`, `balance_falls_by_leave` |
-| **What was shown.** No more leaves somebody in a transaction than the approval window showed, and over any history no more than it showed in all they said yes to, each once ([Spec 18](18-END-TO-END.md)) | `Review.no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, `Window.never_more_than_shown` |
+| **What was shown.** No more leaves somebody in a transaction than the approval window showed, and over any history no more than it showed in all they said yes to, each once, beside what they agreed to pay for entries of their own ([Spec 18](18-END-TO-END.md)) | `Review.no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, `Window.never_more_than_shown` |
 | Nothing is made of an asset but as its definition lets it be, and by its issuer's leave; nobody defines one in another's name; how much there is changes only by a take | `made_by_leave`, `defined_by_leave`, `issuer_decides_supply`, `supply_moved` |
 | **Things.** What counted as a thing's word is what the program it has answered to a question about this very transition. There is one exception (`WayOut`): once that program is convicted under the thing's laws, what the way out answered that these laws name ([17](17-LAWS.md) §6). What it has written, and which program it has, changes by that word alone | `answered_by_its_program`, `state_by_its_word` |
 | **Bounds.** Nothing counts more than its bound, nor past stage 1 more than the ledger allows | `fuel_counted`, `fuel_bounded`, `bound_holds` |

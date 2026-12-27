@@ -5,8 +5,10 @@ use ledger::cbor::{decode, decode_part, encode, head, whole, write_bytes, write_
 use ledger::findings::{Home, LedgerRules, TopicRoot, Transaction};
 use ledger::genesis::{start, Place};
 use ledger::ids::{hex, sha256, signed_payload, DomainId, Id, SIGNATURE_BYTES};
+use ledger::fees::{enter, Fees};
+use ledger::imports::Right;
 use ledger::judge::{finding_holds, Fact};
-use ledger::kernel::{lasts, transition, Call, Findings, Outcome, Programs};
+use ledger::kernel::{lasts, Call, Findings, Programs};
 use ledger::messages::{judge_message, read_verdict, stage, Shown};
 use ledger::program::{bound, Bound, open_payload, Checkable, Config, ConfigFormat, Payload};
 use ledger::topics::Told;
@@ -74,6 +76,7 @@ struct Step {
     open: bool,
     max_fuel: u64,
     admission: Option<AdmissionPolicy>,
+    fees: Option<Fees>,
 }
 /// The public state of a ledger, with the tree of all its topics.
 pub struct Whole {
@@ -152,6 +155,11 @@ fn key(r: &mut Reader) -> Read<Key> {
     let name = r.text()?;
     Ok((topic, *Table::ALL.iter().find(|t| t.name() == name).ok_or(Malformed)?, r.bytes()?.to_vec()))
 }
+/// What the log says of a member, `[throughMs, rows]`.
+fn right(r: &mut Reader) -> Read<Right> {
+    r.tuple(2)?;
+    Ok(Right { through_ms: Cbor::read(r)?, rows: Cbor::read(r)? })
+}
 /// `[topic, table, key, row]`
 fn row(r: &mut Reader) -> Read<(Key, Vec<u8>)> {
     r.tuple(4)?;
@@ -159,7 +167,7 @@ fn row(r: &mut Reader) -> Read<(Key, Vec<u8>)> {
 }
 fn step(r: &mut Reader) -> Read<Step> {
     let n = r.array()?;
-    if n != 6 && n != 7 && n != 8 {
+    if !(6..=8).contains(&n) && n != 10 {
         return Err(Malformed);
     }
     let payload = Cbor::read(r)?;
@@ -169,8 +177,10 @@ fn step(r: &mut Reader) -> Read<Step> {
     let open = Cbor::read(r)?;
     let max_fuel = Cbor::read(r)?;
     let shown = if n >= 7 { Cbor::read(r)? } else { Vec::new() };
-    let admission = if n == 8 { Cbor::read(r)? } else { None };
-    Ok(Step { payload, fact: Fact { at_ms, id, author, shown }, open, max_fuel, admission })
+    let admission = if n >= 8 { Cbor::read(r)? } else { None };
+    let fees = if n == 10 { Cbor::read(r)? } else { None };
+    let right = if n == 10 && r.some() { Some(right(r)?) } else { None };
+    Ok(Step { payload, fact: Fact { at_ms, id, author, shown, right }, open, max_fuel, admission, fees })
 }
 fn request(r: &mut Reader) -> Read<Request> {
     r.tuple(5)?;
@@ -183,22 +193,23 @@ struct Answer {
     code: String,
     stage: u8,
     fuel: u64,
+    lasts: bool,
     /// What its bytes alone say: the most it can count, and the most memory it can take.
     most: (u64, u64),
     /// And what whoever puts entries in order is told of its topics.
     uses: Vec<Told>,
 }
 fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
-    Answer { code: code.into(), stage, fuel, most: (0, 0), uses: vec![] }
+    Answer { code: code.into(), stage, fuel, lasts: lasts(code, stage), most: (0, 0), uses: vec![] }
 }
 /// Runs a step on the state and writes what it leaves; none for a fault, which no request of the suites causes, and
 /// for a step that counts more than its bytes said.
 fn run(q: &mut Request, s: &Step, noted: &Noting) -> Option<Answer> {
-    let Bound { fuel: most, room, uses, .. } = bound(s.max_fuel, None, &s.payload);
+    let Bound { fuel: most, room, uses, .. } = bound(s.max_fuel, s.fees.as_ref(), &s.payload);
     q.state.open(uses.iter().map(|(topic, _)| *topic)).ok()?;
-    if let Ok(x) = open_payload(s.max_fuel, None, &s.payload) {
+    if let Ok(x) = open_payload(s.max_fuel, s.fees.as_ref(), &s.payload) {
         let (state, b) = (State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics }, &x.transaction.intent.body);
-        assert!(named_rows(&state, b, &x.named, None).len() <= most_rows(b, x.named.looks.len(), false), "it reaches more rows than its bytes say");
+        assert!(named_rows(&state, b, &x.named).len() <= most_rows(b, x.named.looks.len()), "it reaches more rows than its bytes say");
     }
     let (mut answer, writes) = judge(q, s, noted)?;
     answer.most = (most, room);
@@ -211,7 +222,7 @@ fn run(q: &mut Request, s: &Step, noted: &Noting) -> Option<Answer> {
 }
 /// What a step comes to, and what it would write.
 fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
-    let x = match open_payload(s.max_fuel, None, &s.payload) {
+    let x = match open_payload(s.max_fuel, s.fees.as_ref(), &s.payload) {
         Ok(x) => x,
         Err((code, fuel)) => return Some((refused(code, 0, fuel), Writes::default())),
     };
@@ -236,18 +247,16 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
         bytes: x.bytes,
         checkable: q.checkable,
         admission: s.admission.as_ref(),
-        fees: None,
+        fuel: x.fuel,
         findings: Some(Findings { evidence: &x.evidence, holds: &holds }),
     };
     let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics };
-    Some(match transition(&state, &x.transaction.intent, &call, noted).ok()? {
-        Outcome::Refused { code, stage, fuel } => (refused(&code, stage, fuel), Writes::default()),
-        Outcome::Accepted(a) => (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, most: (0, 0), uses: vec![] }, a.writes),
-    })
+    let e = enter(&state, &x.transaction.intent, &call, s.fees.as_ref(), x.pays.as_ref(), s.fact.right.as_ref(), noted).ok()?;
+    Some((Answer { code: e.code.into(), stage: e.stage, fuel: e.fuel, lasts: e.lasts, most: (0, 0), uses: vec![] }, e.writes))
 }
 fn written(q: &Request, a: &Answer) -> String {
     let uses: Vec<String> = a.uses.iter().map(|t| format!("[\"{}\",\"{}\",{}]", t.name, t.how, t.turn)).collect();
-    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"lasts\":{},\"most\":[{},{}],\"uses\":[{}],\"root\":\"{}\"}}", a.code, a.stage, a.fuel, lasts(&a.code, a.stage), a.most.0, a.most.1, uses.join(","), hex(&q.state.root()))
+    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"lasts\":{},\"most\":[{},{}],\"uses\":[{}],\"root\":\"{}\"}}", a.code, a.stage, a.fuel, a.lasts, a.most.0, a.most.1, uses.join(","), hex(&q.state.root()))
 }
 fn answer_run(raw: &[u8]) -> Option<String> {
     let mut q = whole(raw, request).ok()?;
@@ -292,7 +301,7 @@ fn answer_given(raw: &[u8]) -> Option<String> {
                 Err(code) => write_text(&mut out, code),
             }
         }
-        let looks = open_payload(s.max_fuel, None, &s.payload).map_or(Vec::new(), |x| x.named.looks);
+        let looks = open_payload(s.max_fuel, s.fees.as_ref(), &s.payload).map_or(Vec::new(), |x| x.named.looks);
         head(&mut out, 4, looks.len() as u64);
         for (thing, _) in &looks {
             write_bytes(&mut out, thing);
@@ -356,9 +365,9 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
     for s in &steps {
         let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], source: None, domain_id: q.domain_id.clone() } });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
-        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable: home, fees: None });
+        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable: home, fees: s.fees.clone() });
         let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
-        let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec(), shown: s.fact.shown.clone() };
+        let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec(), shown: s.fact.shown.clone(), right: s.fact.right.clone() };
         host.said = Some(Vec::new());
         let most = host.bound(&place, &[&fact.payload])[0].fuel;
         let mut done = host.run(shelf, &place, &state, &[fact], host::Wants { trace: shown.then_some("evidence"), ..host::Wants::default() });
@@ -371,8 +380,8 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
             let topics: Vec<TopicRoot> = done.topics.iter().map(|name| TopicRoot { name: name[..].into(), root: state.get(name).copied() }).collect();
             let rules = LedgerRules { log_id: q.log_id, domain_id: q.domain_id.clone(), config: place.config.into(), module: place.module };
             let witness = done.trace.remove(0).witness.unwrap_or_default();
-            // What nobody would run at home: evidence, which no such step has, what cannot be read, and what is over the bound
-            let brought = decode::<Payload>(&s.payload).ok().filter(|p| p.evidence.is_empty() && p.transaction.len() <= BOUND && witness.len() <= BOUND);
+            // What nobody would run at home: evidence, which no such step has, what is paid for, since a ledger that takes fees shows no steps, what cannot be read, and what is over the bound
+            let brought = decode::<Payload>(&s.payload).ok().filter(|p| p.evidence.is_empty() && s.fees.is_none() && p.pays.is_none() && s.fact.right.is_none() && p.transaction.len() <= BOUND && witness.len() <= BOUND);
             talk = match brought.filter(|p| decode_part::<Transaction>(&p.transaction).is_ok()) {
                 None => Vec::new(),
                 Some(step) => {
@@ -434,8 +443,7 @@ fn answer_prove(raw: &[u8]) -> Option<String> {
         }
         let mut value = Vec::new();
         write_bytes(&mut value, row);
-        let record = <&[u8; 64]>::try_from(&row[..]).ok().filter(|_| key.1.has_records());
-        set(&mut store, &mut tree, &path, record.map_or(What::Value(&value), What::Record))?;
+        set(&mut store, &mut tree, &path, What::Value(&value))?;
     }
     let mut proofs = Vec::new();
     for key in &keys {

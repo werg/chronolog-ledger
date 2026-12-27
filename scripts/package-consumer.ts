@@ -33,7 +33,7 @@ need(directState.balance(alice.principalId, usd.resourceId) === 42n, 'LedgerStat
 need(NodeLedgerState === LedgerState, '/node must re-export LedgerState')
 const directRules = rulesOf(TEST_LEDGER, ledgerConfig({ maxFuel: 10_000_000n, programs: 'open', checkable: null }))
 const sampleTx = ledger.transaction(send(1n))
-const directBound = boundOf(directRules, Payload.encode({ transaction: Transaction.encode(sampleTx), evidence: [] }))
+const directBound = boundOf(directRules, Payload.encode({ pays: null, transaction: Transaction.encode(sampleTx), evidence: [] }))
 need(directBound.fuel > 0n && directBound.room > 0n, 'boundOf did not return positive fuel and room')
 type _CheckProgramTypes = [Entered, HeldStep, Outcome, ShownFinding]
 const _checkTypes: _CheckProgramTypes | null = null

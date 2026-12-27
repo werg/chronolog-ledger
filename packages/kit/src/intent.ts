@@ -191,7 +191,7 @@ export function signDrawn(ledger: Pick<LedgerTerms, 'author'>, { body, ...carrie
 /** The bytes of the entry that a plan makes, with room for everybody's signature: what is still missing then is as long as this. */
 export function unsignedPayload(ledger: Pick<LedgerTerms, 'author'>, { body, evidence, ...carried }: Drawn): Uint8Array {
   const intent = { body, signatures: body.signers.map(who => is(ledger.author, who) ? null : new Uint8Array(3309)) }
-  return Payload.encode({ transaction: Transaction.encode({ intent, ...carried }), evidence })
+  return Payload.encode({ pays: null, transaction: Transaction.encode({ intent, ...carried }), evidence })
 }
 /** `payload`: in the form that the type defines. */
 export function signStatement<T>(ledger: LedgerId, typeId: Uint8Array, form: codec.Codec<T>, payload: T, signers: readonly Signer[]): SignedStatement {
