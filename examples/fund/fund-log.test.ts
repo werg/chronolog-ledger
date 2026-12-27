@@ -90,7 +90,7 @@ it('a member who may only write brings a program nobody has seen and starts a co
   const strategy = provedFund('strategy'), { net, clock, b, all, coin, ref, bob, send } = await setup(ONE)
   const owner = keySigner(bob), B = owner.principalId, corn = asset(ref, B, { name: 'corn', supply: 'fixed' }), terms: FundTerms = { of: [coin.resourceId, corn.resourceId], owner: B }
   // The log's own programs are not for Bob to bind
-  const { module, exportName, imports, builtins } = b.inForce
+  const { module, exportName, imports, builtins } = b.session.bindings()[0]!
   expect(await b.session.submitAuthority([{ relation: 'bind', domain: LEDGER_DOMAIN, topics: ['game'], module, exportName, imports, builtins, initialState: null }])).toMatchObject({ ok: false, code: 'AUTHORITY_UNAUTHORIZED' })
   await send(b, 40n)
   await net.settle()
