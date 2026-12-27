@@ -6,7 +6,7 @@
   "type": "module",
   "packageManager": "pnpm@10.12.4",
   "engines": {
-    "node": ">=22"
+    "node": ">=24.5"
   },
   "scripts": {
     "ui": "tsx packages/ui/scripts/ui.ts",
@@ -24,7 +24,7 @@
     "check:all": "node --import tsx scripts/check-all.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^24.0.0",
     "@chronolog-ledger/runtime": "workspace:*",
     "esbuild": "0.28.2",
     "lemmascript": "github:werg/LemmaScript#b47a6a97fb1a271b220d29d62e1605c9e2c2bf47",
