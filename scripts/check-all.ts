@@ -4,10 +4,10 @@
 // The repository has no CI and no remote, so this is the gate a change passes before it is
 // committed. Every step must run and pass: a missing tool, a missing artifact, a skipped, todo or
 // empty test, a Lean warning, `sorry` or unexpected axiom, an unpinned or irreproducible WASM build,
-// or a TLC result other than the expected one exits non-zero. Nothing is skipped silently.
+// or a TLC or TLA-ts result other than the expected one exits non-zero. Nothing is skipped silently.
 //
 // Steps: tools, typecheck, tests (with the suites that compare Lean and Rust required among them), Lean build and
-// axioms, WASM reproducibility, the contracts with the proofs about them, TLC over every model in formal/tla.
+// axioms, WASM reproducibility, the contracts with the proofs about them, TLC and TLA-ts over every model in formal/tla.
 //
 // Independent steps run side by side within one budget of worker threads; the tests wait for the Lean
 // build, whose oracle they run. The first failure stops everything still running.
@@ -364,6 +364,10 @@ async function checkModels(): Promise<void> {
   }
   if (digest(jar) !== TLA_TOOLS.sha256) { rmSync(jar); fail(`cached ${jar} does not match the pinned digest; removed`) }
 
+  // A second checker written apart from TLC (npm `tla`, pinned in package.json), so that a fault of one doesn't pass unseen
+  const second = join(root, 'node_modules/tla/dist/cli.js')
+  if (!existsSync(second)) fail('missing tool: TLA-ts, run `pnpm install --frozen-lockfile`')
+
   const tla = join(root, 'formal/tla')
   const configs = readdirSync(tla).filter(f => f.endsWith('.cfg')).map(f => f.slice(0, -4)).sort()
   const unlisted = configs.filter(c => !TLC_MODELS.some(m => m.config === c))
@@ -371,28 +375,40 @@ async function checkModels(): Promise<void> {
   if (unlisted.length || missing.length) fail(`TLC models out of date: unlisted ${unlisted.join(', ') || '-'}; missing ${missing.join(', ') || '-'}`)
   const before = new Set(readdirSync(tla))
 
-  /** Run one model; returns its line for the summary. */
+  /** What a checker made of a model, if that is what is expected: the states of a model that passes, the properties that one violates. */
+  function judge(checker: string, m: TlcModel, r: RunResult): { states?: string; violated: string[] } {
+    // Both count in every progress line too; the last count is the model's
+    const states = [...r.out.matchAll(/(\d[\d,]*) distinct states found/g)].at(-1)?.[1]
+    const violated = [...r.out.matchAll(/(?:Invariant|Action property|Temporal properties?) (\w+) (?:is|are|was) violated/g)].map(x => x[1] ?? '')
+    const clean = /Model checking completed\. No error has been found\./.test(r.out)
+    if (m.expect === 'ok') {
+      if (r.status !== 0 || !clean || violated.length || !states) fail(`${checker} ${m.config}: expected no error\n${r.out.slice(-3000)}`)
+      return { states, violated }
+    }
+    const expected = m.expect
+    if (clean || violated.length === 0 || !violated.every(v => expected.includes(v)))
+      fail(`${checker} ${m.config}: expected a violation of ${expected.join(' or ')}, got ${violated.join(', ') || 'none'}\n${r.out.slice(-3000)}`)
+    return { violated }
+  }
+
+  /** Run one model with both checkers; returns its line for the summary. */
   async function model(m: TlcModel): Promise<string> {
     // TLC unpacks its modules into the temporary folder, where another run would write over them
     const meta = mkdtempSync(join(tmpdir(), 'tlc-'))
     try {
       // One worker for an expected violation, so the counterexample found first is deterministic
       const threads = m.expect === 'ok' ? Math.min(2, workers) : 1
-      // Without a limit each run may take a quarter of the machine's memory
-      const r = await run('java', ['-Xmx1g', '-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, `-Djava.io.tmpdir=${meta}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
-        '-metadir', meta, '-config', `${m.config}.cfg`, `${m.spec}.tla`], { cwd: tla, threads })
-      // TLC counts in every progress line too; the last count is the model's
-      const states = [...r.out.matchAll(/(\d[\d,]*) distinct states found/g)].at(-1)?.[1] ?? '?'
-      const violated = [...r.out.matchAll(/(?:Invariant|Action property|Temporal properties?) (\w+) (?:is|are|was) violated/g)].map(x => x[1] ?? '')
-      const clean = /Model checking completed\. No error has been found\./.test(r.out)
-      if (m.expect === 'ok') {
-        if (r.status !== 0 || !clean || violated.length) fail(`TLC ${m.config}: expected no error\n${r.out.slice(-3000)}`)
-        return `${m.config} ok (${states} states)`
-      }
-      const expected = m.expect
-      if (clean || violated.length === 0 || !violated.every(v => expected.includes(v)))
-        fail(`TLC ${m.config}: expected a violation of ${expected.join(' or ')}, got ${violated.join(', ') || 'none'}\n${r.out.slice(-3000)}`)
-      return `${m.config} violates ${violated.join(', ')} (expected)`
+      const files = ['-config', `${m.config}.cfg`, `${m.spec}.tla`]
+      const [first, other] = await Promise.all([
+        // Without a limit each run may take a quarter of the machine's memory
+        run('java', ['-Xmx1g', '-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, `-Djava.io.tmpdir=${meta}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
+          '-metadir', meta, ...files], { cwd: tla, threads }).then(r => judge('TLC', m, r)),
+        // Without -noGenerateSpecTE it writes each counterexample next to the model
+        run('node', ['--max-old-space-size=1024', second, '-noGenerateSpecTE', '-workers', '1', ...files], { cwd: tla }).then(r => judge('TLA-ts', m, r)),
+      ])
+      if (first.states !== other.states) fail(`${m.config}: TLC found ${first.states} distinct states, TLA-ts ${other.states}`)
+      if (m.expect === 'ok') return `${m.config} ok (${first.states} states)`
+      return `${m.config} violates ${[...new Set([...first.violated, ...other.violated])].join(', ')} (expected)`
     } finally { rmSync(meta, { recursive: true, force: true }) }
   }
 
@@ -401,7 +417,7 @@ async function checkModels(): Promise<void> {
     // TLC may write trace specs next to the model; they are output, not sources
     for (const f of readdirSync(tla)) if (!before.has(f)) rmSync(join(tla, f), { recursive: true, force: true })
   }
-  ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…): ${tlcResults.join('; ')}`)
+  ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…) and TLA-ts agree: ${tlcResults.join('; ')}`)
 }
 
 const code = (): Promise<void>[] => [checkTypes(), checkLean().then(checkTests), checkWasm(), checkContracts()]

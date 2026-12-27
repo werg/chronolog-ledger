@@ -27,6 +27,7 @@
     "@types/node": "^22.0.0",
     "@chronolog-ledger/runtime": "workspace:*",
     "esbuild": "0.28.2",
+    "tla": "0.0.29",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
