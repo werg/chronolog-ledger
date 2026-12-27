@@ -44,6 +44,8 @@ An ordering committee has such a key (Spec 10), since a batch it has signed can'
 
 ## 3. Part B — Private Cross-Log Value Messages (Spec 15 §2)
 
+> **Not to be built.** Hidden coins do its work, and [28 §6.5](28-WHAT-IS-LEFT-TO-BUILD.md) says what stays visible. The text stays until the owner has looked at that.
+
 ### 3.1 Threat Model & Spec 15 §2 Visibility Asymmetry
 
 Standard cross-log messages ([Spec 15 §2](15-ONE-WAY-FOR-EACH-THING.md), `MultiLedgerHub`) write `out/<receiver>/<id>` on the sending log and record `crossLogMarkId(senderLogId, senderDomainId, messageId)` on the receiving log. Because `senderLogId` and `messageId` are public inputs to that mark, outsiders observing the receiving log learn which sending log and outbox row originated every claim.

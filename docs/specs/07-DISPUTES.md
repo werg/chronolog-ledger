@@ -268,6 +268,8 @@ Nobody can turn a missing row into a larger one while the transaction stays acce
 
 ## 8. The money book: what a vault checks, and what may change without it
 
+> How it gets built, with the forms and what comes before real money: [28 §3](28-WHAT-IS-LEFT-TO-BUILD.md).
+
 > **Decided by the owner on 2026-12-27. The book itself is built (§8.5); that a vault goes by it alone is not, nor is it modelled or proved.** It replaces a design in which a vault followed any change of all rules, with a reader module for each release, eight checks on every step and a conversion in pieces. Even that would have left out all money in contracts, and accounts of several devices or people are contracts. *Today* a vault knows the away ledger by all its rules and closes when they change. `LedgerSession.propose` and `endorse` refuse such a change (`VAULT_WOULD_CLOSE`) unless the caller passes `closesVault`.
 
 ### 8.1 Three layers

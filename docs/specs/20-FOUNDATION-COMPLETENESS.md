@@ -20,6 +20,8 @@ All schemas follow the Strict Ledger CBOR profile ([Spec 00 §2.3](00-CHRONOLOG-
 
 ### 2.5 What work costs: nothing, within a limit
 
+> The limit itself, worked out: [28 §5](28-WHAT-IS-LEFT-TO-BUILD.md).
+
 *Decided by the owner on 2026-12-27: the ledger's fees and its free daily share go. What takes their place is Chronolog's to build and not built. The ledger has neither any more, in no kernel and no kit.*
 
 **The ledger takes no fees and knows no members.** What an entry counts still follows from its bytes ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)), and `maxFuel` bounds each one.

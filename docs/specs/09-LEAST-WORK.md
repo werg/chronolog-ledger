@@ -1,5 +1,7 @@
 # From a payment to its finality with the least work
 
+> What of this is still to be built, and when: [28 §8](28-WHAT-IS-LEFT-TO-BUILD.md).
+
 Status: the agreed direction, 22 December 2026. **Built, in Chronolog 0.8.0 and used from there:** batch certificates and their trees of topics, checkpoints, and the order that members agree on. **Not built:** changes of who may do what in the same sequence, holds, dropping old signatures once an archive has them, one proof for a batch, and entries without a carrier. It is for ledgers under a committee first. Ordinary pages follow when the questions in section 4 are answered. It says what an ordered ledger has to do for each payment, what of today's work is only a consequence of how it was built, and what Chronolog has to change. What things cost today is in [COSTS.md](COSTS.md).
 
 It builds on Chronolog's designs `PROVEN_LOGS.md` and `STATE_TREE.md` (branch `proven-logs`) and on the study of fast proofs (spec 08, branch `proven-kernel`). The kernel in Rust is taken as given.

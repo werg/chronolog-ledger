@@ -370,6 +370,8 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 
 ## 13. Laws go down the tree
 
+> How it gets built, in four parts: [28 §4](28-WHAT-IS-LEFT-TO-BUILD.md).
+
 *Decided by the owner on 2026-12-27. Not built. The setting, what it adds up to and the letting in are Chronolog's to build, for the programs of apps and contracts alike; the ledger's own (`crates/ledger/src/admission.rs`) goes then.*
 
 **What a topic is made of** (decided by the owner on 2026-12-27, Chronolog's to build) has three parts:

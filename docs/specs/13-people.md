@@ -82,6 +82,8 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 ## 4. A payment that hides who pays whom, and how much
 
+> Where [28 §6](28-WHAT-IS-LEFT-TO-BUILD.md) differs, it holds: hidden payments are a contract, proofs are not combined, and there is no fee.
+
 *Design of 2026-12-23, attacked and sized by aba5 (`PROOFS_BY_DESIGN.md` §10.6). A trial circuit is measured, nothing else is built, and no ledger offers it (condition in §3).* Names that nobody can connect with a person are worth little while the money between them can be seen.
 
 **In one sentence:** a device makes its money ready beforehand, with a proof; paying is then only a signature.
@@ -272,6 +274,8 @@ holders: [ { owner: Id, resourceId: Id } ]                                      
 - **An id is frozen and not a human being.** Somebody with a second id has a second account, and what left before the freeze is gone.
 
 ### 6.4 Vaults
+
+> This is what is built. [28 §3.2](28-WHAT-IS-LEFT-TO-BUILD.md) changes it: a freeze away no longer holds up an exit.
 
 Home's asset and the asset that stands for it away are two assets, each with a `freezer` of its own or none. A freeze in one does nothing in the other.
 

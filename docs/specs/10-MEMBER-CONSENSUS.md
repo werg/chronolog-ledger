@@ -1,5 +1,7 @@
 # A ledger run by its own members
 
+> What of this is still to be built, and what is off the list: [28 §8](28-WHAT-IS-LEFT-TO-BUILD.md).
+
 Status: design for review, 23 December 2026. The main path is sections 3 to 7: members who are present decide, in the order of the authors' times. An agreed order (sections 8 and 9) stays as an option.
 
 | Part | State |

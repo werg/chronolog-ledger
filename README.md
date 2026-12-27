@@ -50,6 +50,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 25 | [ZK AUTO-RESEARCH](docs/specs/25-ZK-AUTO-RESEARCH.md) | *Application blueprint: curator-run private-task ZK benchmarks over core Chronolog sealed cross-domain/cross-log primitives.* Built as an example (`crates/examples/benchmark`, `examples/benchmark-demo`) with query budgets, scores that a named verifier signs, and a prize paid when the winner reveals the key. |
 | 26 | [CONFIDENTIAL MARKETS & SOLVERS](docs/specs/26-CONFIDENTIAL-MARKETS-AND-SOLVERS.md) | *How do hidden amounts, fair auctions and routing across pools work?* Built: an auction of sealed bids with one price for all winners (`crates/contracts/solver_auction`, `packages/kit/src/auction.ts`), and jobs that go to whichever solver offers most (`crates/contracts/solvers`, `packages/kit/src/solvers.ts`). Hidden amounts are design. |
 | 27 | [SEALED ENTRIES](docs/specs/27-FLAT-SEALED-ENTRIES.md) | *How can an entry stay sealed until its place is certain, and value cross between logs unseen?* The first is built as the two contracts of Spec 26; the second is a draft. |
+| 28 | [WHAT IS LEFT TO BUILD](docs/specs/28-WHAT-IS-LEFT-TO-BUILD.md) | *What is not built yet, in which order does it come, and what goes with it?* Design: rules, book and contracts as topics, vaults that check the book alone, laws down the tree, a share for each person, hidden payments, names, and the rest of all specs. |
 
 What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
 

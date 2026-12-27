@@ -25,6 +25,8 @@ Three problems sit at the frontier of resource-oriented ledgers for humans and a
 
 ## 2. Post-Quantum Confidential Rows (Hidden Amounts)
 
+> **Not to be built.** Hidden coins do its work, and [28 §6.5](28-WHAT-IS-LEFT-TO-BUILD.md) says what is lost. The text stays until the owner has looked at that.
+
 ### 2.1 Fixed-Layout 64-Byte State Record
 
 Consistent with Chronolog's `PROOFS_BY_DESIGN.md` §1.2 (*"What is shown is a record of 64 bytes in a numbered list. That is one hash step for the record, and one step a level for the path. No CBOR, no text and no map inside a proof."*), a confidential row's state-tree leaf has a fixed 64-byte layout:

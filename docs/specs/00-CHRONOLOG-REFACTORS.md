@@ -50,6 +50,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 25** | Application blueprint (examples layer, `crates/examples/benchmark`): `BenchmarkHubConfig`, `BenchmarkRecord`, `EvalSubmission`, `ZkScoreStatement`, `SaltedWasiJournalBridge`, `ResearchLineageNode`, `BenchmarkWish`. |
 | **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverJob`, `SolverWish`, `SolverAuctionWish`. |
 | **Spec 27** | Draft, not built: private value messages between logs. Sealed offers are the contracts of Spec 26: `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
+| **Spec 28** | Until they are built, and then the spec that each belongs to: the entry in layers with `Deal` and `Said`, the share of a person, the rows of `hidden`. |
 
 ### 2.2 Hash preimage registry
 

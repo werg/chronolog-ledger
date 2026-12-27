@@ -176,6 +176,8 @@ On a log Chronolog's host runs them (`examples/fund/fund-log.test.ts`, `packages
 
 ## 10. Contracts as topics below the ledger
 
+> How it gets built, with the forms and what goes: [28 §2](28-WHAT-IS-LEFT-TO-BUILD.md).
+
 *Decided by the owner on 2026-12-27. Not built: messages and gates between topics are Chronolog's to build, after its topic tree.*
 
 Today a contract's state lies in its account's topic, but for Chronolog the program of that topic is the ledger. The contract's code is known to the ledger alone, which adds, calls, exchanges and reads it by ways of its own (§2 to §5). Chronolog has all of these for topics. The second set goes.
