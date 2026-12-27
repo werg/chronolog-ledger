@@ -61,6 +61,18 @@ record! {
     Note { key: Rc<[u8]> = "key", value: Option<Rc<[u8]>> = "value", }
 }
 
+record! {
+    /// What members said to a plan that has not gone in yet. It stands under `word/` and an id that the plan names among what the account is to read: so
+    /// the plan is there for each of them to look at, and theirs counts for just that one.
+    OpenWord {
+        /// The plan's `IntentBody`, without signers and statements.
+        body: Rc<[u8]> = "body",
+        said: Vec<Id> = "said",
+        /// Until then somebody can agree to it.
+        until_ms: u64 = "untilMs",
+    }
+}
+
 choice! { Wish {
     /// It begins.
     Begin = "begin" { notes: Vec<Note> = "notes", rules: Rules = "rules", rights: Vec<NewRight> = "rights" },
@@ -78,6 +90,10 @@ choice! { Wish {
     Stop = "stop" {},
     /// Anybody may, once its time has come.
     Finish = "finish" {},
+    /// One of them agrees to a plan that others are still to agree to (`OpenWord`). It goes in once enough of them have.
+    Say = "say" { plan: Rc<[u8]> = "plan", word: Id = "word", until_ms: u64 = "untilMs" },
+    /// They don't any more. From its time on any of them may, and it is gone.
+    Unsay = "unsay" { word: Id = "word" },
     /// Other rules, and maybe another program, at once.
     Change = "change" { rules: Rules = "rules", becomes: Option<Id> = "becomes", ends: Vec<Id> = "revokes" },
 } }

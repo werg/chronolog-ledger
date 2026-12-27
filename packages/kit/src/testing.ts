@@ -142,6 +142,12 @@ export class TestLedger {
     const { transaction, evidence, shown } = this.sign(plan)
     return this.submit(transaction, evidence, shown)
   }
+  /** An intent that is drawn up already, signed by whoever it says signs it: its code, and with `keeps` its state is kept. */
+  enters(body: IntentBody, keeps = false): string {
+    const { evidence: _, ...transaction } = signTransition(this.ref, {}, this.signers, body), r = this.run(transaction, [], keeps)
+    if (keeps && r.ok) this.state = r.state
+    return r.code
+  }
   bound(payload: Uint8Array): bigint { return boundOf(this.rules, payload).fuel }
   /** Whose signatures a plan brings beside that of who enters it, by names in hex. */
   signersOf(plan: IntentPlan): string[] {

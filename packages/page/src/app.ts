@@ -4,7 +4,7 @@
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, equalBytes, feePayload, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, type Cost, type SignedFee, utf8 } from '@chronolog-ledger/core'
-import { AccountRules, AGENT_KEY, AgentState, BOOK_KEY, formatAmount, group, isReady, newOnce, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
+import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawUp, formatAmount, group, isReady, newOnce, openPlan, openPlans, pay, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY, votesOf, type LedgerTerms, type OpenPlan, type Thing } from '@chronolog-ledger/kit'
 import { LedgerSession, NoticeWatch, transitionPayload, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
 import { CONFIRM, type Confirm, type MakeWorld } from '@chronolog-ledger/ui/device'
 import { TRANSACTION } from './asked.js'
@@ -35,6 +35,12 @@ export interface PoolAbout {
   readonly assetB: { readonly name: string; readonly asset: Uint8Array }
   readonly people: readonly { readonly key: Uint8Array; readonly name: string }[]
   readonly convicted?: boolean
+}
+/** For the app of an account that several decide about (`formal/pay/Shared.lean` over `crates/contracts/account`). `people`: whom it can pay, and what its members are called. */
+export interface SharedAbout extends About {
+  readonly accountId: Uint8Array
+  readonly accountProgram: Uint8Array
+  readonly name: string
 }
 /** For the app of whoever owns an agent's purse (`formal/pay/AgentControl.lean` over `crates/contracts/agent`). */
 export interface AgentAbout extends About {
@@ -82,7 +88,7 @@ export const changeMessage = ({ decides, noticeMs, waiting }: RulesStand, short:
   return said.length === 0 ? null : `${said.join('. ')}.`
 }
 
-/** Shared Guard-backed ledger transport for `ofLedger`, `ofAccount`, `ofPool`, and `ofAgent`. */
+/** Shared Guard-backed ledger transport for `ofLedger`, `ofAccount`, `ofPool`, `ofAgent`, and `ofShared`. */
 const ledgerTransport = (
   { app, identity }: WorkerContext,
   later: (id: string, why: string | null) => Promise<void>,
@@ -311,6 +317,56 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
         promised: nat(is.encumbered), spent: nat(now > is.epoch ? 0n : is.economicSpent),
         limits: { epochMs: nat(epochMs), maxPerTx: nat(maxPerTx), longestTaskMs: nat(longestTaskMs), maxEpochDrawdown: nat(maxEpochDrawdown), minRunwayReserve: nat(minRunwayReserve), maxComputePerEpoch: nat(maxComputePerEpoch) },
         myHas: nat(mine!), ...news(),
+      } }
+    },
+  }
+}
+
+/** So much of an asset to somebody, if a plan that waits in an account is that and nothing else. */
+const paymentOf = (terms: LedgerTerms, at: Thing, resourceId: Uint8Array, { word, body, untilMs }: OpenPlan): { readonly to: Uint8Array; readonly amount: bigint } | null => {
+  try {
+    const wish = AccountWish.decode(body.asks[0]!.input)
+    if (wish.kind !== 'act' || wish.gives.length !== 1 || wish.gives[0]!.to.kind !== 'one') return null
+    const { amount, to: { principalId: to } } = wish.gives[0]! as { amount: bigint; to: { principalId: Uint8Array } }
+    const same = openPlan(word, drawUp(terms, { ...pay({ from: acting(at, {}, { word }), to, resourceId, amount }), once: { id: body.once.id } }).body)
+    return same.untilMs === untilMs && equalBytes(IntentBody.encode(same.body), IntentBody.encode(body)) ? { to, amount } : null
+  } catch { return null }
+}
+/**
+ * For an app over `Shared.rules`: what is in an account, and the payments out of it that wait for more of its members to agree. A plan that is anything but such
+ * a payment isn't shown here: the app could not say what it is.
+ */
+export const ofShared = (about: (app: LogApplicationSession) => Promise<SharedAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => (context, later) => {
+  const { app } = context
+  const { ledger, payer, base, news } = ledgerTransport(context, later, passkey, async a => {
+    const of = await about(a)
+    return { ...Object.fromEntries([...of?.people ?? []].map(p => [toHex(p.key), p.name])), ...of && { ...of.names, [toHex(of.currency.asset)]: of.currency.name, [toHex(of.accountId)]: of.name } }
+  })
+  let checked = false
+  return {
+    ...base,
+    async known() {
+      const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
+      if (!of || !key) return null
+      const me = principalId(key), at = { thing: of.accountId, program: of.accountProgram }, state = await ledger.stateOf(of.accountId), raw = state.get(toHex(RULES_KEY)), { asset } = of.currency
+      if (!raw) return null
+      if (!checked) { await hasOurDecimals(ledger, of.currency); checked = true }
+      const { own } = AccountRules.decode(raw), terms = await ledger.terms(), purse = { kind: 'balance' as const, owner: of.accountId, resourceId: asset }
+      const [has, mine] = await ledger.read(purse, { kind: 'balance', owner: me, resourceId: asset }), final = await ledger.readFinal(purse), now = BigInt(app.session.nowMs())
+      const lacks = (said: readonly Uint8Array[]) => { const left = own.threshold - votesOf(own, said); return nat(left > 0n ? left : 0n) }
+      const calls = (p: SharedAbout['people'][number]) => (of.people.some(q => q !== p && q.name === p.name) ? `${p.name} (${toHex(p.key).slice(0, 8)})` : p.name)
+      const named = (who: Uint8Array) => { const p = of.people.find(q => equalBytes(q.key, who)); return equalBytes(who, me) ? 'you' : p ? calls(p) : toHex(who).slice(0, 8) }
+      const waiting = openPlans(state).flatMap(open => {
+        const is = paymentOf(terms, at, asset, open)
+        return is === null ? [] : [{
+          id: toHex(open.word).slice(0, 16), word: toHex(open.word), once: toHex(open.body.once.id), to: toHex(is.to), much: nat(is.amount), until_: new Date(Number(open.untilMs)).toISOString().slice(0, 10),
+          said: open.said.map(named).join(', '), mine: open.said.some(who => equalBytes(who, me)), lacks: lacks([...open.said, me]), over: open.untilMs <= now,
+        }]
+      }).sort((a, b) => (a.until_ < b.until_ || a.until_ === b.until_ && a.id < b.id ? -1 : 1))
+      return { me: toHex(me), state: {
+        logId: toHex(terms.logId), domainId: terms.domainId, meKey: toHex(me), accountName: of.name, thing: toHex(of.accountId), program: toHex(of.accountProgram), asset: toHex(asset), unitName: of.currency.name,
+        has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n), lacks: lacks([me]), waiting, myHas: nat(mine!),
+        people: of.people.map(p => ({ key: toHex(p.key), id: toHex(p.key), name: calls(p), source: ['directory'] })), ...news(),
       } }
     },
   }

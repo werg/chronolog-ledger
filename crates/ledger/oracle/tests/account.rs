@@ -23,6 +23,8 @@ choice! { Wish {
     Propose = "propose" { rules: Rules = "rules" },
     Stop = "stop" {},
     Finish = "finish" {},
+    Say = "say" { plan: Bytes = "plan", word: Id = "word", until_ms: u64 = "untilMs" },
+    Unsay = "unsay" { word: Id = "word" },
     Change = "change" { rules: Rules = "rules", becomes: Option<Id> = "becomes", ends: Vec<Id> = "revokes" },
 } }
 
@@ -267,6 +269,84 @@ fn who_is_away_approves_of_one_plan() {
     assert_eq!(a.l.has(who(DAN), gold()), 5);
     // Once, and not again
     assert_ne!(a.l.step_with(ALICE, small.clone(), approval(&small, BOB, APPROVAL), &[BOB]), "accepted");
+}
+
+/// They agree on different days: what each of them says is left in the account, and counts for just the plan they looked at.
+#[test]
+fn a_word_left_in_the_account_counts_for_one_plan() {
+    let mut a = Accounts::new();
+    let board = a.begin(rules(2, &[ALICE, BOB, CAROL]), vec![]);
+    let key = |n: u8| [b"word/", &[n; 32][..]].concat();
+    // Nobody signs it yet. `n`: under which word
+    let paying = |a: &mut Accounts, n: u8, much: u64| {
+        let ask = a.ask(Some(board), &act(vec![gives(much, who(DAN))]), &[b"rules", &key(n)], &[who(DAN)]);
+        let mut plan = IntentBody { rows: vec![free(board, gold())], asks: vec![ask], signers: vec![], ..a.plan(&[ALICE]) };
+        // That it happens once is marked with the account, since nobody knows yet who enters it
+        plan.once.at = board;
+        plan
+    };
+    let say = |a: &mut Accounts, by: &[u8], n: u8, plan: &IntentBody, days: u64| {
+        let wish = Wish::Say { plan: encode(plan).into(), word: [n; 32], until_ms: a.l.now / DAY * DAY + days * DAY };
+        a.wish(by, board, &wish, &[&key(n)])
+    };
+    let unsay = |a: &mut Accounts, by: u8, n: u8| a.wish(&[by], board, &Wish::Unsay { word: [n; 32] }, &[&key(n)]);
+    let enter = |a: &mut Accounts, by: u8, plan: &IntentBody| a.l.step_by(&[by], IntentBody { signers: vec![who(by)], ..plan.clone() });
+
+    let plan = paying(&mut a, 1, 10);
+    // Who is no member has no word, and nobody says the same twice
+    assert_eq!(say(&mut a, &[DAN], 1, &plan, 5), NOT_DECIDED);
+    assert_eq!(say(&mut a, &[ALICE], 1, &plan, 5), "accepted");
+    assert_eq!(say(&mut a, &[ALICE], 1, &plan, 5), NOT_DECIDED);
+    // Under the same name nobody puts another plan, or another time
+    let more = paying(&mut a, 1, 900);
+    assert_eq!(say(&mut a, &[BOB], 1, &more, 5), "ask:no(7)");
+    assert_eq!(say(&mut a, &[BOB], 1, &plan, 6), "ask:no(7)");
+    // Hers counts for no other plan, not twice for her, and not with a stranger's
+    assert_eq!(enter(&mut a, BOB, &more), NOT_DECIDED);
+    assert_eq!(enter(&mut a, ALICE, &plan), NOT_DECIDED);
+    assert_eq!(enter(&mut a, DAN, &plan), NOT_DECIDED);
+    // Nobody takes back somebody else's
+    assert_eq!(unsay(&mut a, BOB, 1), NOT_DECIDED);
+    assert_eq!(enter(&mut a, BOB, &plan), "accepted");
+    assert_eq!(a.l.has(who(DAN), gold()), 10);
+    // It is gone with the plan, which doesn't go in again
+    assert_eq!(unsay(&mut a, ALICE, 1), "ask:no(2)");
+    assert_ne!(enter(&mut a, CAROL, &plan), "accepted");
+
+    // Taken back it counts no more
+    let plan = paying(&mut a, 2, 20);
+    assert_eq!(say(&mut a, &[ALICE], 2, &plan, 5), "accepted");
+    assert_eq!(unsay(&mut a, ALICE, 2), "accepted");
+    assert_eq!(enter(&mut a, BOB, &plan), NOT_DECIDED);
+
+    // Nor after its time, though the plan itself could still go in. Then any of them clears it away, and nobody else
+    let plan = paying(&mut a, 3, 30);
+    assert_eq!(say(&mut a, &[ALICE], 3, &plan, 1), "accepted");
+    a.l.now += DAY;
+    assert_eq!(say(&mut a, &[BOB], 3, &plan, 0), "ask:no(2)");
+    assert_eq!(enter(&mut a, BOB, &plan), NOT_DECIDED);
+    assert_eq!(unsay(&mut a, DAN, 3), NOT_DECIDED);
+    assert_eq!(unsay(&mut a, BOB, 3), "accepted");
+    assert_eq!(a.l.has(who(DAN), gold()), 10);
+
+    // Who is no member any more has no say left
+    let plan = paying(&mut a, 4, 40);
+    assert_eq!(say(&mut a, &[CAROL], 4, &plan, 5), "accepted");
+    assert_eq!(a.wish(&[ALICE, BOB], board, &Wish::Change { rules: rules(2, &[ALICE, BOB]), becomes: None, ends: vec![] }, &[b"change"]), "accepted");
+    assert_eq!(enter(&mut a, ALICE, &plan), NOT_DECIDED);
+}
+
+/// That one member of an account left a word in it is no word of that account in another one.
+#[test]
+fn a_word_in_an_account_is_not_the_accounts_word() {
+    let mut a = Accounts::new();
+    let couple = a.begin(rules(2, &[ALICE, BOB]), vec![]);
+    let firm = a.begin(Rules { own: group(1, &[couple]), wait_ms: 0, helpers: None }, vec![]);
+    let key = [b"word/", &[1; 32][..]].concat();
+    let say = Wish::Say { plan: encode(&a.plan(&[ALICE])).into(), word: [1; 32], until_ms: a.l.now + DAY };
+    let asks = vec![a.ask(Some(couple), &say, &[b"rules", &key], &[]), a.ask(Some(firm), &act(vec![gives(5, who(ALICE))]), &[b"rules"], &[who(ALICE)])];
+    let body = IntentBody { rows: vec![free(firm, gold())], asks, ..a.plan(&[ALICE]) };
+    assert_eq!(a.l.step_by(&[ALICE], body), NOT_DECIDED);
 }
 
 /// An office that goes with an asset: whoever has some of it decides, and shows that by moving it.

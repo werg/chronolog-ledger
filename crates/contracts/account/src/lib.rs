@@ -2,8 +2,8 @@
 //! give others rights to take from it within limits. And they change who they are, at once or only after a time in which it can be stopped.
 //!
 //! Who has decided, and how much a right still allows, is counted by `rights`, about which the laws are proved.
-use contract::account::{agrees, From, Group, Note, Pending, Right, Rules, Taken, Terms, Wish};
-use contract::{asset_principal, decode, record, statement_type, Amount, Gives, Goes, Id, Look, No, Question, Yes, MALFORMED};
+use contract::account::{agrees, From, Group, Note, OpenWord, Pending, Right, Rules, Taken, Terms, Wish};
+use contract::{asset_principal, decode, prefixed, record, statement_type, Amount, Gives, Goes, Id, Look, No, Puts, Question, Yes, MALFORMED};
 use rights::{decided, take, Limit, Used};
 
 const NOT_DECIDED: No = No(3);
@@ -13,6 +13,8 @@ const NO_RIGHT: No = No(6);
 const THERE_ALREADY: No = No(7);
 
 pub const MAX_MEMBERS: usize = 32;
+/// How long a plan can be that waits for others: a row of state holds 4,096 bytes, and what everybody said is in it too.
+pub const MAX_PLAN: usize = 1_536;
 /// How long a line of rights can be, from the first to the one that is used.
 pub const MAX_LINE: usize = 8;
 
@@ -20,19 +22,29 @@ fn right_key(id: &Id) -> Vec<u8> {
     [b"right/", &id[..]].concat()
 }
 
-/// Whether somebody has a say in this entry: they signed it, or a statement that approves of just this plan.
+fn word_key(id: &Id) -> Vec<u8> {
+    [b"word/", &id[..]].concat()
+}
+
+/// Whether somebody has a say in this entry: they signed it, or a statement that approves of just this plan, or they said so to the account before.
 struct Said<'a> {
     q: &'a Question,
     approval: Id,
     /// The accounts of this program that are asked before this one, and whose members agree. Only those before, so that two can't each go by the other.
     accounts: Vec<Id>,
+    /// The words that were left here for this plan, by their places.
+    words: Vec<(u32, OpenWord)>,
 }
 record! { Approval { plan: Id = "plan", } }
 impl<'a> Said<'a> {
     fn new(q: &'a Question) -> Self {
         let here = q.asks.iter().position(|a| a.thing == q.me).unwrap_or(0);
         let accounts = q.asks[..here].iter().filter(|a| a.program == q.asks[here].program && agrees(&a.input)).map(|a| a.thing).collect();
-        Self { q, approval: statement_type("chronolog-ledger/account/approval/v1"), accounts }
+        let left = q.state.iter().enumerate().filter(|(_, s)| s.at.is_none() && s.key.starts_with(b"word/"));
+        let words = left.filter_map(|(at, s)| Some((at as u32, decode::<OpenWord>(s.value.as_ref()?).ok()?)));
+        // After its time nobody's word holds any more, whatever time the plan itself names
+        let words = words.filter(|(_, w)| q.at_ms < w.until_ms && prefixed("chronolog-ledger/plan/v1", &w.body) == q.plan).collect();
+        Self { q, approval: statement_type("chronolog-ledger/account/approval/v1"), accounts, words }
     }
     fn by(&self, who: &Id) -> bool {
         let q = self.q;
@@ -40,6 +52,7 @@ impl<'a> Said<'a> {
         q.signers.contains(who)
             || q.statements.iter().any(|s| s.core.type_id == self.approval && s.core.signers.contains(who) && approves(&s.core.payload))
             || self.accounts.contains(who)
+            || self.words.iter().any(|(_, w)| w.said.contains(who))
             || q.takes.iter().any(|t| q.rows.get(t.row as usize).is_some_and(|r| r.resource_id == *who && r.owner == t.by && r.laid.is_none()))
     }
     fn group(&self, g: &Group) -> bool {
@@ -184,6 +197,16 @@ pub fn answer(q: &Question) -> Result<Yes, No> {
     a.yes.state.sort_by_key(|p| p.at);
     Ok(a.yes)
 }
+/// Members and helpers, each once.
+fn everybody(r: &Rules) -> Vec<Id> {
+    let mut all: Vec<Id> = r.own.members.iter().map(|m| m.who).collect();
+    for m in r.helpers.iter().flat_map(|g| &g.members) {
+        if !all.contains(&m.who) {
+            all.push(m.who);
+        }
+    }
+    all
+}
 /// What takes the word of the members, or of the helpers.
 fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
     let (at, there) = a.q.own::<Rules>(b"rules")?;
@@ -205,7 +228,44 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
     let (own, helpers) = (a.said.group(&rules.own), a.said.helpers(&rules));
     // What they decide happens once, whoever of them enters it
     a.yes.once = own || helpers;
+    // The plan goes in, so nothing is left to agree to
+    if own || helpers {
+        a.yes.state.extend(a.said.words.iter().map(|(at, _)| Puts { at: *at, value: None }));
+    }
     match wish {
+        Wish::Say { plan: body, word, until_ms } => {
+            let (at, there) = a.q.own::<OpenWord>(&word_key(&word))?;
+            if until_ms <= a.q.at_ms || body.len() > MAX_PLAN {
+                return Err(MALFORMED);
+            }
+            let mut w = there.unwrap_or(OpenWord { body: body.clone(), said: vec![], until_ms });
+            // Under the same name there can't be another plan than the one they looked at
+            if w.body != body || w.until_ms != until_ms {
+                return Err(THERE_ALREADY);
+            }
+            let all = everybody(&rules);
+            // Of those who left since nothing is kept
+            w.said.retain(|who| all.contains(who));
+            let new: Vec<Id> = all.iter().filter(|who| a.said.by(who) && !w.said.contains(who)).copied().collect();
+            a.need(!new.is_empty())?;
+            w.said.extend(new);
+            a.yes.put(at, &w);
+            Ok(())
+        }
+        Wish::Unsay { word } => {
+            let (at, there) = a.q.own::<OpenWord>(&word_key(&word))?;
+            let mut w = there.ok_or(MALFORMED)?;
+            let theirs: Vec<Id> = everybody(&rules).into_iter().filter(|who| a.said.by(who)).collect();
+            let (before, over) = (w.said.len(), w.until_ms <= a.q.at_ms);
+            w.said.retain(|who| !theirs.contains(who));
+            a.need(w.said.len() < before || over && !theirs.is_empty())?;
+            if over || w.said.is_empty() {
+                a.yes.drop(at);
+            } else {
+                a.yes.put(at, &w);
+            }
+            Ok(())
+        }
         Wish::Act { ends, gives, notes, wants, rights } => {
             a.need(own)?;
             for id in ends {

@@ -114,7 +114,7 @@ sigPayload = SHA-256("chronolog-ledger/tx-sig/v1" || logId || encodeUtf8LenPrefi
 planId     = SHA-256("chronolog-ledger/plan/v1" || CBOR(IntentBody without its signers and statements, and with shows 0))
 ```
 
-A statement cannot name the `txId` of a transition that relies on it, since the body names the statement. It can name the `planId`, which programs are shown. So people can agree to one exact transition, each on their own device and before it is known who else will. An `account` counts such approvals like signatures.
+A statement cannot name the `txId` of a transition that relies on it, since the body names the statement. It can name the `planId`, which programs are shown. So people can agree to one exact transition, each on their own device and before it is known who else will. An `account` counts such approvals like signatures. It counts a word left in it beforehand the same way, by the same `planId` (`say`, Spec 04): that is for people who agree on different days, and a statement for those who bring everything along in one entry.
 
 ```ts
 type Named = { kind: 'one'; principalId } | { kind: 'layer' } | { kind: 'ask'; index }   // whoever lays it; the thing that begins with ask `index`

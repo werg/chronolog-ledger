@@ -67,3 +67,5 @@ end PayChecks
 #guard_msgs in #print axioms Pool.from_press_to_ledger
 /-- info: 'AgentControl.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AgentControl.from_press_to_ledger
+/-- info: 'Shared.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shared.from_press_to_ledger

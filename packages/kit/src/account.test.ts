@@ -1,6 +1,6 @@
-import { onceId, rowId, sha256, txId, utf8 } from '@chronolog-ledger/core'
+import { onceId, rowId, sha256, toHex, txId, utf8 } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
-import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, group, join, newAccount, passOn, propose, Right, right, rightKey, RULES_KEY, rules, stop } from './account.js'
+import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, goesIn, group, join, newAccount, openPlan, openPlans, passOn, propose, Right, right, rightKey, RULES_KEY, rules, say, stop, unsay, votesOf, wordKey } from './account.js'
 import { pay } from './accounts.js'
 import { defineAsset, issue } from './assets.js'
 import { buildIntent, type IntentPlan, type Party, type Thing } from './intent.js'
@@ -51,6 +51,43 @@ it('holds the word of whoever is away for just one plan', () => {
   expect(l.outcome({ ...plan(6n), statements: [said] })).toBe(NOT_DECIDED)
   l.apply({ ...plan(5n), statements: [said] })
   expect(l.outcome({ ...plan(5n), statements: [said] })).not.toBe('accepted')
+})
+
+it('gathers their words one after the other, each for just one plan', () => {
+  const THERE = 'ask:no(7)', { l, usd, art, dollars, at } = shared(rules(group(3, A, B, C))), word = name('word'), until = 60_000n * 100n
+  const paying = (amount: bigint, more: { readonly word?: Uint8Array } = { word }) => openPlan(word, buildIntent(l.ref, { ...pay({ from: acting(at, {}, more), to: D, ...dollars(amount) }), once: { id: onceId(100, name('rent').slice(4)) } }))
+  const open = paying(20n), by = (...signers: Uint8Array[]) => ({ signers })
+  const left = () => openPlans(new Map(['word', 'other', 'third'].flatMap(w => { const key = wordKey(name(w)), row = l.state.said(at.thing, key); return row ? [[toHex(key), row] as const] : [] })))
+  expect(l.outcome(say(at, by(D), open))).toBe(NOT_DECIDED)
+  l.apply(say(at, by(A), open))
+  // The others find the plan in the account, and what they agree to is what they read there
+  expect(left()).toEqual([{ ...open, said: [A] }])
+  expect(votesOf(group(3, A, B, C), [A, B, D])).toBe(2n)
+  expect([l.outcome(say(at, by(A), open)), l.outcome(say(at, by(B), paying(21n))), l.enters(goesIn(open, B))]).toEqual([NOT_DECIDED, THERE, NOT_DECIDED])
+  l.apply(say(at, by(B), left()[0]!))
+  // Two of three: the third enters it. Nobody else can, and no other plan goes by their words
+  expect([l.enters(goesIn(open, D)), l.enters(goesIn(paying(21n), C)), l.enters(goesIn(paying(20n, {}), C))]).toEqual([NOT_DECIDED, NOT_DECIDED, NOT_DECIDED])
+  // Whoever doesn't agree any more says so, and may think again
+  l.apply(unsay(at, by(B), word))
+  expect([left()[0]!.said, l.enters(goesIn(open, C)), l.outcome(unsay(at, by(B), word)), l.outcome(unsay(at, by(D), word))]).toEqual([[A], NOT_DECIDED, NOT_DECIDED, NOT_DECIDED])
+  l.apply(say(at, by(B), open))
+  expect(l.enters(goesIn(open, C), true)).toBe('accepted')
+  expect([l.balance(dan, usd), left(), l.enters(goesIn(open, C))]).toEqual([20n, [], 'once:done'])
+
+  // Anything that an account does can wait so: here a sale, and other rules. Who left has no say in it any more
+  const other = name('other'), third = name('third'), end = { id: onceId(100, name('sale').slice(4)) }
+  const sale = openPlan(other, buildIntent(l.ref, { ...sell({ from: acting(at, {}, { word: other }), sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: untilDay(9n * DAY) }), once: end }))
+  l.apply(say(at, by(A, B), sale))
+  l.apply(change(at, by(A, B, C), rules(group(2, A, C))))
+  expect([l.enters(goesIn(sale, B)), l.enters(goesIn(sale, C), true), l.balance(at.thing, usd)]).toEqual([NOT_DECIDED, 'accepted', 380n])
+  // One that nobody needs is cleared away by any member after its time, and by nobody before
+  const late = openPlan(third, buildIntent(l.ref, { ...pay({ from: acting(at, {}, { word: third }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('late').slice(4)) } }))
+  l.apply(say(at, by(A), late))
+  expect(l.outcome(unsay(at, by(C), third))).toBe(NOT_DECIDED)
+  l.now = until
+  expect(l.outcome(say(at, by(C), late))).toBe('ask:no(2)')
+  l.apply(unsay(at, by(C), third))
+  expect(left()).toEqual([])
 })
 
 it('lets only those who decide use up an id in its name', () => {

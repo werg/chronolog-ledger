@@ -7,9 +7,10 @@ import { chromium, firefox, webkit } from 'playwright-core'
 import { loadContract, loadLedgerProgram } from '../../runtime/src/index.js'
 import { buildTry } from '../src/build.js'
 
+const CONTRACTS = { Pool: 'market', AgentControl: 'agent', Shared: 'account' } as const
 const [engine = 'chromium', shots, app = 'Pay'] = process.argv.slice(2), made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/pay/out/${name}`, import.meta.url)))
 const files = await buildTry({ program: new TextDecoder().decode(await made(`${app}.program`)), module: app, title: 'Money', release: { spec: await made(`${app}.spec.json`), release: await made(`${app}.release`) },
-  over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram(), ...(app === 'Pool' || app === 'AgentControl' ? { contract: loadContract(app === 'Pool' ? 'market' : 'agent').bytes } : {}) } } })
+  over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram(), ...(app in CONTRACTS ? { contract: loadContract(CONTRACTS[app as keyof typeof CONTRACTS]).bytes } : {}) } } })
 const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch(), page = await browser.newPage({ viewport: { width: 1600, height: 700 } }), errors: string[] = []
 if (shots) await mkdir(shots, { recursive: true })
 try {
@@ -76,6 +77,19 @@ try {
       await a.getByText('You have 50.00 points').waitFor(); await b.getByText('Stopped', { exact: true }).waitFor()
     })
     await shot('stopped')
+  } else if (app === 'Shared') {
+    await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('10.00 points', { exact: true }).waitFor(); await b.getByText('10.00 points', { exact: true }).waitFor() })
+    await step('Ada proposes a payment', async () => {
+      await pick('To', 'Bea (directory)'); await a.getByLabel('Amount', { exact: true }).fill('2.5'); await page.waitForTimeout(260); await press(a, 'Propose')
+      await agree(['Propose a payment', 'Bea (directory)', '2.50 points', 'It waits until it has 1 more vote'], 'Propose it')
+      await b.getByText('2.50 points to Bea (directory)').waitFor()
+    })
+    await shot('waits')
+    await step('Bea agrees, and it is paid', async () => {
+      await page.waitForTimeout(260); await press(b, 'Agree'); await agree(['Agree to a payment', '2.50 points', 'Ada', 'It is paid now'], 'Agree')
+      await a.getByText('7.50 points', { exact: true }).waitFor(); await b.getByText('You have 2.50 points').waitFor()
+    })
+    await shot('paid')
   } else {
     await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('50.00 points').waitFor() })
     await step('Ada pays', async () => {

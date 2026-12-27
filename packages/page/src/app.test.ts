@@ -7,8 +7,8 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
-import { fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, sha256, thingId, toHex, topic, txId } from '@chronolog-ledger/core'
-import { AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, drawUp, forDays, fundAgent, handBack, killAgent, leavePool, newAgent, newOnce, newPool, openPool, pay, PoolBook, PoolTicket, purse, sell, setAgentFrozen, ticketKey, trade, USUAL_LIMIT, type IntentPlan } from '@chronolog-ledger/kit'
+import { equalBytes, fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, sha256, signMLDSA65Sync, sigPayload, thingId, toHex, topic, txId } from '@chronolog-ledger/core'
+import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, drawUp, forDays, fundAgent, goesIn, group, handBack, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, PoolBook, PoolTicket, purse, rules as accountRules, say, sell, setAgentFrozen, ticketKey, trade, unsay, USUAL_LIMIT, type IntentPlan } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadContract, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
@@ -19,14 +19,14 @@ import { serveApp } from '@chronolog-ledger/ui/serve'
 import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog-ledger/ui/testing'
 import type { GuardStepResult } from '@chronolog-ledger/ui/workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { changeMessage, ofAccount, ofAgent, ofLedger, ofPool, type About } from './app.js'
+import { changeMessage, ofAccount, ofAgent, ofLedger, ofPool, ofShared, type About } from './app.js'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
-let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule, agentLean: AppModule
+let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule, agentLean: AppModule, sharedLean: AppModule
 beforeAll(async () => {
-  const [pays, account, pool, agent] = await Promise.all(['Pay', 'Account', 'Pool', 'AgentControl'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
+  const [pays, account, pool, agent, shared] = await Promise.all(['Pay', 'Account', 'Pool', 'AgentControl', 'Shared'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
   text = pays!
   const dir = await mkdtemp(join(tmpdir(), 'pay-'))
   const load = async (quick: boolean, module = 'Pay', of = text): Promise<AppModule> => {
@@ -35,7 +35,7 @@ beforeAll(async () => {
     await writeFile(join(dir, `${module}-${quick}.mjs`), made.device)
     return await import(/* @vite-ignore */ join(dir, `${module}-${quick}.mjs`)) as AppModule
   }
-  try { [lean, slow, accountLean, poolLean, agentLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool), await load(true, 'AgentControl', agent)] } finally { await rm(dir, { recursive: true }) }
+  try { [lean, slow, accountLean, poolLean, agentLean, sharedLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool), await load(true, 'AgentControl', agent), await load(true, 'Shared', shared)] } finally { await rm(dir, { recursive: true }) }
 }, 60_000)
 
 const closing: (() => unknown)[] = []
@@ -428,6 +428,69 @@ describe('on a ledger', () => {
     expect([texts().includes('Ledger equivocation dispute'), offered(it.places)]).toEqual([true, ['Pause agent', 'Stop agent']])
     await press('Stop agent', 'Stop agent', killAgent(at, unit, who[0], who[0]))
     expect([await purse(), (await state()).frozen, (await ledger.balances(who[0])).get(toHex(unit))]).toEqual([0n, true, 5000n])
+  }, 60_000)
+
+  it('has several people agree to a payment one after the other, each to just what stands on their sheet', async () => {
+    const program = loadContract('account'), { ada, bea, who, points, gold, app, ledger, does } = await ledgerWith(program), terms = await ledger.terms(), unit = points.resourceId, cleo = key(9)
+    const begun = await does(pay({ from: who[0], to: newAccount(program.id, accountRules(group(2, who[0], who[1]))), resourceId: unit, amount: 1000n })), at = { thing: thingId(txId(begun), 0), program: program.id }
+    const about = async () => ({ accountId: at.thing, accountProgram: program.id, name: 'Household', currency: { name: 'points', asset: unit }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }, { key: cleo, name: 'Cleo' }] })
+    const device = async (identity: typeof ada) => {
+      const world = await ofShared(about)({ app, identity }, async () => {}), it = await Trial.of(sharedLean, (await world.known())!)
+      closing.push(() => world.close(), () => it.close())
+      return { world, it, tell: async () => it.told((await world.known())!) }
+    }
+    const a = await device(ada)
+    const purse = async (owner = at.thing) => (await ledger.read({ kind: 'balance', owner, resourceId: unit }))[0], open = async () => openPlans(await ledger.stateOf(at.thing))
+    /** What the press comes to once the sheet is read; `is`: the body that the kit makes of it. */
+    const press = async ({ world, it, tell }: typeof a, button: string, says: readonly string[], is: (once: Uint8Array) => IntentBody | Promise<IntentBody>) => {
+      expect((await it.click(button))?.kind).toBe('sheet')
+      const { id, sentence } = it.guard.pendingSheet!, step = await it.guard.confirm('tab', id, ++it.press, ['sheet', onSheet(sentence)])
+      expect([sentence.title, ...sentence.fields.map(f => f.value)]).toEqual(expect.arrayContaining([...says]))
+      if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
+      const once = newOnce()
+      expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(await is(once))))
+      const why = await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })
+      it.frame = await it.guard.answered(step.command, why)
+      await tell()
+      return why
+    }
+    const waits = (once: Uint8Array, amount: bigint) => openPlan(once, drawUp(terms, { ...pay({ from: acting(at, {}, { word: once }), to: cleo, resourceId: unit, amount }), once: { id: once } }).body)
+    const tells = (plan: IntentPlan, once: Uint8Array) => drawUp(terms, { ...plan, once: { id: once } }).body
+
+    await a.it.did('Select', 'onChange', ['picks', toHex(cleo)], labelled('To'))
+    await a.it.type('Amount', '2.5')
+    expect(await press(a, 'Propose', ['Propose a payment', 'Cleo (directory)', '2.50 points', 'It waits until it has 1 more vote'], once => tells(say(at, { signers: [who[0]] }, waits(once, 250n)), once))).toBeNull()
+    expect([(await open()).map(o => o.said), await purse(), offered(a.it.places)]).toEqual([[[who[0]]], 1000n, ['Take your word back']])
+    // They think again, and propose another
+    expect(await press(a, 'Take back', ['Take your word back', '2.50 points'], async once => tells(unsay(at, { signers: [who[0]] }, (await open())[0]!.word), once))).toBeNull()
+    expect(await open()).toEqual([])
+    await a.it.did('Select', 'onChange', ['picks', toHex(cleo)], labelled('To'))
+    await a.it.type('Amount', '3')
+    await press(a, 'Propose', ['3.00 points'], once => tells(say(at, { signers: [who[0]] }, waits(once, 300n)), once))
+    // A plan that is something else than a payment in this currency is shown to nobody by this app
+    const other = newOnce()
+    await does(say(at, { signers: [who[0]] }, openPlan(other, drawUp(terms, { ...pay({ from: acting(at, {}, { word: other }), to: cleo, resourceId: gold.resourceId, amount: 1n }), once: { id: other } }).body)))
+    // In a dispute nobody can agree, and whoever did can take it back
+    const b = await device(bea), known = (await b.world.known())!, dispute = { dispute: 'Committee equivocation at height 9' }
+    expect(offered(b.it.places)).toEqual(['Agree to a payment'])
+    await b.it.told({ ...known, state: { ...(known.state as Record<string, unknown>), ...dispute } })
+    await a.it.told({ ...(await a.world.known())!, state: { ...((await a.world.known())!.state as Record<string, unknown>), ...dispute } })
+    expect([offered(b.it.places), offered(a.it.places)]).toEqual([[], ['Take your word back']])
+    await Promise.all([a.tell(), b.tell()])
+    // The other one agrees to the payment that their own app wrote anew, and enters it. What was proposed as something else stays
+    const [plan] = (await open()).filter(o => !equalBytes(o.word, other))
+    expect(await b.it.click('Agree')).toMatchObject({ kind: 'sheet', sheet: { sentence: { title: 'Agree to a payment' } } })
+    const { id, sentence } = b.it.guard.pendingSheet!, step = await b.it.guard.confirm('tab', id, ++b.it.press, ['sheet', onSheet(sentence)])
+    expect(sentence.fields.map(f => f.value)).toEqual(expect.arrayContaining(['Cleo (directory)', '3.00 points', 'Ada', 'It is paid now']))
+    if (step?.kind !== 'send') throw new Error('It was not sent')
+    const bytes = step.sign(newOnce())!
+    expect(toHex(bytes)).toBe(toHex(IntentBody.encode(goesIn(plan!, who[1]))))
+    expect((await ledger.submit({ intent: { body: IntentBody.decode(bytes), signatures: [signMLDSA65Sync(bea.signingSeed, sigPayload(terms.logId, terms.domainId, txId(IntentBody.decode(bytes))))] } }, { commandId: 'bea-agrees', keys: [bea.publicKey] })).outcome).toBe('accepted')
+    expect([await purse(), await purse(cleo), (await open()).length]).toEqual([700n, 300n, 1])
+    await a.tell()
+    await a.it.type('How much', '5')
+    expect(await press(a, 'Put money in', ['Household', '5.00 points'], once => tells(pay({ from: who[0], to: at.thing, resourceId: unit, amount: 500n }), once))).toBeNull()
+    expect(await purse()).toBe(1200n)
   }, 60_000)
 
   it('trades in a liquidity pool and lets members leave unconditionally (even under dispute/conviction)', async () => {

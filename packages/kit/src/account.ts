@@ -1,4 +1,4 @@
-import { codec, concatBytes, Gets, Gives, planId, statementType, utf8, type IntentBody, type Of, type SignedStatement } from '@chronolog-ledger/core'
+import { codec, compareBytes, concatBytes, equalBytes, fromHex, Gets, Gives, IntentBody, planId, statementType, toHex, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
 import type { Sum } from './accounts.js'
 import { signStatement, type Asking, type Deal, type IntentPlan, type LedgerId, type Party, type Signer, type Taking, type Thing } from './intent.js'
 
@@ -57,10 +57,16 @@ export const AccountWish = choice({
   end: { above: id, right: id },
   join: { members: list(Member) },
   propose: { rules: AccountRules }, stop: {}, finish: {},
+  say: { plan: raw, word: id, untilMs: u64 }, unsay: { word: id },
   change: { rules: AccountRules, becomes: nullable(id), revokes: list(id) },
 })
 export type AccountWish = Of<typeof AccountWish>
 
+/** What members said to a plan that waits for others. `body`: the plan's `IntentBody`, without signers and statements. */
+export const OpenWord = record({ body: raw, said: list(id), untilMs: u64 })
+export type OpenWord = Of<typeof OpenWord>
+
+export const WORD_KEY = utf8('word/'), wordKey = (word: Uint8Array) => concatBytes(WORD_KEY, word)
 export const RULES_KEY = utf8('rules'), CHANGE_KEY = utf8('change')
 export const rightKey = (right: Uint8Array) => concatBytes(utf8('right/'), right), noteKey = (name: string) => utf8('note/' + name)
 
@@ -87,11 +93,14 @@ export interface Speaking {
 }
 const speak = (at: Thing, by: Speaking, reads: readonly Uint8Array[], input: Asking['input']): Asking => ({ ...at, input, reads, signers: by.signers ?? [], after: by.accounts ?? [],
   shows: (by.keys ?? []).map((k): Taking => ({ from: { owner: k.holder, resourceId: k.resourceId }, amount: 1n, to: k.holder, by: k.holder })) })
-export interface Decided { readonly rights?: readonly NewRight[]; readonly revokes?: readonly Uint8Array[]; readonly notes?: Notes }
+export interface Decided {
+  /** The members agree to the plan one after the other, and what they said lies in the account under this id (`openPlan`). */
+  readonly word?: Uint8Array
+  readonly rights?: readonly NewRight[]; readonly revokes?: readonly Uint8Array[]; readonly notes?: Notes }
 /** The account, on the word of its members: pay from it, sell, set aside. Alone in a plan (`asks`) it does what `more` says, or agrees to the entry. */
 export function acting(at: Thing, by: Speaking, more: Decided = {}): Asking {
   const rights = more.rights ?? [], revokes = more.revokes ?? [], notes = notesOf(more.notes)
-  return { ...speak(at, by, [RULES_KEY, ...rights.map(r => rightKey(r.id)), ...revokes.map(rightKey), ...notes.map(n => n.key)],
+  return { ...speak(at, by, [RULES_KEY, ...rights.map(r => rightKey(r.id)), ...revokes.map(rightKey), ...notes.map(n => n.key), ...more.word ? [wordKey(more.word)] : []],
     ({ gives, wants }: Deal) => AccountWish.encode({ kind: 'act', gives, wants, rights, revokes, notes })), decides: true }
 }
 /**
@@ -124,6 +133,39 @@ export const change = (at: Thing, by: Speaking, next: AccountRules, more: { read
   const revokes = more.revokes ?? []
   return alone(at, by, [...changing, ...revokes.map(rightKey)], { kind: 'change', rules: next, becomes: more.program?.id ?? null, revokes }, more.program && { programs: [more.program.bytes] })
 }
+
+/**
+ * A plan of an account that its members agree to one after the other, each from their own device and when they like. `plan` acts for the account with a `word`
+ * (`acting`) and carries its own `once`. Whoever agrees leaves their word in the account (`say`), with the plan for the others to look at; the one whose word is
+ * enough enters the plan itself (`goesIn`). It takes one entry for each of them. Where all of them can be reached at once, `approve` brings their words along in one.
+ */
+export interface OpenPlan { readonly word: Uint8Array; readonly body: IntentBody; readonly untilMs: bigint; /** Who agreed so far. */ readonly said: readonly Uint8Array[] }
+/** What such a plan is written down as: nobody signs it yet. */
+const bare = (body: IntentBody): IntentBody => ({ ...body, signers: [], statements: [], shows: 0 })
+export const openPlan = (word: Uint8Array, drawn: IntentBody): OpenPlan => {
+  if (drawn.validUntilMs === null) throw new RangeError('account: a plan that waits for others has an end')
+  return { word, body: bare(drawn), untilMs: drawn.validUntilMs, said: [] }
+}
+/** What waits in an account, from its state. What can't be read as a plan is left out: nobody can enter it either. */
+export const openPlans = (state: ReadonlyMap<string, Uint8Array>): OpenPlan[] => {
+  const prefix = toHex(WORD_KEY)
+  return [...state].flatMap(([key, value]) => {
+    if (!key.startsWith(prefix)) return []
+    try {
+      const { body, said, untilMs } = OpenWord.decode(value)
+      return [{ word: fromHex(key.slice(prefix.length)), body: IntentBody.decode(body), said, untilMs }]
+    } catch { return [] }
+  })
+}
+/** One member's word for it, or that of several who sign this. */
+export const say = (at: Thing, by: Speaking, open: OpenPlan): IntentPlan =>
+  alone(at, by, [RULES_KEY, wordKey(open.word)], { kind: 'say', plan: IntentBody.encode(open.body), word: open.word, untilMs: open.untilMs })
+/** They don't agree any more. Once its time is over, any member clears it away with this. */
+export const unsay = (at: Thing, by: Speaking, word: Uint8Array): IntentPlan => alone(at, by, [RULES_KEY, wordKey(word)], { kind: 'unsay', word })
+/** The plan itself, signed by whoever still has to agree. */
+export const goesIn = (open: OpenPlan, ...signers: readonly Uint8Array[]): IntentBody => ({ ...open.body, signers: [...signers].sort(compareBytes) })
+/** How many votes these people have together. */
+export const votesOf = ({ members }: Group, said: readonly Uint8Array[]): bigint => members.reduce((sum, m) => sum + (said.some(s => equalBytes(s, m.who)) ? m.weight : 0n), 0n)
 
 const APPROVAL = statementType('chronolog-ledger/account/approval/v1'), Approval = record({ plan: id })
 /** A member's word for just this plan, from whoever isn't there when it goes in. It holds whoever else signs. */
