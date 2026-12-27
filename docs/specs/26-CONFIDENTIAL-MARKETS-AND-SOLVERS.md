@@ -1,6 +1,6 @@
 # Spec 26: Confidential Rows, Anti-MEV Uniform Batch Auctions & Intent Solver Competition
 
-**Status:** §3, the batch auction, is built and tested (`crates/contracts/auction`, `solver_auction`, `packages/kit/src/auction.ts`; no proofs in Lean yet). **§2 and §4 are design, not built.** A vault with hidden amounts was tried on 2026-12-26 and taken out: it believed one named signer instead of checking a proof, so that signer could have taken everything.  
+**Status:** §3, the batch auction, is built and tested (`crates/contracts/auction`, `solver_auction`, `packages/kit/src/auction.ts`), and its clearing is proved (§3.3). **§2 and §4 are design, not built.** A vault with hidden amounts was tried on 2026-12-26 and taken out: it believed one named signer instead of checking a proof, so that signer could have taken everything.  
 **Owns:** `HiddenRowCommitment`, `HiddenAmountOpening`, `ConfidentialProofEnvelope`, `ConfidentialTransferEnvelope`, `BatchRound`, `BidSlot`, `SolverAuctionWish`, `SolverIntent`, `SolverOffer`, and hash preimage tags `chronolog-ledger/{hidden-row,confidential-proof,bid-commit,solver-intent}/v1`.  
 **Depends on:** [01-COMPUTATION-AND-EVIDENCE.md](01-COMPUTATION-AND-EVIDENCE.md), [02-TEMPORAL-SEMANTICS.md](02-TEMPORAL-SEMANTICS.md), [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md), [04-PROGRAMS.md](04-PROGRAMS.md), [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md), [17-LAWS.md](17-LAWS.md), [`docs/CORE.md`](../CORE.md), and Chronolog's [`PROOFS_BY_DESIGN.md`](../../../chronolog/docs/PROOFS_BY_DESIGN.md).
 
@@ -134,6 +134,7 @@ A round has an id, a lot of `supply` of one asset, an asset to pay in, a least p
                         || be_u64(maxPriceNum) || be_u64(quantity) || salt)
    ```
    The deposit is public and is at least what the bid can cost, so whoever wants to hide the price pays in more. A round takes 6 bids (`MAX_BIDDERS`), since one ask may pay to 16 rows. In a full round a larger deposit takes the place of the smallest, which is paid back at once. So nobody can fill a round with empty bids for nothing.
+   The kit makes no bid that could never be revealed (`commitAuctionBid`): one for nothing, below the least price, or with a deposit that doesn't cover it.
 3. **Reveal (`revealBid`)**: until `revealEndMs`, the bidder says price, quantity and salt. The hash has to fit and the deposit has to cover it.
 4. **Clear (`clearRound`)**: from `revealEndMs` on, by anybody, once. Winners get their part and what is left of their deposit; everybody else, also who never revealed, has everything back; the seller gets the proceeds and what wasn't sold.
 
@@ -143,17 +144,21 @@ A round has an id, a lot of `supply` of one asset, an asset to pay in, a least p
 
 Let `PRICE_SCALE = 1_000_000` and `ceil_cost(qty, price) = (qty * price + PRICE_SCALE - 1) / PRICE_SCALE` computed in `u128` (overflow-free since `(2^64 - 1)^2 + 999_999 < 2^128 - 1`).
 
-Given `supply: u64` and a slice of `(Bid { bidder_id, max_price_num, quantity }, deposit)` pairs:
+Given `supply: u64` and a slice of `Bid { bidder_id, max_price_num, quantity, deposit }`:
 
 1. **Canonical Ordering:** Sort bids strictly by `(max_price_num DESC, bidder_id ASC, quantity DESC, deposit DESC)`.
 2. **Greedy Allocation:** Walk sorted eligible bids (`quantity > 0`, `max_price_num > 0`, `deposit >= ceil_cost(quantity, max_price_num)`), assigning `filled_qty = min(bid.quantity, remaining)` and updating `clearing_price = bid.max_price_num` whenever `filled_qty > 0`.
 3. **Uniform Pricing:** Every filled bid pays `cost = ceil_cost(filled_qty, clearing_price)` and receives `refund = deposit - cost`. Every unfilled bid pays `0` and receives `refund = deposit`.
 
-**Invariants, tested and not yet proved:**
-- **`order_independence`:** For any permutation $\pi$ of input `(bids, deposits)`, `clear_uniform_batch(supply, π(bids), π(deposits)) == clear_uniform_batch(supply, bids, deposits)` (identical `clearing_price` AND identical allocation vector). Ordering bids inside a commit window yields **zero** MEV advantage.
-- **`uniform_price_improvement`:** Every filled bidder has `clearing_price <= bid.max_price_num`, so `cost <= ceil_cost(filled_qty, bid.max_price_num) <= deposit` (individual rationality and price improvement).
-- **`supply_conservation`:** $\sum_i \text{filled\_qty}_i \le \text{supply}$, with exact equality whenever total eligible demand $\ge \text{supply}$, and seller receives $\text{supply} - \sum_i \text{filled\_qty}_i$.
-- **`deposit_conservation`:** For every bidder $i$, $\text{cost}_i + \text{refund}_i = \text{deposit}_i$, so $\sum_i \text{cost}_i + \sum_i \text{refund}_i = \sum_i \text{deposit}_i$ with zero dust trapped in the contract.
+**Proved** in Lean over the Rust itself (`crates/contracts/auction/proof/AuctionProof.lean`), for any lot, any bids and any deposits:
+- It always ends, and comes to what stands above (`round_says`).
+- **The order in which bids come in never counts** (`order_never_counts`): the price is the same and so is the list of shares. Whoever orders the entries gains nothing by it.
+- **Nobody pays more than they offered** (`fair_to_each`): each share belongs to a bid that was made and isn't larger than it asked for, everybody who gets something pays the one price, rounded up, which isn't above theirs, and whoever gets nothing pays nothing.
+- **No more is sold than there is** (`never_oversold`).
+- **Nobody is passed over** (`nobody_passed_over`): while somebody has less than they asked for, nobody served after them has anything.
+- **Nothing is lost** (`nothing_lost`, and for each share in `fair_to_each`): what everybody pays and what goes back is what was paid in.
+
+What the shell around it does with rows, times and hashes is tested and not proved, and what the kernel looks after holds whatever it answers.
 
 ### 3.4 Sealed-Until-Ordered Entries & Flat Member Consensus (Open Problem)
 

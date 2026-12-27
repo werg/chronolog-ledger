@@ -1,7 +1,7 @@
 import { codec, concatBytes, fixedBytes, prefixedHash, utf8, type Of } from '@chronolog-ledger/core'
 import { accountOf } from './accounts.js'
 import type { Asking, IntentPlan, Party, Thing } from './intent.js'
-import { dividedUp } from './sums.js'
+import { bidCost } from './sums.js'
 
 /**
  * Sealed bids for one lot, and one price for everybody who wins (`crates/contracts/solver_auction`, Spec 26 §3).
@@ -12,8 +12,6 @@ import { dividedUp } from './sums.js'
 const { amount, choice, flag, id, list, record, u64 } = codec
 
 const BID_COMMIT_TAG = 'chronolog-ledger/bid-commit/v1'
-/** What prices are over, as `auction::PRICE_SCALE`. */
-export const AUCTION_PRICE_SCALE = 1_000_000n
 /** The places of a round, as `solver_auction::MAX_BIDDERS`. */
 export const AUCTION_MAX_BIDDERS = 6
 
@@ -86,11 +84,6 @@ export const SolverAuctionWish = choice({
   },
 })
 export type SolverAuctionWish = Of<typeof SolverAuctionWish>
-
-/** Exact ceiling payment `ceil(quantity * maxPriceNum / AUCTION_PRICE_SCALE)`, matching `auction::ceil_cost`. */
-export function ceilBidCost(quantity: bigint, maxPriceNum: bigint): bigint {
-  return dividedUp(quantity * maxPriceNum, AUCTION_PRICE_SCALE)
-}
 
 /**
  * Computes the canonical 32-byte SHA-256 bid commitment matching `auction::bid_commitment`:
@@ -166,17 +159,21 @@ export interface CommitBidParams {
   readonly bidder: Party
   /** The round as it stands. */
   readonly round: AuctionRound
-  readonly commitHash: Uint8Array
+  /** What stays sealed until it is revealed. Who bids keeps it, the salt above all: without it the bid can't be revealed. */
+  readonly bid: { readonly maxPriceNum: bigint; readonly quantity: bigint; readonly salt: Uint8Array }
+  /** Everybody sees it, so one that is more than the bid costs (`bidCost`) says less of it. */
   readonly deposit: bigint
 }
 
 /**
  * The bidder pays in a deposit and says only the hash of their bid, before `commitEndMs`. In a full round, a deposit larger than the smallest takes its place, and
- * whoever had it is paid back at once.
+ * whoever had it is paid back at once. A bid that could never be revealed is not made: its deposit would lie there until the round ends.
  */
 export function commitAuctionBid(at: Thing, params: CommitBidParams): IntentPlan {
   const bidder = accountOf(params.bidder)
-  const { round } = params
+  const { round, bid: { maxPriceNum, quantity, salt } } = params, cost = bidCost(quantity, maxPriceNum)
+  if (quantity <= 0n || maxPriceNum <= 0n || maxPriceNum < round.reservePrice) throw new RangeError(`auction: nobody sells below ${round.reservePrice}`)
+  if (params.deposit < cost) throw new RangeError(`auction: this bid costs up to ${cost}, and the deposit is ${params.deposit}`)
   const gives = round.bids.length < AUCTION_MAX_BIDDERS ? null : round.bids.reduce((least, bid) => bid.deposit < least.deposit ? bid : least)
   return {
     asks: [askedAuction(at, {
@@ -184,7 +181,7 @@ export function commitAuctionBid(at: Thing, params: CommitBidParams): IntentPlan
       bidder,
       deposit: params.deposit,
       roundId: params.roundId,
-      commitHash: params.commitHash,
+      commitHash: computeBidCommitment(params.roundId, bidder, maxPriceNum, quantity, salt),
     }, {
       reads: [auctionRoundKey(params.roundId)],
       ...(gives ? { rows: [{ owner: at.thing, resourceId: round.payAsset }], pays: [{ of: round.payAsset, to: gives.bidder }] } : {}),

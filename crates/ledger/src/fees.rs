@@ -88,12 +88,12 @@ const MINUTE: u64 = 60_000;
 const MAX_UNITS: u64 = (1 << 53) - 1;
 /// Two slots at the end of the longest way.
 const MAX_SLOTS_BYTES: usize = 1 + 2 * (36 + 32 * (seat::MAX_STEPS - 1));
-/// The rows that paying can reach: what there is of the payer's money, and of whoever gets it, which seat the device has, what is used of its share, and the number of the fee.
+/// The rows that paying can reach: what there is of the payer's money, and of whoever gets it, which seat the device has, what is used of its share, and the numbers of the payer's fees.
 pub const ROWS: usize = 5;
 /// For at least so long a ledger goes by what the log said of a member: its signers say it anew once a day, and some of them may be away for one or two.
 pub const LEAST_LASTS_MS: u64 = 3 * 24 * 60 * 60 * 1000;
-/// How far ahead of the last one the number of a fee may be: those before it may never come, or come later and count no more.
-pub const NUMBERS_AHEAD: u64 = 64;
+/// How far the number of a fee may be from the highest one used, ahead of it or before it. Within that they come in any order, and one may never come.
+pub const NUMBERS_APART: u64 = 64;
 
 impl Fees {
     /// No entry costs more than an amount can say.
@@ -213,10 +213,34 @@ impl Known {
 fn number_key(who: &Id) -> Key {
     (Topic::Account(*who), Table::Agreed, Vec::new())
 }
-/// The number of the next fee that this key signs for an entry of somebody else.
-pub fn next_number(state: &State, who: &Id) -> Rule<u64> {
-    let row = state.tables.get(&number_key(who))?;
-    row.map_or(Ok(0), |row| row.try_into().map(u64::from_le_bytes).map_err(|_| Stop::Fault(Fault::State("agreed"))))
+/// The numbers of the fees that somebody signed for entries of others and that were taken: the one after the highest, and which of the 64 before it they are,
+/// the lowest bit for the highest. All before those are gone. 16 bytes, each part the lowest first.
+#[derive(Default)]
+pub struct Used {
+    pub next: u64,
+    marks: u64,
+}
+impl Used {
+    pub fn by(state: &State, who: &Id) -> Rule<Self> {
+        let Some(row) = state.tables.get(&number_key(who))? else { return Ok(Self::default()) };
+        let row: [u8; 16] = row.try_into().map_err(|_| Stop::Fault(Fault::State("agreed")))?;
+        let [next, marks] = [0, 8].map(|at| u64::from_le_bytes(core::array::from_fn(|i| row[at + i])));
+        Ok(Self { next, marks })
+    }
+    /// With this one too. None if it was used, is gone or lies too far ahead.
+    fn with(&self, number: u64) -> Option<Self> {
+        let after = number.checked_add(1)?;
+        if after > self.next {
+            let ahead = after - self.next;
+            let marks = u32::try_from(ahead).ok().and_then(|n| self.marks.checked_shl(n)).unwrap_or(0) | 1;
+            return (ahead <= NUMBERS_APART).then_some(Self { next: after, marks });
+        }
+        let mark = 1u64.checked_shl(u32::try_from(self.next - after).ok()?)?;
+        (self.marks & mark == 0).then_some(Self { next: self.next, marks: self.marks | mark })
+    }
+    fn row(&self) -> Vec<u8> {
+        [self.next.to_le_bytes(), self.marks.to_le_bytes()].concat()
+    }
 }
 
 /// Takes what an entry owes that counts `fuel`: first of the share, then of the money.
@@ -249,10 +273,8 @@ fn pay(state: &State, fees: &Fees, pays: &Pays, right: Option<&Right>, uses: &Us
         let (money, payer) = (|who: Id| (Topic::Account(who), Table::Balances, fees.asset.to_vec()), *pays.payer());
         let left = state.balance(&payer, &fees.asset)?.amount.minus(due).or_refuse("fee:not_covered")?;
         if let Some(agreed) = &pays.agreed {
-            let next = next_number(state, &payer)?;
-            let fits = agreed.number.checked_sub(next).is_some_and(|ahead| ahead < NUMBERS_AHEAD);
-            let after = agreed.number.checked_add(1).filter(|_| fits).or_refuse("fee:other_number")?;
-            paid.rows.insert(number_key(&payer), Some(after.to_le_bytes().to_vec()));
+            let used = Used::by(state, &payer)?.with(agreed.number).or_refuse("fee:other_number")?;
+            paid.rows.insert(number_key(&payer), Some(used.row()));
         }
         paid.rows.insert(money(payer), Balance { amount: left }.row());
         if uses.sees(&Topic::Account(fees.to)) {

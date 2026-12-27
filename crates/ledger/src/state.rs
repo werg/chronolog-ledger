@@ -154,7 +154,7 @@ tables! {
     Admitted = 11, "admitted",
     /// Of a member, its one row: what is used of their share (`chronolog_tree::allowance`).
     Work = 12, "work",
-    /// Of an account, its one row: the number that the next fee has which its key signs for an entry of somebody else, 8 bytes, the lowest first.
+    /// Of an account, its one row: which numbers of fees its key signed for entries of others were used, 16 bytes (`fees::Used`).
     Agreed = 13, "agreed",
 }
 impl Table {

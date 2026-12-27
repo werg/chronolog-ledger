@@ -22,10 +22,10 @@ structure Owed where
   /-- Who signed for this fee, and under which number, if somebody else than the author of the entry pays it. -/
   agreed : Option (PrincipalId × Nat) := none
 
-/-- The number of the next fee that somebody signs for an entry of somebody else. -/
-def LedgerState.nextFee (s : LedgerState) (who : PrincipalId) : Nat := (look s.agreed who).getD 0
+/-- The numbers under which somebody paid for entries of others. -/
+def LedgerState.numbers (s : LedgerState) (who : PrincipalId) : Numbers := (look s.agreed who).getD {}
 
-/-- The state once it is paid. Whoever pays may be who gets it. No number is good again, nor any before it. -/
+/-- The state once it is paid. Whoever pays may be who gets it. No number is good again. -/
 def LedgerState.paid (s : LedgerState) (o : Owed) : LedgerState :=
   let left := setBalance s.accounts (o.by_, o.asset) (balanceOf s.accounts (o.by_, o.asset) - o.due)
   { s with
@@ -34,7 +34,7 @@ def LedgerState.paid (s : LedgerState) (o : Owed) : LedgerState :=
     shares := o.share.toList.foldl (fun t (k, row) => put t k row) s.shares
     agreed := match o.agreed with
       | none => s.agreed
-      | some (who, number) => put s.agreed who (max (s.nextFee who) (number + 1)) }
+      | some (who, number) => put s.agreed who ((s.numbers who).take number) }
 
 /-- How an entry pays, if the ledger takes fees. It is refused if it does not say so in the way that the config wants. -/
 def offered (c : BatchContext) : Result (Option (Fees × PaysFee)) := match c.fees with
@@ -80,7 +80,7 @@ def underNumber (s : LedgerState) (p : PaysFee) (due : Nat) : Result (Option (Pr
   | some a =>
     if due = 0 then .ok none
     else do
-      require (s.nextFee a.by_ ≤ a.number ∧ a.number < s.nextFee a.by_ + numbersAhead ∧ a.number + 1 < 2 ^ 64) "fee:other_number"
+      require ((s.numbers a.by_).free a.number) "fee:other_number"
       .ok (some (a.by_, a.number))
 
 /-- Pays for so many units of work: first with the member's share, then with money. -/

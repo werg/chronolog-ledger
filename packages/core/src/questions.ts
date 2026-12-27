@@ -58,7 +58,7 @@ export const Question = choice({
   review: { intent: IntentBody, principals: list(id) },
   /** What a member of the log, by their seat, still has for nothing at a time, and until when the ledger knows this device as theirs. */
   share: { seat: u32, nowMs: u64, device: id },
-  /** The number of the next fee that somebody signs for the entry of another key. */
+  /** The number after the highest under which somebody paid for the entry of another key. It and the 63 after it are free. */
   agreed: { owner: id },
   limits: {},
 })

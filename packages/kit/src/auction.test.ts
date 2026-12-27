@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { sha256, utf8 } from '@chronolog-ledger/core'
 import {
-  AUCTION_MAX_BIDDERS, AUCTION_PRICE_SCALE, AuctionRound, auctionRoundKey, ceilBidCost, clearAuctionRound, commitAuctionBid, computeBidCommitment,
-  newSolverAuction, openAuctionRound, revealAuctionBid,
+  AUCTION_MAX_BIDDERS, AuctionRound, auctionRoundKey, clearAuctionRound, commitAuctionBid,
+  newSolverAuction, openAuctionRound, revealAuctionBid, SolverAuctionWish,
 } from './auction.js'
+import { AUCTION_PRICE_SCALE } from './sums.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
 const [seller, alice, bob, carol, dave] = ['seller', 'alice', 'bob', 'carol', 'dave'].map(testSigner) as [
@@ -57,12 +58,11 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
 
     // Phase 1: Commit bids in the specified order
     for (const [bidder, maxPriceNum, quantity, deposit, salt] of commitOrder) {
-      const commitHash = computeBidCommitment(roundId, bidder.principalId, maxPriceNum, quantity, salt)
       ledger.apply(commitAuctionBid(at, {
         roundId,
         bidder: bidder.principalId,
         round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
-        commitHash,
+        bid: { maxPriceNum, quantity, salt },
         deposit,
       }))
     }
@@ -162,23 +162,26 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       roundId,
       bidder: alice.principalId,
       round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
-      commitHash: computeBidCommitment(roundId, alice.principalId, 3n * AUCTION_PRICE_SCALE, 30n, saltAlice),
+      bid: { maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 30n, salt: saltAlice },
       deposit: 100n,
     }))
-    // Bob commits a bid whose deposit (50) is below required cost (ceil(50 * 2.0) = 100)
-    ledger.apply(commitAuctionBid(at, {
+    // Bob commits a bid that costs 100 with a deposit of 50. The kit doesn't make one, so what it makes for 100 is changed
+    const short = (deposit: bigint) => commitAuctionBid(at, {
       roundId,
       bidder: bob.principalId,
       round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
-      commitHash: computeBidCommitment(roundId, bob.principalId, 2n * AUCTION_PRICE_SCALE, 50n, saltBob),
-      deposit: 50n,
-    }))
+      bid: { maxPriceNum: 2n * AUCTION_PRICE_SCALE, quantity: 50n, salt: saltBob },
+      deposit,
+    })
+    expect(() => short(50n)).toThrow('auction: this bid costs up to 100, and the deposit is 50')
+    const whole = short(100n), [asks] = whole.asks!, wish = SolverAuctionWish.decode(asks!.input as Uint8Array)
+    ledger.apply({ asks: [{ ...asks!, input: SolverAuctionWish.encode({ ...wish, deposit: 50n } as SolverAuctionWish) }], takes: [{ ...whole.takes![0]!, amount: 50n }] })
     // Carol commits and never reveals 
     ledger.apply(commitAuctionBid(at, {
       roundId,
       bidder: carol.principalId,
       round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
-      commitHash: computeBidCommitment(roundId, carol.principalId, 2n * AUCTION_PRICE_SCALE, 20n, saltCarol),
+      bid: { maxPriceNum: 2n * AUCTION_PRICE_SCALE, quantity: 20n, salt: saltCarol },
       deposit: 75n,
     }))
 
@@ -202,7 +205,6 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     }))).toBe('ask:no(9)')
 
     // Bob's deposit is insufficient for revealed price * qty (INSUFFICIENT_DEPOSIT = 10)
-    expect(ceilBidCost(50n, 2n * AUCTION_PRICE_SCALE)).toBe(100n)
     expect(ledger.outcome(revealAuctionBid(at, {
       roundId,
       bidder: bob.principalId,
@@ -255,8 +257,9 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     const roundId = sha256(utf8('crowded'))
     const round = () => AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
     const salt = sha256(utf8('salt'))
-    const bid = (who: typeof alice, price: bigint, deposit: bigint) => commitAuctionBid(at, {
-      roundId, round: round(), bidder: who.principalId, deposit, commitHash: computeBidCommitment(roundId, who.principalId, price, 100n, salt),
+    // The kit makes no bid below the seller's least price, so those who crowd the round tell it that there is none
+    const bid = (who: typeof alice, price: bigint, deposit: bigint, reservePrice = 0n) => commitAuctionBid(at, {
+      roundId, round: { ...round(), reservePrice }, bidder: who.principalId, deposit, bid: { maxPriceNum: price, quantity: 100n, salt },
     })
     ledger.now = 1_000n
     ledger.apply(openAuctionRound(at, {
@@ -264,7 +267,8 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       reservePrice: 2n * AUCTION_PRICE_SCALE,
     }))
     crowd.forEach((who, i) => ledger.apply(bid(who, 1n, BigInt(i + 1))))
-    expect(ledger.outcome(bid(alice, 3n * AUCTION_PRICE_SCALE, 1n))).toBe('ask:no(7)')
+    expect(() => bid(alice, 1n, 1n, round().reservePrice)).toThrow('auction: nobody sells below 2000000')
+    expect(ledger.outcome(bid(alice, 1n, 1n))).toBe('ask:no(7)')
     ledger.apply(bid(alice, 3n * AUCTION_PRICE_SCALE, 300n))
     expect(ledger.balance(crowd[0]!, usd)).toBe(1_000n)
     expect(round().bids).toHaveLength(AUCTION_MAX_BIDDERS)

@@ -9,7 +9,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates
 export PATH=$HOME/.cargo/bin:$PATH
 prove() { # prove contracts/NAME or examples/NAME: writes what it finds to its own folder, and fails with the reason
-  local at=$here/$1 name=${1##*/} top; local dir=$here/target/proofs/$name; top="$(tr '[:lower:]' '[:upper:]' <<< "${name:0:1}")${name:1}"
+  local at=$here/$1 name=${1##*/} top; local dir=$here/target/proofs/$name; top=$(sed -E 's/(^|_)(.)/\U\2/g' <<< "$name")
   rm -rf "$dir"; mkdir -p "$dir"; cp -rL "$at/src" "$at/Cargo.toml" "$at"/proof/*.lean "$dir/"; echo '[workspace]' >> "$dir/Cargo.toml"
   cd "$dir"
   { CARGO_TARGET_DIR=$dir/target PATH=$AENEAS:$PATH charon cargo --preset=aeneas -- --target wasm32-unknown-unknown && "$AENEAS/aeneas" -backend lean ./*.llbc -dest .; } > translate.out 2>&1 || { tail -n 20 translate.out; return 1; }

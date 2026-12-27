@@ -1,6 +1,6 @@
 # 23 — 3-Tier Verified Compute Market Protocol
 
-**Status:** Settlement contract and SDK built and tested (2026-12-26). **The contract checks no proof and no attestation itself.** For tiers 1 and 2 it believes a statement signed by the market's arbitrator, so an honest arbitrator is what those tiers rest on. No adapter to any vendor's attestation exists; §6 is what has been looked at, not what is connected. The arithmetic in `compute_sla` has tests and no proof yet.
+**Status:** Settlement contract and SDK built and tested (2026-12-26). **The contract checks no proof and no attestation itself.** For tiers 1 and 2 it believes a statement signed by the market's arbitrator, so an honest arbitrator is what those tiers rest on. No adapter to any vendor's attestation exists; §6 is what has been looked at, not what is connected. The arithmetic in `compute_sla` is proved in Lean over the Rust itself (`proof/ComputeSlaProof.lean`): each sum is the plain formula of §2 for any amounts, a split gives out all that there is and no more, and misconduct never makes a bond smaller.
 
 This specification defines the **3-Tier Verified LLM Compute Market** on Chronolog Ledger: a practical, post-quantum, metered compute settlement protocol combining off-the-shelf verifiable inference stacks, statistical fingerprinting for closed frontier models, and certified on-log provider reputation.
 

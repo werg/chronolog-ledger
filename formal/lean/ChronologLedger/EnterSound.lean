@@ -174,21 +174,40 @@ theorem numbers_stay {a : Accepted} (h : transition c s tx = .accepted a) : a.ne
       split <;> rfl
   rw [(accepted_stages h).nextIs]
   exact this _ s
-theorem paid_numbers (o : Owed) (who : PrincipalId) : s.nextFee who ≤ (s.paid o).nextFee who := by
-  unfold LedgerState.nextFee LedgerState.paid
+/-- It was used, or lies so far before the highest that nobody asks any more. -/
+def Numbers.Gone (x : Numbers) (n : Nat) : Prop := n < x.next ∧ (n ∈ x.used ∨ n + numbersApart < x.next)
+theorem Numbers.gone_not_free {x : Numbers} {n : Nat} (h : x.Gone n) : ¬ x.free n := by
+  rintro ⟨_, near, new, _⟩
+  rcases h.2 with h | h
+  · exact new h
+  · omega
+theorem Numbers.take_gone (x : Numbers) (n : Nat) : (x.take n).Gone n := by
+  simp only [Numbers.Gone, Numbers.take, List.mem_filter, List.mem_cons, true_or, true_and, decide_eq_true_eq]
+  omega
+theorem Numbers.gone_stays {x : Numbers} {n : Nat} (m : Nat) (h : x.Gone n) : (x.take m).Gone n := by
+  simp only [Numbers.Gone, Numbers.take, List.mem_filter, List.mem_cons, decide_eq_true_eq] at h ⊢
+  refine ⟨by omega, ?_⟩
+  by_cases far : n + numbersApart < max x.next (m + 1)
+  · exact .inr far
+  · rcases h.2 with h | h
+    · exact .inl ⟨.inr h, by omega⟩
+    · omega
+theorem paid_numbers (o : Owed) {who : PrincipalId} {n : Nat} (h : (s.numbers who).Gone n) : ((s.paid o).numbers who).Gone n := by
+  unfold LedgerState.numbers LedgerState.paid at *
   simp only
   split
-  · exact Nat.le_refl _
+  · exact h
   · rename_i by_ number _
     by_cases e : by_ = who
-    · subst e; rw [look_put, ite_eq_left rfl]; exact Nat.le_max_left _ _
-    · rw [look_put, ite_eq_right e]; exact Nat.le_refl _
-/-- The numbers of somebody's fees only grow. -/
-theorem numbers_grow {t : LedgerState} {txs : List Step} {os : List Owed} (run : Run s txs os t) (who : PrincipalId) : s.nextFee who ≤ t.nextFee who := by
+    · subst e; rw [look_put, ite_eq_left rfl]; exact Numbers.gone_stays number h
+    · rw [look_put, ite_eq_right e]; exact h
+/-- A number that is gone stays so. -/
+theorem numbers_gone {t : LedgerState} {txs : List Step} {os : List Owed} (run : Run s txs os t) {who : PrincipalId} {n : Nat} :
+    (s.numbers who).Gone n → (t.numbers who).Gone n := by
   induction run with
-  | nil => exact Nat.le_refl _
-  | paid o _ _ ih => exact Nat.le_trans (paid_numbers o who) ih
-  | step accepted _ _ ih => exact Nat.le_trans (by simp only [LedgerState.nextFee, numbers_stay accepted]; exact Nat.le_refl _) ih
+  | nil => exact id
+  | paid o _ _ ih => exact fun h => ih (paid_numbers o h)
+  | step accepted _ _ ih => exact fun h => ih (by simp only [LedgerState.numbers, numbers_stay accepted]; exact h)
 
 /-- **Whoever signed for a fee pays it once**: after it was taken, nothing is ever due again under that signature, whatever the ledger goes through and
     whoever enters it again, also where the transaction was refused. -/
@@ -203,12 +222,11 @@ theorem agreed_once {f : Fees} {p : PaysFee} {units : Nat} {o : Owed} (h : owe c
   by_cases zero : o'.due = 0
   · exact zero
   · simp only [same, zero, ↓reduceIte, bind_ok, require_ok, Except.ok.injEq] at two
-    obtain ⟨_, ⟨le, _⟩, _⟩ := two
-    have grown := numbers_grow run a.by_
-    have after : a.number + 1 ≤ (s.paid o).nextFee a.by_ := by
-      simp only [LedgerState.paid, LedgerState.nextFee, ← is, look_put, ↓reduceIte, Option.getD_some]
-      exact Nat.le_max_right _ _
-    omega
+    obtain ⟨_, free, _⟩ := two
+    have after : ((s.paid o).numbers a.by_).Gone a.number := by
+      simp only [LedgerState.paid, LedgerState.numbers, ← is, look_put, ↓reduceIte, Option.getD_some]
+      exact Numbers.take_gone _ _
+    exact absurd free (Numbers.gone_not_free (numbers_gone run after))
 
 /-! ### Refused for good -/
 

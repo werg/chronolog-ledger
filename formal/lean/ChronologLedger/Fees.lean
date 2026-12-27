@@ -89,7 +89,22 @@ def PaysFee.work (p : PaysFee) : Nat := (if p.shows then rightWork else 0) + if 
 /-- The rows that paying can reach: the money of both, the seat of the device, the share, and the number of the fee. -/
 def feeRows : Nat := 5
 /-- How far ahead of the last one the number of a fee may be. -/
-def numbersAhead : Nat := 64
+def numbersApart : Nat := 64
+
+/-- The numbers of the fees that somebody signed for entries of others and that were taken: the one after the highest, and those of them that still count. -/
+structure Numbers where
+  next : Nat := 0
+  used : List Nat := []
+/-- It can still be taken: it isn't far from the highest, ahead of it or before it, and wasn't used. -/
+def Numbers.free (x : Numbers) (n : Nat) : Prop := n < x.next + numbersApart ∧ x.next ≤ n + numbersApart ∧ n ∉ x.used ∧ n + 1 < 2 ^ 64
+instance (x : Numbers) (n : Nat) : Decidable (x.free n) := inferInstanceAs (Decidable (_ ∧ _))
+/-- With that one too. What lies far before the highest is gone, so nothing needs to be known of it. -/
+def Numbers.take (x : Numbers) (n : Nat) : Numbers :=
+  let next := max x.next (n + 1)
+  ⟨next, (n :: x.used).filter fun m => next ≤ m + numbersApart⟩
+/-- Which of the 64 before the next one were used, the highest weighing least. -/
+def Numbers.marks (x : Numbers) : Nat := ((List.range numbersApart).map fun i => if i < x.next ∧ x.next - 1 - i ∈ x.used then 2 ^ i else 0).sum
+def Numbers.said (next marks : Nat) : Numbers := ⟨next, ((List.range numbersApart).filter fun i => marks.testBit i).map (next - 1 - ·)⟩
 
 namespace Read
 def share (v : CborVal) : Result Share := do

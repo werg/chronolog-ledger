@@ -170,12 +170,18 @@ describe('a ledger that takes fees', () => {
     for (const on of all) expect([await has(on, outside.principalId), await has(on, mine.principalId), await has(on, TILL)]).toEqual([HAVE, HAVE - 7n - paid, paid])
     // Her signature is for that entry alone. What is brought again with it is refused, and costs nobody anything
     const drawn = drawUp(await s.terms(), hers(5n)), body = drawn.body, cost = (await s.cost(unsignedPayload(await s.terms(), drawn), mine.principalId))!, fee = signFee(mine, body, cost)!
-    expect(cost.number).toBe(2n)
     const intent = signDrawn(await s.terms(), drawn, [mine]), other = signDrawn(await s.terms(), drawUp(await s.terms(), hers(6n)), [mine])
     expect((await enter(s, other, { commandId: 'other', fee })).outcome).toBe('fee:not_agreed')
     expect((await enter(s, intent, { commandId: 'own', fee })).outcome).toBe('accepted')
-    expect((await enter(s, other, { commandId: 'late', fee: signFee(mine, other.intent.body, { ...cost, number: 0n }) })).outcome).toBe('fee:other_number')
+    expect((await enter(s, other, { commandId: 'late', fee: signFee(mine, other.intent.body, cost) })).outcome).toBe('fee:other_number')
     await wait(0)
     for (const on of all) expect([await has(on, outside.principalId), await has(on, TILL)]).toEqual([HAVE, paid + cost.most])
+    // Several are drawn up at once, and entered the last one first
+    const terms = await s.terms(), drafts = await Promise.all([1n, 2n, 3n, 4n, 5n].map(async n => {
+      const drawn = drawUp(terms, hers(n)), cost = await s.cost(unsignedPayload(terms, drawn), mine.principalId)
+      return { intent: signDrawn(terms, drawn, [mine]), fee: signFee(mine, drawn.body, cost) }
+    }))
+    expect(new Set(drafts.map(d => d.fee!.number)).size).toBe(5)
+    for (const [i, { intent, fee }] of drafts.reverse().entries()) expect((await enter(s, intent, { commandId: 'draft ' + i, fee })).outcome).toBe('accepted')
   }, 60_000)
 })

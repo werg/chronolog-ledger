@@ -509,7 +509,7 @@ def agreedDue : Nat := 3 * (forBob (bobAgrees 0)).count forAlice.body
 #guard agreedDue == 3 * (dear.count forAlice.body + 5000)
 -- Not for more than he signed, and under no number that was there or is far off
 #guard codeAt (enter (forBob (bobAgrees 0 (10 ^ 11))) rich forAlice) == ("fee:not_agreed", 1)
-#guard codeAt (enter (forBob (bobAgrees 0)) { rich with agreed := [(whoIs "bob", 1)] } forAlice) == ("fee:other_number", 1)
+#guard codeAt (enter (forBob (bobAgrees 0)) { rich with agreed := [(whoIs "bob", ⟨1, [0]⟩)] } forAlice) == ("fee:other_number", 1)
 #guard codeAt (enter (forBob (bobAgrees 64)) rich forAlice) == ("fee:other_number", 1)
 #guard codeAt (enter (forBob (bobAgrees 63)) rich forAlice) == ("accepted", 6)
 

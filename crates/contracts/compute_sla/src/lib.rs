@@ -1,8 +1,7 @@
 //! Pure `#![no_std]` billing, latency SLA, collateral bond, slashing, and reputation math
 //! for verifiable compute markets (Spec 23).
 //!
-//! All arithmetic is integer-only, overflow-safe, and Aeneas-friendly. Every settlement function preserves exact token
-//! conservation: no value is created or destroyed by rounding, penalties, or slashing.
+//! All of it is whole numbers and has room for any. No value is made or lost by rounding, penalties or slashing: what is proved about these functions stands in `proof/`.
 #![no_std]
 
 /// Basis-point denominator (100% = 10,000 bps).
@@ -42,7 +41,7 @@ pub fn bill_tokens(tokens_used: u64, max_tokens: u64, price_per_1k: u128, escrow
     if tokens_used > max_tokens {
         return None;
     }
-    let raw = (tokens_used as u128).checked_mul(price_per_1k)?;
+    let Some(raw) = (tokens_used as u128).checked_mul(price_per_1k) else { return None };
     let cost = if raw == 0 {
         0
     } else {
@@ -84,8 +83,9 @@ pub fn bond_required(escrow: u128, bond_multiplier_bps: u64) -> Option<u128> {
     let bps = bond_multiplier_bps as u128;
     let q = escrow / BPS_DENOM;
     let r = escrow % BPS_DENOM;
-    let hi = q.checked_mul(bps)?;
-    let lo_prod = r.checked_mul(bps)?;
+    let Some(hi) = q.checked_mul(bps) else { return None };
+    // Room for it always: less than 10,000 times a u64
+    let lo_prod = r * bps;
     let lo = if lo_prod == 0 {
         0
     } else {
@@ -152,19 +152,12 @@ pub fn reputation_bps(
     let base = if trials == 0 {
         INITIAL_REPUTATION_BPS as u128
     } else {
-        let on_time = completed_jobs.saturating_sub(sla_misses) as u128;
+        let on_time = if completed_jobs > sla_misses { (completed_jobs - sla_misses) as u128 } else { 0 };
         let good = on_time + (fingerprint_passes as u128);
         (good * BPS_DENOM) / trials
     };
-    let slash_pen = (slashes as u128).saturating_mul(SLASH_REPUTATION_PENALTY_BPS);
-    let fp_pen = (fingerprint_fails as u128).saturating_mul(FINGERPRINT_FAIL_REPUTATION_PENALTY_BPS);
-    let penalty = slash_pen.saturating_add(fp_pen);
-    let score = base.saturating_sub(penalty);
-    if score > BPS_DENOM {
-        10_000
-    } else {
-        score as u64
-    }
+    let penalty = (slashes as u128) * SLASH_REPUTATION_PENALTY_BPS + (fingerprint_fails as u128) * FINGERPRINT_FAIL_REPUTATION_PENALTY_BPS;
+    if base > penalty { (base - penalty) as u64 } else { 0 }
 }
 
 /// Effective Tier 3 collateral multiplier in basis points after ratcheting for prior misconduct.
@@ -172,9 +165,8 @@ pub fn reputation_bps(
 /// Each slash increases required bond by `+5_000` bps (+0.5x escrow) and each failed fingerprint audit
 /// increases required bond by `+2_500` bps (+0.25x escrow), making repeat cheating progressively unprofitable.
 pub fn effective_bond_bps(base_bond_bps: u64, slashes: u64, fingerprint_fails: u64) -> u64 {
-    let slash_add = slashes.saturating_mul(SLASH_BOND_RATCHET_BPS);
-    let fp_add = fingerprint_fails.saturating_mul(FINGERPRINT_FAIL_BOND_RATCHET_BPS);
-    base_bond_bps.saturating_add(slash_add).saturating_add(fp_add)
+    let sum = (base_bond_bps as u128) + (slashes as u128) * (SLASH_BOND_RATCHET_BPS as u128) + (fingerprint_fails as u128) * (FINGERPRINT_FAIL_BOND_RATCHET_BPS as u128);
+    if sum > u64::MAX as u128 { u64::MAX } else { sum as u64 }
 }
 
 #[cfg(test)]

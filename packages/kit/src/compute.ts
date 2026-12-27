@@ -4,7 +4,7 @@ import {
 } from '@chronolog-ledger/core'
 import { accountOf } from './accounts.js'
 import { signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Thing } from './intent.js'
-import { bondRequired } from './sums.js'
+import { bondRequired, reputation } from './sums.js'
 
 /**
  * A market for computation (`crates/contracts/compute`, Spec 23): the plans, statements and state of its contract.
@@ -285,15 +285,11 @@ export function commitOptimisticOutput(params: {
   )
 }
 
-/** Pure integer provider reputation score (`0n..=10_000n` bps), matching `compute_sla::reputation_bps`. */
+/** What is known of a provider, in parts of 10 000 (`reputation`). */
 export function reputationBps(
   p: Pick<ComputeProvider, 'completedJobs' | 'slaMisses' | 'slashes' | 'fingerprintPasses' | 'fingerprintFails'>,
 ): bigint {
-  const trials = p.completedJobs + p.fingerprintPasses + p.fingerprintFails
-  const onTime = p.completedJobs > p.slaMisses ? p.completedJobs - p.slaMisses : 0n
-  const base = trials === 0n ? 5_000n : ((onTime + p.fingerprintPasses) * 10_000n) / trials
-  const penalty = p.slashes * 2_500n + p.fingerprintFails * 2_000n
-  return base > penalty ? (base - penalty > 10_000n ? 10_000n : base - penalty) : 0n
+  return reputation(p.completedJobs, p.slaMisses, p.fingerprintPasses, p.fingerprintFails, p.slashes)
 }
 
 /** Effective Tier 3 collateral multiplier in bps after misconduct ratchets, matching `compute_sla::effective_bond_bps`. */

@@ -13,7 +13,7 @@ const seat = (number: number, until: bigint) => { const out = new Uint8Array(12)
 
 it('says what a member still has for nothing, and since when a device is known', () => {
   const w = world(), of = topic('member', memberId(7)), none = new Uint8Array()
-  const state = LedgerState.from(startRows(w.genesis)).with([topic('account', dave.principalId), 'seat', none, seat(7, 12n * DAY)], [topic('account', dave.principalId), 'agreed', none, word(5n)], [of, 'work', none, word(10n, 300n)])
+  const state = LedgerState.from(startRows(w.genesis)).with([topic('account', dave.principalId), 'seat', none, seat(7, 12n * DAY)], [topic('account', dave.principalId), 'agreed', none, word(5n, 0b10111n)], [of, 'work', none, word(10n, 300n)])
   const fees: Fees = { to: fixed(43), asset: w.usd.resourceId, price: 1n, share: { units: 1_000n, lastsMs: 3n * DAY, audience: 'writer', windowMs: DAY } }
   const rules = (f: Fees | null): LedgerRules => ({ logId: LEDGER.logId, domainId: LEDGER.domainId, module: MODULE, config: LedgerConfig.encode(ledgerConfig({ fees: f, maxFuel: 4_000_000n, programs: 'open', checkable: null })) })
   const share = (nowMs: bigint, seat = 7, device = dave.principalId, f: Fees | null = fees) => state.ask(rules(f), [{ kind: 'share', seat, nowMs, device }])[0]

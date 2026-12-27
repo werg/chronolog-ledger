@@ -1,6 +1,7 @@
 export * from './ids.js'
 export * from './cbor.js'
 export * from './u256.js'
+export * from './fee.js'
 export * from './transition.js'
 export * from './genesis.js'
 export * from './types.js'

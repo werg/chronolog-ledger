@@ -33,7 +33,7 @@ choice! {
         Review = "review" { intent: IntentBody = "intent", principals: Vec<Id> = "principals" },
         /// What a member still has for nothing at this time (`fees::standing`), asked for one of their devices.
         Share = "share" { seat: u32 = "seat", now_ms: u64 = "nowMs", device: Id = "device" },
-        /// The number of the next fee that this key signs for an entry of somebody else (`fees::Agreed`).
+        /// The number after the highest under which this key paid for an entry of somebody else (`fees::Agreed`). That one and the 63 after it are free.
         Agreed = "agreed" { owner: Id = "owner" },
         Limits = "limits" {},
     }
@@ -101,7 +101,7 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
             Ok(())
         }
         Question::Agreed { owner } => {
-            crate::fees::next_number(state, owner)?.write(out);
+            crate::fees::Used::by(state, owner)?.next.write(out);
             Ok(())
         }
         Question::Limits {} => {

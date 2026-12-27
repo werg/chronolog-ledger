@@ -242,8 +242,11 @@ function need(cmd: string, args: readonly string[], what: string, cwd = root): s
 }
 
 // --- tools -------------------------------------------------------------------------------------
-const nodeMajor = Number(process.versions.node.split('.')[0])
-if (nodeMajor < 22) fail(`node >= 22 required, found ${process.versions.node}`)
+const [nodeMajor = 0, nodeMinor = 0] = process.versions.node.split('.').map(Number)
+if (!(nodeMajor > 24 || nodeMajor === 24 && nodeMinor >= 5)) fail(`node 24.5 or later required, found ${process.versions.node}: run it with pnpm, which fetches the one in .npmrc`)
+/** The proofs are written against this one's solver and library; an older one fails in ways that say nothing of the text. */
+const dafny = share ? '' : need('dafny', ['--version'], 'dafny (its release from GitHub, with z3 in it)'), [major = 0, minor = 0] = dafny.split('.').map(Number)
+if (!share && !(major > 4 || major === 4 && minor >= 11)) fail(`dafny 4.11 or later required, found ${dafny}`)
 const tools = [
   `node ${process.versions.node}`,
   `pnpm ${need('pnpm', ['--version'], 'pnpm')}`,
@@ -251,7 +254,7 @@ const tools = [
   need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)', join(root, 'crates')),
   need('java', ['-version'], 'java (for TLC)'),
   need('sha256sum', ['--version'], 'sha256sum (wasm:check)'),
-  ...share ? [] : [`dafny ${need('dafny', ['--version'], 'dafny (its release from GitHub, with z3 in it)')}`],
+  ...share ? [] : [`dafny ${dafny}`],
 ]
 // What turns the contracts' Rust into Lean, for the proofs about them (scripts/contracts.sh)
 if (!share) for (const name of ['AENEAS', 'AENEAS_LEAN'] as const) if (!existsSync(env[name] ?? '')) fail(`missing tool: ${name} has to name a folder, see scripts/contracts.sh`)

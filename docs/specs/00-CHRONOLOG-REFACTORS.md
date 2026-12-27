@@ -1,7 +1,7 @@
 # 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
 **Status:** Active foundational specification (2026-12-26). It states what the ledger takes from Chronolog, the clean boundary between both repositories, and what remains open upstream.
-**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.7.2). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
+**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.8.0). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
 **Design:** Chronolog's `docs/BATCH_PROGRAMS.md`, `docs/STATE_TREE.md`, `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design that Chronolog does not run yet are upstream asks in §5.
 
 ---
@@ -191,6 +191,7 @@ A ledger is one use of Chronolog. Whatever a log without money needs too is Chro
 
 ### 5.2 Closed
 
+* **By 0.8.0:** a member without a share or money can't fill a log with entries that are refused for nothing. Their entries are kept without a trial as long as no more than 256 of one day came to nothing; past that each is tried first, as a stranger's is (Chronolog's `docs/BATCH_PROGRAMS.md`, "What members send"). In a private domain the devices keep theirs out just the same, and the service, which can't tell there which entries are for a program, holds a member back by the log's `ingressRateLimit` alone.
 * **By 0.7.2:** batches of rising times, so of two states it is always clear which is later (Spec 06 §2.2); the place of a program (log, domain, creator) told at `start` and `run`; taking over a state from an earlier program in bounded steps (`adopt`); what a domain shows to others (`exports`, `outbox`, Chronolog's `docs/CROSS_DOMAIN.md`).
 * **Written there and not released** (2026-12-26): a committee's seat in a browser, and the `optimistic` and `zk-validity` verifiers. The ledger doesn't use them. A review that day found that in the second a backdated claim is final at once and that any stranger can halt it, so it isn't fit for value as it stands.
 * **Not needed:** lists that force entries in. With all members ordering by themselves nobody can leave an entry out.

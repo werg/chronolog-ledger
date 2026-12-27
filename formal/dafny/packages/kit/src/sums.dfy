@@ -3,18 +3,12 @@
 import opened Std.Arithmetic.Mul
 import opened Std.Arithmetic.DivMod
 
-datatype Option<T> = None | Some(value: T)
-
 function JSTruncDiv(a: int, b: int): int
   requires b != 0
 {
   var q := (if a < 0 then -a else a) / (if b < 0 then -b else b);
   if (a < 0) != (b < 0) then -q else q
 }
-
-datatype Settled = Settled(providerPay: int, buyerRefund: int)
-
-datatype Slashed = Slashed(buyerPayout: int, challengerReward: int, providerRemainder: int)
 
 function unvested(total: int, startMs: int, cliffMs: int, endMs: int, nowMs: int): int
   requires (total >= 0)
@@ -70,59 +64,6 @@ lemma dividedUp_ensures(amount: int, of: int)
 {
 }
 
-function share(amount: int, bps: int): int
-  requires (amount >= 0)
-{
-  var most := (if (bps > 10000) then 10000 else (if (bps < 0) then 0 else bps));
-  JSTruncDiv((amount * most), 10000)
-}
-
-lemma share_ensures(amount: int, bps: int)
-  requires (amount >= 0)
-  ensures (0 <= share(amount, bps))
-  ensures (share(amount, bps) <= amount)
-  ensures ((bps <= 0) ==> (share(amount, bps) == 0))
-  ensures ((bps >= 10000) ==> (share(amount, bps) == amount))
-{
-}
-
-function billTokens(tokensUsed: int, maxTokens: int, pricePer1k: int, escrow: int): Option<Settled>
-{
-  if (((((tokensUsed < 0) || (maxTokens < 0)) || (pricePer1k < 0)) || (escrow < 0)) || (tokensUsed > maxTokens)) then
-    None
-  else
-    var cost := dividedUp((tokensUsed * pricePer1k), 1000);
-    if (cost > escrow) then
-      None
-    else
-      Some(Settled(cost, (escrow - cost)))
-}
-
-lemma billTokens_ensures(tokensUsed: int, maxTokens: int, pricePer1k: int, escrow: int)
-  ensures (match billTokens(tokensUsed, maxTokens, pricePer1k, escrow) { case Some(i_result_val) => ((i_result_val.providerPay + i_result_val.buyerRefund) == escrow) case None => true })
-  ensures (match billTokens(tokensUsed, maxTokens, pricePer1k, escrow) { case Some(i_result_val) => ((i_result_val.providerPay >= 0) && (i_result_val.buyerRefund >= 0)) case None => true })
-  ensures (match billTokens(tokensUsed, maxTokens, pricePer1k, escrow) { case Some(i_result_val) => ((i_result_val.providerPay * 1000) >= (tokensUsed * pricePer1k)) case None => true })
-{
-}
-
-function applyLatencySla(providerPay: int, buyerRefund: int, elapsedMs: int, slaMs: int, penaltyBps: int): Settled
-  requires (providerPay >= 0)
-  requires (buyerRefund >= 0)
-{
-  var penalty := (if (elapsedMs <= slaMs) then 0 else share(providerPay, penaltyBps));
-  Settled((providerPay - penalty), (buyerRefund + penalty))
-}
-
-lemma applyLatencySla_ensures(providerPay: int, buyerRefund: int, elapsedMs: int, slaMs: int, penaltyBps: int)
-  requires (providerPay >= 0)
-  requires (buyerRefund >= 0)
-  ensures ((applyLatencySla(providerPay, buyerRefund, elapsedMs, slaMs, penaltyBps).providerPay + applyLatencySla(providerPay, buyerRefund, elapsedMs, slaMs, penaltyBps).buyerRefund) == (providerPay + buyerRefund))
-  ensures (0 <= applyLatencySla(providerPay, buyerRefund, elapsedMs, slaMs, penaltyBps).providerPay)
-  ensures (applyLatencySla(providerPay, buyerRefund, elapsedMs, slaMs, penaltyBps).providerPay <= providerPay)
-  ensures ((elapsedMs <= slaMs) ==> (applyLatencySla(providerPay, buyerRefund, elapsedMs, slaMs, penaltyBps).providerPay == providerPay))
-{
-}
-
 function bondRequired(escrow: int, bondMultiplierBps: int): int
 {
   if ((escrow <= 0) || (bondMultiplierBps <= 0)) then
@@ -137,22 +78,80 @@ lemma bondRequired_ensures(escrow: int, bondMultiplierBps: int)
 {
 }
 
-function slashSplit(bondLocked: int, escrow: int, challengerBps: int): Slashed
-  requires (bondLocked >= 0)
-  requires (escrow >= 0)
+function piecesCost(amount: int, per: int, least: int): int
+  requires (amount >= 0)
+  requires (per > 0)
+  requires (least >= 0)
 {
-  var challengerReward := share(bondLocked, challengerBps);
-  Slashed((escrow + (bondLocked - challengerReward)), challengerReward, 0)
+  (dividedUp(amount, per) * least)
 }
 
-lemma slashSplit_ensures(bondLocked: int, escrow: int, challengerBps: int)
-  requires (bondLocked >= 0)
-  requires (escrow >= 0)
-  ensures (((slashSplit(bondLocked, escrow, challengerBps).buyerPayout + slashSplit(bondLocked, escrow, challengerBps).challengerReward) + slashSplit(bondLocked, escrow, challengerBps).providerRemainder) == (bondLocked + escrow))
-  ensures (slashSplit(bondLocked, escrow, challengerBps).buyerPayout >= escrow)
-  ensures (slashSplit(bondLocked, escrow, challengerBps).challengerReward >= 0)
+lemma piecesCost_ensures(amount: int, per: int, least: int)
+  requires (amount >= 0)
+  requires (per > 0)
+  requires (least >= 0)
+  ensures (piecesCost(amount, per, least) == (dividedUp(amount, per) * least))
+  ensures (piecesCost(amount, per, least) >= 0)
+  ensures ((piecesCost(amount, per, least) * per) >= (amount * least))
+  ensures ((0 < amount) ==> (amount <= per) ==> (piecesCost(amount, per, least) == least))
 {
+  dividedUp_ensures(amount, per);
+  var n := dividedUp(amount, per);
+  LemmaMulNonnegative(n, least);
+  LemmaMulInequality(amount, n * per, least);
+  LemmaMulIsAssociative(n, per, least); LemmaMulIsCommutative(per, least); LemmaMulIsAssociative(n, least, per);
 }
+
+function bidCost(quantity: int, priceNum: int): int
+  requires (quantity >= 0)
+  requires (priceNum >= 0)
+{
+  dividedUp((quantity * priceNum), AUCTION_PRICE_SCALE)
+}
+
+lemma bidCost_ensures(quantity: int, priceNum: int)
+  requires (quantity >= 0)
+  requires (priceNum >= 0)
+  ensures (bidCost(quantity, priceNum) >= 0)
+  ensures ((bidCost(quantity, priceNum) * 1000000) >= (quantity * priceNum))
+  ensures ((bidCost(quantity, priceNum) * 1000000) < ((quantity * priceNum) + 1000000))
+{
+  LemmaMulNonnegative(quantity, priceNum);
+  dividedUp_ensures(quantity * priceNum, AUCTION_PRICE_SCALE);
+}
+
+function reputation(jobs: int, late: int, passes: int, fails: int, slashes: int): int
+  requires (jobs >= 0)
+  requires (late >= 0)
+  requires (passes >= 0)
+  requires (fails >= 0)
+  requires (slashes >= 0)
+{
+  var trials := ((jobs + passes) + fails);
+  var good := ((if (jobs > late) then (jobs - late) else 0) + passes);
+  var base := (if (trials == 0) then 5000 else JSTruncDiv((good * 10000), trials));
+  var less := ((slashes * 2500) + (fails * 2000));
+  if (base > less) then
+    (base - less)
+  else
+    0
+}
+
+lemma reputation_ensures(jobs: int, late: int, passes: int, fails: int, slashes: int)
+  requires (jobs >= 0)
+  requires (late >= 0)
+  requires (passes >= 0)
+  requires (fails >= 0)
+  requires (slashes >= 0)
+  ensures (0 <= reputation(jobs, late, passes, fails, slashes))
+  ensures (reputation(jobs, late, passes, fails, slashes) <= 10000)
+  ensures ((slashes >= 4) ==> (reputation(jobs, late, passes, fails, slashes) == 0))
+{
+  var trials, good := jobs + passes + fails, (if jobs > late then jobs - late else 0) + passes;
+  if trials != 0 { LemmaDivIsOrdered(good * 10000, trials * 10000, trials); LemmaDivMultiplesVanish(10000, trials); LemmaMulIsCommutative(trials, 10000); LemmaDivPosIsPos(good * 10000, trials); }
+}
+
+const AUCTION_PRICE_SCALE: int := 1000000
 
 // The contracts work in parts, to have room for any total (crates/contracts). What follows says that they come to the same numbers.
 
@@ -207,38 +206,23 @@ lemma UnvestedOnlyShrinks(total: int, startMs: int, cliffMs: int, endMs: int, a:
   }
 }
 
-// `compute_sla::mul_div_floor_bps`
-lemma ShareAsContract(amount: int, bps: nat)
-  requires amount >= 0
-  ensures share(amount, bps) == InParts(amount, if bps > 10000 then 10000 else bps, 10000)
-{
-  InPartsIsWhole(amount, if bps > 10000 then 10000 else bps, 10000);
-}
-
-// `compute_sla::bond_required`
-lemma BondAsContract(escrow: nat, bps: nat)
-  ensures bondRequired(escrow, bps) == escrow / 10000 * bps + (if escrow % 10000 * bps == 0 then 0 else (escrow % 10000 * bps - 1) / 10000 + 1)
-{
-  var q, r := escrow / 10000, escrow % 10000;
-  assert escrow * bps == (q * bps) * 10000 + r * bps by {
-    LemmaMulIsDistributiveAddOtherWay(bps, 10000 * q, r);
-    LemmaMulIsAssociative(10000, q, bps);
-  }
-  LemmaMulNonnegative(q, bps); LemmaMulNonnegative(r, bps);
-  if escrow > 0 && bps > 0 {
-    LemmaMulStrictlyPositive(escrow, bps);
-    if r * bps > 0 {
-      LemmaHoistOverDenominator(r * bps - 1, q * bps, 10000);
-    } else {
-      assert (q * bps * 10000 - 1) / 10000 == q * bps - 1;
-    }
-  } else if escrow == 0 { assert q == 0 && r == 0; } else { assert q * bps == 0 && r * bps == 0; }
-}
-
-// `auction::ceil_cost`
+// `auction::ceil_cost`, and `div_ceil` of the ledger
 lemma DividedUpAsContract(amount: nat, of: int)
   requires of > 0
   ensures dividedUp(amount, of) == (amount + (of - 1)) / of
 {
   if amount > 0 { LemmaHoistOverDenominator(amount - 1, 1, of); } else { LemmaBasicDiv(of); }
+}
+
+// Whoever takes a row in parts never pays less than for all of it at once.
+lemma InPartsNeverCheaper(a: nat, b: nat, per: int, least: nat)
+  requires per > 0
+  ensures piecesCost(a, per, least) + piecesCost(b, per, least) >= piecesCost(a + b, per, least)
+{
+  dividedUp_ensures(a, per); dividedUp_ensures(b, per); dividedUp_ensures(a + b, per);
+  var m, n, k := dividedUp(a, per), dividedUp(b, per), dividedUp(a + b, per);
+  LemmaMulIsDistributiveAddOtherWay(per, m, n);
+  if k > m + n { LemmaMulInequality(m + n + 1, k, per); LemmaMulIsDistributiveAddOtherWay(per, m + n, 1); }
+  LemmaMulInequality(k, m + n, least);
+  LemmaMulIsDistributiveAddOtherWay(least, m, n);
 }

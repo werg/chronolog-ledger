@@ -1,5 +1,6 @@
 import { codec, compareBytes, fixedBytes, prefixedHash, utf8, type Of } from '@chronolog-ledger/core'
 import { DAY_MS } from './rows.js'
+import { dividedUp } from './sums.js'
 
 /**
  * Spec 12 protocol upgrades, Spec 07 §7.2 neighbor-independent static step-size bounds, and Spec 20 canonical codecs & verifiers.
@@ -388,9 +389,8 @@ export interface ChunkedAdoptionInput {
 const ZERO_ROOT = new Uint8Array(32)
 export const TOPICS_MERGE_SENTINEL = '$topics'
 
-function ceilDiv(n: bigint, d: bigint): bigint {
-  return n === 0n ? 1n : (n + d - 1n) / d
-}
+/** Into how many steps so many rows go. An empty topic takes one too. */
+const stepsFor = (rows: bigint, cap: bigint): bigint => dividedUp(rows, cap) || 1n
 
 /**
  * Plans deterministic, UTF-8 sorted, bounded `AdoptionChunk` leaves for a `same` or `converts` upgrade (Spec 12 §5, Spec 07 §3.2).
@@ -439,7 +439,7 @@ export function planChunkedAdoption(input: ChunkedAdoptionInput): AdoptionPlan {
   const rawChunks: { readonly topic: string; readonly oldRoot: Uint8Array; readonly chunkIndex: number }[] = []
 
   for (const t of sortedTopics) {
-    const pieces = ceilDiv(t.rowCount, chunkCap)
+    const pieces = stepsFor(t.rowCount, chunkCap)
     if (pieces > BigInt(MAX_ADOPTION_STEPS)) {
       throw new RangeError(`adoption: topic ${t.topic} exceeds MAX_ADOPTION_STEPS (${MAX_ADOPTION_STEPS})`)
     }
@@ -453,7 +453,7 @@ export function planChunkedAdoption(input: ChunkedAdoptionInput): AdoptionPlan {
 
   // Final pass walks the top-level topic tree in bounded chunks (Spec 07 §3.2).
   if (sortedTopics.length > 0) {
-    const mergePieces = Number(ceilDiv(BigInt(sortedTopics.length), chunkCap))
+    const mergePieces = Number(stepsFor(BigInt(sortedTopics.length), chunkCap))
     for (let idx = 0; idx < mergePieces; idx++) {
       rawChunks.push({ topic: TOPICS_MERGE_SENTINEL, oldRoot: ZERO_ROOT, chunkIndex: idx })
       if (rawChunks.length > MAX_ADOPTION_STEPS) {

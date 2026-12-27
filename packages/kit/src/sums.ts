@@ -24,43 +24,6 @@ export function dividedUp(amount: bigint, of: bigint): bigint {
   return amount === 0n ? 0n : (amount - 1n) / of + 1n
 }
 
-/** That many of 10 000 parts, rounded down, and never more than all of it. */
-export function share(amount: bigint, bps: bigint): bigint {
-  //@ verify
-  //@ requires amount >= 0n
-  //@ ensures 0n <= \result && \result <= amount
-  //@ ensures bps <= 0n ==> \result === 0n
-  //@ ensures bps >= 10000n ==> \result === amount
-  const most = bps > 10_000n ? 10_000n : bps < 0n ? 0n : bps
-  return amount * most / 10_000n
-}
-
-/** What lay in escrow, between who did the work and who ordered it. */
-export interface Settled { readonly providerPay: bigint; readonly buyerRefund: bigint }
-
-/** The bill for metered work, as `compute_sla::bill_tokens`; null where it may not be so much. */
-export function billTokens(tokensUsed: bigint, maxTokens: bigint, pricePer1k: bigint, escrow: bigint): Settled | null {
-  //@ verify
-  //@ ensures \result !== null ==> \result.providerPay + \result.buyerRefund === escrow
-  //@ ensures \result !== null ==> \result.providerPay >= 0n && \result.buyerRefund >= 0n
-  //@ ensures \result !== null ==> \result.providerPay * 1000n >= tokensUsed * pricePer1k
-  if (tokensUsed < 0n || maxTokens < 0n || pricePer1k < 0n || escrow < 0n || tokensUsed > maxTokens) return null
-  const cost = dividedUp(tokensUsed * pricePer1k, 1_000n)
-  if (cost > escrow) return null
-  return { providerPay: cost, buyerRefund: escrow - cost }
-}
-
-/** What being late takes from the pay and gives back, as `compute_sla::apply_latency_sla`. */
-export function applyLatencySla(providerPay: bigint, buyerRefund: bigint, elapsedMs: bigint, slaMs: bigint, penaltyBps: bigint): Settled {
-  //@ verify
-  //@ requires providerPay >= 0n && buyerRefund >= 0n
-  //@ ensures \result.providerPay + \result.buyerRefund === providerPay + buyerRefund
-  //@ ensures 0n <= \result.providerPay && \result.providerPay <= providerPay
-  //@ ensures elapsedMs <= slaMs ==> \result.providerPay === providerPay
-  const penalty = elapsedMs <= slaMs ? 0n : share(providerPay, penaltyBps)
-  return { providerPay: providerPay - penalty, buyerRefund: buyerRefund + penalty }
-}
-
 /** The bond for an escrow, rounded up, as `compute_sla::bond_required`. */
 export function bondRequired(escrow: bigint, bondMultiplierBps: bigint): bigint {
   //@ verify
@@ -70,13 +33,35 @@ export function bondRequired(escrow: bigint, bondMultiplierBps: bigint): bigint 
   return dividedUp(escrow * bondMultiplierBps, 10_000n)
 }
 
-export interface Slashed { readonly buyerPayout: bigint; readonly challengerReward: bigint; readonly providerRemainder: bigint }
-/** Who gets the bond of a provider that cheated, and the escrow, as `compute_sla::slash_split`. */
-export function slashSplit(bondLocked: bigint, escrow: bigint, challengerBps: bigint): Slashed {
+/** What `amount` of a row costs whose price is `least` for each begun `per`, as `Terms::price` of the ledger has it. Whoever takes it in parts never pays less (`inParts`). */
+export function piecesCost(amount: bigint, per: bigint, least: bigint): bigint {
   //@ verify
-  //@ requires bondLocked >= 0n && escrow >= 0n
-  //@ ensures \result.buyerPayout + \result.challengerReward + \result.providerRemainder === bondLocked + escrow
-  //@ ensures \result.buyerPayout >= escrow && \result.challengerReward >= 0n
-  const challengerReward = share(bondLocked, challengerBps)
-  return { buyerPayout: escrow + (bondLocked - challengerReward), challengerReward, providerRemainder: 0n }
+  //@ requires amount >= 0n && per > 0n && least >= 0n
+  //@ ensures \result === dividedUp(amount, per) * least
+  //@ ensures \result >= 0n && \result * per >= amount * least
+  //@ ensures 0n < amount && amount <= per ==> \result === least
+  return dividedUp(amount, per) * least
+}
+
+/** What prices of the auction are over, as `auction::PRICE_SCALE`. */
+//@ verify
+export const AUCTION_PRICE_SCALE = 1_000_000n
+/** What so much costs at that price, rounded up, as `auction::ceil_cost`. */
+export function bidCost(quantity: bigint, priceNum: bigint): bigint {
+  //@ verify
+  //@ requires quantity >= 0n && priceNum >= 0n
+  //@ ensures \result >= 0n
+  //@ ensures \result * 1000000n >= quantity * priceNum && \result * 1000000n < quantity * priceNum + 1000000n
+  return dividedUp(quantity * priceNum, AUCTION_PRICE_SCALE)
+}
+
+/** What is known of a provider, in parts of 10 000, as `compute_sla::reputation_bps`: half where nothing is, and less for each time they were caught. */
+export function reputation(jobs: bigint, late: bigint, passes: bigint, fails: bigint, slashes: bigint): bigint {
+  //@ verify
+  //@ requires jobs >= 0n && late >= 0n && passes >= 0n && fails >= 0n && slashes >= 0n
+  //@ ensures 0n <= \result && \result <= 10000n
+  //@ ensures slashes >= 4n ==> \result === 0n
+  const trials = jobs + passes + fails, good = (jobs > late ? jobs - late : 0n) + passes
+  const base = trials === 0n ? 5_000n : good * 10_000n / trials, less = slashes * 2_500n + fails * 2_000n
+  return base > less ? base - less : 0n
 }

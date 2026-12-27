@@ -32,7 +32,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `supply` | 10 | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
 | `admitted` | 11 | admitted | none, or 1 and a checker's id | [Spec 17](17-LAWS.md) |
 | `work` | 12 | member | none | the window's number and what is used in it, 8 bytes each, the lowest first |
-| `agreed` | 13 | account | none | the number of the next fee, 8 bytes, the lowest first |
+| `agreed` | 13 | account | none | the number after the highest one of a fee that was used, 8 bytes, the lowest first, then 8 bytes of the same kind with a bit for each of the 64 before it that was used, the lowest bit for the highest |
 
 **The key of a mark** is one byte for its kind and then its parts: `0 ‖ once id`, `2 ‖ unit`. The byte is there because people choose the ids of what they carry out.
 

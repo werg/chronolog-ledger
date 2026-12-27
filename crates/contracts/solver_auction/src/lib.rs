@@ -181,9 +181,8 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 return Err(BAD_PHASE);
             }
             // A sealed bid is for nothing, so it wins nothing and its whole deposit goes back
-            let bids: Vec<Bid> = round.bids.iter().map(|b| Bid { bidder_id: b.bidder, max_price_num: b.max_price_num, quantity: b.quantity }).collect();
-            let deposits: Vec<u128> = round.bids.iter().map(|b| b.deposit.low()).collect();
-            let (price, shares) = clear_uniform_batch(round.supply, &bids, &deposits);
+            let bids: Vec<Bid> = round.bids.iter().map(|b| Bid { bidder_id: b.bidder, max_price_num: b.max_price_num, quantity: b.quantity, deposit: b.deposit.low() }).collect();
+            let (price, shares) = clear_uniform_batch(round.supply, &bids);
 
             let lot = q.mine(&round.sell_asset)?;
             let mut left = round.supply;

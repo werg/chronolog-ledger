@@ -13,7 +13,6 @@ import {
   commitOptimisticOutput,
   commitOutput,
   commitPrompt,
-  computeBidCommitment,
   computeJobId,
   ComputeJob,
   ComputeMarketConfig,
@@ -614,14 +613,14 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     roundId,
     round: readRound(),
     bidder: AG,
-    commitHash: computeBidCommitment(roundId, AG, agentBidPrice, 60n, agentBidSalt),
+    bid: { maxPriceNum: agentBidPrice, quantity: 60n, salt: agentBidSalt },
     deposit: 200n,
   }))
   ledger.apply(commitAuctionBid(solverAuction, {
     roundId,
     round: readRound(),
     bidder: RB,
-    commitHash: computeBidCommitment(roundId, RB, rivalBidPrice, 50n, rivalBidSalt),
+    bid: { maxPriceNum: rivalBidPrice, quantity: 50n, salt: rivalBidSalt },
     deposit: 150n,
   }))
 

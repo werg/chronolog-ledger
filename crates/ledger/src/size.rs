@@ -25,7 +25,7 @@ pub fn greatest(table: Table) -> usize {
     match table {
         Table::Balances => 17,
         Table::Definitions => 444,
-        Table::Agreed => 8,
+        Table::Agreed => 16,
         Table::Seat => 12,
         Table::Marks | Table::MarksEven | Table::MarksOdd => 40,
         Table::Supply => 138,

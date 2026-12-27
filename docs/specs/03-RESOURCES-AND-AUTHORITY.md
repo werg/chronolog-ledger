@@ -70,7 +70,7 @@ The state is a tree over topics, each with a tree of its own over the rows of it
 | `balances` | an account | asset | what its owner has free of it, above zero |
 | `state` | a thing's account | what the program chose; empty for which program it has | what the program wrote |
 | `seat` | an account | its one row | which seat of the log its key has, and until when that counts ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)) |
-| `agreed` | an account | its one row | the number of the next fee it signs for the entry of another key |
+| `agreed` | an account | its one row | which numbers of fees it signed for entries of other keys were used (Spec 20 §2.5) |
 | `work` | a member of the log | its one row | what is used of their share |
 | `marks`, `marks/even`, `marks/odd` | an account or a supply | the mark | `{ txId }` |
 | `rows` | a row | its one row | `LaidRow` |

@@ -1,13 +1,11 @@
 import type { AuthorityAssertion, AuthorityRegisters, GenesisSigners, SequencePolicy, SignerChange } from '@chronolog/peer-session'
 import { encodeKernelCbor, finalityBinding } from '@chronolog/peer-session'
 import { toHex } from '@chronolog-ledger/core'
-
-/** How many of `n` voters must agree: more than two thirds. */
-export const votersNeeded = (n: number): number => Math.floor(2 * n / 3) + 1
+import { enough } from './quorum.js'
 
 /** A log that these devices (ids) have together, and nobody alone (Chronolog's AUTHORITY_MODEL §2.11). What its state is they sign with as many. */
 export const governedBy = (devices: readonly string[]): Pick<GenesisSigners, 'devices' | 'need' | 'roots'> =>
-  ({ devices, need: votersNeeded(devices.length), roots: { keys: devices, quorum: votersNeeded(devices.length) } })
+  ({ devices, need: enough(devices.length), roots: { keys: devices, quorum: enough(devices.length) } })
 
 /**
  * What only the voters may do together (Spec 10 §2 goes through all that an owner holds):
@@ -34,6 +32,6 @@ export function changeVoters({ signers, signerLists }: AuthorityRegisters, next:
   const theirs = [...signerLists].filter(([, l]) => before.some(id => id in l.signers))
   const weight = (l: (typeof theirs)[number][1]) => Object.entries(l.signers).reduce((n, [id, s]) => n + (gone.includes(id) ? 0 : s.weight), come.length)
   return [...come.map(admit => ({ admit, lists: Object.fromEntries(theirs.map(([name]) => [name, 1])) })), ...gone.length ? [{ remove: gone }] : [],
-    ...theirs.map(([list, l]) => ({ list, settings: { ...l.settings, quorum: votersNeeded(weight(l)) } })), { need: votersNeeded(next.length) },
+    ...theirs.map(([list, l]) => ({ list, settings: { ...l.settings, quorum: enough(weight(l)) } })), { need: enough(next.length) },
     ...Object.keys(orders).length ? [{ orders: Object.fromEntries(Object.entries(orders).map(([domain, policy]) => [domain, toHex(encodeKernelCbor(finalityBinding(policy)))])) }] : []]
 }

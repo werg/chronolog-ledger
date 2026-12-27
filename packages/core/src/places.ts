@@ -6,10 +6,6 @@ import type { Bytes32 } from './types.js'
 /** Where a row lies in a ledger's state: its topic, the table there and its key in that (Spec 05 §1). */
 export type RowKey = readonly [topic: string, table: string, key: Uint8Array]
 export const topic = (kind: 'account' | 'admitted' | 'asset' | 'member' | 'program' | 'row' | 'supply', id: Bytes32): string => kind + '/' + toHex(id)
-/** The place of an admitted `(laws, module)` record. */
-export const admittedKey = (laws: Bytes32, module: Bytes32): RowKey => [topic('admitted', admittedId(laws, module)), 'admitted', new Uint8Array()]
-/** The place of a checker's phase-1 anti-copying commitment. */
-export const admitCommitKey = (laws: Bytes32, module: Bytes32, checker: Bytes32): RowKey => [topic('admitted', admittedId(laws, module)), 'admitted', concatBytes(Uint8Array.of(1), checker)]
 /** The place of a mark. */
 export function markKey(topic: string, mark: Mark): RowKey {
   const { table, key } = markPlace(mark)

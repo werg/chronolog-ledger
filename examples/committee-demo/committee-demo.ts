@@ -14,7 +14,7 @@
  */
 import { pathToFileURL } from 'node:url'
 import { equalBytes, stateRowPath, toHex } from '@chronolog-ledger/core'
-import { committeePolicy } from '@chronolog-ledger/runtime'
+import { committeePolicy, enough } from '@chronolog-ledger/runtime'
 import { encodeKernelCbor } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 import { checkShown, firstRecord, type SourceRule } from '@chronolog/peer-session/shown'
@@ -36,7 +36,7 @@ export const memberIdentities = (n: number) => Array.from({ length: n }, (_, i) 
 export function committeeFinality(weights: readonly number[]) {
   const members = memberIdentities(weights.length)
   const total = weights.reduce((w, n) => w + n, 0)
-  return committeePolicy(members.map((m, i) => ({ key: m.id, weight: weights[i]! })), Math.floor(2 * total / 3) + 1, { quietMs: QUIET_MS, intervalMs: 0 })
+  return committeePolicy(members.map((m, i) => ({ key: m.id, weight: weights[i]! })), enough(total), { quietMs: QUIET_MS, intervalMs: 0 })
 }
 
 /** Pack a single `ShownWithKeys` part for offline `checkShown`. */

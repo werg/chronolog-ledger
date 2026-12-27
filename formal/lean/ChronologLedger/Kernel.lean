@@ -39,8 +39,8 @@ structure LedgerState where
   seats : List (PrincipalId × (Nat × Nat)) := []
   /-- What each member used of their share. -/
   shares : List (Digest32 × Allowance.Row) := []
-  /-- The number of the next fee that somebody signs for an entry of somebody else. -/
-  agreed : List (PrincipalId × Nat) := []
+  /-- The numbers of the fees that somebody signed for entries of others. -/
+  agreed : List (PrincipalId × Numbers) := []
 
 /-- What this ledger can find out itself: whether a finding holds by its evidence, in its state. -/
 structure Findings where
@@ -482,7 +482,7 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     ← s.admitted.mapM fun (id, r) => row (.admitted id) .admitted .empty r.encode,
     ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm),
     s.seats.map fun (who, seat, until_) => (.account who, Slot.seat.key .empty, .bytes (lowestFirst 4 seat ++ lowestFirst 8 until_)),
-    s.agreed.map fun (who, next) => (.account who, Slot.agreed.key .empty, .bytes (lowestFirst 8 next)),
+    s.agreed.map fun (who, x) => (.account who, Slot.agreed.key .empty, .bytes (lowestFirst 8 x.next ++ lowestFirst 8 x.marks)),
     s.shares.map fun (id, r) => (.member id, Slot.work.key .empty, .bytes ⟨(Allowance.encodeRow r).toArray⟩)]
 
 /-- The rows by topic, each topic once. -/

@@ -14,7 +14,6 @@ import {
   withdrawBond, ZkComputeReceipt, type ProviderOffer,
 } from './compute.js'
 import type { Thing } from './intent.js'
-import { applyLatencySla, billTokens, bondRequired, slashSplit } from './sums.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
 const [buyer, provider, challenger, arbitrator] = ['buyer', 'provider', 'challenger', 'arbitrator'].map(testSigner) as [
@@ -496,19 +495,7 @@ it('refunds expired open jobs unconditionally to the buyer and unlocks provider 
   expect(readJob(jobId)).toBeNull()
 })
 
-it('round-trips canonical compute codecs and preserves exact conservation in SDK math helpers', () => {
-  const bill = billTokens(1_234n, 4_000n, 750n, 3_000n)!
-  expect(bill.providerPay + bill.buyerRefund).toBe(3_000n)
-  expect(bill.providerPay).toBe(926n)
-
-  const penalized = applyLatencySla(bill.providerPay, bill.buyerRefund, 5_001n, 5_000n, 2_000n)
-  expect(penalized.providerPay + penalized.buyerRefund).toBe(3_000n)
-  expect(penalized.providerPay).toBe(741n)
-
-  expect(bondRequired(2_000n, 15_000n)).toBe(3_000n)
-  const split = slashSplit(3_001n, 2_000n, 3_333n)
-  expect(split.buyerPayout + split.challengerReward + split.providerRemainder).toBe(5_001n)
-
+it('round-trips canonical compute codecs', () => {
   const pc = commitPrompt(digest('m'), utf8('secret-prompt'), digest('salt'))
   expect(PromptCommitment.decode(PromptCommitment.encode(pc))).toEqual(pc)
 

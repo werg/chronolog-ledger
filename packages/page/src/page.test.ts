@@ -218,7 +218,8 @@ describe('the ledger a page ships', () => {
       return (await asked.yes(testPasskey(1))).answer
     } }
     const pays = page.pay({ from: who, to: till, resourceId, amount: 500n }), named = { names: { [id]: 'points' } }, proposed = await a!.ledger.propose(pays), { most, by, number } = (await a!.ledger.asking(proposed.id, who, named)).cost!
-    expect([by, number, proposed.cost!.by]).toEqual([who, 0n, device.principalId])
+    // Nobody has paid with this key before, so any of the next 16 numbers is free, and one of them is taken
+    expect([by, number! >= 0n && number! < 16n, proposed.cost!.by]).toEqual([who, true, device.principalId])
     expect((await a!.ledger.approveIn(open, proposed.id, who, named)).outcome).toBe('accepted')
     const costly = `${page.formatAmount(most, 1)} “points” [1]`
     expect([seen[0]!.words, seen[0]!.facts.find(([name]) => name.startsWith('Entering'))]).toEqual([[], ['Entering it costs you at most', `${costly}, also if the ledger refuses it`]])

@@ -5,7 +5,7 @@ import {
   toHex, txId, utf8, type GenesisForm, type RowTerms,
 } from '@chronolog-ledger/core'
 import {
-  computeStaticStepBound, DEFAULT_MAX_TREE_DEPTH, forDays, laneAmounts, MAX_CHECKABLE_STEP_BYTES,
+  computeStaticStepBound, DEFAULT_MAX_TREE_DEPTH, forDays, MAX_CHECKABLE_STEP_BYTES,
   reviewIntent, standingPurse,
 } from '@chronolog-ledger/kit'
 import { TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
@@ -172,18 +172,13 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
     }
     const tx4 = txId(s.signed(plan4).body)
     s.run('lay 10 across 4 lanes', plan4)
-    const expected4 = laneAmounts(10n, 1n, 4)
-    expect(expected4.map(x => x.amount)).toEqual([3n, 3n, 2n, 2n])
-    let sum4 = 0n
-    for (const { lane, amount } of expected4) {
+    for (const [lane, amount] of [3n, 3n, 2n, 2n].entries()) {
       const id = laneRowId(tx4, 0, lane)
       const row = s.lying(id)
       expect(row).not.toBeNull()
       expect(row!.amount).toBe(amount)
       expect(row!.laid.lanes).toBeNull()
-      sum4 += row!.amount
     }
-    expect(sum4).toBe(10n)
 
     // 3. Take independently from lane 0 and lane 3
     s.run('bob takes from lane 0, carol takes from lane 3', {
@@ -214,7 +209,6 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
     const txLots = txId(s.signed(lots).body)
     s.run('lay 11 in pieces of 3 across 3 lanes', lots)
     expect([0, 1, 2].map(lane => s.lying(laneRowId(txLots, 0, lane))!.amount)).toEqual([6n, 3n, 2n])
-    expect(laneAmounts(11n, 3n, 3).map(x => x.amount)).toEqual([6n, 3n, 2n])
 
     // 6. A price for the whole row makes it one piece: one lane has it, at that price, and no lane asks for it again
     const whole: Plan = {

@@ -3,18 +3,19 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-/// Fixed-point denominator for bid prices (`price = max_price_num / PRICE_SCALE`). Zero floats.
+/// What prices are over.
 pub const PRICE_SCALE: u64 = 1_000_000;
 
-/// A single revealed bid in a uniform-clearing batch auction.
+/// A bid that was opened, and what was paid in for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bid {
     pub bidder_id: [u8; 32],
     pub max_price_num: u64,
     pub quantity: u64,
+    pub deposit: u128,
 }
 
-/// The settlement outcome for one bidder in a cleared uniform-clearing batch auction.
+/// What one bidder has of it in the end: so much of the lot, and the rest of their deposit back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Allocation {
     pub bidder_id: [u8; 32],
@@ -23,16 +24,12 @@ pub struct Allocation {
     pub refund: u128,
 }
 
-/// Exact ceiling payment `ceil(qty * price_num / PRICE_SCALE)` in `u128` without overflow.
-///
-/// Since `u64::MAX as u128 * u64::MAX as u128 + (PRICE_SCALE - 1) < u128::MAX`, this never overflows.
+/// What `qty` costs at that price, rounded up. There is room for any.
 pub fn ceil_cost(qty: u64, price_num: u64) -> u128 {
-    let prod = (qty as u128) * (price_num as u128);
     let scale = PRICE_SCALE as u128;
-    (prod + (scale - 1)) / scale
+    ((qty as u128) * (price_num as u128) + (scale - 1)) / scale
 }
 
-/// Lexicographical comparison `a < b` on 32-byte identifiers (Aeneas-friendly explicit loop).
 fn id_less(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut i = 0;
     while i < 32 {
@@ -44,101 +41,75 @@ fn id_less(a: &[u8; 32], b: &[u8; 32]) -> bool {
     false
 }
 
-/// Canonical total order on `(Bid, deposit)` pairs:
-/// 1. Higher `max_price_num` first (`DESC`)
-/// 2. Smaller `bidder_id` first (`ASC`)
-/// 3. Tie-breakers on `(quantity DESC, deposit DESC)` so even duplicate `bidder_id` multisets
-///    are strictly permutation-invariant.
-fn precedes(a_bid: &Bid, a_dep: u128, b_bid: &Bid, b_dep: u128) -> bool {
-    if a_bid.max_price_num != b_bid.max_price_num {
-        return a_bid.max_price_num > b_bid.max_price_num;
+/// Who is served before whom: the higher price first, and of two that offer the same the smaller id. What is left only tells apart two bids of one bidder, so
+/// that the order in which bids come in never counts.
+fn precedes(a: &Bid, b: &Bid) -> bool {
+    if a.max_price_num != b.max_price_num {
+        return a.max_price_num > b.max_price_num;
     }
-    if a_bid.bidder_id != b_bid.bidder_id {
-        return id_less(&a_bid.bidder_id, &b_bid.bidder_id);
+    if id_less(&a.bidder_id, &b.bidder_id) {
+        return true;
     }
-    if a_bid.quantity != b_bid.quantity {
-        return a_bid.quantity > b_bid.quantity;
+    if id_less(&b.bidder_id, &a.bidder_id) {
+        return false;
     }
-    a_dep > b_dep
+    if a.quantity != b.quantity {
+        return a.quantity > b.quantity;
+    }
+    a.deposit > b.deposit
 }
 
-/// Clears a uniform-price batch auction deterministically and order-independently.
-///
-/// - Pairs `bids[i]` with `deposits[i]` up to `min(bids.len(), deposits.len())`.
-/// - Sorts canonically by `(max_price_num DESC, bidder_id ASC, ...)`, guaranteeing identical
-///   `clearing_price` and `Vec<Allocation>` under every permutation of the inputs.
-/// - Allocates up to `supply` among eligible bids (`quantity > 0`, `max_price_num > 0`,
-///   and `deposit >= ceil_cost(quantity, max_price_num)`).
-/// - Charges every filled bidder the uniform `clearing_price` (lowest `max_price_num` among
-///   filled bids, or `0` if none fill) and refunds `deposit - cost`.
-/// - Guarantees exact conservation: `sum(filled_qty) <= supply` and for every allocation,
-///   `cost + refund == deposit`.
-pub fn clear_uniform_batch(supply: u64, bids: &[Bid], deposits: &[u128]) -> (u64, Vec<Allocation>) {
-    let n = if bids.len() < deposits.len() { bids.len() } else { deposits.len() };
-    let mut sorted_bids: Vec<Bid> = Vec::new();
-    let mut sorted_deps: Vec<u128> = Vec::new();
-
-    // Canonical insertion sort (strictly deterministic, small bounded N).
+/// The bids in the order in which they are served.
+fn sorted(bids: &[Bid]) -> Vec<Bid> {
+    let mut out: Vec<Bid> = Vec::new();
     let mut i = 0;
-    while i < n {
-        let bid = bids[i];
-        let dep = deposits[i];
-        sorted_bids.push(bid);
-        sorted_deps.push(dep);
+    while i < bids.len() {
+        out.push(bids[i]);
         let mut j = i;
-        while j > 0 && precedes(&sorted_bids[j], sorted_deps[j], &sorted_bids[j - 1], sorted_deps[j - 1]) {
-            let tmp_b = sorted_bids[j - 1];
-            sorted_bids[j - 1] = sorted_bids[j];
-            sorted_bids[j] = tmp_b;
-            let tmp_d = sorted_deps[j - 1];
-            sorted_deps[j - 1] = sorted_deps[j];
-            sorted_deps[j] = tmp_d;
+        while j > 0 && precedes(&out[j], &out[j - 1]) {
+            let before = out[j - 1];
+            out[j - 1] = out[j];
+            out[j] = before;
             j -= 1;
         }
         i += 1;
     }
+    out
+}
 
-    // Pass 1: allocate supply greedily in canonical order and determine uniform clearing price.
-    let mut remaining = supply;
-    let mut clearing_price: u64 = 0;
+/// It is for something, and the deposit covers it.
+fn counts(bid: &Bid) -> bool {
+    bid.quantity > 0 && bid.max_price_num > 0 && bid.deposit >= ceil_cost(bid.quantity, bid.max_price_num)
+}
+
+/// One price for everybody who gets something: the lowest that any of them offered, or 0 if nobody gets anything. Whoever offers more is served before whoever
+/// offers less, until the lot is gone. Everybody has back what they paid in and don't owe. What is proved about it stands in `proof/`.
+pub fn clear_uniform_batch(supply: u64, bids: &[Bid]) -> (u64, Vec<Allocation>) {
+    let order = sorted(bids);
+    let mut left = supply;
+    let mut price: u64 = 0;
     let mut fills: Vec<u64> = Vec::new();
     let mut k = 0;
-    while k < n {
-        let bid = sorted_bids[k];
-        let dep = sorted_deps[k];
-        let eligible = bid.quantity > 0
-            && bid.max_price_num > 0
-            && dep >= ceil_cost(bid.quantity, bid.max_price_num);
-        if remaining > 0 && eligible {
-            let fill = if bid.quantity <= remaining { bid.quantity } else { remaining };
-            fills.push(fill);
-            remaining -= fill;
-            clearing_price = bid.max_price_num;
-        } else {
-            fills.push(0);
+    while k < order.len() {
+        let bid = order[k];
+        let mut fill = 0;
+        if left > 0 && counts(&bid) {
+            fill = if bid.quantity <= left { bid.quantity } else { left };
+            left -= fill;
+            price = bid.max_price_num;
         }
+        fills.push(fill);
         k += 1;
     }
-
-    // Pass 2: compute uniform cost and exact refund for every bidder.
     let mut allocs: Vec<Allocation> = Vec::new();
     let mut m = 0;
-    while m < n {
-        let bid = sorted_bids[m];
-        let dep = sorted_deps[m];
-        let filled_qty = fills[m];
-        let cost = if filled_qty > 0 { ceil_cost(filled_qty, clearing_price) } else { 0 };
-        let refund = dep - cost;
-        allocs.push(Allocation {
-            bidder_id: bid.bidder_id,
-            filled_qty,
-            cost,
-            refund,
-        });
+    while m < order.len() {
+        let bid = order[m];
+        let cost = ceil_cost(fills[m], price);
+        allocs.push(Allocation { bidder_id: bid.bidder_id, filled_qty: fills[m], cost, refund: bid.deposit - cost });
         m += 1;
     }
-
-    (clearing_price, allocs)
+    (price, allocs)
 }
 
 #[cfg(test)]
@@ -153,18 +124,21 @@ mod tests {
         out
     }
 
+    fn bid(tag: u8, max_price_num: u64, quantity: u64, deposit: u128) -> Bid {
+        Bid { bidder_id: id(tag), max_price_num, quantity, deposit }
+    }
+
     #[test]
     fn clear_uniform_batch_is_order_independent_across_all_permutations() {
         let bids = [
-            Bid { bidder_id: id(1), max_price_num: 3_000_000, quantity: 40 },
-            Bid { bidder_id: id(2), max_price_num: 2_000_000, quantity: 50 },
-            Bid { bidder_id: id(3), max_price_num: 2_000_000, quantity: 40 },
-            Bid { bidder_id: id(4), max_price_num: 1_000_000, quantity: 60 },
+            bid(1, 3_000_000, 40, 150),
+            bid(2, 2_000_000, 50, 120),
+            bid(3, 2_000_000, 40, 100),
+            bid(4, 1_000_000, 60, 70),
         ];
-        let deps = [150u128, 120u128, 100u128, 70u128];
         let supply = 100u64;
 
-        let baseline = clear_uniform_batch(supply, &bids, &deps);
+        let baseline = clear_uniform_batch(supply, &bids);
         assert_eq!(baseline.0, 2_000_000);
         // Bidder 1 gets 40, bidder 2 gets 50, bidder 3 gets 10 (tied at 2.0, id(2) < id(3)), bidder 4 gets 0.
         assert_eq!(baseline.1[0], Allocation { bidder_id: id(1), filled_qty: 40, cost: 80, refund: 70 });
@@ -181,22 +155,20 @@ mod tests {
         ];
         for p in perms {
             let pb = [bids[p[0]], bids[p[1]], bids[p[2]], bids[p[3]]];
-            let pd = [deps[p[0]], deps[p[1]], deps[p[2]], deps[p[3]]];
-            assert_eq!(clear_uniform_batch(supply, &pb, &pd), baseline);
+            assert_eq!(clear_uniform_batch(supply, &pb), baseline);
         }
     }
 
     #[test]
     fn uniform_price_improvement_and_exact_conservation() {
         let bids = vec![
-            Bid { bidder_id: id(10), max_price_num: 5_500_000, quantity: 30 },
-            Bid { bidder_id: id(20), max_price_num: 2_500_000, quantity: 30 },
-            Bid { bidder_id: id(30), max_price_num: 1_250_000, quantity: 50 },
+            bid(10, 5_500_000, 30, 200),
+            bid(20, 2_500_000, 30, 100),
+            bid(30, 1_250_000, 50, 80),
         ];
-        let deps = vec![200u128, 100u128, 80u128];
         let supply = 80u64;
 
-        let (clearing_price, allocs) = clear_uniform_batch(supply, &bids, &deps);
+        let (clearing_price, allocs) = clear_uniform_batch(supply, &bids);
         assert_eq!(clearing_price, 1_250_000);
 
         let mut total_filled = 0u64;
@@ -218,19 +190,19 @@ mod tests {
         }
         assert!(total_filled <= supply);
         assert_eq!(total_filled, 80);
-        let total_deps: u128 = deps.iter().sum();
+        let total_deps: u128 = bids.iter().map(|b| b.deposit).sum();
         assert_eq!(total_cost + total_refund, total_deps);
     }
 
     #[test]
     fn empty_or_unfunded_bids_conserve_deposits() {
-        let (price_empty, allocs_empty) = clear_uniform_batch(100, &[], &[]);
+        let (price_empty, allocs_empty) = clear_uniform_batch(100, &[]);
         assert_eq!(price_empty, 0);
         assert!(allocs_empty.is_empty());
 
-        let bids = [Bid { bidder_id: id(1), max_price_num: 2_000_000, quantity: 100 }];
+        let bids = [bid(1, 2_000_000, 100, 50)];
         // Deposit 50 < required 200 -> skipped and refunded in full
-        let (price, allocs) = clear_uniform_batch(100, &bids, &[50]);
+        let (price, allocs) = clear_uniform_batch(100, &bids);
         assert_eq!(price, 0);
         assert_eq!(allocs, vec![Allocation { bidder_id: id(1), filled_qty: 0, cost: 0, refund: 50 }]);
     }

@@ -1,5 +1,6 @@
 import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, sequencerPolicy, type SettlementPolicy } from '@chronolog/peer-session'
 import { principalOf } from '@chronolog/peer-session/canonical'
+import { bears, enough } from './quorum.js'
 import type { Confirms, LedgerLogOptions } from './replica.js'
 import { governedBy } from './voters.js'
 
@@ -69,9 +70,9 @@ export const VOTER = 'voter'
 /** The same members by the keys they order with. */
 const ordering = <T extends Orderer>(members: readonly T[]) => members.map(({ orders, ...m }) => ({ ...m, key: orders }))
 function byzantine(members: readonly CommitteeMember[]) {
-  const signers = distinct(members), total = signers.reduce((n, m) => n + m.weight, 0), tolerated = Math.floor((total - 1) / 3)
+  const signers = distinct(members), total = signers.reduce((n, m) => n + m.weight, 0), tolerated = bears(total)
   if (signers.length < 4 || signers.some(m => m.weight > tolerated)) throw new Error('COMMITTEE_INVALID: one member could break it')
-  return { signers, quorum: Math.floor(2 * total / 3) + 1 }
+  return { signers, quorum: enough(total) }
 }
 function distinct(members: readonly CommitteeMember[]) {
   if (new Set(members.map(m => m.key)).size !== members.length) throw new Error('COMMITTEE_INVALID: a member is listed twice')

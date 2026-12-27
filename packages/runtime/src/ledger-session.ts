@@ -21,7 +21,7 @@ import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import { goesOnFrom, sourceValue, type SourceRule } from '@chronolog/peer-session/shown'
 import { ownSeat, showsOf } from './shows.js'
 import {
-  CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, MAX_PART_BYTES, Payload, principalId, rulesHash, sigPayload, SignedStatement, toHex, topic,
+  CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, feeFor, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, MAX_PART_BYTES, Payload, principalId, rulesHash, SignedStatement, toHex, topic,
   topicsAsked, Transaction, TransitionIntent, txId,
   type AgreedFee, type Answer, type Cost, type Definition, type EntryPays, type Fees, type GenesisForm, type IntentBody, type LaidRow, type LedgerLimits, type LedgerRules, type Question, type SignedFee, type SupplyRecord,
 } from '@chronolog-ledger/core'
@@ -63,9 +63,6 @@ function sizeOf(part: () => Uint8Array): number {
     throw error
   }
 }
-
-/** The message a required signer signs for `body`: the 32-byte signature payload. A statement's signers sign its digest itself. */
-export const intentMessage = (body: IntentBody) => sigPayload(body.logId, body.domainId, txId(body))
 
 export interface SubmitResult {
   readonly factId: string
@@ -138,7 +135,8 @@ export interface LedgerOptions { readonly domain?: string; readonly accountProgr
 /** What an entry costs at most, its bytes once somebody agreed to some cost, and what it shows of its author. */
 interface Entering { readonly cost: Cost | null; readonly input: (most: bigint, agreed: AgreedFee | null) => Uint8Array; readonly seat: ShownWithKeys | null }
 /** How far ahead of the last one the ledger takes the number of a fee (`fees.rs`). */
-const NUMBERS_AHEAD = 64n, UNSIGNED = new Uint8Array(3309)
+/** Among so many free numbers one is picked for a fee, so that two devices that ask the same person at once rarely pick the same. */
+const PICKS = 16, UNSIGNED = new Uint8Array(3309)
 
 export class LedgerSession {
   readonly session: LogSession
@@ -319,13 +317,12 @@ export class LedgerSession {
     if (shows > body.shows) throw new RangeError(`LEDGER_SHOWS_MORE:${shows}>${body.shows}`)
     // A request that is made again is the entry it made, which the host finds, whatever became of the share meanwhile
     const payload = transitionPayload(transition), again = await this.session.ownEntryFor(options.commandId)
-    const { cost, input, seat } = again ? { cost: null, input: () => payload, seat: null } : await this.#entering(payload, fee?.by ?? this.me, options.authorTimeMs)
+    const { cost, input, seat } = again ? { cost: null, input: () => payload, seat: null } : await this.#entering(payload, fee?.by ?? this.me, options.authorTimeMs, fee?.number)
     if (cost && cost.most > most) throw Object.assign(new Error(`LEDGER_COSTS_MORE: it costs up to ${cost.most} of ${toHex(cost.asset)}, and only ${most} was agreed to`), { code: 'LEDGER_COSTS_MORE', cost })
     const shown = seat && { rows: [...options.shown?.rows ?? [], ...seat.rows], keys: [...options.shown?.keys ?? [], ...seat.keys] }
     this.session.passKeys(keys.map(key => ['ml-dsa-65', key]))
     // An entry stands in one of the topics it uses. The account with the mark of `once` always is one
     const factId = await this.host.write(topic('account', body.once.at), input(most, fee && { by: fee.by, number: fee.number, signature: fee.signature }), { ...options, ...(shown && { shown }) })
-    if (fee) this.#numbers.set(toHex(fee.by), fee.number + 1n)
     return { factId, outcome: this.outcome(factId) ?? 'pending' }
   }
 
@@ -335,25 +332,30 @@ export class LedgerSession {
    */
   async cost(payload: Uint8Array, payer: Uint8Array = this.me): Promise<Cost | null> { return (await this.#entering(payload, payer)).cost }
   /** A payload with how it is paid for (Spec 20 §2.5): first from the share of a member of the log, and the rest from the account of `payer`. */
-  async #entering(payload: Uint8Array, payer: Uint8Array, atMs = this.session.nowMs()): Promise<Entering> {
+  async #entering(payload: Uint8Array, payer: Uint8Array, atMs = this.session.nowMs(), under?: bigint): Promise<Entering> {
     const { fees } = await this.limits()
     if (!fees) return { cost: null, input: () => payload, seat: null }
     const share = await this.#share(fees, BigInt(atMs)), bare = Payload.decode(payload), left = share?.left ?? 0n
     const input: Entering['input'] = (most, agreed) => Payload.encode({ ...bare, pays: { by: this.me, most, seat: share?.seat ?? null, agreed } }), seat = share?.shown ?? null
-    const over = async (agreed: AgreedFee | null) => { const work = await this.bound(input(0n, agreed)); return work > left ? (work - left) * fees.price : 0n }
+    const over = async (agreed: AgreedFee | null) => { return feeFor(await this.bound(input(0n, agreed)), left, fees.price) }
     let most = await over(null), number: bigint | null = null
     if (most > 0n && !equalBytes(payer, this.me)) {
-      number = await this.#nextFee(payer)
+      number = under ?? await this.#pickNumber(payer)
       most = await over({ by: payer, number, signature: UNSIGNED })
     }
     return { cost: most > 0n ? { asset: fees.asset, most, by: payer, number } : null, input, seat }
   }
-  /** The numbers after those of the fees that this device entered, which the state may not have yet. */
-  readonly #numbers = new Map<string, bigint>()
-  async #nextFee(owner: Uint8Array): Promise<bigint> {
-    const [next] = await this.read({ kind: 'agreed', owner }), mine = this.#numbers.get(toHex(owner)) ?? 0n
-    // One that lies too far ahead belongs to entries that never got in
-    return mine > next && mine < next + NUMBERS_AHEAD ? mine : next
+  /** The numbers under which this device asked somebody to pay, of those that the state may not have as used yet. */
+  readonly #asked = new Map<string, Set<bigint>>()
+  /** A number for a fee that somebody is to sign. They may be entered in any order, and one that never is costs nothing (Spec 20 §2.5). */
+  async #pickNumber(owner: Uint8Array): Promise<bigint> {
+    const [next] = await this.read({ kind: 'agreed', owner }), who = toHex(owner), asked = new Set([...this.#asked.get(who) ?? []].filter(n => n >= next))
+    const all = Array.from({ length: PICKS }, (_, i) => next + BigInt(i)), free = all.filter(n => !asked.has(n))
+    // Whoever was asked so often and entered none of it won't enter all of it now
+    if (free.length === 0) { asked.clear(); free.push(...all) }
+    const number = free[crypto.getRandomValues(new Uint32Array(1))[0]! % free.length]!
+    this.#asked.set(who, asked.add(number))
+    return number
   }
   /** What this device's person still has for nothing, and what says so to the ledger. It is shown the log's word for that again in good time before it no longer goes by the last one. */
   async #share({ share }: Fees, nowMs: bigint): Promise<{ readonly left: bigint; readonly seat: NonNullable<EntryPays['seat']>; readonly shown: ShownWithKeys | null } | null> {

@@ -134,8 +134,12 @@ export function fees(): Scenario[] {
   const twice = { ...plan, once: { id: g.body(plan).once.id } }
   g.run('and what was refused, once more under that number', { takes: [give(alice, w.usd, 1n << 100n, bob)] }, 'fee:other_number@1', brought(signedBy(dave, 2n, hers)))
   g.run('leaving some out', twice, free, brought(signedBy(dave, 40n, hers)))
-  g.run('those are gone', plan, 'fee:other_number@1', brought(signedBy(dave, 39n, hers)))
+  g.run('one of those after it', plan, free, brought(signedBy(dave, 39n, hers)))
+  g.run('and that once only', plan, 'fee:other_number@1', brought(signedBy(dave, 39n, hers)))
   g.run('as far ahead as may be', plan, free, brought(signedBy(dave, 104n, hers)))
+  g.run('one too far before that', plan, 'fee:other_number@1', brought(signedBy(dave, 38n, hers)))
+  g.run('the first of those that still count', plan, free, brought(signedBy(dave, 41n, hers)))
+  g.run('and again', plan, 'fee:other_number@1', brought(signedBy(dave, 41n, hers)))
   g.run('who has nothing either', plan, 'fee:not_covered@1', { author: dave.principalId, pays: signedBy(carol, 0n, pays(much)) })
   g.run('who takes something in it', { takes: [give(dave, w.usd, 5n, alice)] }, free, brought(signedBy(dave, 105n, hers)))
 
@@ -164,7 +168,7 @@ export function generatedFees(seed: number, length: number): Scenario {
     if (shows && device === who.principalId) seats.set(who, number)
     const pays: EntryPays = { by: r.chance(0.95) ? who.principalId : from.principalId, most: r.pick([0n, 5_000n, 10n ** 6n, 10n ** 6n, 10n ** 6n]), seat: seated ? { number, opens: shows ? person.opens : null } : null, agreed: null }
     const other = r.pick([bob, dave, ...people]), signs = r.chance(0.5) && !Buffer.from(other.principalId).equals(pays.by)
-    const row = s.row([topic('account', other.principalId), 'agreed', new Uint8Array()]), next = row ? new DataView(row.buffer, row.byteOffset).getBigUint64(0, true) : 0n, nth = r.chance(0.4) ? next : r.chance(0.5) ? next - 1n : next + BigInt(r.below(80))
+    const row = s.row([topic('account', other.principalId), 'agreed', new Uint8Array()]), next = row ? new DataView(row.buffer, row.byteOffset).getBigUint64(0, true) : 0n, nth = r.chance(0.4) ? next : r.chance(0.5) ? next - 1n - BigInt(r.below(r.pick([1, 4, 70]))) : next + BigInt(r.below(80))
     s.run('entry ' + i, { takes: [give(from, w.usd, BigInt(1 + r.below(60)), r.pick(people))] }, null, { author: who.principalId, ...(r.chance(0.97) ? { pays: signs && nth >= 0n ? signedBy(other, nth, pays) : pays } : {}), ...(shows ? { right: person.right } : {}) })
   }
   return s

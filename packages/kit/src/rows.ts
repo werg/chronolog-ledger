@@ -1,6 +1,7 @@
 import { onceId, sha256, unitAsset, type LaidRow, type Named, type RowTerms, type StandingSpec } from '@chronolog-ledger/core'
 import { accountOf, type Sum } from './accounts.js'
 import type { Asking, IntentPlan, Party, Taking } from './intent.js'
+import { piecesCost } from './sums.js'
 
 /**
  * What somebody sets aside or offers (Spec 17 §2): a row of theirs that says itself how it may leave. It stays theirs, the kernel looks after its terms, and no
@@ -10,25 +11,7 @@ type Until = RowTerms['until']
 /** Days from the one on which a row is laid, or a day. */
 export const forDays = (n: number | bigint): Until => ({ kind: 'days', number: BigInt(n) })
 export const DAY_MS = 86_400_000n
-/** Valid multi-lane split count range for a laid row (`lanes`). */
-export const MIN_LANES = 2
-export const MAX_LANES = 16
-/** Minimum period length (in milliseconds) for a standing-order row (`standing`). */
-export const MIN_STANDING_PERIOD_MS = 60_000n
 
-/**
- * What lies in each lane of `total` with pieces of `per` (null: the whole of it is one), as `lane_amounts` of `crates/ledger/src/rows.rs` has it: whole pieces, the
- * first lanes one more, a begun piece only in the last. A lane without a piece isn't laid.
- */
-export function laneAmounts(total: bigint, per: bigint | null, lanes: number): readonly { readonly lane: number; readonly amount: bigint }[] {
-  if (!Number.isInteger(lanes) || lanes < 1) throw new RangeError('row: invalid lane count')
-  const k = BigInt(lanes), size = per ?? (total || 1n), pieces = (total + size - 1n) / size
-  const end = (j: bigint) => {
-    const n = size * (j * (pieces / k) + (j < pieces % k ? j : pieces % k))
-    return n < total ? n : total
-  }
-  return Array.from({ length: lanes }, (_, lane) => ({ lane, amount: end(BigInt(lane) + 1n) - end(BigInt(lane)) })).filter(x => x.amount > 0n)
-}
 /** The day a time falls on, counted from 1970. A row that ends with it can be taken on that day no more. */
 export const dayOf = (ms: bigint): bigint => ms / DAY_MS
 export const untilDay = (ms: bigint): Until => ({ kind: 'day', number: dayOf(ms) })
@@ -134,7 +117,7 @@ export const saleTerms = (t: Omit<Sale, 'from'>): RowTerms => ({ by: null, of: t
 /** Put something up for whoever pays the price, whole or in parts. What is not sold stays yours. */
 export const sell = (t: Sale): IntentPlan => lay(t.from, t.sum, saleTerms(t), undefined, t.form ?? null, t.lanes ?? null, t.standing ?? null)
 /** What `amount` of a row costs. */
-export const priceOf = ({ laid: { terms: { least, per } } }: LaidRow, amount: bigint): bigint => per === null ? least : (amount + per - 1n) / per * least
+export const priceOf = ({ laid: { terms: { least, per } } }: LaidRow, amount: bigint): bigint => piecesCost(amount, per ?? amount, least)
 
 export interface LyingRow { rowId: Uint8Array; row: LaidRow }
 const out = ({ rowId, row }: LyingRow, amount: bigint, to: Uint8Array | Asking, by: Party): Taking => {
