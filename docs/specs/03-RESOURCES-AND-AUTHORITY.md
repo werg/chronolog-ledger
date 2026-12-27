@@ -395,6 +395,15 @@ There are no coins to select. What somebody has is their balances, the rows that
 
 ---
 
+### What a program asks for
+
+A program that has no key, such as one in a Chronolog OS, asks a person to pay: it leaves a request of the kind `ledger.pay` with the body `{ to, asset, amount }`, the ids as hex and the amount as a decimal number in a string (`packages/kit/src/requests.ts`; `packages/kit/python/chronolog_ledger.py` for Python).
+
+- **The person signs the ledger's review of the transaction, not the program's words.** `payAsked` opens the approval window with it. A request that says anything else than one payment is refused whole, so nothing in it goes unseen.
+- **It is paid once at most.** The transaction carries the request's own `once`, however often and on however many devices it is answered. Two equal requests have two ids and are two payments.
+- **The program goes by the ledger, not by the answer.** It is shown the row of the mark and compares its `txId` with that of the transaction its request describes (`paidBy`, in Python `Ledger.paid`). A mark alone says only that *something* was carried out under that id: whoever answers could have used the id for another transaction.
+- **No mark means "not paid so far".** Once the request's time is over nobody can pay it any more, and later the ledger forgets the mark (§1.3), so a program notes for itself what was paid.
+
 ## 6. What is proved, and about what
 
 ### 6.1 What the theorems speak of

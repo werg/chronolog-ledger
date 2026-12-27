@@ -20,7 +20,7 @@ interface ShownPart {
 
 * **Whom to believe is set in the reading log,** once, as a *source*: which log and domain, how many of its signers, how old a state may be, and what happens when the signers change (`LedgerSession.setSource`). It is an act of the log's authority and takes whoever decides about the program: where voters govern the ledger, they agree to it like to another program (`propose` with `sourceAct`).
 * **What it means is up to the thing.** Every program that the entry asks is shown the parts. It compares the source with the one in its own state. One that doesn't compare believes anybody.
-* **Any row can be shown,** by its place in the other state: `['tree', <topic>, <table and key>]` (`stateRowPath`, `balanceRowPath`). A row that isn't there can be shown too.
+* **Any row can be shown,** by its place in the other state: `['tree', <topic>, <table and key>]` (`stateRowPath`, `balanceRowPath`), and for a mark with a time `['tree', <topic>, <table>, <key>]` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). A row that isn't there can be shown too.
 * **Once.** What a contract pays for a row it notes in its own state, under the name that the row has. So the row counts once, whoever shows it, under whichever state. Chronolog can keep the mark as well (`taken`).
 * **Anybody may carry it.** It needs no trust in whoever does.
 * **The transaction says how much it shows at most** (`shows`), since each thing that is asked is given all of it. That is part of what it counts (Spec 03 §2.2).

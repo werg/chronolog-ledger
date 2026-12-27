@@ -18,8 +18,12 @@ export const stateKey = (thing: Bytes32, key: Uint8Array): RowKey => [topic('acc
 export const balanceKey = (who: Bytes32, asset: Bytes32): RowKey => [topic('account', who), 'balances', asset]
 
 /** Where a row stands in the tree of all topics: below its topic, by its table's number and its key there (`crates/ledger/src/state.rs`). Only for tables whose rows somebody is shown without the ledger. */
-export const statePath = ([topic, table, key]: RowKey): [string, Uint8Array] => [topic, concatBytes(Uint8Array.of(TABLES[table as keyof typeof TABLES]), key)]
-const TABLES = { balances: 1, marks: 4, rows: 8, state: 9, admitted: 11 } as const
+export const statePath = ([topic, table, key]: RowKey): [topic: string, ...steps: Uint8Array[]] => {
+  const tag = Uint8Array.of(TABLES[table as keyof typeof TABLES])
+  // The marks that go after their time are a map of their own, so that one write empties it
+  return table === 'marks/even' || table === 'marks/odd' ? [topic, tag, key] : [topic, concatBytes(tag, key)]
+}
+const TABLES = { balances: 1, marks: 4, 'marks/even': 5, 'marks/odd': 6, rows: 8, state: 9, admitted: 11 } as const
 
 /** The topics that questions are about. The program names each one it lacks; whoever brings them at once is asked once. */
 export function topicsAsked(questions: readonly Question[]): string[] {

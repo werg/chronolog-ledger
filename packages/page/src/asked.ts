@@ -24,4 +24,4 @@ export interface TransactionAsked {
 }
 
 /** Where a row that was laid stands in the ledger's whole state, as `LogApplicationSession.show` names it. */
-export const rowPath = (id: string): [string, string, Uint8Array] => ['tree', ...statePath(rowKey(fromHex(id)))]
+export const rowPath = (id: string): [string, string, ...Uint8Array[]] => ['tree', ...statePath(rowKey(fromHex(id)))]

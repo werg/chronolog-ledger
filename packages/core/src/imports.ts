@@ -48,9 +48,9 @@ export const shownSize = (parts: readonly ShownPart[]): number => parts.length =
 export const toPathSteps = (path: readonly (string | number | Uint8Array)[]): PathStep[] =>
   path.map((step): PathStep => typeof step === 'string' ? { kind: 'text', value: step } : typeof step === 'number' ? { kind: 'index', value: BigInt(step) } : { kind: 'bytes', value: step })
 
-/** Path of a Ledger row in Chronolog's domain state tree (`['tree', <topic>, <tableTag || key>]`). */
-export const treeRowPath = (key: RowKey): [string, string, Uint8Array] => ['tree', ...statePath(key)]
+/** Path of a Ledger row in Chronolog's domain state tree (`['tree', <topic>, <tableTag || key>]`, and for a mark with a time `['tree', <topic>, <tableTag>, <key>]`). */
+export const treeRowPath = (key: RowKey): [string, string, ...Uint8Array[]] => ['tree', ...statePath(key)]
 /** Path of a thing's state row in Chronolog's domain state tree. */
-export const stateRowPath = (thing: Bytes32, rowKey: Uint8Array): [string, string, Uint8Array] => treeRowPath(stateKey(thing, rowKey))
+export const stateRowPath = (thing: Bytes32, rowKey: Uint8Array): [string, string, ...Uint8Array[]] => treeRowPath(stateKey(thing, rowKey))
 /** Path of an account balance row in Chronolog's domain state tree. */
-export const balanceRowPath = (principal: Bytes32, resourceId: Bytes32): [string, string, Uint8Array] => treeRowPath(balanceKey(principal, resourceId))
+export const balanceRowPath = (principal: Bytes32, resourceId: Bytes32): [string, string, ...Uint8Array[]] => treeRowPath(balanceKey(principal, resourceId))

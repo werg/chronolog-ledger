@@ -8,7 +8,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerAccess, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import type * as Client from './client.js'
 import type { ledgerExtension } from './worker.js'
-import { approvalPurpose, type ShownWrite } from '@chronolog/peer-session/approval-window'
+import { approvalPurpose, checkedRows, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { mldsa65PublicKeyFromSeedSync, type LogIdentity } from '@chronolog-ledger/core'
 import { LedgerSession } from '@chronolog-ledger/runtime/page'
@@ -233,6 +233,35 @@ describe('the ledger a page ships', () => {
     // The window signs what it shows: a page that says less than it costs gets nothing in
     const lies = { request: async (kind: string, of: unknown) => open.request(kind, { ...of as TransactionAsked, cost: { ...(of as TransactionAsked).cost!, most: 1n } }) }
     await expect(a!.ledger.approveIn(lies, (await a!.ledger.propose(pays)).id, who, named)).rejects.toThrow('LEDGER_COSTS_MORE')
+  }, 60_000)
+  it('pays what a program asks for once, and the program sees by a signed row that just that was paid', async () => {
+    const { all: [a], creator } = await pageOf([], true), { ref, me: device } = await a!.ledger.setUp(program), shop = new Uint8Array(32).fill(9), seen: ShownWrite[] = []
+    const open = { request: async (_: string, of: unknown) => {
+      const asked = await transactionKind([]).show({ origin: 'https://page.example', of: structuredClone(of), object: () => Promise.reject(new Error('nothing else is asked for')) })
+      seen.push(...asked.shown.writes)
+      return (await asked.yes(testPasskey(1))).answer
+    } }
+    const who = page.principalId(mldsa65PublicKeyFromSeedSync(await testPasskey(1).derive(approvalPurpose(creator)))), points = page.asset(ref!, device.principalId, { name: 'points', supply: 'fixed' }), { resourceId } = points
+    await a!.ledger.send(page.defineAsset(points, device.principalId, [{ to: who, amount: 100n }]), () => true)
+    const request = (amount: bigint) => ({ body: JSON.parse(JSON.stringify(page.paymentRequest({ to: shop, resourceId, amount }))) as unknown, once: page.toHex(page.newOnce(14)) })
+    const [one, two, tooMuch] = [request(30n), request(30n), request(900n)] as const, more = { names: { [page.toHex(resourceId)]: 'points' } }
+    /** What the program finds of a request, under a state that the ledger's signers signed. */
+    const found = async (of: typeof one) => {
+      const shown = await a!.app.show(page.LEDGER_DOMAIN, [{ path: page.paidPath(of, who), taker: null }])
+      if (shown === null) return 'unsigned'
+      const [row] = checkedRows(shown, a!.app.logId, page.LEDGER_DOMAIN).rows
+      return page.paidBy(ref!, of, who, row!.found === false ? null : row!.value as Uint8Array)
+    }
+    const first = await page.payAsked(a!.ledger, open, one, who, more)
+    expect([first.sent, first.outcome, seen[0]!.title]).toEqual([true, 'accepted', 'Pay 30 “points” [1]?'])
+    // The same request again, and another one for just as much
+    expect((await page.payAsked(a!.ledger, open, one, who, more)).sent).toBe(true)
+    expect((await page.payAsked(a!.ledger, open, tooMuch, who, more))).toMatchObject({ sent: false, outcome: 'row:too_little' })
+    // Under the id of the second one they pay themselves
+    await a!.ledger.approveIn(open, (await a!.ledger.propose({ ...page.pay({ from: who, to: who, resourceId, amount: 30n }), once: { id: page.fromHex(two.once) } })).id, who, more)
+    expect((await a!.ledger.balances(shop)).get(page.toHex(resourceId))).toBe(30n)
+    await expect.poll(async () => { await a!.app.sync(); return Promise.all([one, two, tooMuch].map(found)) }, { timeout: 20_000 }).toEqual(['paid', 'other', 'open'])
+    await expect(page.payAsked(a!.ledger, { request: () => Promise.reject(new Error('declined')) }, tooMuch, who, more)).rejects.toThrow('declined')
   }, 60_000)
   it('reads and writes the same after the app was opened again', async () => {
     const mine = await devices(), owner = mine.all[0]!, { ref, me: who } = await owner.ledger.setUp(program)

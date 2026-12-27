@@ -2,7 +2,8 @@
  * What a page's own code needs of the ledger in its Worker: the calls, and the kit to draw up plans
  * and read what things say with. Types only come from the Worker's side, never its code.
  */
-import { drawUp, newOnce, type IntentPlan, type IntentReview, type LedgerTerms } from '@chronolog-ledger/kit'
+import { askedPayment, drawUp, newOnce, type IntentPlan, type IntentReview, type LedgerTerms, type PaymentRequest } from '@chronolog-ledger/kit'
+import { toHex } from '@chronolog-ledger/core'
 import type { SubmitResult } from '@chronolog-ledger/runtime/page'
 export type { LaidRow } from '@chronolog-ledger/core'
 export type { Asset, RowFilter, ThingFilter } from '@chronolog-ledger/runtime/page'
@@ -55,4 +56,21 @@ export function ledgerClient(session: PageSession): LedgerClient {
     try { approved = await window.request(TRANSACTION, await calls.asking(id, who, more)) as Approved } catch (error) { await calls.decline(id); throw error }
     return calls.approve(id, [approved])
   } }
+}
+
+/** What came of a payment that a program asked for (`payAsked`). */
+export interface AskedPaid {
+  /** Whether the ledger has it, under the request's id. False: it refused it, as `outcome` says, and the person can try again until the request's time is over. */
+  readonly sent: boolean
+  readonly outcome: string
+  /** What the program needs to find it (`paidPath`, `paidBy`): the note for `answerRequest` of a Chronolog OS. */
+  readonly note: { readonly from: string; readonly txId: string; readonly factId: string }
+}
+/**
+ * Pay what a program asks for, out of the account of the person's key `who`: the approval window shows the ledger's review of it, and nothing the program says about it. It rejects if they decline or
+ * close the window, and then the request is still open: only the page's own button for that says no to the program. However often it is done and on however many devices, it is paid once.
+ */
+export async function payAsked(ledger: LedgerClient, window: ApprovalAsker, request: PaymentRequest, who: Uint8Array, more?: AskingMore): Promise<AskedPaid> {
+  const { id } = await ledger.propose(askedPayment(request, who)), { factId, outcome } = await ledger.approveIn(window, id, who, more)
+  return { sent: ['accepted', 'pending', 'once:done'].includes(outcome), outcome, note: { from: toHex(who), txId: id, factId } }
 }
