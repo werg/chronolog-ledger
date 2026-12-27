@@ -600,6 +600,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     commitEndMs,
     revealEndMs,
     reservePrice: 2_000_000n,
+    forfeit: 10n,
   }))
 
   // Agent bids 3.00 USD/TOK for 60 TOK; rival bids 2.50 USD/TOK for 50 TOK

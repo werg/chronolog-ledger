@@ -47,6 +47,8 @@ theorem refused_unchanged (c : BatchContext) (s : LedgerState) (tx : TransitionI
 
 structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p : Prepared) : Prop where
   home : tx.body.logId = s.logId ∧ tx.body.domainId = s.domainId
+  /-- Whoever signed for these rules alone is bound by no others. -/
+  only : ∀ r ∈ tx.body.rules, r = c.rules
   bounds : withinBounds c tx.body (c.uses tx.body p.id)
   shows : c.shownSize ≤ tx.body.shows
   formed : wellFormed tx
@@ -66,10 +68,10 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) : Formed c s tx p := by
   simp only [syntaxStage, bind_ok, require_ok, recode_ok] at h
-  obtain ⟨_, reads, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, bounds, _, shows, _, formed, _, shapes, _, asks, _, admissions, _, says, _, first, h⟩ := h
+  obtain ⟨_, reads, id, named, plan, planned, _, home, _, only, _, begun, _, window, _, tried, _, bounds, _, shows, _, formed, _, shapes, _, asks, _, admissions, _, says, _, first, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨home, bounds, shows, formed, shapes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
+  refine ⟨home, only, bounds, shows, formed, shapes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
   simp only [checkOnce, hn, bind_ok, require_ok] at tried
   obtain ⟨_, ⟨t, ht, le⟩, far⟩ := tried
   exact ⟨Nat.le_trans (window t ht) le, far⟩
@@ -1341,5 +1343,9 @@ theorem transition_stays_home {c : BatchContext} {s : LedgerState} {tx : Transit
   refine ⟨(syntax_ok st.syntaxOk).home, ?_⟩
   rw [st.nextIs]
   exact this _ s
+/-- **Whoever signs for certain rules is bound by no others** (Spec 12 §6): what names rules is accepted under just these. -/
+theorem only_these_rules {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {r : Digest32}
+    (h : transition c s tx = .accepted a) (named : tx.body.rules = some r) : c.rules = r :=
+  ((syntax_ok (accepted_stages h).syntaxOk).only r (by simp [named])).symm
 
 end ChronologLedger

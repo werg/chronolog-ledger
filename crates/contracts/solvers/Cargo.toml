@@ -1,0 +1,12 @@
+[package]
+name = "solvers"
+version = "0.1.0"
+edition = "2021"
+description = "Somebody wants one asset for another, solvers offer how much, and whoever offers most does it"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+offers = { path = "../offers" }

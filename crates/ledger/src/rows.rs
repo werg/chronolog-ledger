@@ -18,7 +18,7 @@ pub const MAX_WANTS: usize = 16;
 pub const MAX_DAYS: u32 = 36_525;
 /// Valid multi-lane split count range for a laid row (`lanes`).
 pub const MIN_LANES: u32 = 2;
-pub const MAX_LANES: u32 = 16;
+pub const MAX_LANES: u32 = 64;
 /// Minimum period length (in milliseconds) for a standing-order row (`standing`).
 pub const MIN_STANDING_PERIOD_MS: u64 = 60_000;
 const DAY_MS: u64 = 86_400_000;
@@ -90,7 +90,7 @@ record! {
     Laid {
         /// Under which terms the owner takes what they are paid. None: free of any. Written as whoever pays has to write it.
         form: Option<Terms> = "form",
-        /// In how many lanes it is laid (`2..=16`), each a row of its own with whole pieces of it: never more lanes than pieces. What lies there says `None`.
+        /// In how many lanes it is laid (`2..=64`), each a row of its own with whole pieces of it: never more lanes than pieces. What lies there says `None`.
         lanes: Option<u32> = "lanes",
         terms: Terms = "terms",
         /// Optional standing-order periodic draw limit for non-owners.
@@ -173,7 +173,7 @@ impl StandingSpec {
         Self { next_ms: self.next_ms.saturating_add(self.period_ms.saturating_mul(begun.saturating_add(1))), ..self.clone() }
     }
 }
-/// Whether an optional lane count is well formed (`None`, or `2..=16`).
+/// Whether an optional lane count is well formed (`None`, or `2..=64`).
 pub fn lanes_ok(lanes: Option<u32>) -> bool {
     lanes.is_none_or(|k| (MIN_LANES..=MAX_LANES).contains(&k))
 }

@@ -1,7 +1,8 @@
 import {
-  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, lawsId, onceId, sha256, shownSize, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
+  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, lawsId, ledgerConfig, onceId, rulesHash, sha256, shownSize, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
   type AdmissionPolicy, type IntentBody, type RowTerms, type SignedStatement,
 } from '@chronolog-ledger/core'
+import { rulesOf } from '@chronolog-ledger/ledger-program/world'
 import { admitLawModule, commitLawCheck, convictLawModule, signLawClaim, signLawRefutation, signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
 import {
   alice, answer, bob, by, bySort, bytesOf, carol, coin, dave, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, shownRows, SIGNERS, tell, times, unit, unitId, YES,
@@ -57,6 +58,11 @@ export function syntax(): Scenario[] {
 
   bad('another log', 'intent:wrong_domain@1', b => { b.logId = fixed(2) })
   bad('another domain', 'intent:wrong_domain@1', b => { b.domainId = 'other' })
+  // Good under these rules alone, or also under later ones
+  const these = rulesHash(rulesOf(LEDGER, ledgerConfig({ checkable: null, ...s.binding })))
+  s.run('signed for just these rules', { ...nothing, rules: these })
+  s.run('signed for other rules alone', { ...good, rules: fixed(3) }, 'intent:other_rules@1')
+  s.run('signed for these rules, under others', { ...good, rules: these }, 'intent:other_rules@1', { binding: { maxFuel: s.binding.maxFuel - 1n } })
   s.run('before its window', { ...good, validFromMs: s.now + 1n }, 'bounds:not_yet@1')
   s.run('after its window', { ...good, validUntilMs: s.now - 1n }, 'bounds:over@1')
 

@@ -122,14 +122,12 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
 
     checkParity([s])
 
-    // Canonical review in Wasm & kit both report maxGives
+    // The review that people see reports it
     const pAlice = testSigner('r-alice'), pBob = testSigner('r-bob')
     const l = new TestLedger([pAlice, pBob], { programs: [obedient.bytes], assets: [usd], accounts: [has(pAlice, usd, 100n)] })
     const cap = [{ of: usd.resourceId, max: 42n }]
     const body = l.sign({ asks: [tell(null, {}, { maxGives: cap })], signers: [pAlice.principalId] }).transaction.intent.body
-    const [wasmReview] = l.state.ask(l.rules, [{ kind: 'review', intent: body, principals: [pAlice.principalId] }])
     const kitRev = reviewIntent(body, pAlice.principalId, { row: () => null, isAccount: () => false })
-    expect(wasmReview.asks[0]!.maxGives).toEqual(cap)
     expect(kitRev.asks[0]!.maxGives).toEqual(cap)
   }, 120_000)
 
@@ -145,8 +143,8 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
     s.run('lanes = 1 refused', {
       takes: [give(alice, usd, 10n, alice, { laid: { terms: openTerms(usd.resourceId), form: null, lanes: 1 } })],
     }, 'row:malformed@1')
-    s.run('lanes = 17 refused', {
-      takes: [give(alice, usd, 10n, alice, { laid: { terms: openTerms(usd.resourceId), form: null, lanes: 17 } })],
+    s.run('lanes = 65 refused', {
+      takes: [give(alice, usd, 10n, alice, { laid: { terms: openTerms(usd.resourceId), form: null, lanes: 65 } })],
     }, 'row:malformed@1')
     s.run('contract Gives with lanes refused', {
       asks: [tell(null, {}, {

@@ -1,6 +1,6 @@
 # Accounts and contracts are topics
 
-Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset, supply and program, each with a state tree of its own, and `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). **Not built:** devices and running numbers, freezes, the plain payment of §4, and what becomes final by account (§6).
+Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset, supply and program, each with a state tree of its own, and `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). **Not built:** freezes, the plain payment of §4, and what becomes final by account (§6). Devices are members of an account of the account program ([13-people.md](13-people.md)), and what work costs is decided in [20-FOUNDATION-COMPLETENESS.md](20-FOUNDATION-COMPLETENESS.md) §2.5, not here.
 
 It changes Spec 05 (the tables), Spec 13 (accounts, assets, devices, the plain payment) and Chronolog's fold. Section 8 lists it.
 

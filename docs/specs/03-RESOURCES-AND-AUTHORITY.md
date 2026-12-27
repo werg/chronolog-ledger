@@ -137,6 +137,7 @@ interface ImportRef { id: Bytes32; ask: number }                         // for 
 interface IntentBody {
   once: { at: Bytes32; id: Bytes32 }  // below
   logId: Bytes32; domainId: string
+  rules: Bytes32 | null         // good under these rules alone (Spec 12 §6)
   validFromMs: U64 | null; validUntilMs: U64 | null
   signers: Bytes32[]                  // sorted, unique
   rows: RowSource[]                   // what the takes take from, each once
@@ -200,6 +201,7 @@ Stage 1  Form
   in a checkable ledger, nothing of its home that isn't so there, and
   the size of its step (Spec 07 §7)                                   import:not_checkable | bounds:not_checkable
   this ledger                                                         intent:wrong_domain
+  under the only rules it names, if it names any (Spec 12 §6)         intent:other_rules
   validFromMs <= time <= validUntilMs                                 bounds:not_yet | bounds:over
   the time in once.id                                                 once:window | once:too_far
   counts, and what it counts                                          bounds:exceeded

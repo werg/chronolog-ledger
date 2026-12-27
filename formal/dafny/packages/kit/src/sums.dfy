@@ -102,6 +102,26 @@ lemma piecesCost_ensures(amount: int, per: int, least: int)
   LemmaMulIsAssociative(n, per, least); LemmaMulIsCommutative(per, least); LemmaMulIsAssociative(n, least, per);
 }
 
+function fromLane(left: int, wanted: int): int
+  requires (left >= 0)
+  requires (wanted >= 0)
+{
+  if (left < wanted) then
+    left
+  else
+    wanted
+}
+
+lemma fromLane_ensures(left: int, wanted: int)
+  requires (left >= 0)
+  requires (wanted >= 0)
+  ensures (0 <= fromLane(left, wanted))
+  ensures (fromLane(left, wanted) <= left)
+  ensures (fromLane(left, wanted) <= wanted)
+  ensures ((fromLane(left, wanted) == wanted) || (fromLane(left, wanted) == left))
+{
+}
+
 function bidCost(quantity: int, priceNum: int): int
   requires (quantity >= 0)
   requires (priceNum >= 0)

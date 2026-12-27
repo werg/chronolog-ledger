@@ -23,7 +23,7 @@ def mainTheorems : List Name := [
   ``Places.one_period_list, ``Places.bad_group_draws,
   ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
   ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows,
-  ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home,
+  ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home, ``only_these_rules,
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown,
   ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word,

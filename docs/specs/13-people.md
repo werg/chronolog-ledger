@@ -1,6 +1,6 @@
 # People, their devices, and the transaction they sign
 
-Status: design for review, 23 December 2026. Nothing here is built. It belongs in the first release, together with the module of [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md).
+Status: design for review, 23 December 2026. **Built in another place than this says:** accounts of several devices and people, with weights, helpers, a waiting time for changes and limited rights, are the contract `account` (`crates/contracts/account`, [CORE.md](../CORE.md)), and the kernel knows only keys and things. So its tables of persons and devices (§3 to §5) will not come into the kernel. **Built in the kernel:** `once`, `rules` in an intent, and who pays for an entry ([20-FOUNDATION-COMPLETENESS.md](20-FOUNDATION-COMPLETENESS.md) §2.5, in place of §8 here). **Not built:** freezing (§12), hidden payments and names that nobody can connect (§10).
 
 **Written before value lay in rows and contracts became programs** (2026-12-24, [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md)). What it says about persons and devices holds. Where it speaks of the old forms, read:
 
@@ -327,7 +327,7 @@ out     =  own − max(0, back − others),    and never below 0
 
 | Field | |
 |---|---|
-| `rules` | new. `H("chronolog-ledger/rules/v1", module hash, SHA-256(config bytes))`. A price stands in the config, so it is part of what is signed |
+| `rules` | is there already: null, or the hash of the only rules it is good under ([Spec 12 §6](12-CHANGING-THE-PROGRAM.md)). A price stands in the config, so whoever names the rules signs it too |
 | `once` | is there already ([Spec 03 §2.1](03-RESOURCES-AND-AUTHORITY.md)). `at` is a person whose signature is there, or a contract whose answer takes the id |
 | `salt` | new. 16 random bytes, from whoever draws up the body. All who sign or approve it sign them along, since they are in `txId` and `planId`. The ids of new objects follow from `txId`, and without the salt whoever is shown one could test guesses about the whole body |
 | `payer` | new. `null`, or the person who pays the fee in place of the sender (§8.4). They are one of `requiredSigners` |
@@ -1005,7 +1005,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `once:ended` | the end in `once.id` is over, or more than 32 days ahead | pay |
 | `once:used` | there is a mark for `once.id` | two, in a plain payment free |
 | `once:not_signed` | `once.at` is neither a person who signed nor a contract whose answer takes the id | two |
-| `intent:other_rules` | signed for rules this ledger never had, does not have yet, or no longer has and named as the only ones; or a form this program does not read | pay |
+| `intent:other_rules` | it names the only rules it is good under, and others are in force | form |
 | `intent:wrong_domain` | another log or domain | form |
 | `topic:not_named` | the transaction needs a topic it does not name (Spec 14 §3) | two |
 | `finding:not_checkable` | evidence on a checkable ledger | pay |

@@ -260,6 +260,12 @@ applies fixed_in_run by fun (h : Whole_) (d : first.definition? token.resourceId
 /-- What holds of the start holds before each step. -/
 theorem goodAt {i : Nat} (h : Whole_) (p : Plays first (script.take i)) : Good (at_ i) := good_run p.run (sound_ h.1 h.2.1)
 
+/-- The first payment, signed for these rules alone. -/
+def these : Digest32 := named "these rules"
+def forThese : TransitionIntent := { pays with body := { pays.body with rules := some these } }
+def underThese : BatchContext := { paysIn with rules := these }
+applies only_these_rules by fun h : Goes underThese (at_ 0) forThese => only_these_rules (ran_ok h) rfl
+#guard (transition paysIn (at_ 0) forThese).code == "intent:other_rules"
 applies transition_stays_home by fun h : Goes paysIn (at_ 0) pays => transition_stays_home (ran_ok h)
 /-- Somebody else's signature is none: the state stays as it was. -/
 def forged : TransitionIntent := { pays with signatures := [some (signed (whoIs "bob") (named "x"))] }

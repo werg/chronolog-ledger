@@ -1,7 +1,7 @@
 //! For whoever writes a contract (Spec 04). A program is one function from a question to an answer, and `program!` makes a module of it. The words are the
 //! kernel's own, so the two can't come apart.
 //!
-//! ```ignore
+//! ```text
 //! contract::program!(answer);
 //! fn answer(q: &Question) -> Result<Yes, No> { … }
 //! ```

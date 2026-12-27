@@ -41,6 +41,8 @@ pub struct Call<'a> {
     pub effective_time_ms: u64,
     /// Who signed the entry, by the host's word like every other signature. None if nobody's counts for what the entry carries.
     pub author: Option<&'a Id>,
+    /// What the rules it runs under are known by (`findings::rules_hash`).
+    pub rules: &'a Id,
     pub programs: Programs,
     pub max_fuel: u64,
     /// The statements the fact carries, in the order the intent names them.
@@ -100,6 +102,7 @@ pub fn lasts(code: &str, stage: u8) -> bool {
 pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call) -> Rule<()> {
     let b = &intent.body;
     require(b.log_id == *state.log_id && &*b.domain_id == state.domain_id, "intent:wrong_domain")?;
+    require(b.rules.is_none_or(|only| only == *call.rules), "intent:other_rules")?;
     require(b.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n), "bounds:not_yet")?;
     require(b.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n), "bounds:over")?;
     check_once(b, call.effective_time_ms)?;

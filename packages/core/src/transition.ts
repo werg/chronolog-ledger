@@ -175,6 +175,8 @@ export const IntentBody = record({
   asks: list(Ask),
   once: Once,
   logId: id, domainId,
+  /** Good under these rules of the ledger alone (`rulesHash`). Null: also under later ones. */
+  rules: nullable(id),
   /** Nothing in it counts before the one or after the other. */
   validFromMs: nullable(u64), validUntilMs: nullable(u64),
   signers: list(id),

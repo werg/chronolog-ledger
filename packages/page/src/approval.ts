@@ -62,7 +62,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
     return { title: `${yes} for entering something?`, yes, facts, words, warnings }
   }
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
-  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows,
+  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, rules: _rules, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows,
     statements, programs, admissions, ...unknown } = body
   unknown satisfies Record<string, never>
   if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
@@ -169,6 +169,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   if (others.length > 0) fact('Signs too', others.map(toHex).join(', '))
   if (body.validFromMs !== null) fact('Not before', timeText(body.validFromMs))
   if (body.validUntilMs !== null) fact('Until', timeText(body.validUntilMs))
+  if (body.rules !== null) fact('If the rules of the ledger change', 'this counts no more')
   ends(person)
 
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that

@@ -111,6 +111,7 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
   subst this
   refine passes_bind (passes_of (recode_ok.mpr f.planned)) fun _ _ => ?_
   refine passes_bind (passes_require (.inl ⟨f.home.1.trans home.1, f.home.2.trans home.2⟩)) fun _ _ => ?_
+  refine passes_bind (passes_require (.inl f.only)) fun _ _ => ?_
   refine passes_bind (passes_require (.inr (by decide))) fun _ _ => ?_
   refine passes_bind (passes_require (.inl fun x hx => Nat.le_trans goes.later (f.window.2 x hx))) fun _ _ => ?_
   refine passes_bind ?_ fun _ _ => ?_
@@ -120,7 +121,7 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
     | some n =>
       refine passes_bind (passes_require (.inl ?_)) fun _ _ => passes_require (.inr (by decide))
       simp only [syntaxStage, bind_ok, checkOnce, time, require_ok] at h
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, inside, _⟩, _⟩ := h
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, inside, _⟩, _⟩ := h
       exact inside
   refine passes_bind (passes_require (.inl f.bounds)) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.shows)) fun _ _ => ?_

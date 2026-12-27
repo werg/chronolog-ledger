@@ -97,6 +97,8 @@ record! { IntentBody {
     /// The rows that `takes` take from, each once.
     rows: Vec<Source> = "rows",
     log_id: Id = "logId",
+    /// Good under these rules of the ledger alone (`findings::rules_hash`). None: also under later ones (Spec 12 §6).
+    rules: Option<Id> = "rules",
     /// How many bytes of other logs it shows at most (`imports::size`). It names them itself, so that whoever orders it and whoever judges it count the same.
     shows: u32 = "shows",
     /// All carried out or none (`rows::deal`).

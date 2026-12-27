@@ -50,8 +50,8 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 23** | Verified compute market schemas: `ComputeMarketConfig`, `ComputeProvider`, `ComputeJob`, `ZkComputeReceipt`, `TeeComputeAttestation`, `ComputeDisputeVerdict`, `FingerprintAudit`, `PromptCommitment`, `ComputeWish`. |
 | **Spec 24** | Axiom-guided agent UI schemas: `DualCheckerPolicy`, `UiAxiomBundle`, `GenerativeUiProposal`, `CheckerVerification`. |
 | **Spec 25** | Application blueprint (examples layer, `crates/examples/benchmark`): `BenchmarkHubConfig`, `BenchmarkRecord`, `EvalSubmission`, `ZkScoreStatement`, `SaltedWasiJournalBridge`, `ResearchLineageNode`, `BenchmarkWish`. |
-| **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverIntent`, `SolverOffer`, `SolverAuctionWish`. |
-| **Spec 27** | Draft, not built. Sealed entries for member consensus and private value messages between logs: `WindowSealedCommit`, `WindowSealedReveal`, `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
+| **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverJob`, `SolverWish`, `SolverAuctionWish`. |
+| **Spec 27** | Draft, not built: private value messages between logs. Sealed offers are the contracts of Spec 26: `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
 
 ### 2.2 Hash preimage registry
 
@@ -184,7 +184,7 @@ A ledger is one use of Chronolog. Whatever a log without money needs too is Chro
 ### 5.1 Open
 
 1. **Replacing a lost voting key by its account** (Spec 10 §2). A step of the log replaces a device, and needs the others for it. What is missing is a recovery key for each account: it asks for the replacement, which counts after a wait, and any other device of the account can stop it meanwhile. A host's word about the account must not be enough.
-2. **Sealed entries for member consensus,** so that nobody can act on what somebody else has written before its place is certain. The design for an ordering committee doesn't carry over; Spec 27 is a draft of another.
+2. **Sealed entries for member consensus,** so that nobody can act on what somebody else has written before its place is certain, in one step. In two steps the contracts of Spec 26 do it, with something to lose for whoever doesn't open what they sealed. For one step the members need a key in parts for each window (Spec 27 §2.2).
 3. **Vector instructions for contracts.** Chronolog's sandbox takes no SIMD at all. The ones that aren't relaxed give the same bits everywhere once a "not a number" is made the same, so they could be let in.
 4. **Votes by tag on ordinary pages** (`docs/FINALITY.md` there): with few signers each closing still carries a signature. Put off on 2026-12-24, and open whether it matters.
 5. **Entries that no carrier signs** (`NATIVE.md` row 8): allowing a batch program to authorize an entry solely from its inner multi-signer intent bytes without double-signing the outer log entry carrier.

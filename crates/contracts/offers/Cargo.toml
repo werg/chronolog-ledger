@@ -1,0 +1,5 @@
+[package]
+name = "offers"
+version = "0.1.0"
+edition = "2021"
+description = "Whose turn it is among those who offered something, and who loses their bond"

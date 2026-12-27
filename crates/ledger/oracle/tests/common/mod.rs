@@ -81,7 +81,7 @@ pub fn plan(by: u8, once: u8) -> IntentBody {
     IntentBody {
         asks: vec![], log_id: place().log, domain_id: DomainId::new(&place().domain).unwrap(), once: Once { at: who(by), id: [&[0xff; 4][..], &[once; 28]].concat().try_into().unwrap() },
         programs: vec![], shows: 0, admissions: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
-        valid_from_ms: None, valid_until_ms: None, signers: vec![who(by)],
+        valid_from_ms: None, valid_until_ms: None, rules: None, signers: vec![who(by)],
     }
 }
 /// One ledger with its history.

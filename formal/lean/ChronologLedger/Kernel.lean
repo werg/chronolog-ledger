@@ -69,6 +69,8 @@ structure BatchContext where
   findings : Option Findings := none
   /-- How many bytes the fact brings beside evidence and what it shows: the intent and the statements. -/
   bytes : Nat := 0
+  /-- What the rules it runs under are known by. -/
+  rules : Digest32 := ByteArray.empty
   /-- Optional enrolled proof-checker policy for law-governed program admission (Spec 17 §5–§6). -/
   admission : Option AdmissionPolicy := none
   /-- What the ledger takes for work, how the entry pays, and what the log says of its author (`Enter.lean`). -/
@@ -190,6 +192,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   let id ← recode Read.invalid (txId b)
   let plan ← recode Read.invalid (planId b)
   require (b.logId = s.logId ∧ b.domainId = s.domainId) "intent:wrong_domain"
+  require (∀ only ∈ b.rules, only = c.rules) "intent:other_rules"
   require (∀ t ∈ b.validFromMs, t ≤ c.effectiveTimeMs) "bounds:not_yet"
   require (∀ t ∈ b.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:over"
   checkOnce b c.effectiveTimeMs

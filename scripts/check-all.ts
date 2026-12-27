@@ -341,6 +341,16 @@ async function checkWasm(): Promise<void> {
   ok('wasm', `reproducible and pinned (${/OK.*: (.*)/.exec(wasm.out)?.[1] ?? ''})`)
 }
 
+// --- Rust --------------------------------------------------------------------------------------
+/** The tests beside the Rust itself. Every one runs: none is ignored, and none goes unbuilt. */
+async function checkRust(): Promise<void> {
+  const r = await run('cargo', ['test', '--release', '--locked', '--workspace', '--no-fail-fast', '-j', '2'], { cwd: join(root, 'crates'), threads: 2 })
+  const results = [...r.out.matchAll(/^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)]
+  const passed = results.reduce((n, x) => n + Number(x[2]), 0)
+  if (r.status !== 0 || passed === 0 || results.some(x => x[1] !== 'ok' || x[3] !== '0' || x[4] !== '0')) fail(`cargo test\n${r.out.slice(-6000)}`)
+  ok('rust', `${passed}/${passed} tests of the crates passed, none ignored`)
+}
+
 // --- contracts ---------------------------------------------------------------------------------
 async function checkContracts(): Promise<void> {
   const proofs = ['contracts', 'examples'].flatMap(kind => readdirSync(join(root, 'crates', kind)).filter(name => existsSync(join(root, 'crates', kind, name, 'proof')))).sort()
@@ -443,7 +453,7 @@ async function checkModels(): Promise<void> {
   ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…) and TLA-ts agree: ${tlcResults.join('; ')}`)
 }
 
-const code = (): Promise<void>[] => [checkTypes(), checkLean().then(checkTests), checkWasm(), checkContracts(), checkSums()]
+const code = (): Promise<void>[] => [checkTypes(), checkLean().then(checkTests), checkWasm(), checkRust(), checkContracts(), checkSums()]
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
 console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
 for (const r of results) console.log(`  ok  ${r}`)

@@ -76,6 +76,7 @@ structure Step where
   asked : List (Digest32 × Nat × ByteArray × Option ByteArray)
   held : List (ByteArray × ByteArray × Result Bool)
   looks : List PrincipalId
+  rules : Digest32
 
 structure Request where
   state : LedgerState
@@ -161,14 +162,14 @@ def readStep (x : CborVal × CborVal) : Result Step := do
   let .array (payload :: at_ :: _fact :: author :: programs :: fuel :: more) := x.1 | throw "oracle:step"
   -- What a suite does not speak of is not there
   let [shownVal, admissionVal, feesVal, rightVal] := more ++ [CborVal.array [], .null, .null, .null].drop more.length | throw "oracle:step"
-  let .array [asked, held, looks] := x.2 | throw "oracle:step"
+  let .array [asked, held, looks, rules] := x.2 | throw "oracle:step"
   return {
     payload := ← Read.bytes payload, atMs := ← Read.u64 at_, author := ← Read.opt Read.digest author,
     openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel,
     shown := ← Read.list readShownPart shownVal,
     admission := ← Read.opt Read.admissionPolicy admissionVal,
     fees := ← Read.opt Read.fees feesVal, right := ← Read.opt readRight rightVal,
-    asked := ← Read.list readAsked asked, held := ← Read.list readHeld held, looks := ← Read.list Read.digest looks }
+    asked := ← Read.list readAsked asked, held := ← Read.list readHeld held, looks := ← Read.list Read.digest looks, rules := ← Read.digest rules }
 
 def readRequest (raw : ByteArray) : Result Request := do
   let .array [logId, domainId, checkable, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
@@ -227,7 +228,7 @@ def Step.answers (x : Step) : Answers := fun program units question =>
   | some (_, _, _, answer) => answer
   | none => (encodeLedgerCbor (fields [("kind", .text "no"), ("number", .uint (2 ^ 32 - 1))])).toOption
 def Step.context (x : Step) (b : Brought) : BatchContext := {
-  effectiveTimeMs := x.atMs, author := x.author,
+  effectiveTimeMs := x.atMs, author := x.author, rules := x.rules
   openPrograms := x.openPrograms, maxFuel := x.maxFuel, verify := fixtureVerify, answers := x.answers, commits := tree,
   statements := b.transaction.statements, shown := x.shown, bytes := b.bytes, admission := x.admission, fees := x.fees, pays := b.pays, right := x.right
   findings := some {

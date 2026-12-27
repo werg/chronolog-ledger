@@ -255,28 +255,4 @@ describe('the ledger a page ships', () => {
     await expect(tab.ledger.propose({ signers: [] })).rejects.toThrow()
     await expect(tab.ledger.setUp(program)).rejects.toThrow()
   })
-  it('computes canonical transaction review directly inside the ledger Wasm (Question::Review)', async () => {
-    const { all: [a] } = await devices()
-    const { ref, me } = await a!.ledger.setUp(program), bob = new Uint8Array(32).fill(8)
-    const points = page.asset(ref!, me.principalId, { name: 'points' })
-    await a!.ledger.send(page.defineAsset(points, me.principalId, [{ to: me.principalId, amount: 100n }]), () => true)
-    const { body } = await a!.ledger.propose(page.pay({ from: me.principalId, to: bob, resourceId: points.resourceId, amount: 25n }))
-    const session = LedgerSession.on(a!.app)
-    const [rev] = await session.read({ kind: 'review', intent: body, principals: [me.principalId, bob] })
-    expect(rev.unknownRows).toEqual([])
-    expect(rev.lines).toHaveLength(1)
-    expect(rev.lines[0]!.amount).toBe(25n)
-    expect(rev.lines[0]!.from.kind).toBe('free')
-    const meSum = rev.sums.find(s => page.toHex(s.who) === page.toHex(me.principalId))!
-    const bobSum = rev.sums.find(s => page.toHex(s.who) === page.toHex(bob))!
-    expect([meSum.leaves, meSum.arrives, bobSum.leaves, bobSum.arrives]).toEqual([25n, 0n, 0n, 25n])
-
-    // Preserves full U256 precision (> 2^128) without truncating to u128
-    const huge = (1n << 130n) + 7n
-    const { body: hugeBody } = await a!.ledger.propose(page.pay({ from: me.principalId, to: bob, resourceId: points.resourceId, amount: huge }))
-    const [hugeRev] = await session.read({ kind: 'review', intent: hugeBody, principals: [me.principalId, bob] })
-    const meHuge = hugeRev.sums.find(s => page.toHex(s.who) === page.toHex(me.principalId))!
-    const bobHuge = hugeRev.sums.find(s => page.toHex(s.who) === page.toHex(bob))!
-    expect([meHuge.leaves, bobHuge.arrives]).toEqual([huge, huge])
-  })
 })

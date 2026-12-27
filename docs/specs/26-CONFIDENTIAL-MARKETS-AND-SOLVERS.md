@@ -1,7 +1,7 @@
 # Spec 26: Confidential Rows, Anti-MEV Uniform Batch Auctions & Intent Solver Competition
 
-**Status:** §3, the batch auction, is built and tested (`crates/contracts/auction`, `solver_auction`, `packages/kit/src/auction.ts`), and its clearing is proved (§3.3). **§2 and §4 are design, not built.** A vault with hidden amounts was tried on 2026-12-26 and taken out: it believed one named signer instead of checking a proof, so that signer could have taken everything.  
-**Owns:** `HiddenRowCommitment`, `HiddenAmountOpening`, `ConfidentialProofEnvelope`, `ConfidentialTransferEnvelope`, `BatchRound`, `BidSlot`, `SolverAuctionWish`, `SolverIntent`, `SolverOffer`, and hash preimage tags `chronolog-ledger/{hidden-row,confidential-proof,bid-commit,solver-intent}/v1`.  
+**Status:** §3, the batch auction, is built and tested (`crates/contracts/auction`, `solver_auction`, `packages/kit/src/auction.ts`), and its clearing is proved (§3.3). So are the solvers of §4 (`crates/contracts/offers`, `solvers`, `packages/kit/src/solvers.ts`). **§2 is design, not built.** A vault with hidden amounts was tried on 2026-12-26 and taken out: it believed one named signer instead of checking a proof, so that signer could have taken everything.  
+**Owns:** `HiddenRowCommitment`, `HiddenAmountOpening`, `ConfidentialProofEnvelope`, `ConfidentialTransferEnvelope`, `BatchRound`, `BidSlot`, `SolverAuctionWish`, `SolverJob`, `SolverWish`, and hash preimage tags `chronolog-ledger/{hidden-row,confidential-proof,bid-commit,offer}/v1`.  
 **Depends on:** [01-COMPUTATION-AND-EVIDENCE.md](01-COMPUTATION-AND-EVIDENCE.md), [02-TEMPORAL-SEMANTICS.md](02-TEMPORAL-SEMANTICS.md), [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md), [04-PROGRAMS.md](04-PROGRAMS.md), [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md), [17-LAWS.md](17-LAWS.md), [`docs/CORE.md`](../CORE.md), and Chronolog's [`PROOFS_BY_DESIGN.md`](../../../chronolog/docs/PROOFS_BY_DESIGN.md).
 
 ---
@@ -12,14 +12,14 @@ Three problems sit at the frontier of resource-oriented ledgers for humans and a
 
 1. **Hidden Amounts without Classical Crypto:** Public balance rows expose wealth, salaries, and agent treasury positions. `CORE.md` leaves hidden amounts open ("*A hidden amount would be a second form of the same row, with its proof. Open.*"). Classical Pedersen/ElGamal commitments and Groth16/Bulletproofs are forbidden by the post-quantum rule: every commitment and balance proof MUST rely exclusively on symmetric hash functions (BLAKE3 / SHA-256) and hash-based STARKs with zero trusted setup, matching Chronolog's `PROOFS_BY_DESIGN.md`.
 2. **MEV-Resistant Price Discovery on Flat Member Consensus:** Sequential AMM swaps let fast observers or adversarial proposers reorder or sandwich trades. Batching demand into a **uniform-clearing batch auction** whose outcome is mathematically invariant under any permutation of bids (`order_independence`) removes ordering advantage completely.
-3. **Cross-Pool Routing Without Reentrancy:** `CORE.md` notes a deliberate architectural boundary of non-reentrant programs: *"What it can't say: 'buy wherever it's cheapest at this moment', where prices are computed. Things don't hear each other's answers."* Instead of adding reentrancy or cross-contract callbacks (which break atomic conservation laws and bounded work), users and autonomous agents express **declarative intent rows** (`want >= minOut of B for <= maxIn of A`), and competing off-log **solvers** submit concrete execution plans that settle atomically in a single kernel transaction.
+3. **Cross-Pool Routing Without Reentrancy:** `CORE.md` notes a deliberate architectural boundary of non-reentrant programs: *"What it can't say: 'buy wherever it's cheapest at this moment', where prices are computed. Things don't hear each other's answers."* Instead of adding reentrancy or cross-contract callbacks (which break atomic conservation laws and bounded work), somebody puts in what they have and says the least they want for it, **solvers** outside the log find a way and offer what they would pay, and whoever offers most does it in one transaction (§4).
 
 ### Target Consensus Model (Flat Member Consensus vs. Committee-Ordered Lanes)
 
 **Flat member consensus (Spec 10) is the primary target of `chronolog-ledger`**, not committee-ordered `settled-sequence` lanes. Two architectural consequences follow directly:
 
 - **No forced-inclusion channel is needed:** Flat member consensus already provides censorship resistance across members without a separate forced-inclusion queue.
-- **Commit-reveal vs. sealed-until-ordered entries:** Two-phase **commit-reveal** batch auctions (`solver_auction.wasm`) operate cleanly, deterministically, and without any consensus-layer modifications on **both** flat member consensus and committee-ordered lanes today. By contrast, **sealed-until-ordered entries** (e.g., threshold ML-KEM-768 encryption decrypted after ordering) are useful conceptually, **but the committee-ordered sealed-entry design does NOT carry over directly to flat member consensus**, because flat member consensus orders entries by authored time across per-topic/per-row histories rather than assembling a single committee-ordered batch. Extending sealed entries to flat member consensus is therefore explicitly tracked as an **open design problem** (§3.4), never conflated with the committee-ordered batch protocol.
+- **Commit-reveal vs. sealed-until-ordered entries:** Two-phase **commit-reveal** batch auctions (`solver_auction.wasm`) operate cleanly, deterministically, and without any consensus-layer modifications on **both** flat member consensus and committee-ordered lanes today. By contrast, **sealed-until-ordered entries** (e.g., threshold ML-KEM-768 encryption decrypted after ordering) are useful conceptually, **but the committee-ordered sealed-entry design does NOT carry over directly to flat member consensus**, because flat member consensus orders entries by authored time across per-topic/per-row histories rather than assembling a single committee-ordered batch. What it would take stands in Spec 27 §2.2.
 
 ---
 
@@ -127,18 +127,20 @@ In accordance with Principle 6 (`04-PROGRAMS.md` & `17-LAWS.md`), clearing logic
 
 A round has an id, a lot of `supply` of one asset, an asset to pay in, a least price, and two times. All its bids stand in the round's own row, so no round touches what was paid in for another.
 
-1. **Open (`openRound`)**: before `commitEndMs`, the seller pays the lot in and names `reservePrice`, below which no bid counts.
+1. **Open (`openRound`)**: before `commitEndMs`, the seller pays the lot in and names `reservePrice`, below which no bid counts, and the `forfeit`.
 2. **Commit (`commitBid`)**: before `commitEndMs`, a bidder pays in a deposit and says only a hash, 142 bytes in:
    ```text
    commitHash = SHA-256("chronolog-ledger/bid-commit/v1" || roundId || bidder
                         || be_u64(maxPriceNum) || be_u64(quantity) || salt)
    ```
-   The deposit is public and is at least what the bid can cost, so whoever wants to hide the price pays in more. A round takes 6 bids (`MAX_BIDDERS`), since one ask may pay to 16 rows. In a full round a larger deposit takes the place of the smallest, which is paid back at once. So nobody can fill a round with empty bids for nothing.
+   The deposit is public, no less than the forfeit, and at least what the bid can cost, so whoever wants to hide the price pays in more. A round takes 6 bids (`MAX_BIDDERS`), since one ask may pay to 16 rows. In a full round a larger deposit takes the place of the smallest, which is paid back at once. So nobody can fill a round with empty bids for nothing.
    The kit makes no bid that could never be revealed (`commitAuctionBid`): one for nothing, below the least price, or with a deposit that doesn't cover it.
 3. **Reveal (`revealBid`)**: until `revealEndMs`, the bidder says price, quantity and salt. The hash has to fit and the deposit has to cover it.
-4. **Clear (`clearRound`)**: from `revealEndMs` on, by anybody, once. Winners get their part and what is left of their deposit; everybody else, also who never revealed, has everything back; the seller gets the proceeds and what wasn't sold.
+4. **Clear (`clearRound`)**: from `revealEndMs` on, by anybody, once. Winners get their part and what is left of their deposit, and whoever revealed and won nothing has everything back. Whoever never revealed loses the forfeit to the seller, or the whole deposit if that is less, and never more (`forfeit_says`). The seller gets this, the proceeds and what wasn't sold.
 
-**What it does not prevent:** not revealing costs nothing, so a bidder can still decide after the others have revealed whether to stand by a bid. A forfeit for that is open.
+**What it does not prevent:** a bidder can still see what others reveal and then stay away, but it costs them the forfeit. It is the seller who has to say one that is worth more than that choice; with 0 it is free.
+
+**When to reveal.** Whoever reveals before the end of the bids is final gives others time to date a bid back to before it (Spec 10 orders by written time). So a wallet reveals only once everything dated before `commitEndMs` is final on the log, and rounds leave time for that. The same goes for the offers of §4. The log can't check it for them; it is the one who reveals who loses by it.
 
 ### 3.3 Clearing Semantics & Formal Invariants
 
@@ -160,13 +162,9 @@ Given `supply: u64` and a slice of `Bid { bidder_id, max_price_num, quantity, de
 
 What the shell around it does with rows, times and hashes is tested and not proved, and what the kernel looks after holds whatever it answers.
 
-### 3.4 Sealed-Until-Ordered Entries & Flat Member Consensus (Open Problem)
+### 3.4 In one step
 
-Commit-reveal (`solver_auction.wasm`) requires two user interactions (commit, then reveal) and works identically on flat member consensus (Spec 10) and committee-ordered lanes today.
-
-A natural one-round optimization is **sealed-until-ordered entries**, where bids are encrypted under a threshold post-quantum KEM (e.g., threshold ML-KEM-768) and decrypted only after inclusion in an ordered cut. However:
-
-> **Architectural note:** The committee-ordered sealed-entry construction (encrypt to a batch committee's epoch ML-KEM-768 key, decrypt once a committee-ordered `settled-sequence` batch is finalized) **does NOT carry over directly to flat member consensus (Spec 10)**. In flat member consensus, entries are ordered by authored time `(authorTime, factId)` across per-topic/per-row histories rather than finalized in a single global committee batch. Defining when a decryption threshold may release keys without leaking order across independent topic histories—or allowing late-arriving authored timestamps to undercut already-decrypted bids—remains an **open design problem**. Until a flat-consensus sealed-entry protocol is specified and model-checked in TLA+, applications targeting flat member consensus MUST use two-phase commit-reveal (§3.2).
+Bids here take two entries, one to say the hash and one to open it. What it would take to do it in one stands in [Spec 27 §2.2](27-FLAT-SEALED-ENTRIES.md).
 
 ### 3.5 Records and refusals
 
@@ -174,44 +172,38 @@ Those of `crates/contracts/solver_auction/src/lib.rs`; `packages/kit/src/auction
 
 ---
 
-## 4. Declarative Intent Solver Competition (Cross-Pool Routing Without Reentrancy)
+## 4. Solvers: whoever offers most does it
 
-### 4.1 Solving `CORE.md`'s Cross-Pool Routing Problem
+### 4.1 What it is for
 
-In `chronolog-ledger`, programs are pure functions asked in parallel within one transaction (`04-PROGRAMS.md`); they never invoke each other synchronously. Consequently, a single contract cannot ask two AMM pools *"what is your price right now?"* and route to the cheaper one inside the same call.
+Programs answer side by side in one transaction and don't hear each other (`04-PROGRAMS.md`), so none can ask two pools for their price and take the cheaper one. Somebody outside the log can: they look at every pool, shelf and stock there is, work out a way, and offer what they would pay. What is left for the log to decide is who of several does it, and that they keep their word.
 
-Instead, **declarative intent rows + solver competition** resolve routing cleanly without breaking non-reentrancy:
+A person who only wants to sell at a price they know needs none of this: they lay a row that says what it wants for itself (Spec 03), and whoever brings that takes it. The job here is for getting the most out of it.
 
-1. **User / Agent Expresses Intent:** The user lays a conditioned row (`03-RESOURCES-AND-AUTHORITY.md`) holding `maxIn` of `inputAsset` with terms requiring at least `minOut` of `outputAsset` paid back to `user` before `deadlineMs`, and publishes a signed `SolverIntent` off-log (or in a shared intent topic).
-2. **Solvers Compete Off-Log (or via Commit-Reveal Auction):** Competing solvers inspect current state trees across all available liquidity sources (AMM pools, order books, batch auctions, private inventory) and compute concrete `SolverOffer`s promising `outAmount >= minOut` for `inAmount <= maxIn`.
-3. **Deterministic winner selection (design; `select_best_solver` is a function that isn't written):**
-   - `SOLVER_INTENT_TAG = "chronolog-ledger/solver-intent/v1"`.
-   - `intentHash = SHA-256(SOLVER_INTENT_TAG || cbor(SolverIntent))`.
-   - Among all valid offers matching `intentHash` with `inAmount <= maxIn` and `outAmount >= minOut`, `select_best_solver` deterministically selects the offer with the **highest `outAmount`**, breaking ties by lowest `inAmount` (if variable) and then smallest 32-byte `solverId`.
-   - Like `clear_uniform_batch`, `select_best_solver` is **strictly order-independent**: any permutation of submitted offers selects the exact same winning solver.
-4. **Atomic Single-Transaction Settlement:** The winning solver constructs one atomic kernel `IntentBody` that takes from the user's intent row, routes across one or more `market` pools or solver inventory in parallel asks, and satisfies the user's `Want(outputAsset, outAmount >= minOut)`. The kernel enforces conservation and user-minimum payout unconditionally—even if a solver submits a buggy or malicious route, the user can NEVER receive less than `minOut` or lose more than `maxIn`.
+### 4.2 How a job goes
 
-### 4.2 Canonical Intent & Offer Schemas
+Each is a thing of its own (`crates/contracts/solvers`, `packages/kit/src/solvers.ts`), which holds all its money and is over at the end.
 
-```text
-SolverIntent := {
-  user:        Id,
-  nonce:       Id,
-  maxIn:       Amount,
-  minOut:      Amount,
-  inputAsset:  Id,
-  deadlineMs:  u64,
-  outputAsset: Id,
-}
+1. **Begin.** The owner puts in all of what they sell, and says what they want, the `least` of it, the smallest bond, and three times.
+2. **Offer**, before `offersEndMs`. A solver lays down a bond and says only a hash:
+   ```text
+   commitHash = SHA-256("chronolog-ledger/offer/v1" || job || solver || be_u128(amount) || salt)
+   ```
+   Nobody sees what others offer, and the bond needn't be more than the smallest, so it tells nothing. There are 12 places, since one ask pays to at most 16. In a full job a larger bond takes the place of the smallest, which is paid back at once.
+3. **Open**, before `openEndMs`. The solver says amount and salt.
+4. **Settle.** Whoever offered most has the first turn of `turnMs`, the next one the second. Of two that are the same the earlier one is first. In their turn a solver pays in just what they offered, and says to whom what was sold goes: to themselves, or straight to the pools they trade it in, in the same transaction. They pay out of what they had before: a transaction can't pay with money that only comes in it (`row:too_little`).
+5. **End**, by anybody, once it was done or all turns went by. The owner gets what was paid in, or their own back. Bonds go back, but for those of solvers who never opened their offer or let their turn go by: these are the owner's. The owner may also end it while nobody has offered.
 
-SolverOffer := {
-  inAmount:   Amount,
-  solverId:   Id,
-  outAmount:  Amount,
-  routeHint:  bytes,     // opaque solver execution hint (not trusted by kernel)
-  intentHash: Id,        // SHA-256("chronolog-ledger/solver-intent/v1" || cbor(SolverIntent))
-}
-```
+All of what is sold goes to one solver. Several solvers who each do a part, or "so much out for as little in as possible", are not built.
+
+### 4.3 What is proved
+
+Whose turn it is and who loses a bond is a base of its own in plain Rust, proved in Lean over that source (`crates/contracts/offers`), for any number of offers:
+- **More goes first** (`more_goes_first`): nobody has a turn while somebody who offers more still waits for theirs.
+- **A turn is one's alone** (`turn_is_ones`), **everybody who offered enough has one** (`everybody_has_a_turn`), **and none goes by for nobody** (`no_turn_for_nobody`).
+- **Whoever keeps their word loses nothing** (`word_kept`), **and whoever doesn't loses just the bond** (`word_broken`).
+
+Times, hashes and rows around it are tested and not proved. The kernel holds whatever it answers: nothing is made or lost, and what is paid in is what was asked for.
 
 ---
 
@@ -225,4 +217,4 @@ SolverOffer := {
 | Exact asset & deposit conservation | Kernel atomic takes + `cost + refund == deposit` + `sold + unsold == supply` | Kernel + `auction` base (§3.3) |
 | Bounded ask footprint | `MAX_BIDDERS = 6` -> `<= 7` reads, `<= 14` pays (`<= MAX_OF_ASK = 16`) | `solver_auction` contract (§3.2) |
 | Unconditional liveness / exit | Anybody may clear from `revealEndMs` on, which pays everybody back | `solver_auction` contract (§3.2) |
-| Cross-pool routing without reentrancy | A row that says what it wants for itself; whoever fills it best takes it | Kernel rows (§4); choosing among solvers is not built |
+| Cross-pool routing without reentrancy | Whoever offers most has the first turn, and a bond for their word | `offers` base + `solvers` contract (§4) |

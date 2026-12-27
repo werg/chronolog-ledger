@@ -2,7 +2,7 @@
 mod common;
 use chronolog_tree::seat::{slots_bytes, Person, NO_END};
 use common::*;
-use ledger::fees::{Agreed, Fees, Opens, Pays as Paying, Seat, Share, NUMBERS_AHEAD};
+use ledger::fees::{Agreed, Fees, Opens, Pays as Paying, Seat, Share, NUMBERS_APART};
 use ledger::ids::member_id;
 use ledger::imports::{PathStep, Right, ShownEntryRow};
 use ledger::program::{Config, ConfigFormat};
@@ -233,7 +233,7 @@ fn somebody_else_pays_by_a_signature_that_counts_once() {
     more.as_mut().unwrap().most = Amount::of(200_000);
     assert_eq!(l.enter(3, 100, more, None, |_| {}).code, "fee:not_agreed");
     // Neither a number that was, nor one far off
-    for number in [0, 1 + NUMBERS_AHEAD, u64::MAX] {
+    for number in [0, 1 + NUMBERS_APART, u64::MAX] {
         let paying = agreed(&l, 3, BOB, 100_000, number, 100);
         let y = l.enter(3, 100, paying, None, |_| {});
         assert_eq!((y.code.as_str(), y.lasts), ("fee:other_number", false));
@@ -261,10 +261,11 @@ fn a_share_goes_before_the_money_of_somebody_else() {
     assert_eq!((x.code.as_str(), l.used(), l.has(TILL), l.has(BOB)), ("accepted", 20_000, u128::from(due), 1_000_001 - u128::from(due)));
     // Where the share is enough, no number is used up
     l.now += DAY;
+    let numbers = l.row(Topic::Account(who(BOB)), Table::Agreed, &[]);
+    assert!(numbers.is_some());
     let paying = agreed(&l, ALICE, BOB, 0, 1, 1);
     assert_eq!(l.enter(ALICE, 1, seat(paying, None), None, |_| {}).code, "accepted");
-    let row = l.row(Topic::Account(who(BOB)), Table::Agreed, &[]);
-    assert_eq!(row, Some(1u64.to_le_bytes().to_vec()));
+    assert_eq!(l.row(Topic::Account(who(BOB)), Table::Agreed, &[]), numbers);
 }
 #[test]
 fn a_ledger_that_takes_no_fees_takes_none() {

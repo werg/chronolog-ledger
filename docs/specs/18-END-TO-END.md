@@ -1,6 +1,6 @@
 # From what somebody sees to what the ledger does
 
-Status: §2 and the first sentence of §3 are built (`Review.lean`, `Window.lean`, `conformance/review-parity.test.ts`). All else is design. What is said about Tendriller, Namlu, Chronolog and the OS was read in their code on 25 December 2026; what is said about other people's projects in §5 was read in their pages and sources, and what was not checked says so.
+Status: §2 and the first sentence of §3 are built (`Review.lean`, `Window.lean`, `conformance/review-parity.test.ts`). Built since: a signature says for which asks it speaks (`forSigners`), an ask says the most that it may give (`maxGives`), and there is one review (§6). All else is design. What is said about Tendriller, Namlu, Chronolog and the OS was read in their code on 25 December 2026; what is said about other people's projects in §5 was read in their pages and sources, and what was not checked says so.
 
 ## 1. What it is for
 
@@ -93,7 +93,7 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 
 | Where | Change |
 |---|---|
-| Ledger | **One review.** It moves into the rules' module, in Rust, and window, wallet and page call it. Then the first condition of S1 is about the program every replica runs |
+| Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. Next its sums are proved over that very TypeScript, and the first condition of S1 is no longer a comparison |
 | Ledger | **A signature says for whom it speaks.** Today it counts for everything that is asked in the same transaction, also a stranger's program. The window makes up for that by refusing programs it can't read. An entry names which of its asks a signer speaks to, and the kernel tells no other |
 | Ledger | **An ask says the most that it may give.** The kernel holds the program to it. So the window can explain any program, not just the account's |
 | Ledger | The account's program keeps to its wish, proved. Then S1 is about accounts, too |
@@ -113,7 +113,7 @@ that keeps it. This takes the place of whole frontends in a proof language for e
 
 1. *Done:* the window's hole; S1 for keys.
 2. The account's wish; signatures that say for whom they speak; the most an ask may give. **These come first:** they carry S1 from keys to accounts, where people's money lies, and from one program to any.
-3. Namlu's window from the bytes, and one review in the rules' module.
+3. Namlu's window from the bytes, with the kit's review.
 4. Releases with their derivation, and `tendril verify`. Receipts of the OS.
 5. *Done:* apps with proofs, as releases that a log checks (19), and one that pays from a device's own key.
 6. The list of what is proved, shown to people.

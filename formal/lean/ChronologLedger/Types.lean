@@ -101,7 +101,7 @@ def encodeTerms (c : Rows.Cond) : CborVal := fields [
   ("until", if c.days = 0 then fields [("kind", .text "day"), ("number", .uint c.until_)]
     else fields [("kind", .text "days"), ("number", .uint c.days)]), ("bound", .bool c.bound)]
 def minLanes : Nat := 2
-def maxLanes : Nat := 16
+def maxLanes : Nat := 64
 def minStandingPeriodMs : Nat := 60000
 
 def encodeStanding (s : Rows.Standing) : CborVal := fields [
@@ -319,6 +319,8 @@ def admitCommitKey (checker : PrincipalId) : ByteArray := ByteArray.empty.push 1
 structure IntentBody where
   logId : Digest32
   domainId : String
+  /-- Good under these rules of the ledger alone. None: also under later ones (Spec 12 §6). -/
+  rules : Option Digest32 := none
   /-- Nothing in it counts before the one or after the other. -/
   validFromMs : Option Nat := none
   validUntilMs : Option Nat := none
@@ -343,7 +345,7 @@ structure IntentBody where
   deriving DecidableEq
 
 def encodeIntentBody (b : IntentBody) := fields [
-  ("logId", .bytes b.logId), ("domainId", .text b.domainId),
+  ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("rules", nullable .bytes b.rules),
   ("validFromMs", nullable .uint b.validFromMs), ("validUntilMs", nullable .uint b.validUntilMs),
   ("rows", .array (b.sources.map (·.encode))), ("takes", .array (b.takes.map (·.encode))), ("wants", .array (b.wants.map (·.encode))),
   ("once", b.once.encode), ("signers", byteStrings b.signers), ("asks", .array (b.asks.map (·.encode))),
@@ -576,11 +578,11 @@ def admittedRecord (v : CborVal) : Result AdmittedRecord := do
   let [l, m, p, cs, ms, at_, conv] ← record ["laws", "module", "proof", "claims", "marks", "admittedAtMs", "convicted"] v | throw invalid
   return ⟨← digest l, ← digest m, ← digest p, ← list digest cs, ← list digest ms, ← u64 at_, ← opt conviction conv⟩
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [rs, sh, ts, ws, as_, l, dom, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "shows", "takes", "wants", "asks", "logId", "domainId",
+  let [rs, sh, ts, ws, as_, l, dom, only, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "shows", "takes", "wants", "asks", "logId", "domainId", "rules",
     "once", "signers", "statements", "programs", "admissions", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
   return {
     sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, asks := ← list ask as_,
-    logId := ← digest l, domainId := ← domainId dom, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
+    logId := ← digest l, domainId := ← domainId dom, rules := ← opt digest only, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
     signers := ← list digest sig, statements := ← list digest sts, programs := ← list bytes progs,
     admissions := ← list admissionAct adms, definitions := ← list descriptor defs, shows := ← u32 sh }
 

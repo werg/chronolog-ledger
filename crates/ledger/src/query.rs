@@ -9,7 +9,7 @@ use crate::rows::{Lying, Named};
 use crate::size;
 use crate::state::{Fault, Rule, State, Stop, Table, Topic};
 use crate::tree::{Part, Tree};
-use crate::types::{IntentBody, Mark};
+use crate::types::Mark;
 use alloc::{collections::BTreeSet, rc::Rc, vec::Vec};
 
 pub const READ: &str = "ledger/read/1";
@@ -29,8 +29,6 @@ choice! {
         Row = "row" { id: Id = "rowId" },
         /// Permanent admission record for `(laws, module)`, if admitted.
         Admitted = "admitted" { laws: Id = "laws", module: Id = "module" },
-        /// Canonical review of an intent body against the ledger's state tree (Spec 18 §6, Spec 19 §5).
-        Review = "review" { intent: IntentBody = "intent", principals: Vec<Id> = "principals" },
         /// What a member still has for nothing at this time (`fees::standing`), asked for one of their devices.
         Share = "share" { seat: u32 = "seat", now_ms: u64 = "nowMs", device: Id = "device" },
         /// The number after the highest under which this key paid for an entry of somebody else (`fees::Agreed`). That one and the 63 after it are free.
@@ -64,10 +62,6 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
         }
         Question::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),
         Question::Admitted { laws, module } => row(Topic::Admitted(admitted_id(laws, module)), Table::Admitted, &[]),
-        Question::Review { intent, principals } => {
-            crate::review::review_intent(state, intent, principals)?.write(out);
-            Ok(())
-        }
         // Once its marks have made place for later ones, nobody can tell from the state any more whether it was carried out
         Question::Mark { mark, topic } => {
             let (table, period) = mark.table();

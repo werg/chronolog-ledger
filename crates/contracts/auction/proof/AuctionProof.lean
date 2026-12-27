@@ -587,4 +587,12 @@ theorem nobody_passed_over {supply : U64} {bids : Slice auction.Bid} {r} (e : au
 #print axioms costs_says
 #print axioms first_all
 #print axioms first_trans
+/-- Whoever opened their bid loses nothing by it, and whoever didn't no more than was said, and never more than they paid in. -/
+theorem forfeit_says (quantity : U64) (deposit forfeit : U128) : auction.forfeited quantity deposit forfeit ⦃ r =>
+    (0 < quantity.val → r.val = 0) ∧ (quantity.val = 0 → r.val = min deposit.val forfeit.val) ⦄ := by
+  unfold auction.forfeited
+  split
+  · simp only [WP.spec_ok]; constructor <;> intro _ <;> scalar_tac
+  · split <;> simp only [WP.spec_ok] <;> constructor <;> intro _ <;> scalar_tac
 end AuctionProof
+#print axioms AuctionProof.forfeit_says

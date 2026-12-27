@@ -2,7 +2,7 @@
 //! the same words: the suites give both the same lines and compare the answers.
 use ledger::admission::AdmissionPolicy;
 use ledger::cbor::{decode, decode_part, encode, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
-use ledger::findings::{Home, LedgerRules, TopicRoot, Transaction};
+use ledger::findings::{rules_hash, Home, LedgerRules, TopicRoot, Transaction};
 use ledger::genesis::{start, Place};
 use ledger::ids::{hex, sha256, signed_payload, DomainId, Id, SIGNATURE_BYTES};
 use ledger::fees::{enter, Fees};
@@ -136,6 +136,15 @@ struct Request {
     state: Whole,
     steps: Vec<Step>,
 }
+impl Request {
+    /// What decides about a step, on the ledger that `transcript` binds.
+    fn rules(&self, s: &Step) -> LedgerRules {
+        let checkable = self.checkable.then(|| Checkable { home: Home { log_id: [0; 32], source: None, domain_id: self.domain_id.clone() } });
+        let programs = if s.open { Programs::Open } else { Programs::Genesis };
+        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable, fees: s.fees.clone() });
+        LedgerRules { log_id: self.log_id, config: config.into(), module: host::MODULE, domain_id: self.domain_id.clone() }
+    }
+}
 fn list<T>(r: &mut Reader, mut read: impl FnMut(&mut Reader) -> Read<T>) -> Read<Vec<T>> {
     (0..r.array()?).map(|_| read(r)).collect()
 }
@@ -236,9 +245,11 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
         noted.0.borrow_mut().held.push((finding.to_vec(), evidence.to_vec(), held));
         holds
     };
+    let rules = rules_hash(&encode(&q.rules(s)));
     let call = Call {
         effective_time_ms: s.fact.at_ms,
         author: s.fact.author.as_ref(),
+        rules: &rules,
         programs: if s.open { Programs::Open } else { Programs::Genesis },
         max_fuel: s.max_fuel,
         statements: &x.transaction.statements,
@@ -265,7 +276,7 @@ fn answer_run(raw: &[u8]) -> Option<String> {
     Some(format!("[{}]", all?.join(",")))
 }
 /// The request as the model in Lean gets it: with what was found out for each step, `[[program, units, question, answer], ..], [[finding, evidence,
-/// holds or why not], ..], [thing, ..]`, the last being those whose state the evidence rests on.
+/// holds or why not], ..], [thing, ..], rules]`: the things are those whose state the evidence rests on, and `rules` is what the rules are known by.
 fn answer_given(raw: &[u8]) -> Option<String> {
     fn optional(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
         match bytes {
@@ -282,7 +293,7 @@ fn answer_given(raw: &[u8]) -> Option<String> {
         let noted = Noting::default();
         run(&mut q, s, &noted)?;
         let Found { asked, held } = noted.0.into_inner();
-        head(&mut out, 4, 3);
+        head(&mut out, 4, 4);
         head(&mut out, 4, asked.len() as u64);
         for (id, units, question, answer) in &asked {
             head(&mut out, 4, 4);
@@ -306,6 +317,7 @@ fn answer_given(raw: &[u8]) -> Option<String> {
         for (thing, _) in &looks {
             write_bytes(&mut out, thing);
         }
+        write_bytes(&mut out, &rules_hash(&encode(&q.rules(s))));
     }
     Some(hex(&out))
 }
@@ -363,10 +375,8 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
     }
     let mut said = Vec::new();
     for s in &steps {
-        let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], source: None, domain_id: q.domain_id.clone() } });
-        let programs = if s.open { Programs::Open } else { Programs::Genesis };
-        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable: home, fees: s.fees.clone() });
-        let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
+        let rules = q.rules(s);
+        let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: rules.module, config: rules.config.to_vec(), keys: vec![] };
         let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec(), shown: s.fact.shown.clone(), right: s.fact.right.clone() };
         host.said = Some(Vec::new());
         let most = host.bound(&place, &[&fact.payload])[0].fuel;
@@ -378,7 +388,6 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
         let mut talk = host.said.take()?;
         if shown {
             let topics: Vec<TopicRoot> = done.topics.iter().map(|name| TopicRoot { name: name[..].into(), root: state.get(name).copied() }).collect();
-            let rules = LedgerRules { log_id: q.log_id, domain_id: q.domain_id.clone(), config: place.config.into(), module: place.module };
             let witness = done.trace.remove(0).witness.unwrap_or_default();
             // What nobody would run at home: evidence, which no such step has, what is paid for, since a ledger that takes fees shows no steps, what cannot be read, and what is over the bound
             let brought = decode::<Payload>(&s.payload).ok().filter(|p| p.evidence.is_empty() && s.fees.is_none() && p.pays.is_none() && s.fact.right.is_none() && p.transaction.len() <= BOUND && witness.len() <= BOUND);

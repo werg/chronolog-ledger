@@ -7,7 +7,7 @@ import { bidCost } from './sums.js'
  * Sealed bids for one lot, and one price for everybody who wins (`crates/contracts/solver_auction`, Spec 26 §3).
  *
  * Bids are public hashes first and are opened together later, so nobody can answer another's bid, and what a round comes to doesn't depend on the order of its
- * bids. Whoever didn't open their bid or didn't win has the whole deposit back when the round is cleared, which anybody may do.
+ * bids. Whoever didn't win has the whole deposit back when the round is cleared, which anybody may do. Whoever didn't open their bid loses the round's `forfeit` to the seller.
  */
 const { amount, choice, flag, id, list, record, u64 } = codec
 
@@ -44,6 +44,7 @@ export const AuctionRound = record({
   seller: id,
   supply: u64,
   cleared: flag,
+  forfeit: amount,
   payAsset: id,
   sellAsset: id,
   commitEndMs: u64,
@@ -59,6 +60,7 @@ export const SolverAuctionWish = choice({
   openRound: {
     seller: id,
     supply: u64,
+    forfeit: amount,
     roundId: id,
     payAsset: id,
     sellAsset: id,
@@ -128,6 +130,8 @@ export interface OpenRoundParams {
   readonly revealEndMs: bigint
   /** The least price, over `AUCTION_PRICE_SCALE`, at which any of it is sold. */
   readonly reservePrice: bigint
+  /** What a bid costs that is never opened, in `payAsset`. It should be more than it is worth to look at the others' bids first. 0: nothing. */
+  readonly forfeit: bigint
 }
 
 /** Seller deposits `supply` of `sellAsset` and opens a commit-reveal batch auction round. */
@@ -138,6 +142,7 @@ export function openAuctionRound(at: Thing, params: OpenRoundParams): IntentPlan
       kind: 'openRound',
       seller,
       supply: params.supply,
+      forfeit: params.forfeit,
       roundId: params.roundId,
       payAsset: params.payAsset,
       sellAsset: params.sellAsset,
@@ -173,6 +178,7 @@ export function commitAuctionBid(at: Thing, params: CommitBidParams): IntentPlan
   const bidder = accountOf(params.bidder)
   const { round, bid: { maxPriceNum, quantity, salt } } = params, cost = bidCost(quantity, maxPriceNum)
   if (quantity <= 0n || maxPriceNum <= 0n || maxPriceNum < round.reservePrice) throw new RangeError(`auction: nobody sells below ${round.reservePrice}`)
+  if (params.deposit < round.forfeit) throw new RangeError(`auction: no deposit is less than ${round.forfeit}`)
   if (params.deposit < cost) throw new RangeError(`auction: this bid costs up to ${cost}, and the deposit is ${params.deposit}`)
   const gives = round.bids.length < AUCTION_MAX_BIDDERS ? null : round.bids.reduce((least, bid) => bid.deposit < least.deposit ? bid : least)
   return {
@@ -203,7 +209,10 @@ export interface RevealBidParams {
   readonly salt: Uint8Array
 }
 
-/** Bidder reveals `(maxPriceNum, quantity, salt)` during `[commitEndMs, revealEndMs)`. */
+/**
+ * Bidder reveals `(maxPriceNum, quantity, salt)` during `[commitEndMs, revealEndMs)`, and only when all that was written before `commitEndMs` is final on the log: otherwise somebody who
+ * sees it could still date a bid back to before then.
+ */
 export function revealAuctionBid(at: Thing, params: RevealBidParams): IntentPlan {
   return {
     asks: [askedAuction(at, {

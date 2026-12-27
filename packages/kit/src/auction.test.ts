@@ -15,6 +15,9 @@ const [seller, alice, bob, carol, dave] = ['seller', 'alice', 'bob', 'carol', 'd
   ReturnType<typeof testSigner>,
 ]
 
+/** What a bid costs that is never opened. */
+const FORFEIT = 30n
+
 describe('sealed bids at one price (Spec 26 §3)', () => {
   const auctionProg = program('solver_auction')
 
@@ -52,6 +55,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       commitEndMs: 5_000n,
       revealEndMs: 10_000n,
       reservePrice: 1_000_000n,
+      forfeit: FORFEIT,
     }))
     expect(ledger.balance(seller, tok)).toBe(900n)
     expect(ledger.balance(at.thing, tok)).toBe(100n)
@@ -137,7 +141,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     expect(forward.contractUsd).toBe(0n)
   })
 
-  it('refuses invalid reveals, refunds unrevealed and unfilled bids in full, and clears once', () => {
+  it('refuses invalid reveals, keeps the forfeit of whoever opens nothing, and clears once', () => {
     const { ledger, tok, usd, at } = setupLedger()
     const roundId = sha256(utf8('round-edge-cases'))
     ledger.now = 1_000n
@@ -151,6 +155,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       commitEndMs: 5_000n,
       revealEndMs: 10_000n,
       reservePrice: 1_000_000n,
+      forfeit: FORFEIT,
     }))
 
     const saltAlice = sha256(utf8('salt-a'))
@@ -230,10 +235,10 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     expect(ledger.balance(alice, tok)).toBe(30n)
     expect(ledger.balance(alice, usd)).toBe(910n)
     expect(ledger.balance(bob, tok)).toBe(0n)
-    expect(ledger.balance(bob, usd)).toBe(1_000n)
-    expect(ledger.balance(carol, usd)).toBe(1_000n)
+    expect(ledger.balance(bob, usd)).toBe(1_000n - FORFEIT)
+    expect(ledger.balance(carol, usd)).toBe(1_000n - FORFEIT)
     expect(ledger.balance(seller, tok)).toBe(970n)
-    expect(ledger.balance(seller, usd)).toBe(90n)
+    expect(ledger.balance(seller, usd)).toBe(90n + 2n * FORFEIT)
     expect(ledger.balance(at.thing, tok)).toBe(0n)
     expect(ledger.balance(at.thing, usd)).toBe(0n)
     expect(ledger.outcome(clearAuctionRound(at, roundId, roundBefore, seller.principalId))).toBe('ask:no(12)')
@@ -265,6 +270,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     ledger.apply(openAuctionRound(at, {
       roundId, seller: seller.principalId, sellAsset: tok.resourceId, payAsset: usd.resourceId, supply: 100n, commitEndMs: 5_000n, revealEndMs: 9_000n,
       reservePrice: 2n * AUCTION_PRICE_SCALE,
+      forfeit: 0n,
     }))
     crowd.forEach((who, i) => ledger.apply(bid(who, 1n, BigInt(i + 1))))
     expect(() => bid(alice, 1n, 1n, round().reservePrice)).toThrow('auction: nobody sells below 2000000')

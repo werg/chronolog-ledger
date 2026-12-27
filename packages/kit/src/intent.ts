@@ -95,6 +95,8 @@ export interface IntentPlan {
   readonly once?: { readonly id?: Uint8Array; readonly at?: Uint8Array }
   readonly validFromMs?: bigint | null
   readonly validUntilMs?: bigint | null
+  /** Good under these rules of the ledger alone, such as `rulesHash(ledger.rules)`, the ones in force. Otherwise a change of the rules leaves it good. */
+  readonly rules?: Uint8Array | null
 }
 /** As much as most programs need. */
 export const DEFAULT_ASK_UNITS = 4_000
@@ -152,7 +154,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
   if (!signers.length && enters && equalBytes(at, enters)) signers.push(enters)
   const once: Once = { at, id: plan.once.id }, until = onceUntil(once.id)
   return {
-    asks, once, logId: ledger.logId, domainId: ledger.domainId, validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n),
+    asks, once, logId: ledger.logId, domainId: ledger.domainId, rules: plan.rules ?? null, validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n),
     signers: signers.sort(compareBytes), rows: unique(from, nameOf).map(sourceOf),
     takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: normalizeLaid(t.laid) }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),

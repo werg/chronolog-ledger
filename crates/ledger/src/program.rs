@@ -3,7 +3,7 @@
 use crate::admission::AdmissionPolicy;
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
 use crate::fees::{self, Entered, Fees, Pays};
-use crate::findings::{looked_up, signers, Home, Transaction};
+use crate::findings::{looked_up, rules_hash, signers, Home, LedgerRules, Transaction};
 use crate::genesis::{start, Place};
 use crate::ids::{sha256, signed_payload, DomainId, Id};
 use crate::imports::{parse_tree_row, read_shown_parts};
@@ -136,6 +136,8 @@ fn refused(code: &'static str, stage: u8, fuel: u64) -> Judged {
 struct Ledger {
     place: Place,
     config: Config,
+    /// What these rules are known by.
+    rules: Id,
 }
 impl Ledger {
     fn state<'a>(&'a self, tables: &'a dyn Tables) -> State<'a> {
@@ -146,6 +148,7 @@ impl Ledger {
         Call {
             effective_time_ms: fact.at_ms,
             author: fact.author.as_ref(),
+            rules: &self.rules,
             programs: self.config.programs,
             max_fuel: self.config.max_fuel,
             statements: &t.statements,
@@ -416,13 +419,11 @@ fn place_and_module(f: &mut Fields) -> Read<(Place, Id)> {
         Ok((place, module))
     })
 }
-fn place_of(f: &mut Fields) -> Read<Place> {
-    Ok(place_and_module(f)?.0)
-}
 fn ledger_of(f: &mut Fields) -> Result<Ledger, No> {
-    let place = place_of(f)?;
-    let config = Config::of(f.bytes("config")?).map_err(|_| No::Config)?;
-    Ok(Ledger { place, config })
+    let ((place, module), written) = (place_and_module(f)?, f.bytes("config")?);
+    let config = Config::of(written).map_err(|_| No::Config)?;
+    let rules = rules_hash(&encode(&LedgerRules { log_id: place.log_id, config: written.into(), module, domain_id: place.domain_id.clone() }));
+    Ok(Ledger { place, config, rules })
 }
 /// The number of the key that a call writes with, if the state is private.
 fn key_of(f: &mut Fields) -> Read<Option<u32>> {

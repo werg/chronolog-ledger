@@ -91,7 +91,7 @@ fn law_governed_contract_admission_and_conviction() {
             wants: vec![],
             statements: vec![],
             valid_from_ms: None,
-            valid_until_ms: None,
+            valid_until_ms: None, rules: None,
             signers: vec![signer],
         }
     };

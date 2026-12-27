@@ -7,7 +7,7 @@ Status: built, but for what this table names. How to write an app is in [`formal
 | Words and Guard (§1–§3) | `means` with who gave a name; the four sending places; what has to be read there, decided by a proved function (`Ui/Read.lean`); the Guard beside the key, with its answers put together by a module that is proved in Rattle (`guard.wasm`); an app's own Worker without an origin, and an end for one that hangs (`packages/ui/src/apart.ts`); checks of the hand, covering, contrast and dwell in three browsers (`web/seen.ts`); zero-library plain HTML Fallback Display (`web/fallback.tsx`) with automatic crash/chunk failover (`LibraryErrorBoundary`) and `?fallback=1` safe mode | Tendriller's own window for devices and people does what it does without the Guard; a verified page does it with the Guard, if its app has a log part (`Money`) |
 | Same words, same effect (§2) | Proved for every app (`Board`, `Tasks`, `Pay`, `Account`, `Pool`, `Stars`, `RadixStars`, `People`, `Money`), and `ui spec` refuses an owner without it | |
 | Ledger (§4) | Bare keys and passkey approval window (`c120bc2`, `405736b`): paying, offering, letting somebody take, taking back (`formal/pay`), and liquidity pools (`Pool.lean` over `market.wasm` with unconditional `always_can_leave`), each with one theorem from the press to the ledger over any history (`OnLedger.lean`); one `review` in Rust and Lean, held together by tests. A verified Tendriller page with money of its own (`Money`): its owner begins the currency on a sheet, each transaction is signed by a passkey in the approval window. Up to so much a day a device pays by itself (`Pocket`), out of an account of the passkey's alone (`account.wasm`) by a right in it: `device_reaches` says that its key signs nothing else, and the account's program lets no more go in a day whatever it signs (`never_more_in_a_period`). The page takes an account for somebody's only if its members gave every right in it (`agreed`), as anybody can begin one for others | An app for accounts that several people decide about |
-| Laws over histories (§5) | Whole traces, `CanSend`, no leaks through links and pictures, and finality/dispute laws (`Finality.lean`: `TruthfulFinality` S2, `LoudDispute` S3, `HaltedOnDispute` S3 wired to `LedgerSession.dispute()`); proved for the apps that are here | |
+| Laws over histories (§5) | Whole traces, `CanSend`, no leaks through links and pictures, and finality/dispute laws (`Finality.lean`: `TruthfulFinality` S2, `LoudDispute` S3, `LoudChange` for a change of the rules that waits, `HaltedOnDispute` S3 wired to `LedgerSession.dispute()`); proved for the apps that are here | |
 | Libraries (§6) | Material UI (with charts and trees) and Radix UI (`@radix-ui/react-*` in `Ui/radix.json`, lazy-loaded, showcased in `RadixStars.lean`), both by `.d.ts` generation; themes for light and dark; pictures from the log | |
 | Other interfaces (§7) | Checking on the device, one app over a ledger, a topic and an owner's acts (`Ui.Together`), and the Guard's sheet for any code that asks (`app.propose`) | A place where people find them |
 | Checkers (§8) | `lean-program` on the log. `ui second` puts the same proofs before nanoda, with all of Lean's library that they rest on | nanoda as something that a log asks for |
@@ -77,8 +77,8 @@ means : State → Command → Option Sentence
 
 ## 4. One meaning everywhere: Ledger, accounts, and contracts
 
-- **Signature scope comes first (Spec 18 §6):** today a ledger signature speaks for every ask in the same transaction. Before wiring passkey escalation and accounts, restrict each signer to the asks they explicitly name and bound what each ask may give.
-- **One canonical `review` in `crates/ledger` Wasm:** the ledger's Rust `review` computes the exact `means` for any `IntentBody` (from authenticated rows and asset definitions) and is used everywhere—pages, Tier-1 external clients, the cross-origin passkey approval window (`packages/page/src/approval.ts`), and other devices. Its connection to the Lean theorems (`Review.lean`, `Window.lean`) is held by differential parity tests (`review-parity`) today and by Aeneas proof over the Rust source as the next step.
+- **What a signature speaks for (Spec 18 §6), built:** an ask can name the signers who speak to it (`forSigners`) and the most that it may give (`maxGives`). The kernel holds the program to both.
+- **One review:** `reviewIntent` of the kit (`packages/kit/src/review.ts`). The approval window, the wallet and the page call it on the intent that is signed, and it alone also reads what accounts are asked. `review-parity` holds it to the Lean review, about which the theorems are (`Review.lean`, `Window.lean`), and to what the ledger then does. A second one in the ledger's module, which could not read accounts and which nobody but tests asked, was removed on 27 December 2026.
 - **Each contract publishes its `means` once:** `account.wasm`, pools, vaults, and markets publish their structured `means` alongside their code/laws.
 - **Unified signing — scoped Worker rights + passkey escalation:** real value lives in a passkey-controlled `account.wasm` multi-device account (Spec 13, Spec 18). A verified app's Guard Worker holds a **scoped, rate-limited `Right`** (daily/per-tx caps, specific assets) for frictionless everyday actions with bounded blast radius; any action exceeding that right—or any structural change (guardians, `waitMs` recovery rules, large transfers)—escalates to the cross-origin Passkey Approval Window showing the same `means`.
 - **One theorem pattern from gesture to contract, for any app:** extend `from_press_to_ledger` (`formal/pay/OnLedger.lean`) in stages:
@@ -135,7 +135,7 @@ For a log's default app (or a curated UI registry topic), the owner pins: `rules
 |---|---|
 | The browser and device; ML-DSA and SHA-256 | `translate.ts` running the app in the App Worker |
 | The Guard Worker (small; target for our Rattle fork) | The Lean proof checker (`lean-program.wasm`) |
-| **How `means` runs:** for `Rules` topics, `translate.ts` running `means` (until `means` too is Rattle-compiled); for the ledger, Rust `crates/ledger` `review` (connected to Lean `Review.lean` by `review-parity` tests today, Aeneas proof next) | Authenticated `World` feeding `StateTree` / finality cuts from Chronolog |
+| **How `means` runs:** for `Rules` topics, `translate.ts` running `means` (until `means` too is Rattle-compiled); for the ledger, the kit's `reviewIntent` (held to Lean's `Review.lean` by `review-parity`) | Authenticated `World` feeding `StateTree` / finality cuts from Chronolog |
 | `screen.ts` + `seen.ts` (signed platform shell, `tendril verify`) and pinned Library Pack builds | |
 | Owner's proofs that `means` matches `apply` / the ledger | |
 
@@ -143,8 +143,6 @@ For a log's default app (or a curated UI registry topic), the owner pins: `rules
 
 ## 9. What comes next
 
-1. **Passkeys and wallets:** who holds the key that a verified page signs with. On it hang accounts with limits and ledger apps on Tendriller's verified pages.
+1. **Wallets:** the approval window with a passkey is there (`packages/page/src/approval.ts`). An app for accounts that several people share isn't.
 2. **A second generated library**, and with it a way for a log to say which build of a library a release is for.
-3. **Pools with a way out that is always there** (`wayOut`), as the next app over the ledger.
-4. **Finality and disputes in what an app knows**, so that a law can speak of them.
-5. **`review` proved from its Rust source** in place of tests that hold it to Lean's.
+3. **`reviewIntent` proved over its own TypeScript** (LemmaScript) in place of tests that hold it to Lean's.

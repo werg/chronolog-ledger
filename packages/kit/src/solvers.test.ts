@@ -1,0 +1,129 @@
+import { expect, it } from 'vitest'
+import { sha256, utf8 } from '@chronolog-ledger/core'
+import type { IntentPlan, Party, Signer } from './intent.js'
+import { BOOK_KEY, newPool, openPool, PoolBook, trade } from './market.js'
+import { endJob, JOB_KEY, MAX_OFFERS, newJob, offerTo, openOffer, settleJob, SolverJob, turnAt, turnsOf } from './solvers.js'
+import { program, TestLedger, testSigner } from './testing.js'
+
+const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dan = testSigner('dan')
+const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId
+const solvers = program('solvers'), market = program('market'), name = (s: string) => sha256(utf8(s))
+/** Alice has 100 tok and wants usd. `bondOf`: bonds in the asset she wants, or in one of their own. */
+function start(bonds: 'usd' | 'bond' = 'bond', more: readonly Signer[] = []) {
+  const signers = [alice, bob, carol, dan, ...more], seed = new TestLedger(signers), tok = seed.asset(alice, 'tok'), usd = seed.asset(alice, 'usd'), bond = seed.asset(alice, 'bond')
+  const l = new TestLedger(signers, { programs: [solvers.bytes, market.bytes], assets: [tok, usd, bond], accounts: [
+    { owner: A, resourceId: tok.resourceId, amount: 1_000n },
+    ...signers.slice(1).flatMap(s => [usd, bond].map(a => ({ owner: s.principalId, resourceId: a.resourceId, amount: 1_000n }))),
+  ] })
+  const terms = { sell: tok.resourceId, amount: 100n, want: usd.resourceId, least: 150n, bondOf: (bonds === 'usd' ? usd : bond).resourceId, leastBond: 20n, offersEndMs: 2_000n, openEndMs: 3_000n, turnMs: 500n }
+  const [thing] = l.apply(newJob(solvers.id, A, terms)), at = { thing: thing!, program: solvers.id }
+  const job = () => SolverJob.decode(l.state.said(at.thing, JOB_KEY)!)
+  const offer = (who: Party, amount: bigint, bond?: bigint) => { const o = { amount, salt: name(`salt ${amount}`) }; l.apply(offerTo(at, job(), who, o, bond)); return () => l.apply(openOffer(at, who, o)) }
+  const has = (who: Uint8Array) => [tok, usd, bond].map(a => l.balance(who, a))
+  return { l, tok, usd, bond, terms, at, job, offer, has }
+}
+
+it('goes to whoever offers most, who pays just that, and gives everybody their bonds back', () => {
+  for (const bonds of ['usd', 'bond'] as const) {
+    const { l, at, job, offer, has } = start(bonds), b = offer(B, 160n), c = offer(C, 170n)
+    expect(has(A)[0]).toBe(900n)
+    // What is offered can't be opened while others may still offer
+    expect(b).toThrow('ask:no(4)')
+    l.now = 2_000n
+    expect(() => offer(D, 180n)).toThrow('ask:no(4)')
+    // Only as it was sealed
+    expect(l.outcome(openOffer(at, B, { amount: 165n, salt: name('salt 160') }))).toBe('ask:no(9)')
+    b(); c()
+    expect(turnAt(job(), l.now)).toBe(null)
+    expect(l.outcome(settleJob(at, job(), C))).toBe('ask:no(4)')
+    l.now = 3_000n
+    expect(turnsOf(job()).map(o => o.amount)).toEqual([170n, 160n])
+    expect(turnAt(job(), l.now)!.solver).toEqual(C)
+    expect(l.outcome(settleJob(at, job(), B))).toBe('ask:no(12)')
+    expect(l.outcome(endJob(at, job(), D))).toBe('ask:no(4)')
+    l.apply(settleJob(at, job(), C))
+    expect(l.outcome(settleJob(at, job(), C))).toBe('ask:no(13)')
+    l.apply(endJob(at, job(), D))
+    expect([has(A), has(B), has(C)]).toEqual([[900n, 170n, 0n], [0n, 1_000n, 1_000n], [100n, 830n, 1_000n]])
+    expect(has(at.thing)).toEqual([0n, 0n, 0n])
+  }
+})
+
+it('gives the next one a turn, and the owner the bonds of those who kept no word', () => {
+  const { l, at, job, offer, has } = start(), b = offer(B, 160n), c = offer(C, 500n, 50n)
+  offer(D, 400n, 30n)
+  l.now = 2_500n
+  b(); c()
+  // Carol lets her turn go by
+  l.now = 3_500n
+  expect(turnAt(job(), l.now)!.solver).toEqual(B)
+  expect(l.outcome(settleJob(at, job(), C))).toBe('ask:no(12)')
+  l.apply(settleJob(at, job(), B))
+  l.apply(endJob(at, job(), B))
+  expect([has(A), has(B), has(C), has(D)]).toEqual([[900n, 160n, 80n], [100n, 840n, 1_000n], [0n, 1_000n, 950n], [0n, 1_000n, 970n]])
+  expect(has(at.thing)).toEqual([0n, 0n, 0n])
+})
+
+it('gives the owner their own back when nobody does it, and at once while nobody has offered', () => {
+  const { l, at, job, offer, has } = start(), b = offer(B, 160n)
+  expect(l.outcome(endJob(at, job(), A))).toBe('ask:no(4)')
+  l.now = 2_500n
+  b()
+  l.now = 3_499n
+  expect(l.outcome(endJob(at, job(), A))).toBe('ask:no(4)')
+  l.now = 3_500n
+  expect(turnAt(job(), l.now)).toBe(null)
+  l.apply(endJob(at, job(), D))
+  expect([has(A), has(B), has(at.thing)]).toEqual([[1_000n, 0n, 20n], [0n, 1_000n, 980n], [0n, 0n, 0n]])
+  const early = start()
+  expect(early.l.outcome(endJob(early.at, early.job(), B))).toBe('ask:no(4)')
+  early.l.apply(endJob(early.at, early.job(), A))
+  expect(early.has(A)).toEqual([1_000n, 0n, 0n])
+})
+
+it('has nobody end it who leaves out what lies there', () => {
+  const { l, at, job } = start(), whole = endJob(at, job(), A), [ask] = whole.asks!
+  expect(l.outcome({ asks: [{ ...ask!, rows: ask!.rows!.slice(1) }] })).toMatch(/^ask:no/)
+})
+
+it('takes a larger bond in the place of the smallest in a full job', () => {
+  const crowd = Array.from({ length: MAX_OFFERS }, (_, i) => testSigner(`crowd-${i}`)), { l, at, job, offer, has } = start('bond', crowd)
+  crowd.forEach((s, i) => offer(s.principalId, 200n, BigInt(20 + i)))
+  expect(() => offer(B, 201n, 20n)).toThrow('ask:no(6)')
+  const b = offer(B, 201n, 21n)
+  expect([has(crowd[0]!.principalId)[2], job().offers.length]).toEqual([1_000n, MAX_OFFERS])
+  l.now = 2_000n
+  b()
+  l.now = 3_000n
+  l.apply(settleJob(at, job(), B))
+  l.apply(endJob(at, job(), B))
+  // All others never opened theirs: 21 to 31
+  expect([has(A), has(B)[2], has(at.thing)]).toEqual([[900n, 201n, 286n], 1_000n, [0n, 0n, 0n]])
+})
+
+it('is done through two pools in one transaction', () => {
+  const { l, tok, usd, at, job, offer, has } = start()
+  l.apply({ takes: [{ from: { owner: A, resourceId: tok.resourceId }, amount: 800n, to: B, by: A }] })
+  const pools = [400n, 300n].map((n, i) => {
+    const [thing] = l.apply(newPool(market.id, B)), pool = { thing: thing!, program: market.id }
+    l.apply(openPool(pool, l.asset(pool.thing, `share ${i}`), B, [{ resourceId: tok.resourceId, amount: n }, { resourceId: usd.resourceId, amount: n + 100n }]))
+    return pool
+  })
+  const c = offer(C, 150n), before = has(C)
+  l.now = 2_000n
+  c()
+  l.now = 3_000n
+  // What the owner put in goes straight to the pools, and not from Carol
+  const [first, second] = pools.map(p => trade(p, PoolBook.decode(l.state.said(p.thing, BOOK_KEY)!), C, 0, 50n, 40n)) as [IntentPlan, IntentPlan]
+  const settled = settleJob(at, job(), C, pools.map(p => ({ to: p.thing, amount: 50n })))
+  const whole: IntentPlan = { asks: [...settled.asks!, ...first.asks!, ...second.asks!], takes: settled.takes!, wants: [...first.wants!, ...second.wants!] }
+  // Whoever has nothing can't pay with what the pools are only about to give
+  expect(l.outcome({ ...whole, takes: [{ from: { owner: C, resourceId: usd.resourceId }, amount: before[1]!, to: B, by: C }, ...whole.takes!] })).toBe('row:too_little')
+  l.apply(whole)
+  const after = has(C)
+  expect(after[0]).toBe(0n)
+  expect(after[1]! - before[1]! + 150n).toBeGreaterThan(80n)
+  expect(pools.map(p => l.balance(p.thing, tok))).toEqual([450n, 350n])
+  l.apply(endJob(at, job(), A))
+  expect(has(A)[1]).toBe(150n)
+})

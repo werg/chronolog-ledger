@@ -27,7 +27,6 @@ pub mod messages;
 pub mod program;
 pub mod query;
 pub mod reader;
-pub mod review;
 pub mod rows;
 pub mod sha256;
 pub mod size;

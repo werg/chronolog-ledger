@@ -32,7 +32,6 @@ export function topicsAsked(questions: readonly Question[]): string[] {
       case 'state': return [topic('account', q.thing)]
       case 'row': return [topic('row', q.rowId)]
       case 'admitted': return [topic('admitted', admittedId(q.laws, q.module))]
-      case 'review': return q.intent.rows.flatMap(r => r.kind === 'row' ? [topic('row', r.rowId)] : [])
       case 'share': return [topic('account', q.device), topic('member', memberId(q.seat))]
       case 'agreed': return [topic('account', q.owner)]
       case 'limits': return []

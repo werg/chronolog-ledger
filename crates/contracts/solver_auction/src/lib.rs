@@ -3,10 +3,11 @@
 //! 1. The seller lays down what is for sale and says the least price.
 //! 2. Until `commit_end_ms`, each bidder pays in a deposit and says only the hash of price and quantity.
 //! 3. Until `reveal_end_ms`, they say what the hash was of.
-//! 4. Then anybody clears the round. `auction` says what the bids come to; whoever didn't reveal or didn't win has everything back.
+//! 4. Then anybody clears the round. `auction` says what the bids come to, and whoever didn't win has everything back. Whoever never revealed loses the forfeit to the seller: otherwise
+//!    one could bid, look at what the others reveal, and stay away for nothing.
 //!
 //! All bids of a round stand in the round's own row. So one round never touches what was paid in for another, and what is cleared once is cleared.
-use auction::{ceil_cost, clear_uniform_batch, Bid};
+use auction::{ceil_cost, clear_uniform_batch, forfeited, Bid};
 use contract::account::says;
 use contract::{choice, decode, prefixed, record, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
 
@@ -44,6 +45,8 @@ record! {
         seller: Id = "seller",
         supply: u64 = "supply",
         cleared: bool = "cleared",
+        /// What a bid that is never revealed costs. No deposit is less.
+        forfeit: Amount = "forfeit",
         pay_asset: Id = "payAsset",
         sell_asset: Id = "sellAsset",
         commit_end_ms: u64 = "commitEndMs",
@@ -59,6 +62,7 @@ choice! { Wish {
     OpenRound = "openRound" {
         seller: Id = "seller",
         supply: u64 = "supply",
+        forfeit: Amount = "forfeit",
         round_id: Id = "roundId",
         pay_asset: Id = "payAsset",
         sell_asset: Id = "sellAsset",
@@ -110,16 +114,16 @@ fn answer(q: &Question) -> Result<Yes, No> {
             }
             yes.put(at, &true);
         }
-        Wish::OpenRound { seller, supply, round_id, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price } => {
+        Wish::OpenRound { seller, supply, forfeit, round_id, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price } => {
             if !says(q, &seller) {
                 return Err(NOT_AUTHORIZED);
             }
-            if supply == 0 || sell_asset == pay_asset || q.at_ms >= commit_end_ms || commit_end_ms >= reveal_end_ms {
+            if supply == 0 || !forfeit.is_u128() || sell_asset == pay_asset || q.at_ms >= commit_end_ms || commit_end_ms >= reveal_end_ms {
                 return Err(MALFORMED);
             }
             let (at, None) = standing(q, &round_id)? else { return Err(ROUND_EXISTS) };
             yes.want(sell_asset, supply as u128);
-            yes.put(at, &Round { bids: Vec::new(), seller, supply, cleared: false, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price, clearing_price: 0 });
+            yes.put(at, &Round { bids: Vec::new(), seller, supply, cleared: false, forfeit, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price, clearing_price: 0 });
         }
         Wish::CommitBid { bidder, deposit, round_id, commit_hash } => {
             if !says(q, &bidder) {
@@ -131,6 +135,9 @@ fn answer(q: &Question) -> Result<Yes, No> {
             let (at, mut round) = running(q, &round_id)?;
             if q.at_ms >= round.commit_end_ms {
                 return Err(BAD_PHASE);
+            }
+            if deposit.low() < round.forfeit.low() {
+                return Err(INSUFFICIENT_DEPOSIT);
             }
             if round.bids.iter().any(|b| b.bidder == bidder) {
                 return Err(ALREADY_COMMITTED);
@@ -180,7 +187,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if q.at_ms < round.reveal_end_ms {
                 return Err(BAD_PHASE);
             }
-            // A sealed bid is for nothing, so it wins nothing and its whole deposit goes back
+            // A sealed bid is for nothing, so it wins nothing, and its deposit goes back but for the forfeit
             let bids: Vec<Bid> = round.bids.iter().map(|b| Bid { bidder_id: b.bidder, max_price_num: b.max_price_num, quantity: b.quantity, deposit: b.deposit.low() }).collect();
             let (price, shares) = clear_uniform_batch(round.supply, &bids);
 
@@ -195,8 +202,10 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 let paid = q.mine(&round.pay_asset)?;
                 let mut proceeds: u128 = 0;
                 for share in &shares {
-                    proceeds = proceeds.checked_add(share.cost).ok_or(MALFORMED)?;
-                    yes.give(paid, share.refund, Goes::One { id: share.bidder_id });
+                    let bid = round.bids.iter().find(|b| b.bidder == share.bidder_id).ok_or(MALFORMED)?;
+                    let lost = forfeited(bid.quantity, share.refund, round.forfeit.low());
+                    proceeds = proceeds.checked_add(share.cost).and_then(|n| n.checked_add(lost)).ok_or(MALFORMED)?;
+                    yes.give(paid, share.refund - lost, Goes::One { id: share.bidder_id });
                 }
                 yes.give(paid, proceeds, Goes::One { id: round.seller });
             }

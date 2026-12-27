@@ -1,7 +1,7 @@
-import { onceId, sha256, unitAsset, type LaidRow, type Named, type RowTerms, type StandingSpec } from '@chronolog-ledger/core'
+import { equalBytes, laneRowId, onceId, sha256, Laying, unitAsset, type LaidRow, type Named, type RowTerms, type StandingSpec } from '@chronolog-ledger/core'
 import { accountOf, type Sum } from './accounts.js'
 import type { Asking, IntentPlan, Party, Taking } from './intent.js'
-import { piecesCost } from './sums.js'
+import { fromLane, piecesCost } from './sums.js'
 
 /**
  * What somebody sets aside or offers (Spec 17 §2): a row of theirs that says itself how it may leave. It stays theirs, the kernel looks after its terms, and no
@@ -34,7 +34,7 @@ export interface SetAside {
   bound?: boolean
   /** Whose the row is. Yours, unless you give it away under terms: a fare that is the driver's already and may only go back. */
   owner?: Uint8Array | Asking
-  /** In how many lanes (`2..=16`), so that several can take from it at once. Not with `standing`. */
+  /** In how many lanes (`2..=64`), so that several can take from it at once. Not with `standing`. */
   lanes?: number | null
   /** How much others may draw in each period. */
   standing?: StandingSpec | null
@@ -108,7 +108,7 @@ export interface Sale {
   fromDay?: bigint
   /** Under which terms you take what you are paid, as whoever pays has to write them: a pledge that only its owner may have back. Free by default. */
   form?: RowTerms | null
-  /** In how many lanes (`2..=16`), with `per`: each has whole pieces. Not with `standing`. */
+  /** In how many lanes (`2..=64`), with `per`: each has whole pieces. Not with `standing`. */
   lanes?: number | null
   /** How much others may draw in each period. */
   standing?: StandingSpec | null
@@ -128,6 +128,35 @@ const out = ({ rowId, row }: LyingRow, amount: bigint, to: Uint8Array | Asking, 
 export function takeFrom(lying: LyingRow, amount: bigint, by: Party, to?: Uint8Array | Asking): IntentPlan {
   const who = accountOf(by), { owner, laid: { terms, form } } = lying.row, price = priceOf(lying.row, amount)
   return { takes: [out(lying, amount, to ?? who, by), ...price ? [{ from: { owner: who, resourceId: terms.of }, amount: price, to: owner, by, laid: form && { terms: form, form: null, lanes: null, standing: null } }] : []] }
+}
+/** The names of the lanes that take `place` of the transaction `tx` laid. One that isn't there is used up, once the ledger has the mark of that transaction (`once`). */
+export const laneIds = (tx: Uint8Array, place: number, lanes: number): Uint8Array[] => Array.from({ length: lanes }, (_, lane) => laneRowId(tx, place, lane))
+/** A number below `n`, each as likely as any other as far as anybody can tell. */
+const anyOf = (n: number): number => Math.floor(crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32 * n)
+/** The lanes of one offer have one owner, one asset and the same terms. */
+const alike = (a: LaidRow, b: LaidRow) => equalBytes(a.owner, b.owner) && equalBytes(a.resourceId, b.resourceId) && equalBytes(Laying.encode(a.laid), Laying.encode(b.laid))
+/**
+ * Take `amount` out of an offer that lies in several lanes (`lanes`: those that are there now), all of it or nothing. Where one lane has enough it is one of those, at random, so that a crowd
+ * does not meet in the first. Otherwise it goes through the fewest that have it, the fullest first, and may be too late in any of them. It costs what the ledger asks for each lane, which
+ * for whole pieces is what one row would cost. Whoever would rather have what is left in some of them sends one `takeFrom` for each, which go through or fail apart from each other.
+ */
+export function takeAcross(lanes: readonly LyingRow[], amount: bigint, by: Party, to?: Uint8Array | Asking, random: (n: number) => number = anyOf): IntentPlan {
+  const [first] = lanes
+  if (!first || !lanes.every(l => alike(l.row, first.row))) throw new TypeError('row: these are not the lanes of one offer')
+  const enough = lanes.filter(l => l.row.amount >= amount)
+  if (enough.length > 0) return takeFrom(enough[random(enough.length)]!, amount, by, to)
+  const parts: { lying: LyingRow; part: bigint }[] = []
+  let wanted = amount
+  for (const lying of [...lanes].sort((a, b) => a.row.amount > b.row.amount ? -1 : a.row.amount < b.row.amount ? 1 : 0)) {
+    const part = fromLane(lying.row.amount, wanted)
+    if (part > 0n) parts.push({ lying, part })
+    wanted -= part
+  }
+  if (wanted > 0n) throw new TypeError('row: there is less than that')
+  const who = accountOf(by), { owner, laid: { terms, form } } = first.row, price = parts.reduce((n, { lying, part }) => n + priceOf(lying.row, part), 0n)
+  // One payment for all of them: the kernel asks that all that is due to an owner comes to them, and not for each lane by itself
+  return { takes: [...parts.map(({ lying, part }) => out(lying, part, to ?? who, by)),
+    ...price ? [{ from: { owner: who, resourceId: terms.of }, amount: price, to: owner, by, laid: form && { terms: form, form: null, lanes: null, standing: null } }] : []] }
 }
 /** Give `amount` of a row back to its owner, as whoever may let it go or as the owner, for whom it is free again. */
 export const handBack = (lying: LyingRow, by: Party, amount = lying.row.amount): IntentPlan => ({ takes: [out(lying, amount, lying.row.owner, by)] })

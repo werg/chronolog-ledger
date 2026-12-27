@@ -83,19 +83,4 @@ describe('what somebody is shown before they sign', () => {
     expect([review.lines, review.concerns.map(c => c.kind), sheet(review.lines, [alice])]).toEqual([[], ['unknown-row'], { gives: [], receives: [] }])
     expect(oracle(['review'], [encode([IntentBody.encode(body), [], [], []])])).toEqual([{ code: 'unexplained' }])
   })
-  it('surfaces Ask.maxGives identically in canonical Wasm review and kit reviewIntent', () => {
-    const l = new TestLedger(people, { programs: [account.bytes], assets, accounts: [{ owner: alice, resourceId: assets[0]!.resourceId, amount: 500n }] })
-    const [thing] = l.apply({ asks: [newAccount(account.id, rules(group(1, alice)))], signers: [alice] }) as [Uint8Array]
-    l.apply(pay({ from: alice, to: thing, resourceId: assets[0]!.resourceId, amount: 200n }))
-    const cap = [{ of: assets[0]!.resourceId, max: 50n }]
-    const plan: IntentPlan = {
-      takes: [pay({ from: { ...acting({ thing, program: account.id }, { signers: [alice] }), maxGives: cap }, to: bob, resourceId: assets[0]!.resourceId, amount: 30n }).takes![0]!],
-    }
-    const { transaction: { intent: { body } } } = l.sign(plan)
-    const kitReview = reviewIntent(body, [alice, thing], { row: () => null, isAccount: p => equalBytes(p, account.id) })
-    const [wasmReview] = l.state.ask(l.rules, [{ kind: 'review', intent: body, principals: [alice, thing] }])
-    expect(kitReview.asks[0]!.maxGives).toEqual(cap)
-    expect(wasmReview.asks[0]!.maxGives).toEqual(cap)
-    expect(wasmReview.asks[0]!.speaksToWho).toBe(kitReview.asks[0]!.speaksToMe)
-  })
 })

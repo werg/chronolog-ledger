@@ -43,6 +43,15 @@ export function piecesCost(amount: bigint, per: bigint, least: bigint): bigint {
   return dividedUp(amount, per) * least
 }
 
+/** How much of `wanted` to take next out of a lane that has `left`, going from lane to lane: all of it where there is enough, else all that the lane has. */
+export function fromLane(left: bigint, wanted: bigint): bigint {
+  //@ verify
+  //@ requires left >= 0n && wanted >= 0n
+  //@ ensures 0n <= \result && \result <= left && \result <= wanted
+  //@ ensures \result === wanted || \result === left
+  return left < wanted ? left : wanted
+}
+
 /** What prices of the auction are over, as `auction::PRICE_SCALE`. */
 //@ verify
 export const AUCTION_PRICE_SCALE = 1_000_000n

@@ -82,6 +82,17 @@ fn counts(bid: &Bid) -> bool {
     bid.quantity > 0 && bid.max_price_num > 0 && bid.deposit >= ceil_cost(bid.quantity, bid.max_price_num)
 }
 
+/// How much of a deposit is lost by whoever never opened their bid (`quantity` is 0 then): `forfeit`, or all of a deposit that is less.
+pub fn forfeited(quantity: u64, deposit: u128, forfeit: u128) -> u128 {
+    if quantity > 0 {
+        0
+    } else if deposit < forfeit {
+        deposit
+    } else {
+        forfeit
+    }
+}
+
 /// One price for everybody who gets something: the lowest that any of them offered, or 0 if nobody gets anything. Whoever offers more is served before whoever
 /// offers less, until the lot is gone. Everybody has back what they paid in and don't owe. What is proved about it stands in `proof/`.
 pub fn clear_uniform_batch(supply: u64, bids: &[Bid]) -> (u64, Vec<Allocation>) {

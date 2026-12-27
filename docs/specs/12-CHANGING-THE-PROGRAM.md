@@ -1,6 +1,6 @@
 # How a ledger that is in use changes its program
 
-Status: design for review, 23 December 2026. **Built:** a replica runs whatever program its log binds (§2, rule 1), the state goes over as it is (rule 2; `LedgerSession.change`, Spec 00 §3.2) or through the new program's `adopt` (§5, in Chronolog), and changes wait where voters govern (§4). Not built: the rules that an intent names (§6), vaults that follow (§8), and the proofs of §5.
+Status: design for review, 23 December 2026. **Built:** a replica runs whatever program its log binds (§2, rule 1), the state goes over as it is (rule 2; `LedgerSession.change`, Spec 00 §3.2) or through the new program's `adopt` (§5, in Chronolog), and changes wait where voters govern (§4). An intent can name the only rules it is good under (§6). Not built: vaults that follow (§8), and the proofs of §5.
 
 It rests on [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md): the ledger's rules are a WebAssembly module, which is content of the log, and its state is a root.
 
@@ -91,14 +91,14 @@ Lean proves these of its own version of the rules and of the conversion. That th
 
 ## 6. What a transaction was signed for
 
-A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config. *Not built:* today an intent names only its ledger. The config holds only what waits (§4). **By default it stays good after an upgrade.** An accepted change should not undo what somebody signed only because they were not looking.
+A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. **By default it stays good after a change all the same:** an accepted change should not undo what somebody signed only because they were not looking. Whoever wants it otherwise says so in what they sign. *Built:* `rules` in `IntentBody` is null, or the hash of the only rules that it is good under.
 
-- *Under later rules* it is carried out if the new program says that it reads this form of intent (`adopts`), and refused otherwise (`intent:other_rules`), without effect. The intent's own limits hold as before: what it spends at most and until when it is good. **If the price has gone up,** whoever enters it pays no more than the `most` that they signed with the entry ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md), built). **Whose account falls, by how much at most, and who gets it, is read as the rules say that it was signed for,** never as later ones do. Otherwise new rules could read any old signature as leave to take everything. What a contract in it does, and what else follows, the new rules say. That is the price of the default, and the waiting time is there so that people can look first.
-- *Only under these rules* is what a careful person chooses, for one intent or for all of theirs. Then a change refuses it. It needs no field of its own: `rules` is then the same hash under another name (`chronolog-ledger/rules-only/v1`).
-- *So the state keeps the rules there have been:* a topic `rules/<hash>` for each, with the time from which it was first in force, and its price. It is written once and never changes, so nobody waits for it, and everybody can tell earlier rules from unknown ones. An entry names the hash itself, so this read follows from its bytes.
-- *Rules older than those it was signed for* never carry it out.
-- *If it was refused for the change,* the device draws it up again. It asks its person only if `trial` now shows another result than the one they agreed to.
-- *Beforehand,* a device says which open offers and agreements a waiting change would refuse or change, by trying them under the new program.
+- *The hash* is that of [Spec 07](07-DISPUTES.md) §7, `SHA-256("chronolog-ledger/rules/v1" || CBOR(LedgerRules))`: log, domain, module and config. So another module changes it, and so does any setting. The program computes it from what its host says of the place, and a page gets it from `rules()`.
+- *Null:* the rules in force when it takes effect decide, whichever they are. Its own limits hold as before: what is taken from whom and who gets it stand in its body, and so does until when it is good. If the price has gone up, whoever enters it pays no more than the `most` that they signed with the entry ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)). What new rules make of those bytes is up to them. That is the price of the default, and the waiting time (§4) is there so that people can look first. For what lies in a vault, home holds them to more (§8).
+- *Named:* it is accepted under exactly these rules (`only_these_rules`), and refused under all others with `intent:other_rules`, for good and without effect. An approval window says so in words. If the same rules come back later, it is good again as long as its time lasts, so what is to end names a time as well.
+- *The state keeps no list of earlier rules.* Nothing asks for it: an intent names the rules it is good under, and not those that somebody happened to see.
+- *If it was refused for the change,* the device draws it up again and asks its person again.
+- *Beforehand,* a device can say which open offers and agreements a waiting change would refuse or change, by trying them under the new program. *Not built.*
 
 **Nobody pays twice by signing again.** If the first was accepted under the old rules after all, a second one would go through as well. So every transaction has a `once` ([14-TOPICS.md](14-TOPICS.md) §3), and the one drawn up again keeps it. Then its mark refuses the second, also across a change of program, since the marks go over with everything else (§5).
 
@@ -153,7 +153,7 @@ None of it is about money, so other programs on a log can use all of it.
 
 - A ledger is made with version A, used, changed to B with a conversion and then to C without, by voters. A replica that was offline all the time, one that starts from a checkpoint, and one that replays from the genesis come to the same roots.
 - The same with a change that is replaced while it waits, one that is withdrawn, one that cannot take over, and a shortened waiting time.
-- A payment signed for A is carried out under B at A's price if that was lower. One signed for A only, one whose form B does not read, and one signed for B but placed under A are refused by name.
+- A payment that names no rules is carried out under B, and whoever enters it pays no more than they signed for. One that names A, and one that names B but is placed under A, are refused by name.
 - A client that never heard of B's hash reads balances and pays under B, since B offers the same interfaces, and labels it as rules of its own. With a program that offers none of them it folds on and names what is missing.
 - A module that loops, asks for memory without end, answers nonsense or gives another root on a second run stops nothing but its own ledger, and tells nobody a key.
 - An exit begun under A before the change is paid after it.
