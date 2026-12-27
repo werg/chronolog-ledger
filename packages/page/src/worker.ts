@@ -2,7 +2,7 @@ import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { equalBytes, principalId, toHex, txId, type Cost, type GenesisForm, type IntentBody, type LaidRow, type LedgerConfig, type SignedFee } from '@chronolog-ledger/core'
 import { keySigner, unsignedPayload, Wallet, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Principal } from '@chronolog-ledger/kit'
-import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type RowFilter, type SubmitResult, type ThingFilter } from '@chronolog-ledger/runtime/page'
+import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type RowFilter, type RulesStand, type SubmitResult, type ThingFilter } from '@chronolog-ledger/runtime/page'
 
 import type { TransactionAsked } from './asked.js'
 
@@ -67,11 +67,13 @@ export interface LedgerCalls {
   fact(factId: string): Promise<{ readonly status: string; readonly outcome: string | null }>
   /** What was shown as final here and is not, because the ledger's committee certified two histories; null when it did not. */
   dispute(): Promise<Dispute | null>
+  /** Who can change the rules here, how long everybody sees it before, and what is decided and waits. */
+  rules(): Promise<RulesStand>
 }
 export type { AskingMore } from './asking.js'
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
-const ACCESS = { status: 'read', assets: 'read', balances: 'read', things: 'read', state: 'read', rows: 'read', row: 'read', fact: 'read', dispute: 'read',
+const ACCESS = { status: 'read', assets: 'read', balances: 'read', things: 'read', state: 'read', rows: 'read', row: 'read', fact: 'read', dispute: 'read', rules: 'read',
   propose: 'write', approve: 'write', consider: 'write', sign: 'write', asking: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
 /** Proposals nobody answered; the oldest go first. */
 const WAITING = 32
@@ -144,6 +146,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       async decline(id) { waiting.delete(id) },
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null } },
       async dispute() { return ledger.dispute() },
+      async rules() { return ledger.rulesStand },
     }
     const named = <T>(of: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(of).map(([name, x]) => [PREFIX + name, x]))
     return { methods: named({ ...calls }), access: named<string>(ACCESS), close: () => waiting.clear() }

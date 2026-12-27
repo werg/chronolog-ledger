@@ -19,7 +19,7 @@ import { serveApp } from '@chronolog-ledger/ui/serve'
 import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog-ledger/ui/testing'
 import type { GuardStepResult } from '@chronolog-ledger/ui/workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { ofAccount, ofLedger, ofPool, type About } from './app.js'
+import { changeMessage, ofAccount, ofLedger, ofPool, type About } from './app.js'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
@@ -43,7 +43,7 @@ afterEach(async () => { for (const close of closing.splice(0).reverse()) await c
 
 const key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n))
 const person = (n: number, name: string, has: number, final = has, source: readonly ['directory'] | readonly ['selfDeclared', string] = ['directory']) => ({ key: hex(n), id: hex(n), name, source, has, final })
-const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, dispute } })
+const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, dispute, change } })
 
 const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending).map(n => n.sending!.sentence.title)
 const PAY = 'Pay 12.50 points to Bea (directory)'
@@ -340,6 +340,17 @@ describe('on a ledger', () => {
     expect(offered(it.places)).toEqual([])
   })
 
+  it('says on every screen that other rules are decided, and still pays under those that hold', async () => {
+    const said = changeMessage({ decides: 'voters', noticeMs: 14 * 86_400_000, waiting: [{ id: 'c', assertions: [], decidedMs: 0, dueMs: Date.UTC(2027, 0, 10, 14), noticeMs: 0 }] }, null)!
+    expect(said).toBe('Its voters decided on other rules. They can hold from 2027-01-10 14:00 UTC on, and later changes then wait for no time at all. Until then what holds now goes on.')
+    const it = await paying(lean, '12.5', known(5000, [person(2, 'Bea', 700)], null, said)), texts = [...it.places.keys()].flatMap(p => textsOf(it.places, p))
+    expect(texts).toEqual(expect.arrayContaining(['The rules of this ledger change', said]))
+    expect(offered(it.places)).not.toEqual([])
+    const still = { decides: 'voters', noticeMs: 14 * 86_400_000, waiting: [] } as const
+    expect([changeMessage(still, null), changeMessage(still, { promisedMs: 14 * 86_400_000, seenMs: 60_000, open: true })]).toEqual([null,
+      'Other rules hold now. 14 days were promised to look at them, and this device had not seen them before. Whoever orders this ledger may have kept them back.'])
+  })
+
   it('trades in a liquidity pool and lets members leave unconditionally (even under dispute/conviction)', async () => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
     const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), domains: [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }] })
@@ -400,7 +411,7 @@ describe('on a ledger', () => {
     // 2. Even under strategy conviction AND an active equivocation dispute, `swap` is halted while `Leave pool` (`always_can_leave`) still works!
     convicted = true
     const kDisputed = (await world.known())!
-    const stateDisputed = { ...(kDisputed.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9' }
+    const stateDisputed = { ...(kDisputed.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9', change: null }
     await it.told({ ...kDisputed, state: stateDisputed })
     const screenTexts = [...it.places.keys()].flatMap(p => textsOf(it.places, p))
     expect(screenTexts).toContain('Ledger equivocation dispute')

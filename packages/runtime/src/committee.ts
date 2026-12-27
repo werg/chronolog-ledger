@@ -15,13 +15,16 @@ export const takeSeat = (ledger: LedgerSession, options: SeatOptions = {}): Prom
   joinCommittee(ledger.session, { ...options, domain: ledger.domain, engine: loadCommitteeEngine })
 
 /**
- * Do what this replica owes as a signer or orderer whenever it falls due: vote on entries, and settle batches as the one orderer. For replicas this process holds itself; an app's
+ * Do what this replica owes as a signer or orderer whenever it falls due: vote on entries, settle batches as the one orderer, and carry out changes of the rules whose notice is over. For replicas this process holds itself; an app's
  * session does it on its own. Returns the way to stop.
  */
 export function runMember(ledger: LedgerSession, options: { readonly now?: () => number; readonly onError?: (error: unknown) => void } = {}): () => Promise<void> {
   const { session } = ledger, now = options.now ?? Date.now
   let timer: ReturnType<typeof setTimeout> | undefined, wakesAt: number | null = null, stopped = false, looking: Promise<void> | null = null, rightsAt = now(), vain = 0, restsUntil = 0
-  const due = () => Math.min(session.nextVoteDueAt() ?? rightsAt, rightsAt)
+  /** When each change that waits is to be carried out: once its notice is over, and an hour after each time that it couldn't be. */
+  const again = new Map<string, number>()
+  const changes = () => ledger.rulesStand.waiting.map(({ id, dueMs }) => ({ id, atMs: again.get(id) ?? dueMs }))
+  const due = () => Math.min(session.nextVoteDueAt() ?? rightsAt, rightsAt, ...changes().map(c => c.atMs))
   /** Each of its duties by itself: one that can't be done holds up none of the others. */
   const trying = async <T>(duty: () => Promise<T>): Promise<T | null> => {
     try { return await duty() } catch (error) {
@@ -31,6 +34,10 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
   }
   const look = async () => {
     const votes = await trying(() => session.publishVotes()), batches = await trying(() => session.publishBatches())
+    for (const { id, atMs } of changes()) if (atMs <= now()) {
+      again.set(id, now() + CHANGE_MS)
+      await trying(() => ledger.carryOut(id))
+    }
     // Where a ledger gives members a share, they show it by the log's list of them, which its signers sign
     rightsAt = now() + (await trying(() => session.signRights()) ?? RIGHTS_MS)
     vain = votes?.length || batches?.length || due() > now() ? 0 : vain + 1
@@ -58,6 +65,7 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
 }
 /** A log that nobody writes to is looked after too, so that its members can show their seats. The signers sign once a day. */
 const RIGHTS_MS = 3_600_000
+const CHANGE_MS = 3_600_000
 /** What is due now waits this long, so that entries that come together are signed together. */
 const MIN_WAIT_MS = 5
 /** What was due and couldn't be done, as with a full disk, is tried again after 10 ms, 20 ms and so on, and in the end this often. */

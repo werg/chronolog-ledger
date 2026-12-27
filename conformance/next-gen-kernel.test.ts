@@ -4,10 +4,7 @@ import {
   GenesisName, laneRowId, LedgerConfig, ledgerConfig, prefixedHash, sha256, thingId,
   toHex, txId, utf8, type GenesisForm, type RowTerms,
 } from '@chronolog-ledger/core'
-import {
-  computeStaticStepBound, DEFAULT_MAX_TREE_DEPTH, forDays, MAX_CHECKABLE_STEP_BYTES,
-  reviewIntent, standingPurse,
-} from '@chronolog-ledger/kit'
+import { forDays, reviewIntent, standingPurse } from '@chronolog-ledger/kit'
 import { TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import {
   alice, answer, bob, carol, coin, encode, fixed, give, has, leanRows, LEDGER, named, obedient, oracle,
@@ -395,22 +392,5 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
     expect(said[0]!.code).toBe('accepted')
     expect(said[0]!.root).toBe(said[1]!.root)
     expect(said[2]!.code).toBe('genesis:malformed')
-  })
-
-  it('matches Spec 07 §7.2 neighbor-independent static step-size bounds with ledger limits', () => {
-    const pAlice = testSigner('size-alice')
-    const l = new TestLedger([pAlice])
-    const [limits] = l.state.ask(l.rules, [{ kind: 'limits' }])
-    expect(limits.bounds.stepBytes).toBe(MAX_CHECKABLE_STEP_BYTES)
-    expect(limits.bounds.stepRowBytes).toBe(9_030n)
-    expect(limits.bounds.stepTopicBytes).toBe(9_300n)
-
-    const small = computeStaticStepBound({ readsCount: 2n, writesCount: 2n, asksCount: 1n, payloadBytes: 2_048n, maxTreeDepth: DEFAULT_MAX_TREE_DEPTH })
-    expect(small.checkable).toBe(true)
-    expect(small.worstCaseBytes).toBeLessThanOrEqual(limits.bounds.stepBytes!)
-
-    const huge = computeStaticStepBound({ readsCount: 100n, writesCount: 50n, asksCount: 16n, payloadBytes: 65_536n, maxTreeDepth: DEFAULT_MAX_TREE_DEPTH })
-    expect(huge.checkable).toBe(false)
-    expect(huge.worstCaseBytes).toBeGreaterThan(limits.bounds.stepBytes!)
   })
 })

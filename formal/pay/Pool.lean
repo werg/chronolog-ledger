@@ -48,6 +48,8 @@ structure State where
   myFinalShares : Nat
   /-- Certified equivocation dispute from `LedgerSession.dispute()`, if any (Spec 18 S3). -/
   dispute : Option String
+  /-- What is said of a change of the ledger's rules that is decided and waits, or that came too soon (Spec 12 §4). -/
+  change : Option String := none
   /-- True if the pool's manager/strategy was convicted (`wayOut` still lets members leave). -/
   convicted : Bool
 
@@ -300,11 +302,6 @@ def provisionalShares (s : State) : String := s.myFinalShares.repr ++ " shares f
 def settledShares (s : State) : String :=
   if s.myShares = s.myFinalShares then ALL_FINAL else provisionalShares s
 
-def disputeBanner (s : State) : V :=
-  match s.dispute with
-  | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert>
-  | none => .nothing
-
 def swapCard (s : State) (m : Model) : V :=
   let fromA := if m.side == 0 then s.assetA else s.assetB
   let toA := if m.side == 0 then s.assetB else s.assetA
@@ -339,7 +336,7 @@ def view (k : Known rules) (m : Model) : V :=
   let s := k.state;
   <Container maxWidth="sm" sx={{py: 3}}>
     <Stack spacing={2}>
-      {disputeBanner s}
+      {banners s.dispute s.change}
       {.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert>)}
       <Card variant="outlined">
         <CardContent>
@@ -403,8 +400,8 @@ private theorem leaveButton_no_modal (s : State) : (leaveButton s).hasModal = fa
 private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
   have hs := swapCard_quiet k.state m
   have hb := leaveButton_quiet k.state
-  unfold view disputeBanner; dsimp only
-  cases k.state.dispute <;> cases k.state.convicted <;> cases m.notice <;> simp [ui, View.when, hs, hb]
+  unfold view; dsimp only
+  cases k.state.convicted <;> cases m.notice <;> simp [ui, View.when, hs, hb]
 
 private theorem swapCard_no_modal (s : State) (m : Model) : (swapCard s m).hasModal = false := by
   unfold swapCard; dsimp only
@@ -417,27 +414,34 @@ theorem truthful_finality : TruthfulFinality app (·.myShares) (·.myFinalShares
   rcases k with ⟨s, me⟩
   dsimp only at hne
   refine ⟨?_, provisionalShares_ne_allFinal s⟩
-  have hdb : (disputeBanner s).hasModal = false := by unfold disputeBanner; cases s.dispute <;> rfl
   have hcv : (View.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert> : V)).hasModal = false := by cases s.convicted <;> rfl
   have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
   have hbtn : (leaveButton s).hasModal = false := leaveButton_no_modal s
   have hsc : (swapCard s m).hasModal = false := swapCard_no_modal s m
   change (view ⟨s, me⟩ m).Says (provisionalShares s)
   unfold view; dsimp only
-  simp [settledShares, hne, ui, hdb, hcv, hnt, hbtn, hsc]
+  simp [settledShares, hne, ui, hcv, hnt, hbtn, hsc]
 
-/-- **S3 — Loud dispute on every reachable screen of `Pool`.** -/
-theorem loud_dispute : LoudDispute app (·.dispute) := by
-  intro tr sent k m _ msg hd
+/-- Whatever the banners say can be read on every screen: nothing stands before it. -/
+theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
-  dsimp only at hd
   have hcv : (View.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert> : V)).hasModal = false := by cases s.convicted <;> rfl
   have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
   have hbtn : (leaveButton s).hasModal = false := leaveButton_no_modal s
   have hsc : (swapCard s m).hasModal = false := swapCard_no_modal s m
-  change (view ⟨s, me⟩ m).Says DISPUTE_TITLE ∧ (view ⟨s, me⟩ m).Says msg
-  unfold view disputeBanner; dsimp only; rw [hd]
-  constructor <;> simp [ui, hcv, hnt, hbtn, hsc]
+  unfold view; dsimp only
+  simp [ui, said, hcv, hnt, hbtn, hsc]
+
+/-- **S3 — Loud dispute** on every reachable screen. -/
+theorem loud_dispute : LoudDispute app (·.dispute) := by
+  intro tr sent k m _ msg hd
+  dsimp only at hd
+  exact ⟨banners_seen (hd ▸ (banners_dispute _ msg).1), banners_seen (hd ▸ (banners_dispute _ msg).2)⟩
+/-- **Loud change** on every reachable screen. -/
+theorem loud_change : LoudChange app (·.change) := by
+  intro tr sent k m _ msg hc
+  dsimp only at hc
+  exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
 /-- **The Pool app keeps its whole-history law.** -/
 theorem keeps : app.KeepsHistory promise := keeps_quiet view_quiet
@@ -462,13 +466,12 @@ theorem always_can_leave :
      ⟨"Proportional " ++ s.assetB.name, money estB s.assetB.name⟩],
     some "Leave pool", "en"⟩
   refine ⟨["Leave pool"], .sheet, .leave s.myShares, some (.started "Leaving pool"), w, .sheet w.sheet, ?_, ?_, ?_, hsh⟩
-  · have hdb : (disputeBanner s).hasModal = false := by unfold disputeBanner; cases s.dispute <;> rfl
-    have hcv : (View.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert> : V)).hasModal = false := by cases s.convicted <;> rfl
+  · have hcv : (View.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert> : V)).hasModal = false := by cases s.convicted <;> rfl
     have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
     have hsc : (swapCard s m).hasModal = false := swapCard_no_modal s m
     change (view ⟨s, me⟩ m).Did ["Leave pool"] (.send .sheet (.leave s.myShares) (some (.started "Leaving pool")))
     unfold view leaveButton; dsimp only
-    simp [hcond, ui, hdb, hcv, hnt, hsc]
+    simp [hcond, ui, hcv, hnt, hsc]
   · simp [rules, means, hsh, htot, hsA, hsB, w, estA, estB]
   · simp [Sentence.unread, w]
 

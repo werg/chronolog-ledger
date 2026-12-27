@@ -68,9 +68,9 @@ export async function openLog(kind: Kind, more = 0, startMs = 1_000_000) {
   await give(a, entries)
   const ref: LedgerTerms = { logId, domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
   clock.t += 10
-  /** Bind the ledger, link everyone and seat the committee (or only `seats` of it). */
-  const start = async (form: GenesisForm = {}, seats = m, config: Partial<LedgerConfig> = {}) => {
-    await a.bind(await loadLedgerProgram(), form, config)
+  /** Bind the ledger, link everyone and seat the committee (or only `seats` of it). What its voters decide holds at once unless `noticeMs` says otherwise. */
+  const start = async (form: GenesisForm = {}, seats = m, config: Partial<LedgerConfig> = {}, noticeMs: number | undefined = 0) => {
+    await a.bind(await loadLedgerProgram(), form, config, { noticeMs })
     net.linkAll(a, b, ...others)
     await net.exchange()
     if (kind.seats) for (const r of seats) await net.seat(r)

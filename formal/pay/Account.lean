@@ -38,6 +38,8 @@ structure State where
   asides : List Aside
   /-- Certified equivocation dispute from `LedgerSession.dispute()`, if any (Spec 18 S3). -/
   dispute : Option String := none
+  /-- What is said of a change of the ledger's rules that is decided and waits, or that came too soon (Spec 12 §4). -/
+  change : Option String := none
 
 inductive Command
   | pay (to : ByteArray) (much : Nat)
@@ -46,7 +48,7 @@ inductive Command
   | takeBack (id : String)
 
 /-- Everyone but the one whose it is, as the payment app has them. -/
-def State.payers (s : State) : Pay.State := ⟨s.me, s.others, s.currency, s.dispute⟩
+def State.payers (s : State) : Pay.State := ⟨s.me, s.others, s.currency, s.dispute, s.change⟩
 def State.byKey (s : State) (k : ByteArray) : Option Person := s.others.find? (·.key == k)
 def State.byId (s : State) (id : String) : Option Aside := s.asides.find? (·.id = id)
 
@@ -293,9 +295,7 @@ def asideTab (s : State) (m : Model) : V :=
 def view (k : Known rules) (m : Model) : V :=
   <Container maxWidth="sm" sx={{py: 3}}>
     <Stack spacing={2}>
-      {match k.state.dispute with
-        | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert>
-        | none => .nothing}
+      {banners k.state.dispute k.state.change}
       <Card variant="outlined"><CardContent>
         <Typography color="textSecondary">Money of {k.state.me.name}</Typography>
         <Typography variant="h4">{money k.state.me.has k.state.currency}</Typography>
@@ -343,7 +343,7 @@ private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = []
   have aside : (asideTab k.state m).links = [] ∧ (asideTab k.state m).fetches = [] := by
     unfold asideTab people; cases m.why <;> cases m.aside k.state <;> simp [ui, View.each]
   unfold view
-  cases k.state.dispute <;> rcases m.last with _ | (_ | _) <;> cases m.tab <;> simp [ui, send, aside]
+  rcases m.last with _ | (_ | _) <;> cases m.tab <;> simp [ui, send, aside]
 
 private theorem tab_no_modal (s : State) (m : Model) :
     (match m.tab with | .send => sendTab s m | .aside => asideTab s m).hasModal = false := by
@@ -370,18 +370,24 @@ theorem truthful_finality : TruthfulFinality app (·.me.has) (·.me.final) (fun 
   intro tr sent k m _ hne
   dsimp only at hne
   refine ⟨?_, Pay.provisionalText_ne_allFinal k.state.payers⟩
-  have hdisp : (match k.state.dispute with | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert> | none => .nothing : V).hasModal = false := by
-    cases k.state.dispute <;> rfl
   simp only [app]; unfold view
   simp [Pay.settled, State.payers, hne, ui]
-  exact Or.inr ⟨Or.inl ⟨last_no_modal m.last, tab_no_modal k.state m⟩, Or.inl hdisp⟩
+  exact Or.inr ⟨Or.inl ⟨last_no_modal m.last, tab_no_modal k.state m⟩, Or.inl (banners_hasModal _ _)⟩
 
-/-- **S3 — Loud dispute on every reachable screen of `Account`.** -/
+/-- Whatever the banners say can be read on every screen: nothing stands before it. -/
+theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
+  unfold view; simp [ui, said]; exact Or.inl ⟨last_no_modal m.last, tab_no_modal k.state m⟩
+
+/-- **S3 — Loud dispute** on every reachable screen. -/
 theorem loud_dispute : LoudDispute app (·.dispute) := by
   intro tr sent k m _ msg hd
   dsimp only at hd
-  simp only [app]; unfold view; rw [hd]
-  constructor <;> (simp [ui]; exact Or.inl ⟨last_no_modal m.last, tab_no_modal k.state m⟩)
+  exact ⟨banners_seen (hd ▸ (banners_dispute _ msg).1), banners_seen (hd ▸ (banners_dispute _ msg).2)⟩
+/-- **Loud change** on every reachable screen. -/
+theorem loud_change : LoudChange app (·.change) := by
+  intro tr sent k m _ msg hc
+  dsimp only at hc
+  exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
 theorem keeps : app.KeepsHistory promise := keeps_quiet view_quiet
 

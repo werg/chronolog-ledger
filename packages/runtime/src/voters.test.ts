@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { bftPolicy, deviceSubjectOf, inviteIdOf, signInviteRedeem, type AuthorityAssertion } from '@chronolog/peer-session'
 import { keySigner, pay, signTransition } from '@chronolog-ledger/kit'
-import { changeVoters, createLedgerLog, createLogIdentity, GATED, governedBy, LEDGER_DOMAIN, openLedger, personal, type LedgerSession } from './index.js'
+import { changeVoters, createLedgerLog, createLogIdentity, GATED, governedBy, handToVoters, LEDGER_DOMAIN, NOTICE_MS, NoticeWatch, openLedger, personal, runMember, type LedgerSession } from './index.js'
 import { BFT, onceNo, openLog, setup, type Member } from './ordered.fixture.js'
 import { enter } from './testing.js'
 
@@ -176,4 +176,71 @@ it('does not carry out a change of rules proposed before vaults could know the l
   await net.settle()
   await expect(m[2]!.endorse(before, { closesVault: true })).rejects.toThrow('AUTHORITY_REBIND_STALE')
   expect(maxFuel(a)).toBe(4_000_000n)
+})
+
+/** Three of four voters agree to these acts. */
+const decide = async (m: readonly LedgerSession[], net: { settle(): Promise<unknown> }, acts: readonly AuthorityAssertion[]) => {
+  const id = await m[0]!.propose(acts)
+  for (const r of m.slice(1, 3)) { await net.settle(); await r.endorse(id) }
+  await net.settle()
+  return id
+}
+const DAY = 86_400_000
+
+it('has a change of the rules wait where voters govern, 14 days if nothing else was said, and a member\'s device carry it out', async () => {
+  const { a, b, m, start, net, clock } = await openLog(BFT)
+  expect(handToVoters(registers(a))).toEqual([{ relation: 'quorum', quorum: { gated: GATED, approvers: 'signers', noticeMs: NOTICE_MS } }])
+  await start({}, m, {}, 3 * DAY)
+  await net.settle()
+  clock.t += 10
+  expect(b.rulesStand).toEqual({ decides: 'voters', noticeMs: 3 * DAY, waiting: [] })
+  const was = maxFuel(b), name = b.rulesName, id = await decide(m, net, [await rebound(a, { maxFuel: 5n })]), [waits] = b.rulesStand.waiting
+  expect([waits!.id, waits!.dueMs - waits!.decidedMs, maxFuel(b), b.rulesName === name]).toEqual([id, 3 * DAY, was, true])
+  // Not a moment sooner, whoever asks
+  clock.t = waits!.dueMs - 1
+  await expect(b.carryOut(id)).rejects.toMatchObject({ code: 'AUTHORITY_PROPOSAL_WAITS' })
+  const stop = runMember(m[3]!, { now: clock.now })
+  clock.t = waits!.dueMs + 1
+  await net.settle()
+  await expect.poll(async () => { await net.settle(); return [maxFuel(b), b.rulesStand.waiting.length] }, { timeout: 10_000 }).toEqual([5n, 0])
+  await stop()
+  expect(b.rulesName).not.toBe(name)
+})
+
+it('has a shorter notice wait for the longer one, and lets as many as decided a change withdraw it', async () => {
+  const { a, b, m, start, net, clock } = await openLog(BFT)
+  await start({}, m, {}, 3 * DAY)
+  await net.settle()
+  clock.t += 10
+  const hasty: AuthorityAssertion = { relation: 'quorum', quorum: { gated: GATED, approvers: 'signers' } }
+  const shorter = await decide(m, net, [hasty]), other = await decide(m, net, [await rebound(a, { maxFuel: 5n })])
+  expect(b.rulesStand.waiting.map(c => [c.id, c.noticeMs])).toEqual([[shorter, 0], [other, undefined]])
+  // Whoever made a proposal can't take back alone what the voters decided
+  expect(await m[0]!.session.submitAuthority([{ relation: 'withdraw_proposal', proposalId: shorter }])).toMatchObject({ ok: false })
+  clock.t = b.rulesStand.waiting[0]!.dueMs - 1_000
+  const stops = (await m[0]!.withdraw(shorter))!
+  for (const r of m.slice(1, 3)) { await net.settle(); await r.endorse(stops) }
+  await net.settle()
+  expect([b.rulesStand.waiting.map(c => c.id), b.rulesStand.noticeMs]).toEqual([[other], 3 * DAY])
+  // One that is only proposed goes at the word of whoever proposed it
+  const only = await m[0]!.propose([hasty])
+  expect([await m[0]!.withdraw(only), registers(m[0]!).proposals.has(only)]).toEqual([null, false])
+})
+
+it('tells by its own clock when rules hold that it saw wait for less than was promised', () => {
+  const change = { id: 'c', assertions: [], decidedMs: 1_000, dueMs: 1_000 + DAY }, stand = (...waiting: (typeof change)[]) => ({ decides: 'voters' as const, noticeMs: DAY, waiting })
+  /** What a device open since `since` says, if it sees the change from `seen` on and the new rules at `holds`. */
+  const says = (since: number, seen: number | null, holds: number, rules = 'new') => {
+    const watch = new NoticeWatch(since)
+    expect(watch.look('old', stand(), since)).toBeNull()
+    if (seen !== null) expect(watch.look('old', stand(change), seen)).toBeNull()
+    return watch.look(rules, stand(), holds)
+  }
+  expect(says(0, 1_500, 1_000 + DAY)).toBeNull()
+  // Kept back for half a day, and never shown at all
+  expect(says(0, DAY / 2, 1_000 + DAY)).toEqual({ promisedMs: DAY, seenMs: DAY / 2 + 1_000, open: true })
+  expect(says(0, null, 1_000 + DAY)).toEqual({ promisedMs: DAY, seenMs: 0, open: true })
+  // Whoever was away blames nobody, and a change that was withdrawn is none
+  expect(says(DAY / 2, DAY / 2 + 5, 1_000 + DAY)).toMatchObject({ open: false })
+  expect(says(0, DAY / 2, 1_000 + DAY, 'old')).toBeNull()
 })

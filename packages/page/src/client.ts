@@ -32,7 +32,7 @@ export interface LedgerClient extends Omit<LedgerCalls, 'propose'> {
 }
 /** An open approval window (`openApproval` of `@chronolog/peer-session/approval`). */
 export interface ApprovalAsker { request(kind: string, of: unknown): Promise<unknown> }
-const CALLS = ['status', 'setUp', 'assets', 'balances', 'things', 'state', 'rows', 'row', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute'] as const satisfies readonly (keyof LedgerCalls)[]
+const CALLS = ['status', 'setUp', 'assets', 'balances', 'things', 'state', 'rows', 'row', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute', 'rules'] as const satisfies readonly (keyof LedgerCalls)[]
 
 export function ledgerClient(session: PageSession): LedgerClient {
   const calls = Object.fromEntries(CALLS.map(name => [name, (...args: unknown[]) => session.extensions.call('ledger.' + name, args)])) as unknown as LedgerCalls

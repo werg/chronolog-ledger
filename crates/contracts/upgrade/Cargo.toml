@@ -1,5 +1,0 @@
-[package]
-name = "upgrade"
-version = "0.1.0"
-edition = "2021"
-description = "The base of protocol upgrades and static step-size bounds: Spec 12 waiting times, self-covering notice, sealing, and Spec 07 §7.2 neighbor-independent bounds"

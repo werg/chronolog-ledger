@@ -1,109 +1,22 @@
 # 20 — Foundation Completeness: Production Closure Blueprint
 
-**Status:** Authoritative completeness specification and engineering blueprint (26 December 2026). **Built in this layer:** the pure `#![no_std]` upgrade timelock and static step-size base (`crates/contracts/upgrade`), canonical CBOR codecs, verifier, chunked adoption planner, and client posture summary (`packages/kit/src/upgrade.ts`), and the Rust Wasm kernel benchmark harness (`bench/rust-kernel.ts`). Everything else in §5 is the exact production closure matrix across Specs 00, 07, 09, 12, 13, 15, 17, 18, 19, [`CORE.md`](../CORE.md), and [`NATIVE.md`](../NATIVE.md).
+**Status:** what is missing before a ledger holds real value (26 December 2026, last gone through on 27 December). **Built:** what work costs (§2.5) and the size of a checkable step (§4). How changes of the rules wait is [Spec 12 §4](12-CHANGING-THE-PROGRAM.md). The rest is the list in §5.
 
-> **Owns** `UpgradeNotice`, `AdoptionPlan`, `AdoptionChunk`, `StaticStepBound`, `Fees` and `EntryPays` (Strict Ledger CBOR; hash preimage tags `chronolog-ledger/upgrade-notice/v1` and `chronolog-ledger/adopt-chunk/v1`), the formal Spec 12 upgrade timelock transition law (`crates/contracts/upgrade`, `packages/kit/src/upgrade.ts`), and the parametric Spec 07 §7.2 static worst-case step-size formula.
+> **Owns** `Fees` and `EntryPays` (Strict Ledger CBOR).
 
 ---
 
 ## 1. Purpose
 
-The prototype proved the core ledger architecture end-to-end: one Rust WebAssembly kernel (`crates/ledger`), Lean 4 differential parity, authenticated Chronolog state trees, rows with kernel-enforced terms, proved contract bases, law-governed admission, checked dispute watches, and provable UIs (`formal/ui`). What stands between that prototype and a production release holding real value is a finite, closed set of P0 gaps scattered across twelve specifications.
+The core of the ledger is there: one kernel in Rust (`crates/ledger`) and its independent model in Lean, state trees of Chronolog, rows that say how they may leave, contracts on proved bases, disputes between ledgers, and interfaces with proofs (`formal/ui`, `formal/pay`). §5 lists what is still missing across the other specs, and what has to hold for each to count as done.
 
-This specification closes those gaps in two ways:
-
-1. **Concrete canonical schemas and pure state-machine laws** for the two highest-risk operational invariants: safe protocol upgrades ([Spec 12](12-CHANGING-THE-PROGRAM.md)) and neighbor-independent checkable step bounds ([Spec 07 §7.2](07-DISPUTES.md)).
-2. **A single authoritative completion matrix** (§5) mapping every remaining P0 item across `NATIVE.md`, Spec 09, Spec 12, Spec 13, Spec 15, Spec 17, Spec 18, Spec 19, and `CORE.md` to exact deliverables, owning crates/packages, and verification criteria.
-
-All schemas strictly obey the **Strict Ledger CBOR profile** ([Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md)): deterministic RFC 8949 encoding, text keys sorted by length then bytewise, zero floats, zero negative integers, `U64` as canonical unsigned integer, `U256` as `bstr(32)` big-endian, 32-byte digests/identifiers as `bstr(32)`, strictly post-quantum (ML-DSA-65, ML-KEM-768, SHA-256, BLAKE3).
+All schemas follow the Strict Ledger CBOR profile ([Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md)).
 
 ---
 
 ## 2. Canonical Schemas Owned by Spec 20
 
-### 2.1 Hash Preimage Registry Additions
-
-All digests use `prefixedHash(tag, ...parts) = SHA-256(asciiTag ‖ parts)` ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):
-
-| Artifact | Preimage tag | Input |
-| :-- | :-- | :-- |
-| `upgradeNoticeHash` | `chronolog-ledger/upgrade-notice/v1` | `encodeLedgerCbor(UpgradeNotice)` |
-| `adoptChunkHash` | `chronolog-ledger/adopt-chunk/v1` | `encodeLedgerCbor(AdoptionChunk)` |
-
-### 2.2 `UpgradeNotice`
-
-Canonical record announcing a completed authority upgrade proposal waiting out its `noticeMs` period ([Spec 12 §4](12-CHANGING-THE-PROGRAM.md)):
-
-```ts
-interface UpgradeNotice {
-  logId: Bytes32          // bstr(32): Chronolog log identifier
-  domainId: string        // text(1..128): ledger domain identifier
-  fromProgram: Bytes32    // bstr(32): current bound module contentRef
-  toProgram: Bytes32      // bstr(32): target module contentRef
-  configHash: Bytes32     // bstr(32): SHA-256 of canonical target LedgerConfig
-  currentNoticeMs: U64    // uint: noticeMs in force when this change was accepted
-  nextNoticeMs: U64       // uint: noticeMs that will govern subsequent changes
-  sealAfter: boolean      // bool: if true, permanently seals upgrades upon activation
-  announcedMs: U64        // uint: authoritative batch/authority completion time (ms)
-  effectiveMs: U64        // uint: announcedMs + currentNoticeMs (saturating u64)
-}
-```
-
-### 2.3 `AdoptionChunk` and `AdoptionPlan`
-
-Canonical records for bounded, topic-by-topic state conversion during a `converts` upgrade ([Spec 12 §5](12-CHANGING-THE-PROGRAM.md), [Spec 07 §3.2](07-DISPUTES.md)):
-
-```ts
-interface AdoptionChunk {
-  fromProgram: Bytes32        // bstr(32): previous module contentRef
-  toProgram: Bytes32          // bstr(32): new module contentRef
-  fromConfigHash: Bytes32     // bstr(32): hash of previous LedgerConfig
-  toConfigHash: Bytes32       // bstr(32): hash of new LedgerConfig
-  topic: string               // text: topic name (or "$topics" for final top-tree merge pass)
-  oldRoot: Bytes32            // bstr(32): topic root before conversion
-  newRootBefore: Bytes32      // bstr(32): topic new root accumulated prior to this chunk
-  cursor: Uint8Array | null   // bstr | null: resume key inside topic; null at start
-  rowLimit: U32               // uint: maximum rows converted by this chunk (>= 1)
-  stepsLeft: U32              // uint: strictly decreasing counter, 1 <= stepsLeft <= 2^20
-  effectiveMs: U64            // uint: upgrade effectiveMs carried by all pieces
-}
-
-interface AdoptionPlan {
-  fromProgram: Bytes32
-  toProgram: Bytes32
-  fromConfigHash: Bytes32
-  toConfigHash: Bytes32
-  mode: 'same' | 'converts'   // text: matches `about.adopts` entry
-  topicCount: U32             // uint: number of topics covered
-  totalRows: U64              // uint: total rows across topics
-  maxRowsPerChunk: U32        // uint: per-chunk row cap (>= 1)
-  maxSteps: U32               // uint: total chunks (0 for 'same', <= 1_048_576 for 'converts')
-  chunks: AdoptionChunk[]     // array: ordered topic-by-topic (UTF-8 sorted), then top-tree merge
-}
-```
-
-**Invariants:**
-- Every `AdoptionChunk` is a checkable leaf in the new claim's steps tree with timestamp `effectiveMs`; no user transaction may stand between chunks.
-- `stepsLeft` starts at `maxSteps` (`<= 2^20 = 1_048_576`) and strictly decreases by 1 on each consecutive chunk down to `1` on the final chunk.
-- Topics are sorted strictly by UTF-8 byte order so every replica and every dispute judge derives the exact same chunk sequence without coordination.
-- For `mode = 'same'`, `chunks` MUST be empty and `maxSteps = 0`.
-
-### 2.4 `StaticStepBound`
-
-Canonical witness-independent worst-case size report for a checkable step ([Spec 07 §7.2](07-DISPUTES.md)):
-
-```ts
-interface StaticStepBound {
-  readsCount: U64        // uint: distinct read rows named by the transaction
-  writesCount: U64       // uint: distinct write/add rows named by the transaction
-  asksCount: U64         // uint: contract asks named by the transaction
-  payloadBytes: U64      // uint: canonical payload byte length
-  maxTreeDepth: U32      // uint: tree depth ceiling (default 256 for Chronolog StateTree)
-  worstCaseBytes: U64    // uint: neighbor-independent upper bound in bytes
-  maxBytes: U64          // uint: ceiling (MAX_CHECKABLE_STEP_BYTES = 524_288)
-  checkable: boolean     // bool: true iff !overflowed && worstCaseBytes <= maxBytes
-}
-```
+*§2.1 to §2.4 described records for announcing a change of the rules, converting a state in pieces and bounding a step, which only a copy of the waiting time in the kit used. All three are done where they are enforced: a waiting change is a proposal of Chronolog's authority (Spec 12 §4), a conversion is its message `adopt` (Spec 12 §5), and the bound is counted by the kernel (§4).*
 
 ### 2.5 `Fees`: what work costs
 
@@ -169,108 +82,15 @@ What is paid goes to an account and is never destroyed: to destroy it would writ
 
 ---
 
-## 3. Spec 12 Upgrade Timelock Rules
+## 3. How changes of the rules wait
 
-The pure `#![no_std]` state machine in [`crates/contracts/upgrade/src/lib.rs`](../../crates/contracts/upgrade/src/lib.rs) and its TypeScript mirror in [`packages/kit/src/upgrade.ts`](../../packages/kit/src/upgrade.ts) enforce the exact Spec 12 §4 laws:
+[Spec 12 §4](12-CHANGING-THE-PROGRAM.md). Chronolog enforces it on every device. This ledger sets the time, carries changes out and shows them (`packages/runtime/src/notice.ts`). The model is `formal/tla/RulesWait.tla`.
 
-### 3.1 State
+## 4. How large a checkable step can be
 
-```rust
-pub struct UpgradePolicy {
-    pub notice_ms: u64,
-    pub sealed: bool,
-}
+[Spec 07 §7.2](07-DISPUTES.md) has the rule and the reason, and `crates/ledger/src/size.rs` counts it. A step of a checkable ledger takes at most 512 KiB (`BOUND`). Each topic counts 9,300 bytes (`TOPIC`) and each row 9,030 (`ROW`) with the most that a row of its table can say (`greatest`). That is counted from what the transaction names, at the deepest the tree can be, so nobody can push somebody else's step over the limit by what they keep beside it. The kernel reads rows only through what is counted, and `limits` says the numbers (`stepBytes`, `stepTopicBytes`, `stepRowBytes`).
 
-pub struct PendingUpgrade {
-    pub program: [u8; 32],
-    pub config_hash: [u8; 32],
-    pub next_notice_ms: u64,
-    pub seal_after: bool,
-    pub announced_ms: u64,
-    pub effective_ms: u64,
-}
-```
-
-### 3.2 Transition Laws
-
-1. **Propose (`propose_upgrade`):**
-   - Refused (`Sealed`) if `policy.sealed == true`.
-   - If a prior `pending` exists:
-     - Refused (`ClockRegressed`) if `now_ms < pending.announced_ms`.
-     - Refused (`PendingAlreadyEffective`) if `now_ms >= pending.effective_ms`: on `settled-sequence` the switch precedes all acts in the first batch at or after `effective_ms`, so the pending upgrade MUST activate first before any new proposal is judged under the new policy.
-     - Otherwise (`pending.announced_ms <= now_ms < pending.effective_ms`), the prior pending upgrade is replaced and the waiting clock restarts cleanly from `now_ms`.
-   - **Self-covering notice:** `effective_ms = now_ms.saturating_add(policy.notice_ms)`. Reducing `next_notice_ms` (even to `0`) or setting `seal_after = true` ALWAYS waits the full `policy.notice_ms` currently in force.
-2. **Withdraw (`withdraw_upgrade`):**
-   - Succeeds **if and only if** `now_ms < pending.effective_ms`.
-   - At `now_ms == pending.effective_ms` or later, withdrawal is refused (`AlreadyEffective`).
-3. **Activate (`activate_upgrade`):**
-   - Refused (`Sealed`) if `policy.sealed == true`.
-   - Refused (`NoticeNotHonored`) if `pending.effective_ms < pending.announced_ms.saturating_add(policy.notice_ms)` (defense in depth against tampered pending state).
-   - Refused (`TooEarly`) if `now_ms < pending.effective_ms`.
-   - Succeeds when `now_ms >= pending.effective_ms`, returning:
-     `UpgradePolicy { notice_ms: pending.next_notice_ms, sealed: policy.sealed || pending.seal_after }`.
-4. **Seal irreversibility:** `sealed` is monotone (`false -> true` only). Once `sealed == true`, neither `propose_upgrade` nor `activate_upgrade` can ever succeed again.
-5. **No exemptions:** Emergency bug fixes wait the full `notice_ms` like any other change. A ledger that wants faster repairs declares a shorter `notice_ms` upfront and displays that posture prominently to holders.
-
-### 3.3 Client Clock-Skew & Early-Switch Anomaly Alerts
-
-Where a single orderer or a colluding `>= 2/3` committee controls batch timestamps, no in-log rule prevents them from backdating batches or preparing batches privately and revealing them only at `effectiveMs` ([Spec 12 §4](12-CHANGING-THE-PROGRAM.md)). Every client MUST therefore track local observation time:
-
-- Record `firstSeenLocalMs` (monotonic/wall local clock) when a `PendingUpgrade` / `UpgradeNotice` is first observed.
-- When activation is observed at `activatedLocalMs`, run `detectEarlyActivation`:
-  1. **`notice_truncated` (critical):** `notice.effectiveMs < computeEffectiveMs(notice.announcedMs, notice.currentNoticeMs)` — protocol-level timelock violation.
-  2. **`activated_before_local_notice` (critical):** `activatedLocalMs < firstSeenLocalMs` OR `(activatedLocalMs - firstSeenLocalMs) + clockSkewToleranceMs < notice.currentNoticeMs` — strong evidence of batch backdating, withheld announcement, or prolonged eclipse.
-  3. **`late_observation_short_window` (warning):** `firstSeenLocalMs > notice.announcedMs + clockSkewToleranceMs` and remaining exit window before `effectiveMs` is shorter than `notice.currentNoticeMs`.
-  4. **`vault_would_close` (critical):** `vaultMinNoticeMs !== undefined && notice.currentNoticeMs < vaultMinNoticeMs` (default 4 days, [Spec 07 §8.1](07-DISPUTES.md)).
-- Clients MUST render upgrade posture (`describeUpgradePosture`) before deposit or signing: who may change the rules, whether `noticeMs` is trustworthy under the current governance/ordering combination (never trustworthy for a single owner alone or single orderer), whether `noticeMs == 0`, whether the rules are sealed, and whether a known release label applies.
-
----
-
-## 4. Spec 07 §7.2 Static Worst-Case Step-Size Bounding
-
-A checkable ledger MUST bound every step's dispute proof size at **512 KiB** (`MAX_CHECKABLE_STEP_BYTES = 524_288`) using a formula that is **strictly independent of tree neighbors and mutable row contents**, so a hostile committee cannot pad neighboring keys to force a user's exit request over the bound (`bounds:not_checkable`).
-
-### 4.1 Parametric Formula Aligned to `crates/ledger/src/size.rs`
-
-Constants:
-
-| Constant | Value | Meaning |
-| :-- | --: | :-- |
-| `MAX_CHECKABLE_STEP_BYTES` | `524_288` | 512 KiB ceiling (`crates/ledger/src/size.rs::BOUND`) |
-| `HASH_BYTES` | `32` | BLAKE3 / SHA-256 sibling hash size per tree level |
-| `DEFAULT_MAX_TREE_DEPTH` | `256` | Chronolog `StateTree` maximum bit-prefix depth |
-| `ROW_FIXED_OVERHEAD_BYTES` | `838` | Leaf framing + private state place key (122 B); at depth 256: `256 * 32 + 838 = 9_030` (`size.rs::ROW`) |
-| `TOPIC_FIXED_OVERHEAD_BYTES` | `1_108` | Topic name + root before/after + top key; at depth 256: `256 * 32 + 1_108 = 9_300` (`size.rs::TOPIC`) |
-| `MAX_ROW_VALUE_BYTES` | `4_099` | Largest mutable row value (`MAX_VALUE_BYTES + 3`, `Table::State` in `size.rs`) |
-| `ONCE_MARK_VALUE_BYTES` | `40` | Largest `once` mark row (`Table::Marks` in `size.rs`) |
-| `THING_PROGRAM_VALUE_BYTES` | `66` | Thing program / `program \|\| laws` binding (`size.rs`) |
-
-For `(reads_count, writes_count, asks_count, payload_bytes, max_tree_depth)`:
-
-```text
-row_path      = max_tree_depth * 32 + 838               // 9,030 at depth 256
-topic_path    = max_tree_depth * 32 + 1,108             // 9,300 at depth 256
-once_overhead = topic_path + 2 * row_path + 40          // 27,400 at depth 256
-read_unit     = row_path + 4,099                        // 13,129 at depth 256
-write_unit    = topic_path + row_path + 4,099           // 22,429 at depth 256
-ask_unit      = 2 * topic_path + 2 * row_path + 66      // 36,726 at depth 256
-
-worst_case_bytes = payload_bytes
-                 + once_overhead
-                 + reads_count  * read_unit
-                 + writes_count * write_unit
-                 + asks_count   * ask_unit
-
-checkable = !overflowed && worst_case_bytes <= 524_288
-```
-
-### 4.2 Required Invariants
-
-1. **Tree-neighbor independence:** `worst_case_bytes` is a pure function of `(reads_count, writes_count, asks_count, payload_bytes, max_tree_depth)`. No state query, sibling count, or neighboring key prefix enters the calculation.
-2. **Conservative upper bound over `size.rs`:** At `max_tree_depth = 256`, `row_path == size::ROW (9,030)` and `topic_path == size::TOPIC (9,300)` to the byte, and every read/write is charged `MAX_ROW_VALUE_BYTES (4,099)` — which dominates every non-program table (`Balances = 17`, `Marks = 40`, `Devices = 64`, `Supply = 138`, `Definitions = 444`, `Rows = 722`, `State = 4,099`). Program bytes brought by the transaction are already inside `payload_bytes`; existing on-ledger program bytes are fixed by content hash and added separately when judging an ask.
-3. **Overflow safety:** All multiplications and additions use checked `u64` arithmetic; any overflow sets `overflowed = true`, `worst_case_bytes = u64::MAX`, and `checkable = false` (fail-closed).
-4. **Monotonicity:** Increasing any of `reads_count`, `writes_count`, `asks_count`, `payload_bytes`, or `max_tree_depth` never decreases `worst_case_bytes` and never turns `checkable` from `false` to `true`.
-5. **Lean closure target:** Add `size` accounting to `formal/lean/ChronologLedger` and prove the four Spec 07 §7.2 theorems: (a) honest witness `<=` static bound, (b) neighbor independence, (c) read-set completeness (two states agreeing on counted rows give identical outcomes), and (d) state-invariant checkability for every acceptable transaction.
+**Not proved in Lean yet:** (a) what is shown is never more than what is counted; (b) the count depends on the transaction alone; (c) two states that agree on the counted rows give the same outcome; (d) no state makes an acceptable step too large.
 
 ---
 
@@ -321,7 +141,7 @@ Row 3, 4 (cross-ledger shown certificates), Row 7 (log-authority role revocation
 | Spec | Remaining P0 items | Required before real-value launch? |
 | :-- | :-- | :-- |
 | **Spec 07 (§3.2, §8.1–8.2)** | Chunked `adopt` step judging in `crates/ledger/src/judge.rs`; vault auto-follow on authority export (`>= 4 days` notice); home's own invariant reader (`read`/`place`) verifying conservation, owner signatures, and conversion preservation; external security audit of watch/dispute path | **Yes** (no watch-backed vault holds real money before §8.2 and external review) |
-| **Spec 12 (§4–§9)** | Chronolog upstream `noticeMs` in `DomainRecord`, effective-time batch cut, `about.adopts` + `adopt` host verb, foreign-module `judge` `needs`, historical module retention; `rules/<hash>` state topic and intent `rules` pinning (`chronolog-ledger/rules-only/v1`); Lean proofs of timelock, adoption preservation, and vault survival; TLA+ switch-point agreement model | **Yes** (required before first multi-user ledger upgrade) |
+| **Spec 12 (§4–§9)** | The waiting time, `adopts` and `adopt` are built. Missing: `rules/<hash>` in the state and the rules an intent names (`chronolog-ledger/rules-only/v1`); Lean proofs that a conversion keeps the ledger and that vaults survive a change | **Yes** (required before first multi-user ledger upgrade) |
 | **Spec 13 & Spec 15** | Persons & devices table (`people` / `devices`) with 4-byte monotonic running numbers replacing `charges0`/`charges1`/key numbers; asset freeze topic (`freezes/<id>`) with watch refusal for freezable bond assets; open jobs (`out/<receiver>/<id>`), value messages without expiry; collapse seven ordering presets into `members` and `agreed` | **Yes** for production multi-device personal ledgers and public fee-bearing ledgers |
 | **Spec 19** | Multi-party account provable app (`formal/ui`); route Tendriller's own device/people management window through the Guard; on-log `nanoda` second proof checker | **Yes** for multi-party governance UIs and defense-in-depth proof checking |
 | **`CORE.md`** | Convergence benchmark proving the stock account program has zero size/latency regression against bare key payments; act-by-act migration verification ensuring zero Spec 13 capabilities are lost; multi-topic TLA+ model with hostile writers and timed-out rounds | **Yes** before collapsing device tables into unified writer rows |
@@ -333,5 +153,4 @@ Row 3, 4 (cross-ledger shown certificates), Row 7 (log-authority role revocation
 No production release may ship until:
 
 1. `pnpm check:all` passes cleanly with zero skipped/todo/empty tests, zero Lean warnings/sorries, only the three standard Lean axioms (`propext`, `Classical.choice`, `Quot.sound`), Aeneas proofs re-checked over live Rust source, reproducible Wasm hashes pinned in `crates/modules.sha256`, and all TLC models matching expected verdicts.
-2. `crates/contracts/upgrade` is verified by Charon + Aeneas in Lean proving timelock monotonicity, self-covering notice reduction, seal irreversibility, withdrawal cut-off, and `static_step_bound` monotonicity / overflow safety.
-3. `bench/rust-kernel.ts` is executed on the pinned release Wasm build and its table replaces the legacy QuickJS figures in [`COSTS.md`](COSTS.md), confirming every operation stays under 500 instructions per fuel unit (`conformance/work.test.ts`).
+2. `bench/rust-kernel.ts` is executed on the pinned release Wasm build and its table replaces the legacy QuickJS figures in [`COSTS.md`](COSTS.md), confirming every operation stays under 500 instructions per fuel unit (`conformance/work.test.ts`).

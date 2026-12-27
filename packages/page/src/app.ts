@@ -5,7 +5,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, equalBytes, feePayload, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, type Cost, type SignedFee } from '@chronolog-ledger/core'
 import { AccountRules, BOOK_KEY, formatAmount, group, newOnce, PoolBook, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
-import { LedgerSession, transitionPayload } from '@chronolog-ledger/runtime/page'
+import { LedgerSession, NoticeWatch, transitionPayload, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
 import { CONFIRM, type Confirm, type MakeWorld } from '@chronolog-ledger/ui/device'
 import { TRANSACTION } from './asked.js'
 import { askingFor } from './asking.js'
@@ -65,6 +65,17 @@ const disputeMessage = (ledger: LedgerSession): string | null => {
   return `Committee equivocation at height ${d.fromHeight} (${d.signers.length} ${d.signers.length === 1 ? 'signer' : 'signers'}, ${d.facts.length} disputed ${d.facts.length === 1 ? 'fact' : 'facts'})`
 }
 
+const DAY_MS = 86_400_000
+const inWords = (ms: number) => { const days = Math.round(ms / DAY_MS); return days >= 2 ? `${days} days` : `${Math.max(1, Math.round(ms / 3_600_000))} hours` }
+/** What everybody who has something here is told of the rules without asking (Spec 12 §4): what is decided and waits, and what came sooner than was promised. Null: nothing. */
+export const changeMessage = ({ decides, noticeMs, waiting }: RulesStand, short: ShortNotice | null): string | null => {
+  const [next] = waiting, said = [
+    ...short === null ? [] : [`Other rules hold now. ${inWords(short.promisedMs)} were promised to look at them, and this device ${short.seenMs < 3_600_000 ? 'had not seen them before' : `saw them for ${inWords(short.seenMs)}`}. ${short.open ? 'Whoever orders this ledger may have kept them back' : 'It was not open all that time'}`],
+    ...next === undefined ? [] : [`${decides === 'voters' ? 'Its voters' : 'Its owner'} decided on other rules. They can hold from ${new Date(next.dueMs).toISOString().slice(0, 16).replace('T', ' ')} UTC on${next.noticeMs !== undefined && next.noticeMs < noticeMs ? `, and later changes then wait for ${next.noticeMs === 0 ? 'no time at all' : `only ${inWords(next.noticeMs)}`}` : ''}. Until then what holds now goes on`],
+  ]
+  return said.length === 0 ? null : `${said.join('. ')}.`
+}
+
 /** Shared Guard-backed ledger transport for `ofLedger`, `ofAccount`, and `ofPool`. */
 const ledgerTransport = (
   { app, identity }: WorkerContext,
@@ -95,8 +106,17 @@ const ledgerTransport = (
     return { title: 'This costs something', says: `Your share of what this ledger does for nothing is used up for now. Sending this costs you at most ${much}, also if the ledger refuses it.`, yes: 'Pay and send' }
   }
   const stop = app.onChange(() => { for (const [id, it] of sent) check(id, it).catch(() => {}) })
+  const watch = new NoticeWatch(app.session.nowMs())
+  let short: ShortNotice | null = null
+  /** What stands over everything on the screen (`Finality.banners`). */
+  const news = () => {
+    if (ledger.binding === null) return { dispute: null, change: null }
+    const stand = ledger.rulesStand
+    short = watch.look(ledger.rulesName, stand, app.session.nowMs()) ?? short
+    return { dispute: disputeMessage(ledger), change: changeMessage(stand, short) }
+  }
   return {
-    ledger, payer,
+    ledger, payer, news,
     base: {
       ...passkey && { passkey: {
         creator: app.genesis.creator, get has() { return passkey.key !== null },
@@ -157,7 +177,7 @@ const ledgerTransport = (
 export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey, { early = false }: { /** The app can be seen before anybody has begun the ledger. Nobody has anything then. */ readonly early?: boolean } = {}): MakeWorld<WorkerContext> => (context, later) => {
   let checked: string | null = null
   const { app } = context
-  const { ledger, payer, base } = ledgerTransport(context, later, passkey, async a => {
+  const { ledger, payer, base, news } = ledgerTransport(context, later, passkey, async a => {
     const of = await about(a)
     return { ...Object.fromEntries([...of?.people ?? []].map(p => [toHex(p.key), p.name])), ...of?.names, ...of && { [toHex(of.currency.asset)]: of.currency.name } }
   })
@@ -178,13 +198,12 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
       return { me: toHex(me), state: {
         me: person(0, of.people.find(p => equalBytes(p.key, me))?.name ?? 'You'), others: others.map((p, i) => person(i + 1, calls(p))),
         currency: { name, logId: app.session.logId, domainId: ledger.domain, asset: toHex(asset) },
-        dispute: disputeMessage(ledger),
+        ...news(),
       } }
     },
   }
 }
 
-const DAY_MS = 86_400_000
 /** For an app over `Account.rules`: the same, with what somebody set aside that they can have back whenever they like. */
 export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => async (context, later) => {
   let of: AccountAbout | null = null, checked: string | null = null
@@ -208,7 +227,7 @@ export const ofAccount = (about: (app: LogApplicationSession) => Promise<Account
 /** For an app over `Pool.rules` (`formal/pay/Pool.lean` over `crates/contracts/market`): swaps and unconditional `leave`. */
 export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => (context, later) => {
   const checked = new Set<string>(), { app } = context
-  const { ledger, payer, base } = ledgerTransport(context, later, passkey, async a => {
+  const { ledger, payer, base, news } = ledgerTransport(context, later, passkey, async a => {
     const of = await about(a)
     return {
       ...Object.fromEntries([...of?.people ?? []].map(p => [toHex(p.key), p.name])),
@@ -244,7 +263,7 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
         assetA: { name: of.assetA.name, asset: toHex(of.assetA.asset), poolHas: nat(has[3]!), myHas: nat(has[0]!), myFinal: fin(0) },
         assetB: { name: of.assetB.name, asset: toHex(of.assetB.asset), poolHas: nat(has[4]!), myHas: nat(has[1]!), myFinal: fin(1) },
         shareAsset: toHex(book.share), totalShares: nat(book.shares), myShares: nat(has[2]!), myFinalShares: fin(2),
-        dispute: disputeMessage(ledger), convicted: Boolean(of.convicted),
+        ...news(), convicted: Boolean(of.convicted),
       } }
     },
   }

@@ -17,7 +17,7 @@ Governance** domain with machine-checked behavioral guarantees:
   - `same_effect`: `rules.SameEffect` (same words always produce the exact same state transition).
   - `no_hidden_terms`: `Ui.Axioms.noHiddenTerms` (every sensitive command discloses its terms safely).
   - `halted_on_dispute`: `Finality.HaltedOnDispute` (outbound funding/cap updates stop on dispute).
-  - `loud_dispute`: `Finality.LoudDispute` (dispute banner is unmasked on every reachable screen).
+  - `loud_dispute`, `loud_change`: `Finality.LoudDispute`, `Finality.LoudChange` (the banners are unmasked on every reachable screen).
   - `kill_switch_always_available`: `Ui.Axioms.unconditionalExit` (from ANY state and ANY UI model,
     the `KillSwitch` sending control is visible, enabled, unmasked, and passes the Guard).
   - `anti_dark_pattern`: `Ui.Axioms.antiDarkPatternParity` (every screen offering an outbound action
@@ -45,6 +45,8 @@ structure State where
   dailyCap : Nat
   spentToday : Nat
   dispute : Option String := none
+  /-- What is said of a change of the ledger's rules that is decided and waits, or that came too soon (Spec 12 §4). -/
+  change : Option String := none
   deriving DecidableEq, BEq
 
 inductive Command
@@ -325,11 +327,6 @@ def statusLabel : AgentStatus → String
   | .active => "Active"
   | .frozen => "Frozen"
 
-def disputeBanner (s : State) : V :=
-  match s.dispute with
-  | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert>
-  | none => .nothing
-
 def pauseControl (s : State) : V :=
   match s.status with
   | .active => <Button variant="outlined" color="warning" send={Command.pauseAgent} after={.cleared}>Pause agent</Button>
@@ -359,7 +356,7 @@ def view (k : Known rules) (m : Model) : V :=
   let s := k.state;
   <Container maxWidth="sm" sx={{py: 3}}>
     <Stack spacing={2}>
-      {disputeBanner s}
+      {banners s.dispute s.change}
       <Card variant="outlined">
         <CardHeader title="Autonomous Agent Treasury" subheader={s.agentName}/>
         <CardContent>
@@ -415,9 +412,6 @@ def promise : HistoryLaw rules :=
       (noDisputedOutbound rules (·.dispute) Command.isOutbound)
       (noHiddenTermsTrace rules Command.isSensitive requiredTerms))
 
-private theorem disputeBanner_quiet (s : State) : (disputeBanner s).links = [] ∧ (disputeBanner s).fetches = [] := by
-  unfold disputeBanner; cases s.dispute <;> simp [ui]
-
 private theorem pauseControl_quiet (s : State) : (pauseControl s).links = [] ∧ (pauseControl s).fetches = [] := by
   unfold pauseControl; cases s.status <;> simp [ui]
 
@@ -432,9 +426,6 @@ private theorem capControl_quiet (s : State) (m : Model) : (capControl s m).link
   cases parseNat m.capInput with
   | none => simp [ui]
   | some _ => dsimp only; split <;> simp [ui]
-
-private theorem disputeBanner_no_modal (s : State) : (disputeBanner s).hasModal = false := by
-  unfold disputeBanner; cases s.dispute <;> rfl
 
 private theorem pauseControl_no_modal (s : State) : (pauseControl s).hasModal = false := by
   unfold pauseControl; cases s.status <;> rfl
@@ -453,13 +444,12 @@ private theorem capControl_no_modal (s : State) (m : Model) : (capControl s m).h
 
 theorem app_quiet : app.Quiet := by
   intro k m
-  have hd := disputeBanner_quiet k.state
   have hp := pauseControl_quiet k.state
   have hf := fundControl_quiet k.state m
   have hc := capControl_quiet k.state m
   change (view k m).links = [] ∧ (view k m).fetches = []
   unfold view; dsimp only
-  cases m.notice <;> simp [ui, hd, hp, hf, hc]
+  cases m.notice <;> simp [ui, hp, hf, hc]
 
 /-- **Whole-history law proved by `Ui.Axioms.conjoin_keeps`:** quietness ∧ dispute halt ∧ mandatory term disclosure. -/
 theorem keeps : app.KeepsHistory promise :=
@@ -469,34 +459,40 @@ theorem keeps : app.KeepsHistory promise :=
       (noDisputedOutbound_keeps halted_on_dispute)
       (noHiddenTermsTrace_keeps no_hidden_terms))
 
-/-- **S3 — Loud dispute:** whenever `dispute = some msg`, both `DISPUTE_TITLE` and `msg`
-    stand unmasked on screen in every reachable state. -/
-theorem loud_dispute : LoudDispute app (·.dispute) := by
-  intro tr sent k m _ msg hd
+/-- Whatever the banners say can be read on every screen: nothing stands before it. -/
+theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
-  dsimp only at hd
-  have hp := pauseControl_no_modal s
-  have hf := fundControl_no_modal s m
-  have hc := capControl_no_modal s m
-  have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by
-    cases m.notice <;> rfl
-  change (view ⟨s, me⟩ m).Says DISPUTE_TITLE ∧ (view ⟨s, me⟩ m).Says msg
-  unfold view disputeBanner; dsimp only; rw [hd]
-  constructor <;> simp [ui, hp, hf, hc, hnt]
-
-/-- **Unconditional Kill-Switch presence in view:** from ANY state `k` and ANY UI model `m`,
-    the `Emergency kill switch` sending place is unmasked and interactive in `view k m`. -/
-theorem kill_switch_in_view (k : Known rules) (m : Model) :
-    (view k m).Did ["Emergency kill switch"] (.send .sheet .killSwitch (some .cleared)) := by
-  rcases k with ⟨s, me⟩
-  have hd := disputeBanner_no_modal s
   have hp := pauseControl_no_modal s
   have hf := fundControl_no_modal s m
   have hc := capControl_no_modal s m
   have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by
     cases m.notice <;> rfl
   unfold view; dsimp only
-  simp [ui, hd, hp, hf, hc, hnt]
+  simp [ui, said, hp, hf, hc, hnt]
+
+/-- **S3 — Loud dispute** on every reachable screen. -/
+theorem loud_dispute : LoudDispute app (·.dispute) := by
+  intro tr sent k m _ msg hd
+  dsimp only at hd
+  exact ⟨banners_seen (hd ▸ (banners_dispute _ msg).1), banners_seen (hd ▸ (banners_dispute _ msg).2)⟩
+/-- **Loud change** on every reachable screen. -/
+theorem loud_change : LoudChange app (·.change) := by
+  intro tr sent k m _ msg hc
+  dsimp only at hc
+  exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
+
+/-- **Unconditional Kill-Switch presence in view:** from ANY state `k` and ANY UI model `m`,
+    the `Emergency kill switch` sending place is unmasked and interactive in `view k m`. -/
+theorem kill_switch_in_view (k : Known rules) (m : Model) :
+    (view k m).Did ["Emergency kill switch"] (.send .sheet .killSwitch (some .cleared)) := by
+  rcases k with ⟨s, me⟩
+  have hp := pauseControl_no_modal s
+  have hf := fundControl_no_modal s m
+  have hc := capControl_no_modal s m
+  have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by
+    cases m.notice <;> rfl
+  unfold view; dsimp only
+  simp [ui, hp, hf, hc, hnt]
 
 /-- **Unconditional Kill-Switch Liveness (`Ui.Axioms.unconditionalExit`):** from ANY reachable state
     and ANY local model (even frozen, even under an equivocation dispute, even with reserve 0),
@@ -524,17 +520,18 @@ theorem two_run_non_interference :
     twoRunNonInterference app (fun tr₁ tr₂ => tr₁.length = tr₂.length) :=
   twoRunNonInterference_of_quiet app_quiet
 
-/-- **Full Agent Control Constitution:** conjoins trace safety (`keeps`), loud dispute (`loud_dispute`),
+/-- **Full Agent Control Constitution:** conjoins trace safety (`keeps`), loud dispute and loud change (`loud_dispute`, `loud_change`),
     dispute halt (`halted_on_dispute`), unconditional kill-switch liveness (`kill_switch_always_available`),
     anti-dark-pattern parity (`anti_dark_pattern`), and 2-run non-interference (`two_run_non_interference`). -/
 theorem keeps_constitution :
     app.KeepsHistory promise ∧
     LoudDispute app (·.dispute) ∧
+    LoudChange app (·.change) ∧
     HaltedOnDispute rules (·.dispute) Command.isOutbound ∧
     unconditionalExit app (· = .killSwitch) ∧
     antiDarkPatternParity app (fun c => c.isOutbound = true) (· = .killSwitch) ∧
     twoRunNonInterference app (fun tr₁ tr₂ => tr₁.length = tr₂.length) :=
-  ⟨keeps, loud_dispute, halted_on_dispute, kill_switch_always_available, anti_dark_pattern, two_run_non_interference⟩
+  ⟨keeps, loud_dispute, loud_change, halted_on_dispute, kill_switch_always_available, anti_dark_pattern, two_run_non_interference⟩
 
 end AgentControl
 

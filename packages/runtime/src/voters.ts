@@ -1,6 +1,7 @@
 import type { AuthorityAssertion, AuthorityRegisters, GenesisSigners, SequencePolicy, SignerChange } from '@chronolog/peer-session'
 import { encodeKernelCbor, finalityBinding } from '@chronolog/peer-session'
 import { toHex } from '@chronolog-ledger/core'
+import { NOTICE_MS } from './notice.js'
 import { enough } from './quorum.js'
 
 /** A log that these devices (ids) have together, and nobody alone (Chronolog's AUTHORITY_MODEL §2.11). What its state is they sign with as many. */
@@ -17,9 +18,12 @@ export const governedBy = (devices: readonly string[]): Pick<GenesisSigners, 'de
  */
 export const GATED = ['admit', 'bind', 'govern', 'moderate', 'seal', 'write'] as const
 
-/** The act that hands a log to its voters; nothing where one owner has it, or they govern it already. Enough of them must belong to the log by then. */
-export const handToVoters = (regs: AuthorityRegisters): AuthorityAssertion[] =>
-  regs.signers.need !== null && regs.quorum === null ? [{ relation: 'quorum', quorum: { gated: GATED, approvers: 'signers' } }] : []
+/**
+ * The act that hands a log to its voters; nothing where one owner has it, or they govern it already. Enough of them must belong to the log by then.
+ * What they decide about the rules holds `noticeMs` later (0: at once), a shorter notice included.
+ */
+export const handToVoters = (regs: AuthorityRegisters, noticeMs = NOTICE_MS): AuthorityAssertion[] =>
+  regs.signers.need !== null && regs.quorum === null ? [{ relation: 'quorum', quorum: { gated: GATED, approvers: 'signers', ...(noticeMs > 0 && { noticeMs }) } }] : []
 
 /**
  * What makes `next` (ids of devices that belong to the log) the voters from now on, and `orders` those who order each domain, for `LedgerSession.proposeStep`:

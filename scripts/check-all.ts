@@ -180,9 +180,9 @@ const TLC_MODELS: readonly TlcModel[] = [
   { spec: 'MCMessages', config: 'Messages-toosoon', expect: ['OneOfTwo'] },
   { spec: 'MCMessages', config: 'Messages-forgets', expect: ['Once'] },
   { spec: 'MCMessages', config: 'Messages-recovers', expect: ['ClearedDone'] },
-  // Protocol upgrade timelocks (Spec 12 / Spec 20): self-covering notice & irreversible seal
-  { spec: 'UpgradeTimelock', config: 'UpgradeTimelock', expect: 'ok' },
-  { spec: 'UpgradeTimelock', config: 'UpgradeTimelock-short', expect: ['NoticeHeld'] },
+  // A change of the rules waits, the notice itself included (Spec 12 §4)
+  { spec: 'RulesWait', config: 'RulesWait', expect: 'ok' },
+  { spec: 'RulesWait', config: 'RulesWait-short', expect: ['NoticeHeld'] },
   // Autonomous agent constitution & runway reserve (Spec 22)
   { spec: 'AgentRunway', config: 'AgentRunway', expect: 'ok' },
   { spec: 'AgentRunway', config: 'AgentRunway-norunway', expect: ['ReserveProtected'] },

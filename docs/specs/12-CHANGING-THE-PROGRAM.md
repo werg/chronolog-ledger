@@ -1,6 +1,6 @@
 # How a ledger that is in use changes its program
 
-Status: design for review, 23 December 2026. **Built:** a replica runs whatever program its log binds (§2, rule 1), and the state goes over as it is (rule 2; `LedgerSession.change`, Spec 00 §3.2). The rest is not. It belongs in the first release that pages keep real ledgers with.
+Status: design for review, 23 December 2026. **Built:** a replica runs whatever program its log binds (§2, rule 1), the state goes over as it is (rule 2; `LedgerSession.change`, Spec 00 §3.2) or through the new program's `adopt` (§5, in Chronolog), and changes wait where voters govern (§4). Not built: the rules that an intent names (§6), vaults that follow (§8), and the proofs of §5.
 
 It rests on [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md): the ledger's rules are a WebAssembly module, which is content of the log, and its state is a root.
 
@@ -31,16 +31,16 @@ An interface says which of these a ledger has: who can change the rules, how lon
 
 ## 4. The waiting time
 
-- The domain's record names `noticeMs`. It is set where the domain is made. It may be 0, which is right for points among friends, and then an interface says that the rules can change at once.
-- An accepted change has an **effective time**: the time of the batch that completed it, plus the `noticeMs` in force at that place. The date its author wrote on it counts for nothing. Until then the program before it runs, and the waiting change is part of what everybody sees of the ledger: which program, which config, from when.
+- **It is a rule of the log's quorum, `noticeMs`** (Chronolog's `docs/AUTHORITY_MODEL.md` §2.9), and `LedgerSession.bind` sets it when the ledger is made: 14 days unless something else is said there. 0 is right for points among friends. Where an owner decides alone there is none, since it would be worth no more than the owner's word (below).
+- **A change waits from the moment it is decided:** when enough voters have agreed, by the time of the log's authority. The date its author wrote on it counts for nothing. It is due `noticeMs` later, by the notice in force when it was decided. Until then the program before it runs, and everybody sees the change: which program, which config, from when (`LedgerSession.rulesStand`).
+- **Then anybody who belongs to the log carries it out** (`carryOut`). The members' devices do that by themselves when it is due (`runMember`), and try again an hour later if they couldn't.
 - **The waiting time covers itself.** A change that shortens `noticeMs` waits for the old `noticeMs`. So does a change of the voters' number or of who has `bind`, or two thirds could first make themselves one and then change the program at once.
 - **It covers the *rule* by which the ledger is ordered, too.** What waits is a change of the rule by which someone orders or validates. What a rule already in force does by itself, such as a member taking a seat or no longer being present, does not wait. **A new way of ordering** that did not exist when the ledger was made is a change of the rules like any other: decided by the same people, after the same waiting time. The names of those ways a domain may use are not sealed for good, or no ledger could ever move to a better one. **The one quicker way is the step** ([09-LEAST-WORK.md](09-LEAST-WORK.md) §4): any two of an owner's three keys, or more than two thirds of several parties, name another orderer at once. It changes the signers and nothing else: the program, `noticeMs` and the time from which a waiting change of the rules counts stay as they are. **Where the owner alone decides, the waiting time is worth no more than the owner's word,** since they can put in an orderer of their own that dates its batches as it likes. An interface says so.
-- **A waiting change is an ordinary proposal** of the log's authority that is complete and has a time. There is no list of its own for it. Which acts wait is settled for every relation of the authority by one table, in Chronolog's `docs/AUTHORITY_MODEL.md`, by what somebody could do afterwards. An endorsement can be taken back until the change takes effect, and the voices are counted again then.
-- One change waits at a time. Another accepted change replaces it, and its waiting time starts anew. It can be withdrawn by whoever could have made it.
-- **In the order of the authors' times the switch lies at the effective time itself.** Whatever is dated before it runs with the old program, also if it arrives later, and whatever is dated from then on with the new one. A withdrawal counts if it is dated before it. So nothing dated from then on is final before the log's authority is closed up to that moment. For a change that somebody has not seen yet, the rule in [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §7 holds: an entry is final only if its date is at most the window and `noticeMs` after the point up to which the authority is closed.
-- **In an agreed order** the first batch whose time is at or after the effective time is the first to run with the new program. **The switch comes before everything else in that batch.** So a change or a withdrawal that stands in the same batch comes too late for the old change, and is judged as one to the new program, with a waiting time of its own.
-- *To be proved:* between the batch that completes a change and the first that runs it lie at least the `noticeMs` in force at its completion, whatever is replaced, withdrawn or shortened in between.
-- **A client shows a waiting change to everybody who holds something**, without being asked, and again shortly before it takes effect.
+- **A waiting change is an ordinary proposal** of the log's authority that has passed. There is no list of its own for it. Which acts wait is settled for every relation of the authority by one table, in Chronolog's `docs/AUTHORITY_MODEL.md`, by what somebody could do afterwards.
+- **Several changes can wait at once,** each with its own day. As many voters as decide a change withdraw it (`withdraw`), at once and at any time until it is carried out. If what a change is about is different by the time it is due, because another came first, it is decided anew by the rules in force then, and waits again.
+- **The switch lies where the change is carried out,** in the order of the log. What is final before it ran with the old program, and what comes after it runs with the new one.
+- *Modelled* (`formal/tla/RulesWait.tla`): whoever looks once in each notice has seen every change wait before it holds, whatever is withdrawn, shortened or decided anew in between. Where a shorter notice covers itself, that fails.
+- **A client shows a waiting change to everybody who holds something**, without being asked. The proved apps have it on every screen, over everything else, for as long as it waits (`Finality.LoudChange`, proved for each of them).
 - **Nothing is exempt from waiting**, because nothing in the config has to be quick. The log's authority cannot take anybody's key out of use in the ledger. Whose keys may act for a person is a table of the ledger's own (`people`): a person's id is the hash of their first key, and only that person's devices and chosen helpers change the list. A device that may only pay is removed at once by one that may change devices. So a stolen phone is its owner's to stop, and nobody else's money can be stopped with it.
 
 **Whose time that is.** The log's, not a person's. How far it can be trusted depends on who orders:
@@ -50,9 +50,9 @@ An interface says which of these a ledger has: who can change the rules, how lon
 | Members, more than a third of them honest | Time only goes up, and an honest member votes for no batch dated further ahead than `maxLeadMs`. While entries keep coming it stays near real time |
 | Two thirds who lie together, or a single orderer | Nothing they could not get round. They can date a batch right after the last one, which in a quiet ledger may be weeks ago, or prepare batches and show them late. Then a change is in force when the others first see it |
 | Nobody: the order of the authors' times, with windows that close ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)) | The window. An entry can be dated back no further than the longest time an entry may take to be let in, so the waiting time is counted from the change's own date plus that time. While it is undecided whether the change is in, nothing after it is final |
-| Nobody, and nothing closes | Nothing. An author can write any earlier date. A ledger with `noticeMs` above 0 is refused there |
+| Nobody, and nothing closes | Nothing. An author can write any earlier date |
 
-Against the second row no rule in the log helps. A device can at least notice it: it remembers by its own clock when it first saw a change, and tells its owner if the change took effect sooner than announced.
+Against the second row no rule in the log helps. A device can at least notice it: it remembers by its own clock when it first saw a change, and tells its person if other rules hold sooner than was promised (`NoticeWatch`, on the same banner). It also says whether it was open all that time. If it wasn't, nobody else need be at fault.
 
 **There is no quicker way for faults in the rules.** If one is found, its repair waits too, and the announcement shows the fault to everybody. A way round the waiting time would be the way everybody has to fear. A ledger that would rather have repairs quickly sets a short time and says so.
 
@@ -142,13 +142,10 @@ A checked vault at home knows the away ledger by its rules ([07-DISPUTES.md](07-
 
 ## 9. What this needs of Chronolog
 
-Today a rebind keeps the topic's state and runs the new program from its own position on, and a proposal takes effect at the endorsement that completes it. Missing are:
+Built there: the notice of a quorum and what waits for it, `adopts` in the answer `about`, the message `adopt`, and what a topic does when taking over fails. Missing are:
 
-1. `noticeMs` in the domain's record, the effective time of a change, and the waiting change among what a session shows;
-2. a batch that ends before a change takes effect, and a header that names the module each batch ran with;
-3. `adopts` in the answer `about`, and the message `adopt`, in the interface for batch programs, and what a topic does when taking over fails;
-4. a judge that runs a module other than the one that asks: a fourth kind of `needs`, answered by the host with the verdict (§8 says at what price and under which guard);
-5. keeping the modules of all earlier stretches as content for as long as anybody replays them, and those of open vaults.
+1. a judge that runs a module other than the one that asks for conversions: today it judges steps (`Step`, `Refused`), and no piece of an `adopt`;
+2. keeping the modules of all earlier stretches as content for as long as anybody replays them, and those of open vaults.
 
 None of it is about money, so other programs on a log can use all of it.
 

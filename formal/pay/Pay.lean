@@ -94,6 +94,8 @@ structure State where
   currency : Currency
   /-- Certified equivocation dispute from `LedgerSession.dispute()`, if any (Spec 18 S3). -/
   dispute : Option String := none
+  /-- What is said of a change of the ledger's rules that is decided and waits, or that came too soon (Spec 12 §4). -/
+  change : Option String := none
 structure Payment where
   to : ByteArray
   much : Nat
@@ -250,9 +252,7 @@ def lastView (l : Last) : V :=
 
 def view (k : Known rules) (m : Model) : V :=
   <Container maxWidth="sm" sx={{py: 3}}>
-    {match k.state.dispute with
-      | some msg => <Alert severity="error"><AlertTitle>{DISPUTE_TITLE}</AlertTitle>{msg}</Alert>
-      | none => .nothing}
+    {banners k.state.dispute k.state.change}
     <Typography variant="h5" gutterBottom>Money of {k.state.me.name}</Typography>
     {match m.last, m.step with
       | some l, _ => lastView l
@@ -280,7 +280,7 @@ def promise : HistoryLaw rules := quiet rules
 theorem silent : app.Quiet := fun k m => by
   show (view k m).links = [] ∧ (view k m).fetches = []
   unfold view
-  cases k.state.dispute <;> cases hlast : m.last with
+  cases hlast : m.last with
   | some l =>
     unfold lastView; cases hb : l.became <;> simp [hb, ui]
   | none =>
@@ -293,9 +293,8 @@ theorem silent : app.Quiet := fun k m => by
       unfold muchView
       cases ho : offer k.state to m.typed <;> simp [ho, ui]
 
-/-- **S3 — Loud dispute:** on every reachable state where a dispute stands, the equivocation banner is unmasked on screen. -/
-theorem loud_dispute : LoudDispute app (·.dispute) := by
-  intro tr sent k m _ msg hd
+/-- Whatever the banners say can be read on every screen: nothing stands before it. -/
+theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
   have hnm : (match m.last, m.step with
       | some l, _ => lastView l
       | none, .home => homeView k.state
@@ -319,9 +318,18 @@ theorem loud_dispute : LoudDispute app (·.dispute) := by
         simpa [View.hasModal] using he
       | much to =>
         dsimp only; unfold muchView; cases offer k.state to m.typed <;> rfl
+  unfold view; simp [ui, said]; exact Or.inl hnm
+
+/-- **S3 — Loud dispute** on every reachable screen. -/
+theorem loud_dispute : LoudDispute app (·.dispute) := by
+  intro tr sent k m _ msg hd
   dsimp only at hd
-  simp only [app]; unfold view; rw [hd]
-  constructor <;> (simp [ui]; exact Or.inl hnm)
+  exact ⟨banners_seen (hd ▸ (banners_dispute _ msg).1), banners_seen (hd ▸ (banners_dispute _ msg).2)⟩
+/-- **Loud change** on every reachable screen. -/
+theorem loud_change : LoudChange app (·.change) := by
+  intro tr sent k m _ msg hc
+  dsimp only at hc
+  exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
 /-- **S2 — Truthful finality on the home balance view:** whenever provisional balance differs from final, the exact final cut disclosure is unmasked on screen. -/
 theorem truthful_finality_home (s : State) (hne : s.me.has ≠ s.me.final) :
@@ -345,6 +353,6 @@ theorem no_second {k : Known rules} {m : Model} {words : List String} {kind : Pl
     unfold view at did
     rw [h] at did
     unfold lastView at did
-    cases hdisp : k.state.dispute <;> cases hb : l.became <;> simp [hdisp, hb, ui] at did
+    cases hb : l.became <;> simp [hb, ui] at did
 
 end Pay

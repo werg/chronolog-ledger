@@ -27,6 +27,7 @@ import {
 } from '@chronolog-ledger/core'
 import { LedgerTables, LEDGER_ROWS, type RowFilter, type ThingFilter } from './tables.js'
 import { LEDGER_DOMAIN, LEDGER_TOPICS } from './topics.js'
+import { rulesStand, type RulesStand } from './notice.js'
 import { handToVoters } from './voters.js'
 
 /** How long a proposal waits for the voters unless it says otherwise. */
@@ -36,6 +37,7 @@ const ANY = LEDGER_TOPICS[0]
 export const TRANSITION = 'transition'
 
 export type { RowFilter, ThingFilter } from './tables.js'
+export { NoticeWatch, type RulesStand, type ShortNotice, type WaitingChange } from './notice.js'
 export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS, ledgerPageTopics } from './topics.js'
 
 /** The ledger an intent is for, the most fuel it may count, and whose signature on the entry counts for what is in it (`LedgerSession.author`). */
@@ -218,14 +220,15 @@ export class LedgerSession {
   /**
    * Make the ledger: bind `program`, a module's bytes (`loadLedgerProgram`), to the ledger's topics. The binding names the genesis and never a state: the module
    * makes the first state from it on every device, and refuses one that its rules do not allow. An authority act: the caller needs `bind` (owner or
-   * admin). Where a group has the log (`governedBy`) the same act hands it to them, and it is the last the owner does alone.
+   * admin). Where a group has the log (`governedBy`) the same act hands it to them, and it is the last the owner does alone. What they change later
+   * holds `noticeMs` after they decided it: 14 days if nothing is said here, and 0 for at once.
    */
-  async bind(program: Uint8Array, genesis: GenesisForm | Uint8Array = {}, config: Partial<LedgerConfig> = {}): Promise<void> {
+  async bind(program: Uint8Array, genesis: GenesisForm | Uint8Array = {}, config: Partial<LedgerConfig> = {}, { noticeMs }: { readonly noticeMs?: number } = {}): Promise<void> {
     const module = await this.putContent(program), initialState = await this.putContent(genesis instanceof Uint8Array ? genesis : encodeGenesis(genesis))
     await this.act('ledger bind', [
       { relation: 'bind', domain: this.domain, topics: LEDGER_TOPICS, interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, initialState,
         config: { program: toHex(LedgerConfig.encode(this.rulesFrom(config))), limits: BATCH_LIMITS } },
-      ...handToVoters(this.session.authority!.latest().registers),
+      ...handToVoters(this.session.authority!.latest().registers, noticeMs),
     ], [module, initialState])
   }
 
@@ -252,6 +255,26 @@ export class LedgerSession {
     return proposalIdOf(this.session.logId, nonce, assertions)
   }
 
+  /** Who can change the rules, how long everybody sees it before, and what is decided and waits. */
+  get rulesStand(): RulesStand { return rulesStand(this.session.authority!.latest().registers) }
+  /** Names the rules in force and who decides about them: another name, other rules (`NoticeWatch`). */
+  get rulesName(): string {
+    const { programHash, revision } = this.inForce
+    return JSON.stringify([programHash, revision, this.session.authority!.latest().registers.quorum])
+  }
+  /** Put a change that waited out its notice into force: anybody who belongs to the log may. If what it changes is different by now, the voters are asked again. */
+  async carryOut(id: string): Promise<void> { await this.act('change', [{ relation: 'carry_out', proposalId: id }]) }
+  /**
+   * Have a change withdrawn that is decided and waits, as one of the voters. It takes as many of them as the change did, and no notice. Returns what `endorse` takes;
+   * null if it was only proposed: then whoever proposed it takes it back alone, at once.
+   */
+  async withdraw(id: string): Promise<string | null> {
+    const act: AuthorityAssertion = { relation: 'withdraw_proposal', proposalId: id }
+    if (this.rulesStand.waiting.some(c => c.id === id)) return this.propose([act])
+    await this.act('withdrawal', [act])
+    return null
+  }
+
   /** Propose, as one of the voters, who votes and who orders from now on (`changeVoters`). Returns what `endorse` takes. A step that somebody else makes first ends it. */
   async proposeStep(changes: readonly SignerChange[]): Promise<string> {
     return this.act('step', [{ relation: 'signers_ask', changes, step: this.lastStep }])
@@ -276,7 +299,7 @@ export class LedgerSession {
   }
 
   /**
-   * Agree to a proposal or a step, as one of the voters. The one that completes the number puts it into force.
+   * Agree to a proposal or a step, as one of the voters. With the one that completes the number it holds, or begins to wait if it changes the rules (`rulesStand`).
    * Like `propose`, it refuses what leaves a vault only to close, unless the caller says it knows.
    */
   async endorse(proposalId: string, options: { readonly closesVault?: true } = {}): Promise<void> {

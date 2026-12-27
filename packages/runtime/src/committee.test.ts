@@ -5,7 +5,7 @@ import type { LedgerSession } from './ledger-session.js'
 /** A session of which only the duties are there. `owed`: since when something is; null: nothing. */
 function duties() {
   const told = new Set<() => void>(), calls: string[] = []
-  const d = { owed: null as number | null, fails: false, rights: async (): Promise<number | null> => null, calls, change: () => { for (const f of told) f() } }
+  const d = { owed: null as number | null, fails: false, waiting: [] as { readonly id: string; readonly dueMs: number }[], rights: async (): Promise<number | null> => null, calls, change: () => { for (const f of told) f() } }
   const session = {
     nextVoteDueAt: () => d.owed,
     publishVotes: async () => { calls.push('votes'); if (d.fails) throw new Error('disk full'); if (d.owed === null || d.owed > Date.now()) return []; d.owed = null; return [{}] },
@@ -13,7 +13,11 @@ function duties() {
     signRights: async () => { calls.push('rights'); return await d.rights() },
     onChange: (f: () => void) => { told.add(f); return () => told.delete(f) }, onSequence: () => () => {},
   }
-  return { d, ledger: { session } as unknown as LedgerSession, count: (name: string) => calls.filter(c => c === name).length }
+  const ledger = {
+    session, get rulesStand() { return { waiting: d.waiting } },
+    carryOut: async (id: string) => { calls.push('changes'); if (d.fails) throw new Error('disk full'); d.waiting = d.waiting.filter(c => c.id !== id) },
+  }
+  return { d, ledger: ledger as unknown as LedgerSession, count: (name: string) => calls.filter(c => c === name).length }
 }
 describe('whoever looks after a ledger', () => {
   beforeEach(() => { vi.useFakeTimers() })
@@ -61,5 +65,21 @@ describe('whoever looks after a ledger', () => {
     d.change()
     await vi.advanceTimersByTimeAsync(7_200_000)
     expect(count('rights')).toBe(2)
+  })
+  it('carries a change of the rules out when its notice is over, and tries again an hour later if it could not', async () => {
+    const { d, ledger, count } = duties()
+    d.waiting = [{ id: 'c', dueMs: Date.now() + 10_000 }]
+    const stop = runMember(ledger, { onError: () => {} })
+    await vi.advanceTimersByTimeAsync(9_900)
+    expect(count('changes')).toBe(0)
+    d.fails = true
+    await vi.advanceTimersByTimeAsync(200)
+    expect(count('changes')).toBe(1)
+    d.fails = false
+    await vi.advanceTimersByTimeAsync(3_500_000)
+    expect(count('changes')).toBe(1)
+    await vi.advanceTimersByTimeAsync(100_000)
+    expect([count('changes'), d.waiting]).toEqual([2, []])
+    await stop()
   })
 })
