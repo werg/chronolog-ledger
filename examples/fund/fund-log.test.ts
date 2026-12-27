@@ -1,8 +1,8 @@
-import { compareBytes, fromHex } from '@chronolog-ledger/core'
+import { compareBytes, fromHex, toHex } from '@chronolog-ledger/core'
 import { admitLawModule, asset, checkAndPrepareLawClaim, convictLawModule, keySigner, lawsSpecHash, pay, signLawRefutation, signTransition, wayOut, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { program } from '@chronolog-ledger/kit/testing'
 import { createLedgerLog, LEDGER_DOMAIN, loadLedgerProgram, openLedger, type LedgerSession } from '@chronolog-ledger/runtime'
-import { BFT, onceNo, openLog } from '@chronolog-ledger/runtime/fixture'
+import { BFT, ONE, onceNo, openLog, setup } from '@chronolog-ledger/runtime/fixture'
 import { beginning, enter, genesisOf, give } from '@chronolog-ledger/runtime/testing'
 import { createLogIdentity } from '@chronolog/peer-session'
 import { expect, it } from 'vitest'
@@ -85,3 +85,29 @@ it('under its law, a strategy trades once members have checked it, stops when th
   expect(await byAlice(withdrawFromFund(now, laws, terms, { signers: [A] }, 0, 1n, A))).toBe('program:convicted')
   expect(await byAlice(withdrawFromFund(out, laws, terms, { signers: [A] }, 0, 200n, A))).toBe('accepted')
 }, 120_000)
+
+it('a member who may only write brings a program nobody has seen and starts a contract with it, which holds its own state and money', async () => {
+  const strategy = provedFund('strategy'), { net, clock, b, all, coin, ref, bob, send } = await setup(ONE)
+  const owner = keySigner(bob), B = owner.principalId, corn = asset(ref, B, { name: 'corn', supply: 'fixed' }), terms: FundTerms = { of: [coin.resourceId, corn.resourceId], owner: B }
+  // The log's own programs are not for Bob to bind
+  const { module, exportName, imports, builtins } = b.inForce
+  expect(await b.session.submitAuthority([{ relation: 'bind', domain: LEDGER_DOMAIN, topics: ['game'], module, exportName, imports, builtins, initialState: null }])).toMatchObject({ ok: false, code: 'AUTHORITY_UNAUTHORIZED' })
+  await send(b, 40n)
+  await net.settle()
+  let n = 100
+  /** Entered by Bob and final everywhere, with the same outcome. */
+  const run = async (plan: IntentPlan) => {
+    const t = signTransition({ ...ref, author: b.author }, { ...plan, once: { id: onceNo(++n) } }, [owner])
+    const { factId } = await enter(b, t, { commandId: `bob ${n}`, authorTimeMs: ++clock.t, keys: [owner.publicKey] })
+    await net.settle()
+    expect(all.map(r => [r.status(factId), r.outcome(factId)])).toEqual(all.map(() => ['final', b.outcome(factId)]))
+    return { outcome: b.outcome(factId), t }
+  }
+  const start = newFund(strategy.id, null, terms, B)
+  expect((await run(start)).outcome).toBe('ask:unknown_program')
+  const begun = await run({ ...start, programs: [strategy.bytes] }), at = beginning(begun.t)
+  expect(begun.outcome).toBe('accepted')
+  expect((await run(pay({ from: B, to: at.thing, resourceId: coin.resourceId, amount: 30n }))).outcome).toBe('accepted')
+  expect((await run(withdrawFromFund(at, null, terms, { signers: [B] }, 0, 5n, B))).outcome).toBe('accepted')
+  for (const r of all) expect([(await r.balances(at.thing)).get(toHex(coin.resourceId)), (await r.balances(B)).get(toHex(coin.resourceId))]).toEqual([25n, 15n])
+}, 60_000)

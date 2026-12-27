@@ -235,7 +235,7 @@ The members present are drawn into groups, and each decides about the topics tha
 8. **A domain can be chained:** every entry names the one before it from the same key. Votes always are ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §2). In the ledger the chain is in the payment (section 4.1). Once the payer's own signature admits a payment ([09-LEAST-WORK.md](09-LEAST-WORK.md) §6), its author is the payer's device, and the two are one chain.
 9. **The signature covers the root of an entry's parts**, so that it can be checked without all of the content.
 
-**Contracts.** Whoever may write in the log may add a contract, and that is so unless a ledger says otherwise. The accounting runs its code, so no topic needs a program of its own. Four limits always hold:
+**Contracts.** Whoever may write in the log may add a contract, and that is so unless a ledger says otherwise. So each contract is the reducer of its own topic: it has its own code, state and money, says itself what it becomes, and runs beside those that touch other topics. Nobody binds it, and the log's authority doesn't know of it (`fund-log.test.ts`: a member with nothing but `write` starts one with a program nobody had seen). The accounting calls its code and carries out the answer, instead of the log calling it directly, because an entry about money has to hold for all it touches or for nothing. Four limits always hold:
 
 - its work is limited, and counted before it runs;
 - the room it takes is paid for or comes out of an allowance, as for every row (section 3);
