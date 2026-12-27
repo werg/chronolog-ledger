@@ -69,7 +69,9 @@ The state is a tree over topics, each with a tree of its own over the rows of it
 | :--- | :--- | :--- | :--- |
 | `balances` | an account | asset | what its owner has free of it, above zero |
 | `state` | a thing's account | what the program chose; empty for which program it has | what the program wrote |
-| `devices` | an account | device | for persons ([Spec 13](13-people.md)) |
+| `seat` | an account | its one row | which seat of the log its key has, and until when that counts ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)) |
+| `agreed` | an account | its one row | the number of the next fee it signs for the entry of another key |
+| `work` | a member of the log | its one row | what is used of their share |
 | `marks`, `marks/even`, `marks/odd` | an account or a supply | the mark | `{ txId }` |
 | `rows` | a row | its one row | `LaidRow` |
 | `definitions` | an asset | its one row | the descriptor |
@@ -209,8 +211,9 @@ Stage 1  Form
   whose balance is named, and with whom the mark lies, signs or is
   asked                                                               intent:no_say
   it was not carried out before                                       once:done
-  it is paid for, no dearer than its author signed. From here on a
-  refusal leaves the payment                                          fee:right_not_shown | fee:above_most | fee:not_covered
+  it is paid for, no dearer than its author signed, or whoever pays
+  instead. From here on a refusal leaves the payment                  fee:not_agreed | fee:right_not_shown | fee:not_a_member |
+                                                                      fee:above_most | fee:not_covered | fee:other_number
 Stage 2  Signatures
   each signer signed the body or else the entry, and never both       auth:not_signed | auth:signed_twice | auth:invalid_signature
   each named statement: digest, ledger, shape, and every signature    statement:mismatch | statement:wrong_domain | statement:malformed

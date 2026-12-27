@@ -1,18 +1,19 @@
 //! Who pays for the work of an entry, where the ledger's config asks for it (Spec 20 §2.5).
 //!
 //! Every member of the log may cause so much work in each window for nothing. Whatever is beyond that costs its price, out of the money of whoever wrote
-//! the entry, and never of anybody else. So being a member may make work free, and never decides whose money moves.
+//! the entry, or of somebody who signed for just that, once (`Agreed`). So being a member may make work free, and never decides whose money moves.
 //!
 //! What this refuses costs nothing and leaves nothing. Once it has taken what is due, the transaction is judged on what is left, and a refusal then
 //! undoes all but this. It knows nothing of what a transaction does, and the kernel knows nothing of this.
 use crate::cbor::{decode, ensure, Read};
-use crate::ids::{member_id, sha256, Amount, Id};
+use crate::ids::{fee_payload, member_id, sha256, Amount, Id, Signature};
 use crate::imports::{PathStep, Right};
 use crate::kernel::{lasts, opens, transition, Call, Outcome};
 use crate::record;
 use crate::state::{refuse, require, Add, Balance, Code, Fault, Host, Key, OrRefuse, Rule, State, Stop, Table, Tables, Topic, Writes};
 use crate::topics::Uses;
 use crate::types::TransitionIntent;
+use crate::work;
 use alloc::{collections::BTreeMap, rc::Rc, string::ToString, vec::Vec};
 use chronolog_tree::{allowance, seat};
 
@@ -47,8 +48,20 @@ record! {
         by: Id = "by",
         /// More than this it never costs.
         most: Amount = "most",
-        /// Whose share it uses first.
+        /// Whose share it uses first. It has to be that of whoever wrote the entry.
         seat: Option<Seat> = "seat",
+        /// Who pays what is beyond the share. None: whoever wrote the entry.
+        agreed: Option<Agreed> = "agreed",
+    }
+}
+record! {
+    /// Somebody who pays for this one transaction, in an entry that another key writes: such as a passkey, for the entries of a page.
+    Agreed {
+        by: Id = "by",
+        /// Each is good for one payment. What was paid for once and refused has to be agreed to anew.
+        number: u64 = "number",
+        /// Over the transaction, the most it may cost and the number (`fee_payload`).
+        signature: Signature = "signature",
     }
 }
 record! {
@@ -75,8 +88,12 @@ const MINUTE: u64 = 60_000;
 const MAX_UNITS: u64 = (1 << 53) - 1;
 /// Two slots at the end of the longest way.
 const MAX_SLOTS_BYTES: usize = 1 + 2 * (36 + 32 * (seat::MAX_STEPS - 1));
-/// The rows that paying can reach: what there is of the payer's money, and of whoever gets it, until when the device is known, and what is used of the share.
-pub const ROWS: usize = 4;
+/// The rows that paying can reach: what there is of the payer's money, and of whoever gets it, which seat the device has, what is used of its share, and the number of the fee.
+pub const ROWS: usize = 5;
+/// For at least so long a ledger goes by what the log said of a member: its signers say it anew once a day, and some of them may be away for one or two.
+pub const LEAST_LASTS_MS: u64 = 3 * 24 * 60 * 60 * 1000;
+/// How far ahead of the last one the number of a fee may be: those before it may never come, or come later and count no more.
+pub const NUMBERS_AHEAD: u64 = 64;
 
 impl Fees {
     /// No entry costs more than an amount can say.
@@ -88,14 +105,22 @@ impl Fees {
                 max_fuel <= MAX_UNITS
                     && (1..=MAX_UNITS).contains(&s.units)
                     && (1..=allowance::MAX_WINDOW).contains(&s.window_ms)
-                    && (1..=allowance::MAX_WINDOW).contains(&s.lasts_ms)
+                    && (LEAST_LASTS_MS..=allowance::MAX_WINDOW).contains(&s.lasts_ms)
             })
     }
 }
 impl Pays {
     pub fn is_formed(&self) -> Read<()> {
         let opens = self.seat.as_ref().and_then(|s| s.opens.as_ref());
-        ensure(self.most.is_u128() && opens.is_none_or(|o| o.slots.len() <= MAX_SLOTS_BYTES))
+        ensure(self.most.is_u128() && opens.is_none_or(|o| o.slots.len() <= MAX_SLOTS_BYTES) && self.agreed.as_ref().is_none_or(|a| a.by != self.by))
+    }
+    /// Whose money pays what is beyond the share.
+    pub fn payer(&self) -> &Id {
+        self.agreed.as_ref().map_or(&self.by, |a| &a.by)
+    }
+    /// What it counts beside the transaction.
+    pub fn work(&self) -> u64 {
+        (if self.shows() { work::RIGHT } else { 0 }) + if self.agreed.is_some() { work::AGREED } else { 0 }
     }
     /// Whether the entry brings rows of the log that every device has to check first.
     pub fn shows(&self) -> bool {
@@ -106,15 +131,23 @@ impl Pays {
         self.seat.as_ref().filter(|_| fees.share.is_some()).map(|s| Topic::Member(member_id(s.number)))
     }
 }
+impl Agreed {
+    pub fn message(&self, log: &Id, domain: &str, tx: &Id, pays: &Pays) -> Id {
+        fee_payload(log, domain, tx, &pays.most, self.number)
+    }
+}
 /// All that paying may read.
 pub fn rows(fees: &Fees, pays: &Pays, uses: &Uses) -> Vec<Key> {
     let money = |who: Id| (Topic::Account(who), Table::Balances, fees.asset.to_vec());
-    let mut rows = Vec::from([money(pays.by)]);
+    let mut rows = Vec::from([money(*pays.payer())]);
     if uses.sees(&Topic::Account(fees.to)) {
         rows.push(money(fees.to));
     }
     if let Some(member) = pays.member(fees) {
-        rows.extend([(member, Table::Devices, pays.by.to_vec()), (member, Table::Work, Vec::new())]);
+        rows.extend([Known::key(&pays.by), (member, Table::Work, Vec::new())]);
+    }
+    if let Some(agreed) = &pays.agreed {
+        rows.push(number_key(&agreed.by));
     }
     rows
 }
@@ -156,9 +189,34 @@ fn member_until(share: &Share, number: u32, opens: &Opens, right: &Right, by: &I
     let end = |minute: u32| if minute == seat::NO_END { u64::MAX } else { u64::from(minute) * MINUTE };
     Some(right.through_ms.saturating_add(share.lasts_ms).min(end(opens.until)).min(end(decode(cohort_row.value.as_deref()?).ok()?)))
 }
-fn member_row(row: Option<Vec<u8>>) -> Rule<Option<u64>> {
-    let of = |row: Vec<u8>| row.try_into().map(u64::from_le_bytes).map_err(|_| Stop::Fault(Fault::State("devices")));
-    row.map(of).transpose()
+/// The seat that the key of an account was shown to have. It stands in that account, so that whoever names the seat of somebody else gets no further than their own.
+/// 12 bytes, each number the lowest first.
+struct Known {
+    seat: u32,
+    until: u64,
+}
+impl Known {
+    fn key(who: &Id) -> Key {
+        (Topic::Account(*who), Table::Seat, Vec::new())
+    }
+    fn row(&self) -> Vec<u8> {
+        [&self.seat.to_le_bytes()[..], &self.until.to_le_bytes()].concat()
+    }
+    /// Until when this key is known to have that seat.
+    fn until(state: &State, who: &Id, seat: u32) -> Rule<Option<u64>> {
+        let Some(row) = state.tables.get(&Self::key(who))? else { return Ok(None) };
+        let row: [u8; 12] = row.try_into().map_err(|_| Stop::Fault(Fault::State("seat")))?;
+        let [a, b, c, d, until @ ..] = row;
+        Ok((u32::from_le_bytes([a, b, c, d]) == seat).then(|| u64::from_le_bytes(until)))
+    }
+}
+fn number_key(who: &Id) -> Key {
+    (Topic::Account(*who), Table::Agreed, Vec::new())
+}
+/// The number of the next fee that this key signs for an entry of somebody else.
+pub fn next_number(state: &State, who: &Id) -> Rule<u64> {
+    let row = state.tables.get(&number_key(who))?;
+    row.map_or(Ok(0), |row| row.try_into().map(u64::from_le_bytes).map_err(|_| Stop::Fault(Fault::State("agreed"))))
 }
 
 /// Takes what an entry owes that counts `fuel`: first of the share, then of the money.
@@ -166,36 +224,39 @@ fn pay(state: &State, fees: &Fees, pays: &Pays, right: Option<&Right>, uses: &Us
     let mut paid = Writes::default();
     let mut free = 0;
     if let (Some(share), Some(seat), Some(member)) = (&fees.share, &pays.seat, pays.member(fees)) {
-        let device = (member, Table::Devices, pays.by.to_vec());
         let until = match (&seat.opens, right) {
             (Some(opens), Some(right)) => {
                 let until = member_until(share, seat.number, opens, right, &pays.by).or_refuse("fee:right_not_shown")?;
-                if at_ms <= until {
-                    paid.rows.insert(device, Some(until.to_le_bytes().to_vec()));
-                }
+                paid.rows.insert(Known::key(&pays.by), Some(Known { seat: seat.number, until }.row()));
                 Some(until)
             }
-            _ => member_row(state.tables.get(&device)?)?,
+            _ => Known::until(state, &pays.by, seat.number)?,
         };
-        if until.is_some_and(|until| at_ms <= until) {
-            let work = (member, Table::Work, Vec::new());
-            let row = state.tables.get(&work)?.map(|row| row.try_into().map_err(|_| Stop::Fault(Fault::State("work")))).transpose()?;
-            let spent = allowance::spend(row.as_ref(), at_ms, fuel, share.window_ms, share.units).ok_or(Stop::Fault(Fault::Time))?;
-            free = spent.free;
-            if let Some(row) = spent.row.filter(|_| free > 0) {
-                paid.rows.insert(work, Some(row.to_vec()));
-            }
+        // Nothing of a member is looked at before the seat is known to be theirs
+        require(until.is_some_and(|until| at_ms <= until), "fee:not_a_member")?;
+        let work = (member, Table::Work, Vec::new());
+        let row = state.tables.get(&work)?.map(|row| row.try_into().map_err(|_| Stop::Fault(Fault::State("work")))).transpose()?;
+        let spent = allowance::spend(row.as_ref(), at_ms, fuel, share.window_ms, share.units).ok_or(Stop::Fault(Fault::Time))?;
+        free = spent.free;
+        if let Some(row) = spent.row.filter(|_| free > 0) {
+            paid.rows.insert(work, Some(row.to_vec()));
         }
     }
     // It fits, by the config (`is_valid`)
     let due = u128::from(fuel - free).checked_mul(fees.price.low()).map(Amount::from_u128).ok_or(Stop::Fault(Fault::State("fees")))?;
     require(due <= pays.most, "fee:above_most")?;
     if due > Amount::ZERO {
-        let money = |who: Id| (Topic::Account(who), Table::Balances, fees.asset.to_vec());
-        let left = state.balance(&pays.by, &fees.asset)?.amount.minus(due).or_refuse("fee:not_covered")?;
-        paid.rows.insert(money(pays.by), Balance { amount: left }.row());
+        let (money, payer) = (|who: Id| (Topic::Account(who), Table::Balances, fees.asset.to_vec()), *pays.payer());
+        let left = state.balance(&payer, &fees.asset)?.amount.minus(due).or_refuse("fee:not_covered")?;
+        if let Some(agreed) = &pays.agreed {
+            let next = next_number(state, &payer)?;
+            let fits = agreed.number.checked_sub(next).is_some_and(|ahead| ahead < NUMBERS_AHEAD);
+            let after = agreed.number.checked_add(1).filter(|_| fits).or_refuse("fee:other_number")?;
+            paid.rows.insert(number_key(&payer), Some(after.to_le_bytes().to_vec()));
+        }
+        paid.rows.insert(money(payer), Balance { amount: left }.row());
         if uses.sees(&Topic::Account(fees.to)) {
-            let before = if fees.to == pays.by { left } else { state.balance(&fees.to, &fees.asset)?.amount };
+            let before = if fees.to == payer { left } else { state.balance(&fees.to, &fees.asset)?.amount };
             let after = before.plus(due).filter(Amount::is_u128).ok_or(Stop::Fault(Fault::State("balances")))?;
             paid.rows.insert(money(fees.to), Balance { amount: after }.row());
         } else {
@@ -239,6 +300,9 @@ pub fn enter(state: &State, intent: &TransitionIntent, call: &Call, fees: Option
     let taken = || match due(fees, pays, right, call.author)? {
         Some((fees, pays)) => {
             opens(state, intent, call)?;
+            if let Some(agreed) = &pays.agreed {
+                require(host.verify(&agreed.by, &agreed.message(state.log_id, state.domain_id, &call.named.tx_id, pays), &agreed.signature)?, "fee:not_agreed")?;
+            }
             pay(state, fees, pays, right, &call.named.uses, call.effective_time_ms, call.fuel)
         }
         None => Ok(Writes::default()),
@@ -276,7 +340,7 @@ record! {
 pub fn standing(state: &State, fees: Option<&Fees>, seat: u32, device: &Id, at_ms: u64) -> Rule<Option<Standing>> {
     let Some(share) = fees.and_then(|f| f.share.as_ref()) else { return Ok(None) };
     let member = Topic::Member(member_id(seat));
-    let until = member_row(state.tables.get(&(member, Table::Devices, device.to_vec()))?)?;
+    let until = Known::until(state, device, seat)?;
     let row = state.tables.get(&(member, Table::Work, Vec::new()))?.map(|row| row.try_into().map_err(|_| Stop::Fault(Fault::State("work")))).transpose()?;
     let spent = allowance::spend(row.as_ref(), at_ms, 0, share.window_ms, share.units).ok_or(Stop::Fault(Fault::Time))?;
     Ok(Some(Standing { left: spent.left, again: spent.again, until }))

@@ -126,8 +126,8 @@ export interface StepOptions {
   shown?: readonly ShownPart[]
   /** What is to show the findings among the statements. */
   evidence?: readonly Uint8Array[]
-  /** How the entry pays, and what the log's own list of members says beside it. */
-  pays?: EntryPays
+  /** How the entry pays, which can have a signature on just this transaction, and what the log's own list of members says beside it. */
+  pays?: EntryPays | ((body: IntentBody) => EntryPays)
   right?: Right
   /** Change the body before it is signed. */
   edit?: (body: Draft) => void
@@ -232,7 +232,7 @@ export class Scenario {
   /** Add a transition and run it. Nothing began and nothing was laid when it is refused. */
   run(name: string, plan: Plan, expected: string | null = 'accepted', o: StepOptions = {}): Done {
     const intent = this.signed(plan, o)
-    this.add(name, TransitionIntent.encode(intent), expected, { statements: plan.statements ?? [], shown: plan.shown ?? [], ...o })
+    this.add(name, TransitionIntent.encode(intent), expected, { statements: plan.statements ?? [], shown: plan.shown ?? [], ...o, ...(typeof o.pays === 'function' && { pays: o.pays(intent.body) }) })
     if (this.last!.code !== 'accepted') return { things: [], rows: [] }
     const { body } = intent, tx = txId(body), things = body.asks.flatMap((a, i) => a.thing ? [] : [thingId(tx, i)]), counts = new Map<number, number>()
     let signed = 0
@@ -252,6 +252,7 @@ export class Scenario {
   }
   /** Add a transition from its bytes. */
   add(name: string, intent: Uint8Array, expected: string | null, o: StepOptions = {}): void {
+    if (typeof o.pays === 'function') throw new Error('these bytes have no body to sign for')
     const time = o.time ?? this.now, id = this.name + ' ' + this.steps.length
     const step: Step = { name, expected, intent, evidence: o.evidence ?? [], shown: o.shown ?? [], pays: o.pays ?? null, right: o.right ?? null, time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
       transaction: transactionOf(intent, written(o.statements ?? [], SignedStatement)) }

@@ -1302,13 +1302,14 @@ theorem past_next {o : Once} {n : Nat} (time : o.until_ = some n) {c : BatchCont
     exact .inr (Nat.lt_of_lt_of_le late l)
 
 /-- **What has a time is carried out once**, too: after it was done, no later transition of a run does it again. -/
-theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) : ∀ {txs : List Step} {os : List Owed} {s t : LedgerState} {ms : Nat}, Run s txs os t → Timely s ms → Forward ms txs →
-    (s.done o ∨ n * 60000 < ms) → ∀ x ∈ txs, x.tx.body.once ≠ o
-  | [], _, _, _, _, _, _, _, _ => by simp
-  | _ :: _, _ :: _, _, _, _, .paid _ _ more, timely, forward, past => once_until (o := o) time more timely forward past
-  | ⟨c, tx, a⟩ :: rest, _, s, t, ms, .step accepted apart more, timely, ⟨later, forward⟩, past => by
-    have st := accepted_stages accepted
-    have formed := syntax_ok st.syntaxOk
+theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) {txs : List Step} {os : List Owed} {s t : LedgerState} {ms : Nat} (run : Run s txs os t) (timely : Timely s ms)
+    (forward : Forward ms txs) (past : s.done o ∨ n * 60000 < ms) : ∀ x ∈ txs, x.tx.body.once ≠ o := by
+  induction run generalizing ms with
+  | nil => simp
+  | paid _ _ _ ih => exact ih timely forward past
+  | step accepted _ _ ih =>
+    obtain ⟨later, forward⟩ := forward
+    have formed := syntax_ok (accepted_stages accepted).syntaxOk
     intro x hx
     rcases List.mem_cons.mp hx with rfl | hx
     · intro e
@@ -1317,7 +1318,7 @@ theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) : ∀ {txs : 
       · exact formed.first (e ▸ done_)
       · have := (formed.inTime n (e ▸ time)).1
         simp only at later; omega
-    exact once_until time more (timely_next accepted timely later) forward (past_next time accepted timely later past) x hx
+    exact ih (timely_next accepted timely later) forward (past_next time accepted timely later past) x hx
 
 /-! ## Domains -/
 

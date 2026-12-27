@@ -12,7 +12,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 
 ## 1. Topics, tables and rows
 
-**The state is a map from topic names to topics.** A topic that nothing lies in has no entry. Its name is `<kind>/<64 lowercase hex>`, with the kinds `account`, `asset`, `program`, `row` and `supply`.
+**The state is a map from topic names to topics.** A topic that nothing lies in has no entry. Its name is `<kind>/<64 lowercase hex>`, with the kinds `account`, `admitted`, `asset`, `member`, `program`, `row` and `supply`.
 
 **A topic is a map from byte strings to rows**, with a root of its own. The key is one byte for the table and then the row's key there. So all tables of a topic lie in one map, and none has to be shown to be empty. Only `marks/even` and `marks/odd` are maps of their own under their byte, so that one write empties them.
 
@@ -22,7 +22,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 |---|---:|---|---|---|
 | `balances` | 1 | account | asset | 16 bytes. No row at 0 |
 | `definitions` | 2 | asset | none | `ResourceDescriptor` |
-| `devices` | 3 | account | id of the device's key | 64 bytes ([Spec 13](13-people.md)) |
+| `seat` | 3 | account | none | the seat's number, 4 bytes, and until when in ms, 8 bytes, each the lowest first ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)) |
 | `marks` | 4 | account, supply | the mark, below | `Marked { txId }` |
 | `marks/even` | 5 | account | the same, and under the empty key the number of the period | the same |
 | `marks/odd` | 6 | account | the same | the same |
@@ -30,6 +30,9 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `rows` | 8 | row | none | `LaidRow`, with the names and the day filled in ([Spec 17 §2](17-LAWS.md)). No row when nothing is left |
 | `state` | 9 | account of a thing | what the program chose, 1 to 64 bytes. Under the empty key, which program the thing has | what the program wrote, 1 to 4,096 bytes. A program's id, 32 bytes |
 | `supply` | 10 | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
+| `admitted` | 11 | admitted | none, or 1 and a checker's id | [Spec 17](17-LAWS.md) |
+| `work` | 12 | member | none | the window's number and what is used in it, 8 bytes each, the lowest first |
+| `agreed` | 13 | account | none | the number of the next fee, 8 bytes, the lowest first |
 
 **The key of a mark** is one byte for its kind and then its parts: `0 ‖ once id`, `2 ‖ unit`. The byte is there because people choose the ids of what they carry out.
 

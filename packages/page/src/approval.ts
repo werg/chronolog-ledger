@@ -9,15 +9,15 @@ import { checkedRows, approvalPurpose, NotShown, type ApprovalKind, type ShownWr
 import {
   assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Cost, type Goes, type Laying, type Named, type RowTerms,
 } from '@chronolog-ledger/core'
-import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
+import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, signFee, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
 import { rowPath, TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
-import type { Signature } from './worker.js'
+import type { Approved } from './worker.js'
 
 /** What `describe` may go by: each throws for what isn't there. */
 export interface Lookup {
   asset(id: string): AssetNamed
   row(id: string): LaidRow
-  /** What the page says that entering it costs at most. */
+  /** What it costs at most to enter it, which is signed too. */
   readonly cost?: Cost | null
 }
 const MAX_NAME = 200
@@ -38,7 +38,29 @@ const WHY_NOT: Record<Concern['kind'], string> = {
 
 /** What signing this does to `who`, in words. It throws `NotShown` for whatever it can't explain. */
 export function describe(body: IntentBody, who: Uint8Array, accountPrograms: readonly Uint8Array[], look: Lookup): ShownWrite & { readonly yes: string } {
-  if (!body.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
+  const seen = new Map<string, AssetNamed>(), isItsName = ({ name, definition: d }: AssetNamed) => name !== undefined && !LOOKS_LIKE_OURS.test(name) && equalBytes(sha256(utf8(name)), d.metadataDigest)
+  const asset = (id: Uint8Array): AssetNamed => { const key = toHex(id), a = seen.get(key) ?? look.asset(key); seen.set(key, a); return a }
+  // Two assets can have one name, so each gets a number that its own lines below have too
+  const label = (id: Uint8Array): string => { const a = asset(id), n = [...seen.keys()].indexOf(toHex(id)) + 1; return `${isItsName(a) ? `“${a.name!.slice(0, MAX_NAME)}”` : 'of asset'} [${n}]` }
+  const some = (amount: bigint, of: Uint8Array): string => { const { definition: d, unit } = asset(of); return unit ? `one unit of ${label(of)}` : `${formatAmount(amount, d.displayDecimals)} ${label(of)}` }
+  const facts: [string, string][] = [], warnings: string[] = [], words: { who: string; text: string }[] = [], fact = (name: string, value: string) => { facts.push([name, value]) }
+  /** Last, since every amount gives its asset a number. */
+  const ends = (person: (id: Uint8Array) => string) => {
+    if (look.cost) fact('Entering it costs you at most', `${some(look.cost.most, look.cost.asset)}, also if the ledger refuses it`)
+    for (const [i, [id, a]] of [...seen].entries()) {
+      fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}`)
+      if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
+    }
+    fact('Ledger', `${toHex(body.logId)}/${body.domainId}`)
+  }
+  if (!body.signers.some(s => equalBytes(s, who))) {
+    if (!look.cost) throw new NotShown('This doesn\'t need your signature.')
+    // The page's own key signs what it does. Theirs is for the cost of just that transaction, and for nothing in it
+    fact('For a transaction that you don\'t sign', toHex(txId(body)))
+    const yes = `Pay up to ${some(look.cost.most, look.cost.asset)}`
+    ends(id => equalBytes(id, who) ? 'you' : toHex(id))
+    return { title: `${yes} for entering something?`, yes, facts, words, warnings }
+  }
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
   const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows,
     statements, programs, admissions, ...unknown } = body
@@ -65,11 +87,6 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   // Somebody's key is no thing (`no_more_leaves` asks for that)
   if (review.asks.some(a => equalBytes(a.thing, who))) throw unreadable()
 
-  const seen = new Map<string, AssetNamed>(), isItsName = ({ name, definition: d }: AssetNamed) => name !== undefined && !LOOKS_LIKE_OURS.test(name) && equalBytes(sha256(utf8(name)), d.metadataDigest)
-  const asset = (id: Uint8Array): AssetNamed => { const key = toHex(id), a = seen.get(key) ?? look.asset(key); seen.set(key, a); return a }
-  // Two assets can have one name, so each gets a number that its own lines below have too
-  const label = (id: Uint8Array): string => { const a = asset(id), n = [...seen.keys()].indexOf(toHex(id)) + 1; return `${isItsName(a) ? `“${a.name!.slice(0, MAX_NAME)}”` : 'of asset'} [${n}]` }
-  const some = (amount: bigint, of: Uint8Array): string => { const { definition: d, unit } = asset(of); return unit ? `one unit of ${label(of)}` : `${formatAmount(amount, d.displayDecimals)} ${label(of)}` }
   const sum = (s: Sum) => some(s.amount, s.resourceId)
   const person = (id: Uint8Array): string => equalBytes(id, who) ? 'you' : review.asks.some(a => equalBytes(a.thing, id)) ? `the account ${toHex(id)}` : toHex(id)
   const named = (n: Named, layer: string): string => n.kind === 'one' ? person(n.principalId) : n.kind === 'layer' ? layer : `the account that begins here as number ${n.index + 1}`
@@ -89,7 +106,6 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
       ...form === null ? [] : [`what is paid for it comes under terms too: ${terms(form, 'whoever pays')}`]].join('; ')
   }
 
-  const facts: [string, string][] = [], warnings: string[] = [], words: { who: string; text: string }[] = [], fact = (name: string, value: string) => { facts.push([name, value]) }
   const group = (g: Group) => {
     const total = g.members.reduce((n, m) => n + m.weight, 0n), equal = g.members.every(m => m.weight === 1n)
     return `${g.threshold} of ${total}${equal ? '' : ' votes'}: ${g.members.map(m => person(m.who) + (equal ? '' : ` (${m.weight})`)).join(', ')}`
@@ -153,13 +169,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   if (others.length > 0) fact('Signs too', others.map(toHex).join(', '))
   if (body.validFromMs !== null) fact('Not before', timeText(body.validFromMs))
   if (body.validUntilMs !== null) fact('Until', timeText(body.validUntilMs))
-  if (look.cost) words.push({ who: 'The page says that entering this costs at most', text: `${some(look.cost.most, look.cost.asset)}, from the page's own account` })
-  // Last, since every amount above gives its asset a number
-  for (const [i, [id, a]] of [...seen].entries()) {
-    fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}`)
-    if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
-  }
-  fact('Ledger', `${toHex(body.logId)}/${body.domainId}`)
+  ends(person)
 
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
   const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
@@ -181,9 +191,10 @@ export const transactionKind = (accountPrograms: readonly Uint8Array[]): Approva
   async show({ of }) {
     const { creator, who: asked, body: bytes, assets: given, rows, names = {}, cost = null } = (of ?? {}) as TransactionAsked
     if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(bytes instanceof Uint8Array) || !Array.isArray(given)
-      || cost !== null && !(cost.asset instanceof Uint8Array && typeof cost.most === 'bigint' && cost.most >= 0n)) throw unreadable()
+      || cost !== null && !(cost.asset instanceof Uint8Array && typeof cost.most === 'bigint' && cost.most >= 0n && typeof cost.number === 'bigint' && cost.number >= 0n && cost.number < 2n ** 64n)) throw unreadable()
     // Copies: what is shown is what is signed, whatever the page still holds
     const who = Uint8Array.from(asked)
+    const pays: Cost | null = cost && { asset: Uint8Array.from(cost.asset), most: cost.most, by: who, number: cost.number }
     let body: IntentBody, assets: Map<string, AssetNamed>
     try {
       body = IntentBody.decode(Uint8Array.from(bytes))
@@ -195,7 +206,7 @@ export const transactionKind = (accountPrograms: readonly Uint8Array[]): Approva
     const log = toHex(body.logId), laid = new Map<string, unknown>()
     if (rows !== null) for (const { path, found, value } of checkedRows(rows, log, body.domainId).rows) if (found !== false) laid.set(pathName(path), value)
     const shown = describe(body, who, accountPrograms, {
-      cost: cost && { asset: Uint8Array.from(cost.asset), most: cost.most },
+      cost: pays,
       asset(id) {
         const a = assets.get(id)
         if (!a) throw new NotShown('The page doesn\'t say which asset this is about.')
@@ -214,8 +225,8 @@ export const transactionKind = (accountPrograms: readonly Uint8Array[]): Approva
         const seed = await secret.derive(approvalPurpose(creator)), publicKey = mldsa65PublicKeyFromSeedSync(seed)
         try {
           if (!equalBytes(principalId(publicKey), who)) throw new NotShown('This is another passkey than the one the page asks for. Nothing was signed.')
-          const signature = keySigner({ publicKey, signingSeed: seed }).sign(sigPayload(body.logId, body.domainId, txId(body)))
-          return { answer: { publicKey, signature } satisfies Signature }
+          const signer = keySigner({ publicKey, signingSeed: seed }), signs = body.signers.some(s => equalBytes(s, who))
+          return { answer: { publicKey, signature: signs ? signer.sign(sigPayload(body.logId, body.domainId, txId(body))) : null, fee: signFee(signer, body, pays) } satisfies Approved }
         } finally { seed.fill(0) }
       },
     }

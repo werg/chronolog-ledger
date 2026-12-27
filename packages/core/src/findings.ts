@@ -1,5 +1,5 @@
 import { equalBytes, fixedBytes, prefixedHash, sha256, utf8 } from './ids.js'
-import { amount, choice, domainId, id, list, nullable, oneOf, raw, record, str, u32, u64, type Of } from './codec.js'
+import { amount, choice, domainId, id, list, nullable, oneOf, raw, record, signature, str, u32, u64, type Of } from './codec.js'
 import { ShownPart } from './imports.js'
 import { AdmissionPolicy, SignedStatement, TransitionIntent } from './transition.js'
 import type { Bytes32 } from './types.js'
@@ -19,16 +19,24 @@ export const Share = record({
   windowMs: u64,
 })
 export type Share = Of<typeof Share>
-/** What work costs: `price` for each unit that is not of somebody's share. Whoever writes an entry pays for it, to the account `to`. */
+/** What work costs: `price` for each unit that is not of somebody's share. Whoever writes an entry pays for it, or somebody who signed for that (`AgreedFee`), to the account `to`. */
 export const Fees = record({ to: id, asset: id, price: amount, share: nullable(Share) })
 export type Fees = Of<typeof Fees>
-/** What it costs at most to enter something, beyond what is free. */
-export interface Cost { readonly asset: Uint8Array; readonly most: bigint }
+/**
+ * What it costs at most to enter something, beyond what is free. `by`: whose account pays it. `number`: where that isn't the one who writes the entry, under which number they
+ * sign for it (`feePayload`). Null: the signature on the entry is for that too.
+ */
+export interface Cost { readonly asset: Uint8Array; readonly most: bigint; readonly by: Uint8Array; readonly number: bigint | null }
+/** What somebody gave who pays for the entry that another key writes: their signature on just that transaction, that cost and that number. */
+export interface SignedFee { readonly by: Uint8Array; readonly most: bigint; readonly number: bigint; readonly signature: Uint8Array }
 
 /** Two slots of a seat, which the entry shows: that of the device, and that of the cohort which makes somebody a member. */
 export const SeatOpens = record({ slots: raw, until: u32, cohort: u32 })
 export type SeatOpens = Of<typeof SeatOpens>
-/** How an entry pays. It lies beside the transaction, under the signature of the entry alone: nobody else who signs the transaction has to do with it. */
+/** That somebody else than who writes the entry pays for it. Each number is good for one payment. */
+export const AgreedFee = record({ by: id, number: u64, signature: signature })
+export type AgreedFee = Of<typeof AgreedFee>
+/** How an entry pays. It lies beside the transaction, under the signature of the entry: nobody else who signs the transaction has to do with it, but for who agreed to pay. */
 export const EntryPays = record({
   /** Who writes the entry. */
   by: id,
@@ -36,6 +44,8 @@ export const EntryPays = record({
   most: amount,
   /** Whose share it uses first, by the number of their seat in the log. `opens`: what shows that this device is theirs, not needed while the ledger still goes by what it was shown before. */
   seat: nullable(record({ opens: nullable(SeatOpens), number: u32 })),
+  /** Who pays what is beyond the share. Null: whoever writes the entry. */
+  agreed: nullable(AgreedFee),
 })
 export type EntryPays = Of<typeof EntryPays>
 

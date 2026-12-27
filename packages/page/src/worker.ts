@@ -1,6 +1,6 @@
 import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { equalBytes, principalId, toHex, txId, type Cost, type GenesisForm, type IntentBody, type LaidRow, type LedgerConfig } from '@chronolog-ledger/core'
+import { equalBytes, principalId, toHex, txId, type Cost, type GenesisForm, type IntentBody, type LaidRow, type LedgerConfig, type SignedFee } from '@chronolog-ledger/core'
 import { keySigner, unsignedPayload, Wallet, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Principal } from '@chronolog-ledger/kit'
 import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type RowFilter, type SubmitResult, type ThingFilter } from '@chronolog-ledger/runtime/page'
 
@@ -27,6 +27,8 @@ export interface LedgerStatus {
 export interface Proposal { readonly id: string; readonly body: IntentBody; readonly review: IntentReview; readonly cost: Cost | null }
 /** Someone else's signature on the same intent, from their own `sign`. */
 export interface Signature { readonly publicKey: Uint8Array; readonly signature: Uint8Array }
+/** What somebody gave for an intent in the approval window: their signature on it, where it needs one, and that they pay for entering it, where that costs something. */
+export interface Approved { readonly publicKey: Uint8Array; readonly signature: Uint8Array | null; readonly fee?: SignedFee | null }
 
 /**
  * The calls the Worker answers, by name. Values cross by structured clone, so amounts are bigints
@@ -49,14 +51,14 @@ export interface LedgerCalls {
   row(id: string): Promise<LaidRow | null>
   /** Review what the page drew up (`drawUp`, which `LedgerClient.propose` does). `accounts` are other principals that are this person, such as the account their devices share. */
   propose(drawn: Drawn, accounts?: readonly Uint8Array[]): Promise<Proposal>
-  /** Sign a proposal and submit it, for no more than it said that it costs. One that others sign too needs their signatures. */
-  approve(id: string, others?: readonly Signature[]): Promise<SubmitResult>
+  /** Sign a proposal and submit it, for no more than it said that it costs, or paid by one of the others who signed that they do. One that others sign too needs their signatures. */
+  approve(id: string, others?: readonly Approved[]): Promise<SubmitResult>
   /** Review an intent someone else drew up, to sign it for them. */
   consider(body: IntentBody, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Sign a proposal without submitting it. */
   sign(id: string): Promise<Signature>
   /**
-   * What the approval window has to see of a proposal so that the person's own key signs it there (`LedgerClient.approveIn`). `who`: that key, by its principal. `more`: what the
+   * What the approval window has to see of a proposal so that the person's own key signs it there and pays for it (`LedgerClient.approveIn`). `who`: that key, by its principal. `more`: what the
    * ledger doesn't know, which units of a collection it is about and what the page calls things and people.
    */
   asking(id: string, who: Uint8Array, more?: AskingMore): Promise<TransactionAsked>
@@ -120,10 +122,10 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       async approve(id, others = []) {
         const { drawn, body, cost } = take(id)
         if (!drawn) throw refused('LEDGER_PROPOSAL_FOREIGN', 'Whoever drew this intent up submits it')
-        const cosigners: Cosigner[] = others.map(o => ({ principalId: principalId(o.publicKey), publicKey: o.publicKey, sign: async () => o.signature }))
+        const cosigners: Cosigner[] = others.flatMap(({ publicKey, signature }) => signature ? [{ principalId: principalId(publicKey), publicKey, sign: async () => signature }] : []), fee = others.find(o => o.fee)?.fee ?? null
         try {
           // It says what it carries out once: approving it again after a failure is the same request
-          return (await wallet(id, [], cost?.most).send(drawn, { cosigners }))!
+          return (await wallet(id, [], cost?.most).send(drawn, { cosigners, fee }))!
         } catch (error) {
           waiting.set(id, { drawn, body, cost })
           throw error
@@ -137,7 +139,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       async asking(id, who, more) {
         const waits = waiting.get(id)
         if (!waits) throw refused('LEDGER_PROPOSAL_UNKNOWN', 'This proposal was answered already or is too old')
-        return await askingFor(app, ledger, waits.body, who, { ...more, cost: waits.cost })
+        return await askingFor(app, ledger, waits.body, who, { ...more, cost: waits.drawn && await ledger.cost(unsignedPayload(await ledger.terms(), waits.drawn), who) })
       },
       async decline(id) { waiting.delete(id) },
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null } },

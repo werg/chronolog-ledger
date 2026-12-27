@@ -12,7 +12,7 @@ import { asset, BOOK_KEY, drawUp, forDays, handBack, leavePool, newOnce, newPool
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadContract, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
-import { bundled, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
+import { bundled, CONFIRM, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
 import { checker } from '@chronolog-ledger/ui/lean'
 import { bindReleases, release, released } from '@chronolog-ledger/ui/release'
 import { serveApp } from '@chronolog-ledger/ui/serve'
@@ -22,6 +22,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ofAccount, ofLedger, ofPool, type About } from './app.js'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
+import type { Approved } from './worker.js'
 
 let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule
 beforeAll(async () => {
@@ -110,14 +111,14 @@ const onSheet = (s: Sentence): string[] => [s.title, ...s.fields.flatMap(f => [f
 
 const made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/pay/out/${name}`, import.meta.url)))
 /** `passkeys`: the money is their passkeys' and not their devices'. */
-async function devices(onLog = false, passkeys = false, decimals = 2) {
+async function devices(onLog = false, passkeys = false, decimals = 2, fees = false) {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
   const domain = (domain: string, topics: string[], isDefaultDomain: boolean): DomainOptions => ({ domain, topics, isDefaultDomain, ...(isDefaultDomain ? {} : { factFuel: LEDGER_FACT_FUEL }) })
   const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'),
     domains: [domain('app', ['notes', 'releases'], true), domain(LEDGER_DOMAIN, Object.keys(ledgerPageTopics()), false)] })
   const theirs = await Promise.all([1, 2].map(async n => mldsa65PublicKeyFromSeedSync(await testPasskey(n).derive(approvalPurpose(ada.id)))))
   const who = (passkeys ? theirs : [ada.publicKey, bea.publicKey]).map(principalId) as [Uint8Array, Uint8Array], ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
-  const points = asset(ref, who[0], { name: 'points', decimals, supply: 'fixed' }), about: About = { currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
+  const points = asset(ref, who[0], { name: 'points', decimals, supply: 'fixed' }), gas = asset(ref, who[0], { name: 'gas', decimals: 3, supply: 'fixed' }), about: About = { names: { [toHex(gas.resourceId)]: 'gas' }, currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
   let held: Promise<void> = Promise.resolve()
   const hold = () => { let release = () => {}; held = new Promise(r => { release = r }); return release }
   const open = async (identity: typeof ada) => {
@@ -145,11 +146,12 @@ async function devices(onLog = false, passkeys = false, decimals = 2) {
       async goPay(typed: string, words: string) { await did('Button', 'onClick', ['here'], (_, t) => t.includes('Bea')); await sees('How much?'); await did('TextField', 'onChange', ['tells', ['text', typed]]); await sees(words) } }
   }
   const a = await open(ada), b = await open(bea)
-  await a.ledger.bind(await loadLedgerProgram(), genesisOf({ assets: [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }] }))
+  await a.ledger.bind(await loadLedgerProgram(), genesisOf({ assets: fees ? [points, gas] : [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }, ...(fees ? [{ owner: who[0], resourceId: gas.resourceId, amount: 1_000_000n }] : [])] }), fees ? { fees: { to: key(7), asset: gas.resourceId, price: 1n, share: null } } : {})
   if (onLog) { await bindReleases(a.app, 'releases', await checker(), await made('Pay.spec.json')); await release(a.app, 'releases', '1'.repeat(32), await made('Pay.release')) }
   await a.app.sync(); await b.app.sync()
   const has = async (on: typeof a) => Promise.all(who.map(async w => (await on.ledger.balances(w)).get(toHex(points.resourceId)) ?? 0n))
-  return { a, b, who, points, has, hold, sync: async () => { for (const x of [a, b, a]) await x.app.sync() } }
+  const gasOf = async (w: Uint8Array) => (await a.ledger.balances(w)).get(toHex(gas.resourceId)) ?? 0n
+  return { a, b, who, points, has, gasOf, hold, sync: async () => { for (const x of [a, b, a]) await x.app.sync() } }
 }
 
 describe('on a ledger', () => {
@@ -186,7 +188,7 @@ describe('on a ledger', () => {
   }, 60_000)
 
   it('pays out of what a passkey owns, with the signature of the approval window and nothing less', async () => {
-    const { a, who, has } = await devices(false, true), CONFIRM = async (n = 1, other = 0) => {
+    const { a, who, has } = await devices(false, true), CONFIRMED = async (n = 1, other = 0) => {
       await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBeGreaterThan(0)
       const it = a.asks.shift()!, of = structuredClone(it.of) as TransactionAsked, window = await transactionKind([]).show({ origin: 'https://page.example', of, object: () => Promise.reject(new Error('nothing else')) })
       const { answer } = await window.yes(testPasskey(n)) as { answer: { publicKey: Uint8Array; signature: Uint8Array } }
@@ -206,7 +208,7 @@ describe('on a ledger', () => {
 
     // The tab makes something up, here by one bit. It is asked once, and only the tab that was pressed
     await press('12.50')
-    const bad = await CONFIRM(1, 1)
+    const bad = await CONFIRMED(1, 1)
     expect(await answer(bad.it.id, bad.answer, null, 'other')).toBe(false)
     expect([await answer(bad.it.id, bad.answer), await answer(bad.it.id, bad.answer)]).toEqual([true, false])
     await a.sees('no signature of your passkey'); await again()
@@ -214,7 +216,7 @@ describe('on a ledger', () => {
 
     // The window says the same as the button did, out of the bytes
     await press('12.50')
-    const good = await CONFIRM()
+    const good = await CONFIRMED()
     expect(good.shown).toMatchObject({ title: 'Pay 12.5 “points” [1]?', words: [{ who: `The page calls ${toHex(who[1])}`, text: 'Bea' }] })
     expect(await answer(good.it.id, good.answer)).toBe(true)
     await a.sees('Done')
@@ -223,11 +225,46 @@ describe('on a ledger', () => {
     // The page may be closed while the window is open (nothing is sent, and nothing fails that nobody hears of)
     await again(); await press('1.00')
     await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBe(1)
-    const late = await CONFIRM()
+    const late = await CONFIRMED()
     await a.tab.extensions.call('app.close', ['tab'])
     expect(await answer(late.it.id, late.answer)).toBe(false)
     expect(await has(a)).toEqual([3750n, 1250n])
   }, 90_000)
+
+  it('asks before it costs something, on a sheet of its own where there is no passkey', async () => {
+    const { a, who, has, gasOf } = await devices(false, false, 2, true), answer = (id: string, is: unknown, why: string | null = null) => a.tab.extensions.call('app.answer', ['tab', id, is, why])
+    const press = async () => { await a.goPay('12.50', PAY); await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(PAY)); await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBe(1); return a.asks.shift()! }
+    await a.open(); await a.sees('50.00 points')
+    const asked = await press()
+    expect(asked).toMatchObject({ kind: CONFIRM, of: { title: 'This costs something', says: expect.stringMatching(/costs you at most \d+(\.\d+)? gas, also if the ledger refuses it/u), yes: 'Pay and send' } })
+    await answer(asked.id, null, 'Nobody approved it.')
+    await a.sees('Not done')
+    expect([await has(a), await gasOf(who[0])]).toEqual([[5000n, 0n], 1_000_000n])
+    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('OK')); await a.sees('Pay someone')
+    await answer((await press()).id, true)
+    await a.sees('Done')
+    const due = await gasOf(key(7))
+    expect([await has(a), await gasOf(who[0]), due > 0n]).toEqual([[3750n, 1250n], 1_000_000n - due, true])
+  }, 60_000)
+
+  it('has the passkey pay what it costs, by a signature on just that', async () => {
+    const { a, who, has, gasOf } = await devices(false, true, 2, true), answer = (id: string, is: unknown) => a.tab.extensions.call('app.answer', ['tab', id, is, null])
+    const press = async () => { await a.goPay('12.50', PAY); await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(PAY)); await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBe(1)
+      const it = a.asks.shift()!, window = await transactionKind([]).show({ origin: 'https://page.example', of: structuredClone(it.of), object: () => Promise.reject(new Error('nothing else')) })
+      return { it, facts: window.shown.writes[0]!.facts, is: (await window.yes(testPasskey(1))).answer as Approved } }
+    await a.open(); await a.sees('50.00 points')
+    // A signature on the payment alone is not enough, and nothing is sent
+    const { it, facts, is } = await press()
+    expect(facts.find(([name]) => name.startsWith('Entering'))![1]).toMatch(/“gas” \[2\], also if the ledger refuses it$/u)
+    await answer(it.id, { ...is, fee: null })
+    await a.sees('no signature of your passkey')
+    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('OK')); await a.sees('Pay someone')
+    const good = await press()
+    await answer(good.it.id, good.is)
+    await a.sees('Done')
+    const due = await gasOf(key(7))
+    expect([await has(a), await gasOf(who[0]), due > 0n]).toEqual([[3750n, 1250n], 1_000_000n - due, true])
+  }, 60_000)
 
   it('lets code in the tab do nothing but what the Guard allows', async () => {
     const { a, who, points, has } = await devices()

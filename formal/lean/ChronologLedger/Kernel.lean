@@ -35,10 +35,12 @@ structure LedgerState where
   admitted : AdmittedMap := []
   /-- Phase-1 anti-copying commitments by `(admittedId, checker)`. -/
   admitCommits : List ((Digest32 × PrincipalId) × Digest32) := []
-  /-- Until when a device is known to be of a member of the log, by the member and the device. -/
-  devices : List ((Digest32 × PrincipalId) × Nat) := []
+  /-- Which seat of the log the key of an account has, and until when the ledger goes by that. -/
+  seats : List (PrincipalId × (Nat × Nat)) := []
   /-- What each member used of their share. -/
   shares : List (Digest32 × Allowance.Row) := []
+  /-- The number of the next fee that somebody signs for an entry of somebody else. -/
+  agreed : List (PrincipalId × Nat) := []
 
 /-- What this ledger can find out itself: whether a finding holds by its evidence, in its state. -/
 structure Findings where
@@ -76,15 +78,15 @@ structure BatchContext where
 
 def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map (·.evidence)).getD []
 def BatchContext.looks (c : BatchContext) : List PrincipalId := (c.findings.map (·.looks)).getD []
-/-- What it costs to check what the entry shows of the log's members. -/
-def BatchContext.shownRight (c : BatchContext) : Nat := if c.pays.any (·.shows) then rightWork else 0
+/-- What it costs to check how the entry pays. -/
+def BatchContext.payWork (c : BatchContext) : Nat := (c.pays.map (·.work)).getD 0
 /-- All that the entry does with topics, with what it pays. -/
 def BatchContext.uses (c : BatchContext) (b : IntentBody) (id : Digest32) : Uses :=
   (match c.fees, c.pays with
     | some f, some p => feeUses f p
     | _, _ => []).foldl Uses.use (topicsOf b id c.looks)
 /-- What the transition counts (`Work.lean`). -/
-def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence + c.shownRight
+def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence + c.payWork
 
 /-- How many bytes the fact shows: as many as each thing that is asked is given of it. -/
 def BatchContext.shownSize (c : BatchContext) : Nat :=
@@ -454,7 +456,7 @@ def Outcome.fuel : Outcome → Nat
 
 /-- What a later state or a later time may still make good, of all that is refused before the programs are asked. -/
 def changes : List String :=
-  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "fee:above_most", "fee:not_covered", "once:too_far", "program:not_admitted", "program:not_convicted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
+  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "fee:above_most", "fee:not_a_member", "fee:not_covered", "fee:other_number", "once:too_far", "program:not_admitted", "program:not_convicted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
 /-- Whether a refusal is for good (`refused_for_good`). -/
 def lasts (code : String) (stage : Nat) : Bool := stage ≤ 3 ∧ code ∉ changes
 
@@ -479,7 +481,8 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
     ← s.admitted.mapM fun (id, r) => row (.admitted id) .admitted .empty r.encode,
     ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm),
-    s.devices.map fun ((id, device), until_) => (.member id, Slot.devices.key device, .bytes (lowestFirst 8 until_)),
+    s.seats.map fun (who, seat, until_) => (.account who, Slot.seat.key .empty, .bytes (lowestFirst 4 seat ++ lowestFirst 8 until_)),
+    s.agreed.map fun (who, next) => (.account who, Slot.agreed.key .empty, .bytes (lowestFirst 8 next)),
     s.shares.map fun (id, r) => (.member id, Slot.work.key .empty, .bytes ⟨(Allowance.encodeRow r).toArray⟩)]
 
 /-- The rows by topic, each topic once. -/

@@ -80,6 +80,10 @@ pub fn admit_commit(laws: &Id, module: &Id, proof: &Id, checker: &Id, marks: &Id
 pub fn signed_payload(log: &Id, domain: &str, tx: &Id) -> Id {
     Preimage::new("chronolog-ledger/tx-sig/v1").raw(log).framed(domain).raw(tx).hash()
 }
+/// What somebody signs who pays for an entry of somebody else (`fees::Agreed`).
+pub fn fee_payload(log: &Id, domain: &str, tx: &Id, most: &Amount, number: u64) -> Id {
+    Preimage::new("chronolog-ledger/fee/v1").raw(log).framed(domain).raw(tx).raw(&most.0).raw(&number.to_be_bytes()).hash()
+}
 /// Chronolog's content address of bytes that link nothing: how a program is named.
 pub fn content_ref(bytes: &[u8]) -> Id {
     let mut node = Vec::with_capacity(bytes.len() + 8);

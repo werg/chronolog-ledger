@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asset, keySigner, pay, signTransition, Wallet, type IntentPlan } from '@chronolog-ledger/kit'
+import { asset, drawUp, keySigner, pay, signDrawn, signFee, signTransition, unsignedPayload, Wallet, type IntentPlan } from '@chronolog-ledger/kit'
 import { sha256, toHex, utf8, type Cost, type Fees } from '@chronolog-ledger/core'
 import { BFT, ONE, onceNo, openLog, OWNED, type Kind } from './ordered.fixture.js'
 import { createLogIdentity } from './index.js'
@@ -154,6 +154,28 @@ describe('a ledger that takes fees', () => {
     const { s, outside, coin, plan, net } = await setup(ONE), asked: (Cost | null)[] = [], wallet = new Wallet(s, outside, (_, __, cost) => { asked.push(cost); return true })
     expect((await wallet.send(plan(s, 3n)))?.outcome).toBe('accepted')
     await net.settle()
-    expect(asked).toEqual([{ asset: coin.resourceId, most: expect.any(BigInt) }])
+    expect(asked).toEqual([{ asset: coin.resourceId, most: expect.any(BigInt), by: outside.principalId, number: null }])
+  }, 60_000)
+
+  it('is paid by whose money it is, where another key writes the entry, once for each signature', async () => {
+    const { s, all, outside, mine, theirs, coin, plan, has, net, wait } = await setup(ONE), costs: bigint[] = []
+    // Alice's key is a passkey here, say. The stranger's device writes for her and has a purse of its own, which stays as it is
+    const wallet = new Wallet(s, mine, (_, __, cost) => { expect(cost?.by).toEqual(mine.principalId); costs.push(cost!.most); return true })
+    const hers = (amount: bigint): IntentPlan => ({ ...plan(s, amount), ...pay({ from: mine.principalId, to: theirs.principalId, resourceId: coin.resourceId, amount }) })
+    // One after the other, before anybody else has seen the first
+    for (const n of [3n, 4n]) expect((await wallet.send(hers(n)))?.outcome).toBe('accepted')
+    await net.settle()
+    const paid = costs.reduce((a, b) => a + b)
+    expect(costs).toHaveLength(2)
+    for (const on of all) expect([await has(on, outside.principalId), await has(on, mine.principalId), await has(on, TILL)]).toEqual([HAVE, HAVE - 7n - paid, paid])
+    // Her signature is for that entry alone. What is brought again with it is refused, and costs nobody anything
+    const drawn = drawUp(await s.terms(), hers(5n)), body = drawn.body, cost = (await s.cost(unsignedPayload(await s.terms(), drawn), mine.principalId))!, fee = signFee(mine, body, cost)!
+    expect(cost.number).toBe(2n)
+    const intent = signDrawn(await s.terms(), drawn, [mine]), other = signDrawn(await s.terms(), drawUp(await s.terms(), hers(6n)), [mine])
+    expect((await enter(s, other, { commandId: 'other', fee })).outcome).toBe('fee:not_agreed')
+    expect((await enter(s, intent, { commandId: 'own', fee })).outcome).toBe('accepted')
+    expect((await enter(s, other, { commandId: 'late', fee: signFee(mine, other.intent.body, { ...cost, number: 0n }) })).outcome).toBe('fee:other_number')
+    await wait(0)
+    for (const on of all) expect([await has(on, outside.principalId), await has(on, TILL)]).toEqual([HAVE, paid + cost.most])
   }, 60_000)
 })

@@ -25,6 +25,8 @@ pub const UNIT: u64 = 500;
 pub const ASK: u64 = 40_000;
 /// Showing that somebody is a member: everybody checks the signatures of the log's signers under it, and two ways up a seat.
 pub const RIGHT: u64 = 4 * ENTRY;
+/// The signature of whoever pays for an entry of somebody else, with its bytes.
+pub const AGREED: u64 = ENTRY;
 /// All that a transition brings beside evidence: its bytes, and what it says that it shows of other logs.
 pub fn brings(b: &IntentBody, bytes: usize) -> u64 {
     bytes as u64 + u64::from(b.shows)

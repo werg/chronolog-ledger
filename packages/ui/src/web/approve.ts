@@ -7,6 +7,7 @@
  */
 import { openApproval, type ApprovalWindow } from '@chronolog/peer-session/approval'
 import { createElement, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { CONFIRM, type Confirm } from '../confirm.js'
 import type { Asked, PasskeyHere } from '../device.js'
 
 type Call = (name: string, args: unknown[]) => Promise<unknown>
@@ -38,6 +39,11 @@ export class Approvals {
 
   asked({ id, kind, of }: Asked): void {
     const answer = (is: unknown, why: string | null) => { this.#call('app.answer', [this.#tab, id, is, why]).catch((error: unknown) => console.error(error)) }
+    if (kind === CONFIRM) {
+      const { title, says, yes } = of as Confirm, it: Waits = { title, says, yes, go: () => { this.#done(it); answer(true, null) }, no: () => { this.#done(it); answer(null, 'Nobody approved it.') } }
+      this.#waits = [...this.#waits, it]; this.#tell()
+      return
+    }
     let busy = false
     const go = () => {
       if (busy) return Promise.resolve()

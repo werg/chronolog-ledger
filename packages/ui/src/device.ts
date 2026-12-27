@@ -7,6 +7,7 @@ import { AppHost, type Apart, type Loaded } from './apart.js'
 import { isBound } from './bind.js'
 import { sameData, type Known, type PendingSheet, type Refusal, type Sign } from './guard.js'
 import type { Data } from './translate.js'
+export { CONFIRM, type Confirm } from './confirm.js'
 import { GuardWorkerController, type Did, type GuardFrame, type GuardStepResult } from './workers.js'
 
 export type { Did, Known, Loaded, PendingSheet, Sign }

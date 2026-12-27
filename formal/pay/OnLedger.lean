@@ -52,8 +52,8 @@ theorem Writes.bounded {r : Signed} (w : Writes r) (k : AccountKey) (takes : r.S
       simp only [List.map_cons, List.sum_cons]
       omega
 
-/-- **What leaves somebody is at most what was sent takes from them**, and what was taken for entries they wrote, whatever else anybody does on the ledger meanwhile. That is nothing for a key
-    that writes no entries, as a passkey in the window, and never more than whoever writes one says there (`never_dearer`). -/
+/-- **What leaves somebody is at most what was sent takes from them**, and what was taken for entries they wrote or signed that they pay for, whatever else anybody does on the ledger
+    meanwhile. For each of those that is never more than they said there (`never_dearer`), and once (`agreed_once`). -/
 theorem Writes.most {r : Signed} (w : Writes r) {s t : LedgerState} {me : PrincipalId} (asset : ResourceId) (takes : r.State → r.Command → Nat)
     (is : ∀ s c once m, w.make s c once = some m → leaves (me, asset) m.lines ≤ takes s c)
     (sent : List (Sent r)) (onces : List Digest32) {txs : List Step} {os : List Owed} {ms : Nat} (history : ChronologLedger.Run s txs os t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)

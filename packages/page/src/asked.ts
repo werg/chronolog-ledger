@@ -10,17 +10,14 @@ export interface AssetNamed { readonly definition: Definition; readonly unit?: U
 export interface TransactionAsked {
   /** Who began the ledger's log: the person's key there hangs on it. */
   readonly creator: string
-  /** Whose signature it is to be: the key that the window gave the page (`ApprovalWindow.key`). */
+  /** Whose signature it is to be: the key that the window gave the page (`ApprovalWindow.key`). If the transaction doesn't need it, then it is only for the cost. */
   readonly who: Uint8Array
   /** The transaction (`IntentBody`). */
   readonly body: Uint8Array
   readonly assets: readonly AssetNamed[]
   /** The rows that it takes from, where some were laid (`LogApplicationSession.show`). */
   readonly rows: ShownWithKeys | null
-  /**
-   * What it costs at most to enter it, which the window shows as the page's words. The signature given there is not for that: it is paid from the account of the page's own key,
-   * which the page can spend from without the window.
-   */
+  /** What it costs that key at most that the page's own key enters it. The window has it signed as well (`feePayload`), and nobody can take more. */
   readonly cost?: Cost | null
   /** What the page calls somebody, by their id (hex). The window shows it as the page's words. */
   readonly names?: Readonly<Record<string, string>>

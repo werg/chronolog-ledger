@@ -90,7 +90,8 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
     unless raw == balanceRow amount do throw "oracle:row"
     return { s with accounts := ((id, k), amount) :: s.accounts }
   | "definitions" => return { s with definitions := (← decodeAs Read.descriptor raw) :: s.definitions }
-  | "devices" => return { s with devices := ((id, k), fromLowest raw) :: s.devices }
+  | "seat" => return { s with seats := (id, fromLowest (raw.extract 0 4), fromLowest (raw.extract 4 12)) :: s.seats }
+  | "agreed" => return { s with agreed := (id, fromLowest raw) :: s.agreed }
   | "work" =>
     let some used := Allowance.decodeRow raw.toList | throw "oracle:row"
     return { s with shares := (id, used) :: s.shares }

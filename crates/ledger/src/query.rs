@@ -33,6 +33,8 @@ choice! {
         Review = "review" { intent: IntentBody = "intent", principals: Vec<Id> = "principals" },
         /// What a member still has for nothing at this time (`fees::standing`), asked for one of their devices.
         Share = "share" { seat: u32 = "seat", now_ms: u64 = "nowMs", device: Id = "device" },
+        /// The number of the next fee that this key signs for an entry of somebody else (`fees::Agreed`).
+        Agreed = "agreed" { owner: Id = "owner" },
         Limits = "limits" {},
     }
 }
@@ -96,6 +98,10 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
         }
         Question::Share { seat, now_ms, device } => {
             crate::fees::standing(state, config.fees.as_ref(), *seat, device, *now_ms)?.write(out);
+            Ok(())
+        }
+        Question::Agreed { owner } => {
+            crate::fees::next_number(state, owner)?.write(out);
             Ok(())
         }
         Question::Limits {} => {

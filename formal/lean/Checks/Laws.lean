@@ -475,12 +475,12 @@ applies Allowance.spend_window_cap by Allowance.spend_window_cap allowRun (allow
 
 Bob writes the entry of what others signed, and pays: a coin for each thousand units or part of his share. -/
 def costs (price units : Nat) (small : price < 2 ^ 256 := by decide) : Fees := ⟨gate, coin.resourceId, ⟨price, small⟩, some ⟨units, 1000000, "writer", 86400000⟩⟩
-def bobPays (most : Nat) (seat : Option Seat := none) (small : most < 2 ^ 256 := by decide) : PaysFee := ⟨whoIs "bob", ⟨most, small⟩, seat⟩
+def bobPays (most : Nat) (seat : Option Seat := none) (small : most < 2 ^ 256 := by decide) : PaysFee := ⟨whoIs "bob", ⟨most, small⟩, seat, none⟩
 /-- What Alice signed, when Bob brings it. -/
 def forAlice : TransitionIntent := signedBy "alice" pays.body
 def broughtIn (f : Fees) (p : PaysFee) : BatchContext := { context 1000 with author := some (whoIs "bob"), fees := some f, pays := some p }
-/-- As the start is, but Bob has money for the fee and his device is known as a member's. -/
-def rich : LedgerState := { first with accounts := setBalance first.accounts (whoIs "bob", coin.resourceId) (10 ^ 12), devices := [((memberId 7, whoIs "bob"), 5000)] }
+/-- As the start is, but Bob has money for the fee and the ledger knows his seat. -/
+def rich : LedgerState := { first with accounts := setBalance first.accounts (whoIs "bob", coin.resourceId) (10 ^ 12), seats := [(whoIs "bob", 7, 5000)] }
 def dear := broughtIn (costs 3 1000) (bobPays (10 ^ 10))
 def shared := broughtIn (costs 3 10000) (bobPays (10 ^ 10) (some ⟨none, 7⟩))
 def unsignedOne : TransitionIntent := { forAlice with signatures := [some (signed (whoIs "bob") (named "x"))] }
@@ -496,7 +496,24 @@ def codeAt (e : Entered) : String × Nat := (e.outcome.code, e.outcome.stage)
 #guard codeAt (enter { dear with fees := none } rich forAlice) == ("fee:not_taken", 1)
 #guard codeAt (enter { dear with author := some (whoIs "carol") } rich forAlice) == ("fee:not_by_author", 1)
 
-def owes (e : Entered) : Owed := e.owed.getD ⟨.empty, .empty, .empty, 0, none, none⟩
+-- Whoever names a seat that isn't theirs is refused, however much they would pay
+#guard codeAt (enter (broughtIn (costs 3 10000) (bobPays (10 ^ 10) (some ⟨none, 8⟩))) rich forAlice) == ("fee:not_a_member", 1)
+#guard codeAt (enter shared { rich with seats := [(whoIs "bob", 7, 999)] } forAlice) == ("fee:not_a_member", 1)
+/-- Carol writes the entry, and Bob signed that he pays for it. -/
+def bobAgrees (number : Nat) (most : Nat := 10 ^ 10) : PaysFee :=
+  let on := feePayload forAlice.body.logId forAlice.body.domainId (done (txId forAlice.body)) (10 ^ 10) number
+  { by_ := whoIs "carol", most := ⟨most % 2 ^ 256, Nat.mod_lt _ (by decide)⟩, seat := none, agreed := some ⟨whoIs "bob", number, signed (whoIs "bob") on⟩ }
+def forBob (p : PaysFee) : BatchContext := { broughtIn (costs 3 1000) p with author := some (whoIs "carol") }
+def agreedDue : Nat := 3 * (forBob (bobAgrees 0)).count forAlice.body
+#guard codeAt (enter (forBob (bobAgrees 0)) rich forAlice) == ("accepted", 6) && owedOf (enter (forBob (bobAgrees 0)) rich forAlice) == agreedDue
+#guard agreedDue == 3 * (dear.count forAlice.body + 5000)
+-- Not for more than he signed, and under no number that was there or is far off
+#guard codeAt (enter (forBob (bobAgrees 0 (10 ^ 11))) rich forAlice) == ("fee:not_agreed", 1)
+#guard codeAt (enter (forBob (bobAgrees 0)) { rich with agreed := [(whoIs "bob", 1)] } forAlice) == ("fee:other_number", 1)
+#guard codeAt (enter (forBob (bobAgrees 64)) rich forAlice) == ("fee:other_number", 1)
+#guard codeAt (enter (forBob (bobAgrees 63)) rich forAlice) == ("accepted", 6)
+
+def owes (e : Entered) : Owed := e.owed.getD ⟨.empty, .empty, .empty, 0, none, none, none⟩
 theorem owes_ {e : Entered} (h : e.owed.isSome) : e.owed = some (owes e) := by
   obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp h; simp [owes, ho]
 theorem not_accepted {o : Outcome} (h : (accepted o).isNone) : ∀ a, o ≠ .accepted a := fun a e => by rw [e] at h; cases h
@@ -505,9 +522,14 @@ applies never_dearer by fun h : (enter shared rich forAlice).owed.isSome => neve
 applies refused_leaves_payment by fun h : (accepted (enter dear rich unsignedOne).outcome).isNone => refused_leaves_payment (not_accepted h)
 applies refused_leaves_payment by fun h : (accepted (enter dear first forAlice).outcome).isNone => refused_leaves_payment (not_accepted h)
 applies no_work_unpaid by fun (f : dear.fees.isSome) (h : (enter dear rich unsignedOne).outcome.stage ≠ 1) => no_work_unpaid f h
+applies never_dearer by fun h : (enter (forBob (bobAgrees 0)) rich forAlice).owed.isSome => never_dearer (owes_ h)
+instance : Inhabited Owed := ⟨⟨.empty, .empty, .empty, 0, none, none, none⟩⟩
+def signedOwed : Result Owed := owe (forBob (bobAgrees 0)) (costs 3 1000) (bobAgrees 0) rich 30000
+def nothingOwed : Result Owed := owe (forBob (bobAgrees 0)) (costs 3 0) (bobAgrees 0) (rich.paid (done signedOwed)) 0
+applies agreed_once by fun (h : Works signedOwed) (taken : (done signedOwed).due ≠ 0) (again : Works nothingOwed) =>
+  agreed_once (works h) taken (a := ⟨whoIs "bob", 0, ((bobAgrees 0).agreed.map (·.signature)).getD .empty⟩) rfl (.nil _) (works again) rfl
 /-- What Bob's share comes to. -/
 def shareOwed : Result Owed := owe shared (costs 3 10000) (bobPays (10 ^ 10) (some ⟨none, 7⟩)) rich 30000
-instance : Inhabited Owed := ⟨⟨.empty, .empty, .empty, 0, none, none⟩⟩
 applies free_is_shared by fun (h : Works shareOwed) (less : (done shareOwed).due < 30000 * (costs 3 10000).price.val) => free_is_shared (works h) less
 applies paid_balance by fun h : (done shareOwed).due ≤ balanceOf rich.accounts ((done shareOwed).by_, (done shareOwed).asset) => paid_balance (s := rich) (done shareOwed) h (whoIs "bob", coin.resourceId)
 -- A refused entry that paid, and then nothing: a history of one payment

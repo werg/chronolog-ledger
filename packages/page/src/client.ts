@@ -7,12 +7,12 @@ import type { SubmitResult } from '@chronolog-ledger/runtime/page'
 export type { LaidRow } from '@chronolog-ledger/core'
 export type { Asset, RowFilter, ThingFilter } from '@chronolog-ledger/runtime/page'
 import { TRANSACTION } from './asked.js'
-import type { AskingMore, LedgerCalls, Proposal, Signature } from './worker.js'
+import type { Approved, AskingMore, LedgerCalls, Proposal } from './worker.js'
 
 export * from '@chronolog-ledger/kit'
 export { fromHex, principalId, toHex } from '@chronolog-ledger/core'
 export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics } from '@chronolog-ledger/runtime/topics'
-export type { AskingMore, LedgerCalls, LedgerStatus, Proposal, Signature } from './worker.js'
+export type { Approved, AskingMore, LedgerCalls, LedgerStatus, Proposal, Signature } from './worker.js'
 
 /** The session of a page (`openBrowserOwner(…).session`), as far as this needs it. */
 export interface PageSession {
@@ -24,7 +24,7 @@ export interface LedgerClient extends Omit<LedgerCalls, 'propose'> {
   /** Propose a plan, show its review with `ask`, and submit it if the person agrees; null when they do not. */
   send(plan: IntentPlan, ask: (review: IntentReview, proposal: Proposal) => boolean | Promise<boolean>): Promise<SubmitResult | null>
   /**
-   * Have the person's own key sign a proposal in the approval window, and submit it. That is the way for whatever is above what the page may spend: the window is on another
+   * Have the person's own key sign a proposal in the approval window, and submit it. What entering it costs is that key's to pay, too (not `Proposal.cost`). That is the way for whatever is above what the page may spend: the window is on another
    * origin, shows the transaction from its bytes and takes a passkey, so nothing in this page can do it by itself. Open it in the click, before the proposal is made
    * (`openApproval`). It rejects if they decline.
    */
@@ -51,8 +51,8 @@ export function ledgerClient(session: PageSession): LedgerClient {
     try { agreed = await ask(proposal.review, proposal) } finally { if (!agreed) await calls.decline(proposal.id) }
     return agreed ? await calls.approve(proposal.id) : null
   }, async approveIn(window, id, who, more) {
-    let signature: Signature
-    try { signature = await window.request(TRANSACTION, await calls.asking(id, who, more)) as Signature } catch (error) { await calls.decline(id); throw error }
-    return calls.approve(id, [signature])
+    let approved: Approved
+    try { approved = await window.request(TRANSACTION, await calls.asking(id, who, more)) as Approved } catch (error) { await calls.decline(id); throw error }
+    return calls.approve(id, [approved])
   } }
 }

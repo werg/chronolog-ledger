@@ -118,23 +118,28 @@ interface Fees {
     units: U64             // so much work
     windowMs: U64          // in each window of this length, such as a day
     audience: string       // which of the log's audiences are its members (Chronolog's AUTHORITY_MODEL §2.10)
-    lastsMs: U64           // for how long the ledger goes by what the log said of a member
+    lastsMs: U64           // for how long the ledger goes by what the log said of a member (at least three days)
   }
 }
 interface EntryPays {      // beside the transaction, in the entry's payload
   by: Bytes32              // whoever writes the entry
   most: U256               // more than this it never costs
   seat: null | { number: U32, opens: null | { slots: bytes, until: U32, cohort: U32 } }
+  agreed: null | { by: Bytes32, number: U64, signature: bytes }   // who pays instead of the author
 }
 ```
 
-**Whoever enters a transaction pays for its work,** and nobody else ever does. `by` has to be the author of the entry. Those who sign the transaction beside them have nothing to do with it, and their signatures say nothing of it. So a shop can enter what its customer signed, and pay for it.
+**Whoever enters a transaction pays for its work, or somebody who signed for that.** `by` has to be the author of the entry. Those who sign the transaction beside them have nothing to do with it, and their signatures say nothing of it. So a shop can enter what its customer signed, and pay for it.
 
-**First the share, then money.** The work of an entry is what it counts ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)), which follows from its bytes. It comes off the member's share of the present window. What is beyond that costs `price` a unit, out of the balance of `by`. If that is more than `most`, or more than there is, the entry is refused before any contract runs. The share is a count of work and no money: nobody can hand it on, and what isn't used is gone.
+**Somebody else pays by a signature that counts once.** The money of a page is often a passkey's, and the device that writes for it has none. Then `agreed.by` signs, by itself, `prefixed("chronolog-ledger/fee/v1", log ‖ framed domain ‖ transaction id ‖ most, 32 bytes with the highest first ‖ number, 8 bytes with the highest first)`. That holds for this transaction, at most so much, and one payment. The account of the payer has the number of its next fee (`agreed`, 0 at first). The entry's number is that one or up to 63 more, and afterwards the next is the one after it. So several entries can be on their way at once, and nobody can bring one signature twice, also where the transaction was refused and could be tried again. Where the share is enough, nothing is due and no number is used. To check the signature counts 5,000 units.
+
+**First the share, then money.** The work of an entry is what it counts ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)), which follows from its bytes. It comes off the member's share of the present window. What is beyond that costs `price` a unit, out of the balance of `by`, or of whoever agreed to pay. If that is more than `most`, or more than there is, the entry is refused before any contract runs. The share is a count of work and no money: nobody can hand it on, and what isn't used is gone.
 
 **What it costs to be refused.** Checks that cost next to nothing come first: form, limits, time, whether it was carried out before, and whether it can be paid. What fails there costs nothing and leaves nothing. Of a stranger's entry the devices then keep nothing either (Chronolog's `BATCH_PROGRAMS.md`, "Keys without a right"). After that it has paid. A refusal undoes everything but the payment and the count of the share.
 
-**Who is a member, the log says,** and not a key: anybody can make keys. An entry shows two rows of the log's own list of people, under a root that enough of the log's signers signed: the member's seat, and that their cohort is in `audience`. In `slots` it opens the two places of the seat that name this device and the cohort. That counts 20,000 units more, so the ledger remembers it for this device for `lastsMs` from the time of that root, and later entries name only the seat's number. All devices of a person have one share. The signers sign anew once a day, so `lastsMs` should be some days.
+**Who is a member, the log says,** and not a key: anybody can make keys. An entry shows two rows of the log's own list of people, under a root that enough of the log's signers signed: the member's seat, and that their cohort is in `audience`. In `slots` it opens the two places of the seat that name this device and the cohort. That counts 20,000 units more, so the ledger remembers it in the account of this device (`seat`) for `lastsMs` from the time of that root, and later entries name only the seat's number. All devices of a person have one share. The signers sign anew once a day and can be late with it, so a config with less than three days for `lastsMs` is none.
+
+**Who names a seat that isn't theirs is refused,** whatever they would pay. That is read in their own account, which they write anyway. So nobody can make a ledger read or lock what it keeps of another member, and entries of different people never wait for each other.
 
 **Being a member may make work free, and never decides whose money moves.** Whoever leaves the log has no share after `lastsMs` at the latest. They keep all their money, and pay from it like everybody else. This is all that the ledger learns of the log's authority.
 
@@ -143,17 +148,24 @@ interface EntryPays {      // beside the transaction, in the entry's payload
 | `fee:not_taken` | It pays, and this ledger takes nothing | 1 |
 | `fee:not_offered` | It doesn't say who pays | 1 |
 | `fee:not_by_author` | `by` didn't write the entry | 1 |
+| `fee:not_agreed` | The signature of whoever is to pay instead is not on this | 1 |
 | `fee:right_not_shown` | What it shows of the log doesn't make this device a member's | 1 |
+| `fee:not_a_member` | It names a seat that the ledger doesn't know as this device's, or no longer | 1 |
 | `fee:above_most` | It would cost more than `most` | 1 |
-| `fee:not_covered` | `by` has less than that | 1 |
+| `fee:not_covered` | Whoever pays has less than that | 1 |
+| `fee:other_number` | Something is due, and the number of the signed fee was used or lies too far ahead | 1 |
+
+The last four can change, so such an entry may be tried again. The others are for good.
 
 What is paid goes to an account and is never destroyed: to destroy it would write the asset's supply with every entry, and no two could run side by side. A ledger that others can check (Spec 07) takes no fees.
 
-**Proved** over the model, for every state and every entry (`EnterSound.lean`): it never costs more than `most` (`never_dearer`); a refusal leaves everything but the payment as it was (`refused_leaves_payment`); there is no work that nobody paid or had free (`no_work_unpaid`). What there is of each asset stays the same with fees too, over any history.
+**Proved** over the model, for every state and every entry (`EnterSound.lean`): it never costs more than `most`, and whoever pays wrote the entry or signed for just that (`never_dearer`); a signed fee is paid once, whatever the ledger goes through after it (`agreed_once`); a refusal leaves everything but the payment as it was (`refused_leaves_payment`); there is no work that nobody paid or had free (`no_work_unpaid`). What there is of each asset stays the same with fees too, over any history.
 
-**In a session** (`LedgerSession`): `cost` says beforehand what an entry costs beyond the share, `submit` takes `most`, and without it only enters what is free. It shows the seat by itself, and again when half of `lastsMs` is over. A `Wallet` says the cost to its person before they sign. The approval window shows it as the page's words, since it isn't paid from the account that the window signs for but from that of the page's own key.
+**In a session** (`LedgerSession`): `cost` says beforehand what an entry costs beyond the share, `submit` takes `most`, and without it only enters what is free. It shows the seat by itself, and again when half of `lastsMs` is over. `cost` also takes whose money it is. If that isn't this device's key, the answer has the number that they sign, and `submit` takes the signed `fee`. A `Wallet` says the cost to its person before they sign, and has them sign for it where another key enters it.
 
-**Left open.** Chronolog tries an entry before it keeps it only if its key has no right in the log. A member who has neither share nor money can still put entries on the log that are refused at once.
+**In a page** the passkey pays, since the money is its own. The approval window shows the cost as a fact and signs just that amount in the same visit as the transaction. For what the page's own key signs, such as a payment out of an allowance, the window is opened only if it costs something, and signs the cost alone. An app without a passkey asks on a sheet of its own before its share is not enough.
+
+**Entries that come to nothing.** A member who has neither share nor money can still write entries that are refused at once. Chronolog bounds that: past 256 entries of a person and day that came to nothing, their next ones are tried before they are kept, like those of a key without a right (its `BATCH_PROGRAMS.md`, "What members send"). In a private ledger its service can't tell whose came to nothing, and the limit is that of its rate.
 
 ---
 

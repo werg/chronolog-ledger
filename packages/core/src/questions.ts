@@ -58,6 +58,8 @@ export const Question = choice({
   review: { intent: IntentBody, principals: list(id) },
   /** What a member of the log, by their seat, still has for nothing at a time, and until when the ledger knows this device as theirs. */
   share: { seat: u32, nowMs: u64, device: id },
+  /** The number of the next fee that somebody signs for the entry of another key. */
+  agreed: { owner: id },
   limits: {},
 })
 export type Question = Of<typeof Question>
@@ -79,6 +81,7 @@ const Answers = {
   review: ReviewResult,
   /** None where the ledger gives nobody a share. `again`: when the next window begins. `until`: null for a device it was never shown. */
   share: nullable(record({ left: u64, again: u64, until: nullable(u64) })),
+  agreed: u64,
   /** What a ledger allows, by its config and by its program, and what it takes for that. */
   limits: record({ maxFuel: u64, open: flag, checkable: flag, fees: nullable(Fees), bounds: asRecordOf(u64) }),
 }

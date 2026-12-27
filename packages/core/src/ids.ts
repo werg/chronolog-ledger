@@ -1,4 +1,5 @@
 import { array, bytes, encodeLedgerCbor } from './cbor.js'
+import { u256ToBytes } from './u256.js'
 import { bytesToHex, concatBytes, hexToBytes, sha256Sync, utf8 } from '@chronolog/peer-session/canonical'
 
 /** Ledger identifiers and hash domains, over Chronolog's SHA-256 and byte helpers. */
@@ -43,6 +44,12 @@ export const laneRowId = (tx: Uint8Array, index: number, lane: number) =>
 export const laidPlace = (i: number, j: number) => 32 + 16 * i + j
 export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
   prefixedHash('chronolog-ledger/tx-sig/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx))
+/** What somebody signs who pays for the entry that another key writes of a transaction: at most `most`, once for each `number`. */
+export function feePayload(log: Uint8Array, domain: string, tx: Uint8Array, most: bigint, number: bigint): Uint8Array {
+  const at = new Uint8Array(8)
+  new DataView(at.buffer).setBigUint64(0, number)
+  return prefixedHash('chronolog-ledger/fee/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx), u256ToBytes(most), at)
+}
 /** Chronolog's content address of bytes that link nothing: how a program is named. */
 export const contentRef = (content: Uint8Array): Uint8Array =>
   prefixedHash('', encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), encodeLedgerCbor(array([bytes(content), array([])])))

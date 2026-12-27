@@ -83,7 +83,7 @@ pub fn open_payload(max_fuel: u64, fees: Option<&Fees>, payload: &[u8]) -> Resul
         ensure(evidence.len() <= MAX_STATEMENTS && evidence.iter().all(|e| e.len() <= MAX_PART_BYTES))?;
         let (bytes, transaction) = (transaction.len(), decode_part::<Transaction>(&transaction)?);
         let named = Named::of(&transaction.intent.body, looked_up(&transaction.intent.body, &evidence), fees.zip(pays.as_ref()));
-        let fuel = work::count(&transaction.intent.body, bytes, &evidence) + if pays.as_ref().is_some_and(Pays::shows) { work::RIGHT } else { 0 };
+        let fuel = work::count(&transaction.intent.body, bytes, &evidence) + pays.as_ref().map_or(0, Pays::work);
         Ok(Brought { pays, named, fuel, transaction, evidence, bytes })
     });
     decoded.map_err(|_| ("codec:invalid_cbor", weight))
@@ -108,7 +108,7 @@ pub fn bound(max_fuel: u64, fees: Option<&Fees>, payload: &[u8]) -> Bound {
                 fuel: x.fuel,
                 room: size::room(work::brings(b, payload.len()), size::most_rows(b, x.named.looks.len()) + if x.pays.is_some() { fees::ROWS } else { 0 }),
                 uses: x.named.uses,
-                signers: signers(&x.transaction, &x.evidence),
+                signers: signers(&x.transaction, &x.evidence).into_iter().chain(x.pays.iter().filter_map(|p| p.agreed.as_ref()).map(|a| a.by)).collect(),
             }
         }
     }
@@ -231,6 +231,9 @@ impl Ledger {
             for (who, signature) in signers.iter().zip(signatures) {
                 ask(who, &message, signature)?;
             }
+        }
+        if let Some((pays, agreed)) = x.pays.as_ref().and_then(|p| Some((p, p.agreed.as_ref()?))) {
+            ask(&agreed.by, &agreed.message(&self.place.log_id, &self.place.domain_id, tx, pays), &agreed.signature)?;
         }
         Ok(())
     }

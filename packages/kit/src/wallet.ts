@@ -1,4 +1,4 @@
-import { equalBytes, sigPayload, toHex, txId, type Cost, type IntentBody, type LaidRow, type SignedStatement, type TransitionIntent } from '@chronolog-ledger/core'
+import { equalBytes, feePayload, sigPayload, toHex, txId, type Cost, type IntentBody, type LaidRow, type SignedFee, type SignedStatement, type TransitionIntent } from '@chronolog-ledger/core'
 import { newOnce } from './accounts.js'
 import { drawUp, signDrawn, unsignedPayload, type Drawn, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
@@ -13,15 +13,19 @@ export interface WalletLedger<Result> {
   row(id: string): Promise<LaidRow | null>
   /** The most a fact with this payload can count, which its bytes tell. One that counts more than the ledger allows nobody is asked to sign. */
   bound(payload: Uint8Array): Promise<bigint>
-  /** What it costs this device at most to enter a payload that says nothing of who pays, by what is known now. Null: nothing. */
-  cost(payload: Uint8Array): Promise<Cost | null>
+  /** What it costs `payer` at most that this device enters a payload that says nothing of who pays, by what is known now. Null: nothing. */
+  cost(payload: Uint8Array, payer: Uint8Array): Promise<Cost | null>
   /**
    * `keys`: of those who sign what the entry holds. The log keeps the ones it has not seen beside the entry, or under its seal in a private ledger.
    * `approved`: the transaction (its id) that this device's person agreed to, since to enter it can be to sign it. `most`: what they agreed that this may cost.
+   * `fee`: that they pay it, signed, where the entry has the signature of another key.
    */
   submit(transition: { intent: TransitionIntent; statements: readonly SignedStatement[]; evidence: readonly Uint8Array[] },
-    options: { commandId: string; keys: readonly Uint8Array[]; approved: Uint8Array; most: bigint }): Promise<Result>
+    options: { commandId: string; keys: readonly Uint8Array[]; approved: Uint8Array; most: bigint; fee: SignedFee | null }): Promise<Result>
 }
+/** That the person of `signer` pays what it costs that another key enters this. Null: nothing to sign, since it costs nothing or their own signature on the entry says so. */
+export const signFee = (signer: Pick<Signer, 'sign'>, body: IntentBody, cost: Cost | null): SignedFee | null => cost === null || cost.number === null ? null
+  : { by: cost.by, most: cost.most, number: cost.number, signature: signer.sign(feePayload(body.logId, body.domainId, txId(body), cost.most, cost.number)) }
 /** Shows a person what they are about to sign and answers with their decision. `cost`: what it costs them at most to enter it, also where it is refused then; null: nothing. */
 export type Approve = (review: IntentReview, body: IntentBody, cost: Cost | null) => boolean | Promise<boolean>
 
@@ -56,14 +60,15 @@ export class Wallet<Result> {
    * needs their signatures: `cosigners` answers with each one's, or null. Where this person enters it
    * themselves (`LedgerTerms.author`), their signature on the entry is the one on what it holds.
    * What it carries out happens once, however often it is sent: with the `once` of the plan, or else a new one (`newOnce`).
+   * This person pays what it costs, unless somebody else signed that they do (`fee`).
    */
-  async send(wanted: IntentPlan | Drawn, options: { readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
+  async send(wanted: IntentPlan | Drawn, options: { readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[]; readonly fee?: SignedFee | null } = {}): Promise<Result | null> {
     const terms = await this.ledger.terms()
     // Nothing but what was reviewed goes into the entry, since no signature of its own would tell the difference
     const drawn = structuredClone('body' in wanted ? wanted : drawUp(terms, { ...wanted, once: { id: newOnce(), ...wanted.once } }, this.signer.principalId)), { body } = drawn
     const payload = unsignedPayload(terms, drawn), work = await this.ledger.bound(payload), { maxFuel } = terms
     if (work > maxFuel) throw new RangeError(`LEDGER_WORK_TOO_LARGE:${work}>${maxFuel}`)
-    const cost = await this.ledger.cost(payload)
+    const cost = options.fee ? null : await this.ledger.cost(payload, this.principalId)
     if (!await this.agree(body, cost)) return null
     const signed: Signer[] = [this.signer]
     for (const c of options.cosigners ?? []) {
@@ -71,7 +76,8 @@ export class Wallet<Result> {
       if (!signature) return null
       signed.push({ principalId: c.principalId, publicKey: c.publicKey, sign: () => signature })
     }
-    return await this.ledger.submit(signDrawn(terms, drawn, signed), { commandId: toHex(body.once.id), keys: [...signed, ...options.others ?? []].map(p => p.publicKey), approved: txId(body), most: cost?.most ?? 0n })
+    return await this.ledger.submit(signDrawn(terms, drawn, signed), { commandId: toHex(body.once.id), keys: [...signed, ...options.others ?? []].map(p => p.publicKey), approved: txId(body),
+      most: options.fee?.most ?? cost?.most ?? 0n, fee: options.fee ?? signFee(this.signer, body, cost) })
   }
 }
 /** Someone else who signs the same intent, wherever their key is. */

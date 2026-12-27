@@ -135,8 +135,8 @@ tables! {
     Balances = 1, "balances",
     /// Of an asset, its one row.
     Definitions = 2, "definitions",
-    /// Of a member, by the id of a device's key: until when the ledger goes by what the log said of it, 8 bytes, the lowest first.
-    Devices = 3, "devices",
+    /// Of an account, its one row: which seat of the log its key has, and until when the ledger goes by that (`fees::Known`).
+    Seat = 3, "seat",
     /// Of an account or a supply: what has happened there and cannot happen again (`Mark`).
     Marks = 4, "marks",
     /// The same for what could be tried only until a time in an even period, or in an odd one.
@@ -154,11 +154,13 @@ tables! {
     Admitted = 11, "admitted",
     /// Of a member, its one row: what is used of their share (`chronolog_tree::allowance`).
     Work = 12, "work",
+    /// Of an account, its one row: the number that the next fee has which its key signs for an entry of somebody else, 8 bytes, the lowest first.
+    Agreed = 13, "agreed",
 }
 impl Table {
     /// Whether its rows are bytes, and no CBOR.
     pub fn has_bytes(self) -> bool {
-        matches!(self, Self::Balances | Self::Devices | Self::Programs | Self::State | Self::Work)
+        matches!(self, Self::Agreed | Self::Balances | Self::Programs | Self::Seat | Self::State | Self::Work)
     }
     /// Whether it is one value of its topic, so that it goes in one write.
     pub fn is_whole(self) -> bool {

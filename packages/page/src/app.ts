@@ -3,13 +3,13 @@
  * payment are Lean's (`Pay.rules`). The key signs just these, which `ledger.submit` holds to the name of what is in the entry, and nothing else (`OnLedger.OnlyMade`).
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { assetId, equalBytes, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync } from '@chronolog-ledger/core'
-import { AccountRules, BOOK_KEY, group, newOnce, PoolBook, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
+import { assetId, equalBytes, feePayload, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, type Cost, type SignedFee } from '@chronolog-ledger/core'
+import { AccountRules, BOOK_KEY, formatAmount, group, newOnce, PoolBook, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
 import { LedgerSession, transitionPayload } from '@chronolog-ledger/runtime/page'
-import type { MakeWorld } from '@chronolog-ledger/ui/device'
+import { CONFIRM, type Confirm, type MakeWorld } from '@chronolog-ledger/ui/device'
 import { TRANSACTION } from './asked.js'
 import { askingFor } from './asking.js'
-import type { Signature, WorkerContext } from './worker.js'
+import type { Approved, WorkerContext } from './worker.js'
 
 /** What the ledger doesn't know: which asset the app is about, and what it calls people, by their principals. */
 export interface About {
@@ -41,7 +41,7 @@ interface Sent { readonly once: Uint8Array; readonly at: Uint8Array; readonly na
 
 /**
  * The public key of somebody's passkey in this ledger (`ApprovalWindow.key`), or null as long as they haven't said which. The money is that key's then, the approval window signs
- * for it, and the key of this device owns nothing. Left out, the device's key pays.
+ * for it, and the key of this device owns nothing. What it costs to enter something is that key's to pay as well. Left out, the device's key pays.
  */
 export interface Passkey { key: Uint8Array | null; /** Once they said which. */ readonly used?: (key: Uint8Array) => Promise<void> }
 
@@ -53,7 +53,9 @@ const hasOurDecimals = async (ledger: LedgerSession, { name, asset }: About['cur
 }
 
 const TX = 'chronolog-ledger/tx/v2', SENT = 64
-const WORDS: Readonly<Record<string, string>> = { 'row:too_little': 'The account does not hold that much' }
+const WORDS: Readonly<Record<string, string>> = {
+  'row:too_little': 'The account does not hold that much', 'fee:not_covered': 'The account does not hold what it costs to enter this', 'fee:other_number': 'Something else that you paid for came in between. Please send it again',
+}
 const nat = (n: bigint) => (n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n))
 
 /** Certified equivocation banner text from `LedgerSession.dispute()`, or null when history is undisputed (Spec 18 S3). */
@@ -87,6 +89,11 @@ const ledgerTransport = (
     }
     if (it.factId !== null && ledger.status(it.factId) === 'final') sent.delete(id)
   }
+  /** What somebody without a passkey is asked before their share is not enough. */
+  const costs = async ({ asset, most }: Cost, names: Readonly<Record<string, string>>): Promise<Confirm> => {
+    const is = (await ledger.assets()).find(a => equalBytes(assetId(a.definition), asset)), much = `${formatAmount(most, is?.definition.displayDecimals ?? 0)} ${names[toHex(asset)] ?? `of ${toHex(asset)}`}`
+    return { title: 'This costs something', says: `Your share of what this ledger does for nothing is used up for now. Sending this costs you at most ${much}, also if the ledger refuses it.`, yes: 'Pay and send' }
+  }
   const stop = app.onChange(() => { for (const [id, it] of sent) check(id, it).catch(() => {}) })
   return {
     ledger, payer,
@@ -106,24 +113,26 @@ const ledgerTransport = (
         if (bytes === null) return 'This can\'t be written as a ledger transaction'
         const body = IntentBody.decode(bytes)
         // Beside a passkey this device has its own key, for what was laid aside for it. That needs no window
-        const own = body.signers.every(s => equalBytes(s, principalId(identity.publicKey))), key = own ? identity.publicKey : payer()
-        if (key === null || !body.signers.every(s => equalBytes(s, principalId(key)))) return 'This is to be paid by another key than the one in use here'
-        const asks = passkey !== undefined && !own, cost = await ledger.cost(transitionPayload({ intent: { body, signatures: [asks ? new Uint8Array(3309) : null] } }))
-        if (cost && !asks) return 'Your share of what this ledger does for nothing is used up for now, and this app can\'t ask you to pay for more'
-        let signature: Uint8Array | null = null
-        if (asks) {
-          let answer: Signature
-          try { answer = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(key), { names: await namesFor(app), cost })) as Signature }
-          catch (error) { return `It was not approved. ${error instanceof Error ? error.message : String(error)}` }
-          if (!(answer?.signature instanceof Uint8Array) || !verifyMLDSA65Sync(key, sigPayload(body.logId, body.domainId, txId(body)), answer.signature)) return 'What came back is no signature of your passkey for this. Nothing was sent'
-          signature = answer.signature
-        }
+        const purse = payer(), own = body.signers.every(s => equalBytes(s, principalId(identity.publicKey))), key = own ? identity.publicKey : purse
+        if (purse === null || key === null || !body.signers.every(s => equalBytes(s, principalId(key)))) return 'This is to be paid by another key than the one in use here'
+        const signs = passkey !== undefined && !own, cost = await ledger.cost(transitionPayload({ intent: { body, signatures: [signs ? new Uint8Array(3309) : null] } }), principalId(purse))
+        let signature: Uint8Array | null = null, fee: SignedFee | null = null
+        try {
+          if (passkey !== undefined && (signs || cost)) {
+            const { signature: signed, fee: pays } = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(purse), { names: await namesFor(app), cost })) as Approved, tx = txId(body)
+            const good = (it: unknown, message: Uint8Array): it is Uint8Array => it instanceof Uint8Array && verifyMLDSA65Sync(purse, message, it)
+            if (signs && !good(signed, sigPayload(body.logId, body.domainId, tx)) || cost && !good(pays?.signature, feePayload(body.logId, body.domainId, tx, cost.most, cost.number!)))
+              return 'What came back is no signature of your passkey for this. Nothing was sent'
+            if (signs) signature = signed
+            if (cost) fee = { by: cost.by, most: cost.most, number: cost.number!, signature: pays!.signature }
+          } else if (cost) await ask(CONFIRM, await costs(cost, await namesFor(app)))
+        } catch (error) { return `It was not approved. ${error instanceof Error ? error.message : String(error)}` }
         const it: Sent = { once: body.once.id, at: body.once.at, name: prefixedHash(TX, bytes), factId: null, said: undefined, waits: null }
         const answer = new Promise<string | null>(resolve => { it.waits = resolve })
         sent.set(id, it)
         for (const old of [...sent.keys()].slice(0, -SENT)) sent.delete(old)
         try {
-          it.factId = (await ledger.submit({ intent: { body, signatures: [signature] } }, { commandId: toHex(it.once), keys: [key], approved: it.name, ...(cost && { most: cost.most }) })).factId
+          it.factId = (await ledger.submit({ intent: { body, signatures: [signature] } }, { commandId: toHex(it.once), keys: [key], approved: it.name, fee, ...(cost && { most: cost.most }) })).factId
           if (it.said === undefined) await check(id, it)
         } catch (error) {
           sent.delete(id)

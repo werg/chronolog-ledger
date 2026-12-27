@@ -87,7 +87,7 @@ describe('the rules in Lean and in Rust', () => {
     it('take what is due, and refuse for every reason', () => {
       const seen = (code: string) => codes.filter(c => c === code).length
       expect(seen('accepted')).toBeGreaterThan(codes.length / 5)
-      for (const code of ['fee:above_most@1', 'fee:not_covered@1', 'fee:right_not_shown@1', 'fee:not_by_author@1', 'row:too_little@5']) expect(seen(code), code).toBeGreaterThan(5)
+      for (const code of ['fee:above_most@1', 'fee:not_covered@1', 'fee:not_a_member@1', 'fee:other_number@1', 'fee:right_not_shown@1', 'fee:not_by_author@1', 'row:too_little@5']) expect(seen(code), code).toBeGreaterThan(5)
     })
   })
 

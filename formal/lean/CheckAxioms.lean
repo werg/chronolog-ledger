@@ -30,7 +30,7 @@ def mainTheorems : List Name := [
   ``fuel_bounded, ``fuel_counted, ``shown_counted, ``bound_holds, ``definition_stays, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state,
   ``Allowance.row_roundtrip, ``Allowance.spend_bounds, ``Allowance.spend_zero_unchanged,
-  ``never_dearer, ``refused_leaves_payment, ``no_work_unpaid, ``free_is_shared, ``paid_balance, ``entered_run, ``entered_for_good,
+  ``never_dearer, ``refused_leaves_payment, ``no_work_unpaid, ``free_is_shared, ``agreed_once, ``paid_balance, ``entered_run, ``entered_for_good,
   ``Allowance.spend_same_window_additive, ``Allowance.spend_next_window_resets, ``Allowance.spend_window_cap]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]

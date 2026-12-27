@@ -17,6 +17,8 @@ export const known = new Keys()
 let verify: SignatureVerifier = known.verify
 /** How signatures are checked from now on: for tests that take one for good without its key. */
 export const verifyBy = (how: SignatureVerifier): void => { verify = how }
+/** Whether this is somebody's signature, as ledgers here check it now. */
+export const verifies: SignatureVerifier = (by, message, signature) => verify(by, message, signature)
 /** The same while `f` runs. */
 export function verifying<T>(how: SignatureVerifier, f: () => T): T {
   const before = verify

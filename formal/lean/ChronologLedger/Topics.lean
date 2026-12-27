@@ -14,7 +14,7 @@ inductive Topic where
   | account (id : PrincipalId)
   | admitted (id : Digest32)
   | asset (id : ResourceId)
-  /-- A member of the log: until when their devices are known, and what is used of their share. -/
+  /-- A member of the log: what is used of their share. -/
   | member (id : Digest32)
   | program (ref : Digest32)
   /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
@@ -130,7 +130,6 @@ def toldUses (all : Uses) (b : IntentBody) (tx : Digest32) (looks : List Princip
     let last := asked.eraseDups.length + 1
     let turn := match t with
       | .account id => if lowerHex id ∈ asked then (asked.eraseDups.filter (· < lowerHex id)).length + 1 else 0
-      | .member _ => 0
       | _ => last
     match how, t with
     | .add, _ => ⟨t.name, "add", 0⟩
@@ -142,10 +141,10 @@ def toldUses (all : Uses) (b : IntentBody) (tx : Digest32) (looks : List Princip
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | definitions | devices | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work
+  | balances | definitions | seat | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work | agreed
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
-  | .balances => 1 | .definitions => 2 | .devices => 3 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12
+  | .balances => 1 | .definitions => 2 | .seat => 3 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12 | .agreed => 13
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
 

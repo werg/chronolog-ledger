@@ -42,14 +42,29 @@ structure Seat where
   opens : Option Opens
   number : Nat
   deriving DecidableEq
-/-- How an entry pays. It is under the signature of the entry alone, and nobody else who signs the transaction has to do with it. -/
+/-- Somebody who pays for one transaction, in an entry that another key writes: such as a passkey, for the entries of a page. -/
+structure Agreed_ where
+  by_ : PrincipalId
+  /-- Each is good for one payment. -/
+  number : Nat
+  /-- Over the transaction, the most it may cost and the number (`feePayload`). -/
+  signature : ByteArray
+  deriving DecidableEq
+/-- How an entry pays. It is under the signature of the entry, and nobody else who signs the transaction has to do with it unless they agreed. -/
 structure PaysFee where
   /-- Who wrote the entry. -/
   by_ : PrincipalId
   /-- More than this it never costs. -/
   most : U256
   seat : Option Seat
+  /-- Who pays what is beyond the share. None: whoever wrote the entry. -/
+  agreed : Option Agreed_ := none
   deriving DecidableEq
+/-- Whose money pays what is beyond the share. -/
+def PaysFee.payer (p : PaysFee) : PrincipalId := (p.agreed.map (·.by_)).getD p.by_
+/-- What somebody signs who pays for an entry of somebody else. -/
+def feePayload (logId : Digest32) (domainId : String) (tx : Digest32) (most number : Nat) : Digest32 :=
+  prefixedHash "chronolog-ledger/fee/v1" (logId ++ framedString domainId ++ tx ++ bigEndian 32 most ++ bigEndian 8 number)
 /-- Whether it brings rows of the log that every device has to check first. -/
 def PaysFee.shows (p : PaysFee) : Bool := (p.seat.bind (·.opens)).isSome
 
@@ -63,13 +78,18 @@ structure Right where
 def memberId (seat : Nat) : Digest32 := prefixedHash "chronolog-ledger/member/v1" (bigEndian 4 seat)
 def PaysFee.member (p : PaysFee) (f : Fees) : Option Digest32 := if f.share.isSome then p.seat.map (memberId ·.number) else none
 
-/-- What a paid entry does beside its transaction: it takes from its author, gives to whom the config names, and counts for a member. -/
+/-- What a paid entry does beside its transaction: it takes from whoever pays, gives to whom the config names, and counts for a member, once the account
+    of its author says that they are one. -/
 def feeUses (f : Fees) (p : PaysFee) : Uses :=
-  [(.account p.by_, .write), (.account f.to_, .add)] ++ (p.member f).toList.map (.member ·, .write)
+  [(.account p.payer, .write), (.account f.to_, .add)] ++ (p.member f).toList.flatMap fun m => [(.account p.by_, .write), (.member m, .write)]
 /-- What the rows of a right cost: their proofs, and the signatures under the state they are of. -/
 def rightWork : Nat := 4 * entryWork
-/-- The rows that paying can reach: the money of both, the device, and the share. -/
-def feeRows : Nat := 4
+/-- What an entry counts for how it pays, beside its transaction: what it shows of the log, and the signature of somebody else who pays. -/
+def PaysFee.work (p : PaysFee) : Nat := (if p.shows then rightWork else 0) + if p.agreed.isSome then entryWork else 0
+/-- The rows that paying can reach: the money of both, the seat of the device, the share, and the number of the fee. -/
+def feeRows : Nat := 5
+/-- How far ahead of the last one the number of a fee may be. -/
+def numbersAhead : Nat := 64
 
 namespace Read
 def share (v : CborVal) : Result Share := do
@@ -88,11 +108,14 @@ def opens (v : CborVal) : Result Opens := do
 def seat (v : CborVal) : Result Seat := do
   let [o, n] ← record ["opens", "number"] v | throw invalid
   return ⟨← opt opens o, ← u32 n⟩
+def agreedFee (v : CborVal) : Result Agreed_ := do
+  let [b, n, s] ← record ["by", "number", "signature"] v | throw invalid
+  return ⟨← digest b, ← u64 n, ← signature s⟩
 def paysFee (v : CborVal) : Result PaysFee := do
-  let [b, m, s] ← record ["by", "most", "seat"] v | throw invalid
-  let m ← amount m
-  unless m.val < 2 ^ 128 do throw invalid
-  return ⟨← digest b, m, ← opt seat s⟩
+  let [b, m, s, a] ← record ["by", "most", "seat", "agreed"] v | throw invalid
+  let (b, m, a) := (← digest b, ← amount m, ← opt agreedFee a)
+  unless m.val < 2 ^ 128 ∧ a.all (·.by_ ≠ b) do throw invalid
+  return ⟨b, m, ← opt seat s, a⟩
 end Read
 
 /-! ## Who is a member

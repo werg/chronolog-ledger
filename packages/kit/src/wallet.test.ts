@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { onceId, Payload, onceUntil, toHex, fromHex, Transaction, type Cost, type IntentBody } from '@chronolog-ledger/core'
+import { feePayload, onceId, Payload, onceUntil, toHex, fromHex, Transaction, txId, type Cost, type IntentBody, type SignedFee } from '@chronolog-ledger/core'
+import { verifies } from '@chronolog-ledger/ledger-program/world'
 import { asset, buildIntent, defineAsset, drawUp, formatAmount, parseAmount, pay, swap, unsignedPayload, Wallet, type Approve, type IntentPlan, type IntentReview } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
@@ -78,12 +79,23 @@ describe('a wallet', () => {
     expect(await wallet(work).send(plan)).toBe('sent')
   })
   it('says what it costs to enter it, and passes on that this was agreed to', async () => {
-    const { l, reads, send } = world(), cost: Cost = { asset: new Uint8Array(32), most: 7n }, seen: unknown[] = []
+    const { l, reads, send } = world(), cost: Cost = { asset: new Uint8Array(32), most: 7n, by: a, number: null }, seen: unknown[] = []
     const wallet = new Wallet({ terms: async () => l.ref, ...reads, bound: async p => l.bound(p), cost: async () => cost, submit: async (_, { most }) => { seen.push(most); return 'sent' } }, alice, (_, __, c) => { seen.push(c); return true })
     expect(await wallet.send(send(30n))).toBe('sent')
     // Whoever only signs it pays nothing
     await wallet.sign(drawUp(l.ref, { ...send(30n), once: { id: onceId(null, new Uint8Array(28)) } }).body)
     expect(seen).toEqual([cost, 7n, null])
+  })
+  it('signs that this person pays, where another key enters it', async () => {
+    const { l, reads, send } = world(), cost: Cost = { asset: new Uint8Array(32), most: 7n, by: a, number: 3n }, sent: { most: bigint; fee: SignedFee | null }[] = []
+    let body: IntentBody | null = null
+    const to = (agrees: boolean) => new Wallet({ terms: async () => ({ ...l.ref, author: b }), ...reads, bound: async p => l.bound(p), cost: async (_, payer) => { expect(payer).toEqual(a); return cost }, submit: async (t, o) => { body = t.intent.body; sent.push(o); return 'sent' } }, alice, () => agrees)
+    expect(await to(false).send(send(30n))).toBeNull()
+    expect(sent).toEqual([])
+    expect(await to(true).send(send(30n))).toBe('sent')
+    const { by, most, number, signature } = sent[0]!.fee!
+    expect([by, most, number, sent[0]!.most]).toEqual([a, 7n, 3n, 7n])
+    expect(verifies(a, feePayload(l.ref.logId, l.ref.domainId, txId(body!), 7n, 3n), signature)).toBe(true)
   })
   it('collects the signatures of others, each on their own review', async () => {
     const { l, $, wallet } = world(), eur = asset(TEST_LEDGER, b, { name: 'eur' }), theirs = { resourceId: eur.resourceId, amount: 5n }

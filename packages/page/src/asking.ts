@@ -7,13 +7,13 @@ import { rowPath, type AssetNamed, type TransactionAsked } from './asked.js'
 /** What the ledger doesn't know: which units of a collection it is about, and what the page calls things and people. */
 export interface AskingMore {
   readonly units?: readonly { readonly collection: Uint8Array; readonly unit: Uint8Array }[]
-  /** What it costs at most to enter it (`LedgerSession.cost`). */
+  /** What it costs `who` at most that this device enters it (`LedgerSession.cost`). */
   readonly cost?: Cost | null
   /** By id (hex), of an asset or a person. */
   readonly names?: Readonly<Record<string, string>>
 }
 
-/** `who`: the key that is to sign, by its principal. */
+/** `who`: the key that is to sign or to pay, by its principal. */
 export async function askingFor(app: LogApplicationSession, ledger: LedgerSession, body: IntentBody, who: Uint8Array, { units = [], names = {}, cost = null }: AskingMore = {}): Promise<TransactionAsked> {
   const laid = await Promise.all(body.rows.flatMap(r => r.kind === 'row' ? [toHex(r.rowId)] : []).map(async row => [row, await ledger.row(row)] as const))
   const rows = laid.length === 0 ? null : await app.show(ledger.domain, laid.map(([row]) => ({ path: rowPath(row), taker: null })))

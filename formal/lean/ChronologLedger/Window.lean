@@ -101,12 +101,12 @@ theorem unsigned_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionInt
     rw [mine] at may; exact no may
   · cases hp
 
-/-- What was taken from an account for the entries that its owner wrote. -/
+/-- What was taken from an account for the entries that its owner wrote, or signed that they pay for. -/
 abbrev charged (k : AccountKey) (os : List Owed) : Nat := (os.map fun o => if (o.by_, o.asset) = k then o.due else 0).sum
 
 /-- **Never more than was shown.** Over any history, whoever wrote its transitions and whatever programs answered, a key's balance falls by at most the sum of what the
-    window showed as leaving it, over all that its person said yes to, each once, and by what was taken for the entries that they wrote, which is never
-    more than they said there (`never_dearer`). -/
+    window showed as leaving it, over all that its person said yes to, each once, and by what was taken for the entries that they wrote or signed for, which is never
+    more than they said there (`never_dearer`), and once for each (`agreed_once`). -/
 theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : List Step} {os : List Owed} {s t : LedgerState} {ms : Nat} {yes : List Yes}, Run s txs os t → Good s → Timely s ms →
     Forward ms txs → OnlyWindow who yes txs → balanceOf s.accounts (who, r) ≤ balanceOf t.accounts (who, r) + (yes.map fun v => leaves (who, r) v.lines).sum + charged (who, r) os
   | [], _, _, _, _, _, .nil _, _, _, _, _ => Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)

@@ -2,7 +2,7 @@
 mod common;
 use chronolog_tree::seat::{slots_bytes, Person, NO_END};
 use common::*;
-use ledger::fees::{Fees, Opens, Pays as Paying, Seat, Share};
+use ledger::fees::{Agreed, Fees, Opens, Pays as Paying, Seat, Share, NUMBERS_AHEAD};
 use ledger::ids::member_id;
 use ledger::imports::{PathStep, Right, ShownEntryRow};
 use ledger::program::{Config, ConfigFormat};
@@ -75,14 +75,14 @@ impl Shop {
     }
 }
 fn pays(by: u8, most: u64) -> Option<Paying> {
-    Some(Paying { by: who(by), most: Amount::of(most), seat: None })
+    Some(Paying { by: who(by), most: Amount::of(most), seat: None, agreed: None })
 }
 fn member(by: u8, most: u64, person: Option<(&Person, u8)>) -> Option<Paying> {
     let opens = person.map(|(p, device)| {
         let slots = p.show(&who(device), 4).unwrap();
         Opens { slots: slots_bytes(&slots).into(), until: p.cohorts[0].1, cohort: 4 }
     });
-    Some(Paying { by: who(by), most: Amount::of(most), seat: Some(Seat { opens, number: SEAT }) })
+    Some(Paying { by: who(by), most: Amount::of(most), seat: Some(Seat { opens, number: SEAT }), agreed: None })
 }
 
 #[test]
@@ -136,7 +136,12 @@ fn a_member_has_a_share_whichever_device_writes() {
     let (person, record) = seated(&[ALICE, BOB], NO_END);
     let shown = right(&record, l.now, NO_END);
     // Not before the ledger was shown that she is one
-    assert_eq!(l.enter(ALICE, 1, member(ALICE, 0, None), None, |_| {}).code, "fee:above_most");
+    let before = l.state;
+    let x = l.enter(ALICE, 1, member(ALICE, 0, None), None, |_| {});
+    assert_eq!((x.code.as_str(), x.lasts), ("fee:not_a_member", false));
+    // Nor does whoever names a seat of somebody else pay instead
+    assert_eq!(l.enter(BOB, 1, member(BOB, 100_000, None), None, |_| {}).code, "fee:not_a_member");
+    assert_eq!(l.state, before);
     let x = l.enter(ALICE, 1, member(ALICE, 0, Some((&person, ALICE))), Some(shown.clone()), |_| {});
     assert_eq!((x.code.as_str(), l.used(), l.has(TILL)), ("accepted", x.fuel, 0));
     // From then on without showing it, for less
@@ -144,12 +149,14 @@ fn a_member_has_a_share_whichever_device_writes() {
     assert_eq!((y.code.as_str(), y.fuel + ledger::work::RIGHT, l.used()), ("accepted", x.fuel, x.fuel + y.fuel));
     // Her other device has to be shown once too, and uses the same share up; the rest costs money, and no more than was said
     let left = 40_000 - x.fuel - y.fuel;
-    let v = l.enter(BOB, 1, member(BOB, 100_000, None), None, |_| {});
-    assert_eq!((v.code.as_str(), l.used(), l.has(TILL)), ("accepted", 40_000 - left, u128::from(v.fuel)));
-    let due = v.fuel + ledger::work::RIGHT - left;
+    assert_eq!(l.enter(BOB, 1, member(BOB, 100_000, None), None, |_| {}).code, "fee:not_a_member");
+    let mut tried = Shop { world: World::new(double), place: l.place.clone(), ..l };
+    std::mem::swap(&mut tried.world, &mut l.world);
+    let due = tried.enter(BOB, 1, member(BOB, 100_000, Some((&person, BOB))), Some(shown.clone()), |_| {}).fuel - left;
+    std::mem::swap(&mut tried.world, &mut l.world);
     assert_eq!(l.enter(BOB, 1, member(BOB, due - 1, Some((&person, BOB))), Some(shown.clone()), |_| {}).code, "fee:above_most");
     let z = l.enter(BOB, 1, member(BOB, due, Some((&person, BOB))), Some(shown), |_| {});
-    assert_eq!((z.code.as_str(), l.used(), l.has(TILL)), ("accepted", 40_000, u128::from(v.fuel + due)));
+    assert_eq!((z.code.as_str(), l.used(), l.has(TILL)), ("accepted", 40_000, u128::from(due)));
     assert_eq!(l.enter(ALICE, 1, member(ALICE, 0, None), None, |_| {}).code, "fee:above_most");
     // The next day it is whole again, also for what is refused
     l.now += DAY;
@@ -165,10 +172,10 @@ fn whoever_left_the_log_has_no_share_and_all_their_money() {
     l.now += 7 * DAY;
     assert_eq!(l.enter(ALICE, 1, member(ALICE, 0, None), None, |_| {}).code, "accepted");
     l.now += 1;
-    assert_eq!(l.enter(ALICE, 1, member(ALICE, 0, None), None, |_| {}).code, "fee:above_most");
+    assert_eq!(l.enter(ALICE, 1, member(ALICE, 100_000, None), None, |_| {}).code, "fee:not_a_member");
     // The old word of the log does not help again
-    assert_eq!(l.enter(ALICE, 1, member(ALICE, 0, Some((&person, ALICE))), Some(shown), |_| {}).code, "fee:above_most");
-    assert_eq!(l.enter(ALICE, 1, member(ALICE, 100_000, None), None, |_| {}).code, "accepted");
+    assert_eq!(l.enter(ALICE, 1, member(ALICE, 0, Some((&person, ALICE))), Some(shown), |_| {}).code, "fee:not_a_member");
+    assert_eq!(l.enter(ALICE, 1, pays(ALICE, 100_000), None, |_| {}).code, "accepted");
 }
 #[test]
 fn only_what_the_log_says_makes_a_member() {
@@ -194,10 +201,70 @@ fn only_what_the_log_says_makes_a_member() {
     assert_eq!(says(member(ALICE, 0, Some((&hers, ALICE))), None), "fee:right_not_shown");
     assert_eq!(says(member(ALICE, 0, None), Some(good.clone())), "fee:right_not_shown");
     // Somebody whose time in that cohort is over, by the cohort or by their own
-    assert_eq!(says(member(ALICE, 0, Some((&hers, ALICE))), Some(right(&record, now, minute - 1))), "fee:above_most");
+    assert_eq!(says(member(ALICE, 0, Some((&hers, ALICE))), Some(right(&record, now, minute - 1))), "fee:not_a_member");
     let (over, record) = seated(&[ALICE], minute - 1);
-    assert_eq!(says(member(ALICE, 0, Some((&over, ALICE))), Some(right(&record, now, NO_END))), "fee:above_most");
+    assert_eq!(says(member(ALICE, 0, Some((&over, ALICE))), Some(right(&record, now, NO_END))), "fee:not_a_member");
     assert_eq!(says(member(ALICE, 0, Some((&hers, ALICE))), Some(good)), "accepted");
+}
+/// What `payer` signs for the entry that `by` writes of the next transaction of the shop.
+fn agreed(l: &Shop, by: u8, payer: u8, most: u64, number: u64, n: u64) -> Option<Paying> {
+    let mut body = plan(ALICE, l.once + 1);
+    body.rows = vec![free(who(ALICE), gold())];
+    body.takes = vec![take(who(ALICE), 0, n, Goes::One { id: who(BOB) })];
+    let mut paying = pays(by, most)?;
+    let none = Agreed { by: who(payer), number, signature: decode(&encode(&bytes(&sign(&who(payer), &[0; 32])))).unwrap() };
+    let message = none.message(&body.log_id, &body.domain_id, &body.tx_id(), &paying);
+    paying.agreed = Some(Agreed { signature: decode(&encode(&bytes(&sign(&who(payer), &message)))).unwrap(), ..none });
+    Some(paying)
+}
+#[test]
+fn somebody_else_pays_by_a_signature_that_counts_once() {
+    let mut l = Shop::new(Some(fees(2, 1)));
+    // 3 has nothing, and writes what alice signed; bob pays for it
+    let paying = agreed(&l, 3, BOB, 100_000, 0, 100);
+    let x = l.enter(3, 100, paying.clone(), None, |_| {});
+    let due = u128::from(2 * x.fuel);
+    assert_eq!((x.code.as_str(), l.has(ALICE), l.has(BOB), l.has(TILL)), ("accepted", 1_000_000 - 100, 1_000_000 + 100 - due, due));
+    let before = l.state;
+    // For that transaction only, and for as much as he said
+    let y = l.enter(3, 100, paying.clone(), None, |_| {});
+    assert_eq!((y.code.as_str(), y.lasts), ("fee:not_agreed", true));
+    let mut more = agreed(&l, 3, BOB, 100_000, 1, 100);
+    more.as_mut().unwrap().most = Amount::of(200_000);
+    assert_eq!(l.enter(3, 100, more, None, |_| {}).code, "fee:not_agreed");
+    // Neither a number that was, nor one far off
+    for number in [0, 1 + NUMBERS_AHEAD, u64::MAX] {
+        let paying = agreed(&l, 3, BOB, 100_000, number, 100);
+        let y = l.enter(3, 100, paying, None, |_| {});
+        assert_eq!((y.code.as_str(), y.lasts), ("fee:other_number", false));
+    }
+    assert_eq!(l.state, before);
+    // What is refused is paid too, and its number is gone with it: nobody can bring it again and again
+    let paying = agreed(&l, 3, BOB, 100_000, 5, 5_000_000);
+    let had = l.has(BOB);
+    let z = l.enter(3, 5_000_000, paying.clone(), None, |_| {});
+    assert_eq!((z.code.as_str(), l.has(BOB)), ("row:too_little", had - u128::from(2 * z.fuel)));
+    l.once -= 1;
+    assert_eq!(l.enter(3, 5_000_000, paying, None, |_| {}).code, "fee:other_number");
+    let paying = agreed(&l, 3, BOB, 100_000, 6, 1);
+    assert_eq!(l.enter(3, 1, paying, None, |_| {}).code, "accepted");
+}
+#[test]
+fn a_share_goes_before_the_money_of_somebody_else() {
+    let mut l = Shop::new(Some(fees(1, 20_000)));
+    let (person, record) = seated(&[ALICE], NO_END);
+    let shown = right(&record, l.now, NO_END);
+    let seat = |mut paying: Option<Paying>, person| { paying.as_mut().unwrap().seat = member(ALICE, 0, person).unwrap().seat; paying };
+    let paying = agreed(&l, ALICE, BOB, 100_000, 0, 1);
+    let x = l.enter(ALICE, 1, seat(paying, Some((&person, ALICE))), Some(shown), |_| {});
+    let due = x.fuel - 20_000;
+    assert_eq!((x.code.as_str(), l.used(), l.has(TILL), l.has(BOB)), ("accepted", 20_000, u128::from(due), 1_000_001 - u128::from(due)));
+    // Where the share is enough, no number is used up
+    l.now += DAY;
+    let paying = agreed(&l, ALICE, BOB, 0, 1, 1);
+    assert_eq!(l.enter(ALICE, 1, seat(paying, None), None, |_| {}).code, "accepted");
+    let row = l.row(Topic::Account(who(BOB)), Table::Agreed, &[]);
+    assert_eq!(row, Some(1u64.to_le_bytes().to_vec()));
 }
 #[test]
 fn a_ledger_that_takes_no_fees_takes_none() {
@@ -224,5 +291,7 @@ fn a_config_says_only_what_can_be_kept() {
     assert!(!of(Fees { price: Amount::from_u128(u128::MAX), ..fees(1, 1) }, 10));
     assert!(of(Fees { price: Amount::from_u128(u128::MAX), ..fees(1, 1) }, 1));
     let share = |change: fn(&mut Share)| { let mut f = fees(1, 1); change(f.share.as_mut().unwrap()); f };
+    // The signers of a log renew what they say of its members once a day, and may be late with it
+    assert!(of(share(|s| s.lasts_ms = 3 * DAY), 10) && !of(share(|s| s.lasts_ms = 3 * DAY - 1), 10));
     assert!(!of(share(|s| s.window_ms = 0), 10) && !of(share(|s| s.lasts_ms = 0), 10) && !of(share(|s| s.window_ms = 31_622_400_001), 10));
 }

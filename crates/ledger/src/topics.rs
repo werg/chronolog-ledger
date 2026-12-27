@@ -142,9 +142,10 @@ impl Uses {
             note(Topic::Supply(id), How::Write);
         }
         if let Some((fees, pays)) = paid {
-            note(account(&pays.by), How::Write);
+            note(account(pays.payer()), How::Write);
             note(account(&fees.to), How::Add);
             if let Some(member) = pays.member(fees) {
+                note(account(&pays.by), How::Write);
                 note(member, How::Write);
             }
         }
@@ -161,7 +162,7 @@ impl Uses {
         self.all.iter().map(|(topic, how)| (topic, *how))
     }
     /// In the order of their names. First come the accounts of its signers and whoever pays, then the things it asks one after the other, so that no two wait for each other, and
-    /// then all else together: what can't go through keeps nobody else waiting.
+    /// then all else together: what can't go through keeps nobody else waiting. So whoever names the seat of somebody else holds up only themselves.
     ///
     /// Programs and assets never change once they are there (`fixed`). Whoever has enough has enough with more as well (`spend`), but what a thing does with more, or
     /// whoever looks at an account, nobody can say beforehand.
@@ -177,7 +178,6 @@ impl Uses {
             let turn = match topic {
                 _ if !matches!(how, "write" | "spend") => 0,
                 Topic::Account(id) => self.asked.iter().position(|asked| asked == id).map_or(0, |i| i + 1),
-                Topic::Member(_) => 0,
                 _ => self.asked.len() + 1,
             };
             Told { name: topic.name(), how, turn: turn as u64 }
