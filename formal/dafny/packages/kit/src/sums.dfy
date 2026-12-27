@@ -10,7 +10,7 @@ function JSTruncDiv(a: int, b: int): int
   if (a < 0) != (b < 0) then -q else q
 }
 
-datatype Move = Move(was: bool, is_: bool, amount: int)
+datatype Move = Move(what: string, was: bool, is_: bool, amount: int)
 
 function unvested(total: int, startMs: int, cliffMs: int, endMs: int, nowMs: int): int
   requires (total >= 0)
@@ -173,7 +173,7 @@ lemma reputation_ensures(jobs: int, late: int, passes: int, fails: int, slashes:
   if trials != 0 { LemmaDivIsOrdered(good * 10000, trials * 10000, trials); LemmaDivMultiplesVanish(10000, trials); LemmaMulIsCommutative(trials, 10000); LemmaDivPosIsPos(good * 10000, trials); }
 }
 
-function wentOut(moves: seq<Move>, n: int): int
+function wentOut(moves: seq<Move>, what: string, n: int): int
   requires (0 <= n)
   requires (n <= |moves|)
   decreases n
@@ -181,10 +181,10 @@ function wentOut(moves: seq<Move>, n: int): int
   if (n == 0) then
     0
   else
-    (wentOut(moves, (n - 1)) + (if (moves[(n - 1)].was && !(moves[(n - 1)].is_)) then moves[(n - 1)].amount else 0))
+    (wentOut(moves, what, (n - 1)) + (if (((moves[(n - 1)].what == what) && moves[(n - 1)].was) && !(moves[(n - 1)].is_)) then moves[(n - 1)].amount else 0))
 }
 
-function cameIn(moves: seq<Move>, n: int): int
+function cameIn(moves: seq<Move>, what: string, n: int): int
   requires (0 <= n)
   requires (n <= |moves|)
   decreases n
@@ -192,23 +192,34 @@ function cameIn(moves: seq<Move>, n: int): int
   if (n == 0) then
     0
   else
-    (cameIn(moves, (n - 1)) + (if (!(moves[(n - 1)].was) && moves[(n - 1)].is_) then moves[(n - 1)].amount else 0))
+    (cameIn(moves, what, (n - 1)) + (if (((moves[(n - 1)].what == what) && !(moves[(n - 1)].was)) && moves[(n - 1)].is_) then moves[(n - 1)].amount else 0))
+}
+
+function among(list: seq<string>, what: string, n: int): bool
+  requires (0 <= n)
+  requires (n <= |list|)
+  decreases n
+{
+  if (n == 0) then
+    false
+  else
+    ((list[(n - 1)] == what) || among(list, what, (n - 1)))
 }
 
 const AUCTION_PRICE_SCALE: int := 1000000
 
-method net(moves: seq<Move>) returns (res: int)
-  ensures (res == (cameIn(moves, |moves|) - wentOut(moves, |moves|)))
+method net(moves: seq<Move>, what: string) returns (res: int)
+  ensures (res == (cameIn(moves, what, |moves|) - wentOut(moves, what, |moves|)))
 {
   var sum := 0;
   var i := 0;
   while (i < |moves|)
     invariant (0 <= i)
     invariant (i <= |moves|)
-    invariant (sum == (cameIn(moves, i) - wentOut(moves, i)))
+    invariant (sum == (cameIn(moves, what, i) - wentOut(moves, what, i)))
   {
     var m := moves[i];
-    if (m.was != m.is_) {
+    if ((m.what == what) && (m.was != m.is_)) {
       sum := (if m.was then (sum - m.amount) else (sum + m.amount));
     }
     i := (i + 1);
@@ -288,4 +299,47 @@ lemma InPartsNeverCheaper(a: nat, b: nat, per: int, least: nat)
   if k > m + n { LemmaMulInequality(m + n + 1, k, per); LemmaMulIsDistributiveAddOtherWay(per, m + n, 1); }
   LemmaMulInequality(k, m + n, least);
   LemmaMulIsDistributiveAddOtherWay(least, m, n);
+}
+
+// Whatever is among some strings is among them still when more follow, and nothing else comes to be among the first ones.
+lemma AmongFirst(a: seq<string>, b: seq<string>, what: string, n: nat)
+  requires n <= |a| && n <= |b| && a[..n] == b[..n]
+  ensures among(a, what, n) == among(b, what, n)
+{
+  if n > 0 { assert a[n - 1] == a[..n][n - 1] == b[..n][n - 1] == b[n - 1]; assert a[..n - 1] == a[..n][..n - 1] == b[..n][..n - 1] == b[..n - 1]; AmongFirst(a, b, what, n - 1); }
+}
+lemma AmongGrows(a: seq<string>, b: seq<string>)
+  requires a == b || (|b| == |a| + 1 && b[..|a|] == a)
+  ensures forall what: string :: among(a, what, |a|) ==> among(b, what, |b|)
+  ensures forall what: string, k: nat :: k <= |a| ==> among(a, what, k) == among(b, what, k)
+{
+  forall what: string, k: nat | k <= |a| ensures among(a, what, k) == among(b, what, k) {
+    assert a[..k] == b[..k];
+    AmongFirst(a, b, what, k);
+  }
+}
+
+method assetsOf(moves: seq<Move>) returns (res: seq<string>)
+  ensures forall i: nat :: ((i < |moves|) ==> among(res, moves[i].what, |res|))
+  ensures forall k: nat :: ((k < |res|) ==> !(among(res, res[k], k)))
+{
+  var all: seq<string> := [];
+  var i := 0;
+  while (i < |moves|)
+    invariant (0 <= i)
+    invariant (i <= |moves|)
+    invariant forall n: nat :: ((n < i) ==> among(all, moves[n].what, |all|))
+    invariant forall k: nat :: ((k < |all|) ==> !(among(all, all[k], k)))
+  {
+    var what := moves[i].what;
+    ghost var before := all;
+    var i_t0 := among(all, what, |all|);
+    if !(i_t0) {
+      all := (all + [what]);
+    }
+    // `all` now, and as it was before this line
+    AmongGrows(before, all);
+    i := (i + 1);
+  }
+  return all;
 }

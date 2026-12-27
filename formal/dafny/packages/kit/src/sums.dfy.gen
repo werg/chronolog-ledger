@@ -7,7 +7,7 @@ function JSTruncDiv(a: int, b: int): int
   if (a < 0) != (b < 0) then -q else q
 }
 
-datatype Move = Move(was: bool, is_: bool, amount: int)
+datatype Move = Move(what: string, was: bool, is_: bool, amount: int)
 
 function unvested(total: int, startMs: int, cliffMs: int, endMs: int, nowMs: int): int
   requires (total >= 0)
@@ -151,7 +151,7 @@ lemma reputation_ensures(jobs: int, late: int, passes: int, fails: int, slashes:
 {
 }
 
-function wentOut(moves: seq<Move>, n: int): int
+function wentOut(moves: seq<Move>, what: string, n: int): int
   requires (0 <= n)
   requires (n <= |moves|)
   decreases n
@@ -159,10 +159,10 @@ function wentOut(moves: seq<Move>, n: int): int
   if (n == 0) then
     0
   else
-    (wentOut(moves, (n - 1)) + (if (moves[(n - 1)].was && !(moves[(n - 1)].is_)) then moves[(n - 1)].amount else 0))
+    (wentOut(moves, what, (n - 1)) + (if (((moves[(n - 1)].what == what) && moves[(n - 1)].was) && !(moves[(n - 1)].is_)) then moves[(n - 1)].amount else 0))
 }
 
-function cameIn(moves: seq<Move>, n: int): int
+function cameIn(moves: seq<Move>, what: string, n: int): int
   requires (0 <= n)
   requires (n <= |moves|)
   decreases n
@@ -170,26 +170,59 @@ function cameIn(moves: seq<Move>, n: int): int
   if (n == 0) then
     0
   else
-    (cameIn(moves, (n - 1)) + (if (!(moves[(n - 1)].was) && moves[(n - 1)].is_) then moves[(n - 1)].amount else 0))
+    (cameIn(moves, what, (n - 1)) + (if (((moves[(n - 1)].what == what) && !(moves[(n - 1)].was)) && moves[(n - 1)].is_) then moves[(n - 1)].amount else 0))
+}
+
+function among(list: seq<string>, what: string, n: int): bool
+  requires (0 <= n)
+  requires (n <= |list|)
+  decreases n
+{
+  if (n == 0) then
+    false
+  else
+    ((list[(n - 1)] == what) || among(list, what, (n - 1)))
 }
 
 const AUCTION_PRICE_SCALE: int := 1000000
 
-method net(moves: seq<Move>) returns (res: int)
-  ensures (res == (cameIn(moves, |moves|) - wentOut(moves, |moves|)))
+method net(moves: seq<Move>, what: string) returns (res: int)
+  ensures (res == (cameIn(moves, what, |moves|) - wentOut(moves, what, |moves|)))
 {
   var sum := 0;
   var i := 0;
   while (i < |moves|)
     invariant (0 <= i)
     invariant (i <= |moves|)
-    invariant (sum == (cameIn(moves, i) - wentOut(moves, i)))
+    invariant (sum == (cameIn(moves, what, i) - wentOut(moves, what, i)))
   {
     var m := moves[i];
-    if (m.was != m.is_) {
+    if ((m.what == what) && (m.was != m.is_)) {
       sum := (if m.was then (sum - m.amount) else (sum + m.amount));
     }
     i := (i + 1);
   }
   return sum;
+}
+
+method assetsOf(moves: seq<Move>) returns (res: seq<string>)
+  ensures forall i: nat :: ((i < |moves|) ==> among(res, moves[i].what, |res|))
+  ensures forall k: nat :: ((k < |res|) ==> !(among(res, res[k], k)))
+{
+  var all: seq<string> := [];
+  var i := 0;
+  while (i < |moves|)
+    invariant (0 <= i)
+    invariant (i <= |moves|)
+    invariant forall n: nat :: ((n < i) ==> among(all, moves[n].what, |all|))
+    invariant forall k: nat :: ((k < |all|) ==> !(among(all, all[k], k)))
+  {
+    var what := moves[i].what;
+    var i_t0 := among(all, what, |all|);
+    if !(i_t0) {
+      all := (all + [what]);
+    }
+    i := (i + 1);
+  }
+  return all;
 }

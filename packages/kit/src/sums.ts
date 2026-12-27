@@ -75,34 +75,57 @@ export function reputation(jobs: bigint, late: bigint, passes: bigint, fails: bi
   return base > less ? base - less : 0n
 }
 
-/** One line of a transaction, for one asset and one person: whether it was theirs before, and whether it is afterwards. */
-export interface Move { readonly was: boolean; readonly is: boolean; readonly amount: bigint }
-/** What leaves them in the first `n` lines, each line for itself. */
-export function wentOut(moves: readonly Move[], n: number): bigint {
+/** One line of a transaction for one person: of what it is, whether it was theirs before, and whether it is afterwards. */
+export interface Move { readonly what: string; readonly was: boolean; readonly is: boolean; readonly amount: bigint }
+/** What leaves them of `what` in the first `n` lines, each line for itself. */
+export function wentOut(moves: readonly Move[], what: string, n: number): bigint {
   //@ verify
   //@ requires 0 <= n && n <= moves.length
   //@ decreases n
   if (n === 0) return 0n
-  return wentOut(moves, n - 1) + (moves[n - 1]!.was && !moves[n - 1]!.is ? moves[n - 1]!.amount : 0n)
+  return wentOut(moves, what, n - 1) + (moves[n - 1]!.what === what && moves[n - 1]!.was && !moves[n - 1]!.is ? moves[n - 1]!.amount : 0n)
 }
-/** What comes to them in the first `n` lines, each line for itself. */
-export function cameIn(moves: readonly Move[], n: number): bigint {
+/** What comes to them of `what` in the first `n` lines, each line for itself. */
+export function cameIn(moves: readonly Move[], what: string, n: number): bigint {
   //@ verify
   //@ requires 0 <= n && n <= moves.length
   //@ decreases n
   if (n === 0) return 0n
-  return cameIn(moves, n - 1) + (!moves[n - 1]!.was && moves[n - 1]!.is ? moves[n - 1]!.amount : 0n)
+  return cameIn(moves, what, n - 1) + (moves[n - 1]!.what === what && !moves[n - 1]!.was && moves[n - 1]!.is ? moves[n - 1]!.amount : 0n)
 }
-/** What the lines of one asset come to for somebody, as an approval shows it: what comes less what leaves, over all of them, and nothing for what only goes round among their own. */
-export function net(moves: readonly Move[]): bigint {
+/** What the lines of one asset come to for somebody: what comes less what leaves, over all of them, and nothing for what only goes round among their own. */
+export function net(moves: readonly Move[], what: string): bigint {
   //@ verify
-  //@ ensures \result === cameIn(moves, moves.length) - wentOut(moves, moves.length)
+  //@ ensures \result === cameIn(moves, what, moves.length) - wentOut(moves, what, moves.length)
   let sum = 0n
   for (let i = 0; i < moves.length; i++) {
     //@ invariant 0 <= i && i <= moves.length
-    //@ invariant sum === cameIn(moves, i) - wentOut(moves, i)
+    //@ invariant sum === cameIn(moves, what, i) - wentOut(moves, what, i)
     const m = moves[i]!
-    if (m.was !== m.is) sum = m.was ? sum - m.amount : sum + m.amount
+    if (m.what === what && m.was !== m.is) sum = m.was ? sum - m.amount : sum + m.amount
   }
   return sum
+}
+/** Whether `what` is among the first `n` of them. */
+export function among(list: readonly string[], what: string, n: number): boolean {
+  //@ verify
+  //@ requires 0 <= n && n <= list.length
+  //@ decreases n
+  if (n === 0) return false
+  return list[n - 1] === what || among(list, what, n - 1)
+}
+/** Of what all the lines are, each asset once. So an approval that shows `net` of each of them leaves no line out and counts none twice. */
+export function assetsOf(moves: readonly Move[]): string[] {
+  //@ verify
+  //@ ensures forall(i: nat, i < moves.length ==> among(\result, moves[i].what, \result.length))
+  //@ ensures forall(k: nat, k < \result.length ==> !among(\result, \result[k], k))
+  let all: string[] = []
+  for (let i = 0; i < moves.length; i++) {
+    //@ invariant 0 <= i && i <= moves.length
+    //@ invariant forall(n: nat, n < i ==> among(all, moves[n].what, all.length))
+    //@ invariant forall(k: nat, k < all.length ==> !among(all, all[k], k))
+    const what = moves[i]!.what
+    if (!among(all, what, all.length)) all = [...all, what]
+  }
+  return all
 }

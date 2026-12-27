@@ -212,7 +212,7 @@ Decided:
 4. A ledger is on the `authored-order` or the `settled-sequence` lane, as whoever makes its log chooses (§3.4). Replaces: authored order only, until upstream has the other lane.
 5. **One state commitment.** The ledger's state lies in Chronolog's state tree, and the root over its topics is the commitment. The ledger keeps none of its own.
 6. **Times, not heights.** Every limit in a ledger is a time in the authors' milliseconds, and a state shown of another ledger says up to which one it has everything. No ledger type has a height, an epoch or the number of a batch.
-7. **Flat member consensus.** Forced inclusion lists (FOCIL) are unnecessary under flat member consensus and are dropped; sealed entries for flat member consensus remain open (§5.1).
+7. **Inclusion.** Where the members order by themselves nobody proposes a batch, so nobody can leave something out of one, and lists of what has to be in it are not needed there. Where a committee orders, they are an option, designed and not built ([Spec 10 §8](10-MEMBER-CONSENSUS.md)). Sealed entries for members who order by themselves are open (§5.1).
 
 Open:
 
