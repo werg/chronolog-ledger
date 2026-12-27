@@ -4,6 +4,7 @@ import {
 } from '@chronolog-ledger/core'
 import { accountOf } from './accounts.js'
 import { signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Thing } from './intent.js'
+import { bondRequired } from './sums.js'
 
 /**
  * A market for computation (`crates/contracts/compute`, Spec 23): the plans, statements and state of its contract.
@@ -282,51 +283,6 @@ export function commitOptimisticOutput(params: {
     sha256(params.proofBytes),
     params.salt,
   )
-}
-
-/* ---- Deterministic billing, SLA, slashing & reputation math (mirrors `crates/contracts/compute_sla`) ---- */
-
-export function billTokens(
-  tokensUsed: bigint,
-  maxTokens: bigint,
-  pricePer1k: bigint,
-  escrow: bigint,
-): { readonly providerPay: bigint; readonly buyerRefund: bigint } | null {
-  if (tokensUsed < 0n || maxTokens < 0n || pricePer1k < 0n || escrow < 0n || tokensUsed > maxTokens) return null
-  const raw = tokensUsed * pricePer1k
-  const cost = raw === 0n ? 0n : (raw - 1n) / 1_000n + 1n
-  if (cost > escrow) return null
-  return { providerPay: cost, buyerRefund: escrow - cost }
-}
-
-export function applyLatencySla(
-  providerPay: bigint,
-  buyerRefund: bigint,
-  elapsedMs: bigint,
-  slaMs: bigint,
-  penaltyBps: bigint,
-): { readonly providerPay: bigint; readonly buyerRefund: bigint } {
-  if (elapsedMs <= slaMs || penaltyBps <= 0n || providerPay <= 0n) return { providerPay, buyerRefund }
-  const clamped = penaltyBps > 10_000n ? 10_000n : penaltyBps
-  const penalty = (providerPay * clamped) / 10_000n
-  return { providerPay: providerPay - penalty, buyerRefund: buyerRefund + penalty }
-}
-
-export function bondRequired(escrow: bigint, bondMultiplierBps: bigint): bigint {
-  if (escrow <= 0n || bondMultiplierBps <= 0n) return 0n
-  const raw = escrow * bondMultiplierBps
-  return (raw - 1n) / 10_000n + 1n
-}
-
-export function slashSplit(
-  bondLocked: bigint,
-  escrow: bigint,
-  challengerBps: bigint,
-): { readonly buyerPayout: bigint; readonly challengerReward: bigint; readonly providerRemainder: bigint } {
-  const clamped = challengerBps > 10_000n ? 10_000n : challengerBps < 0n ? 0n : challengerBps
-  const challengerReward = (bondLocked * clamped) / 10_000n
-  const buyerComp = bondLocked - challengerReward
-  return { buyerPayout: escrow + buyerComp, challengerReward, providerRemainder: 0n }
 }
 
 /** Pure integer provider reputation score (`0n..=10_000n` bps), matching `compute_sla::reputation_bps`. */

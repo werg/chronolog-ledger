@@ -1,7 +1,7 @@
 import { sha256, utf8 } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
 import {
-  applyLatencySla, billTokens, bondRequired, buildFingerprintAudit, challengeJob, computeJobId,
+  buildFingerprintAudit, challengeJob, computeJobId,
   commitOptimisticOutput, commitOutput, commitPrompt, ComputeDisputeVerdict, ComputeJob,
   ComputeMarketConfig, ComputeProvider, deliverJob, effectiveBondBps, finalizeJob,
   FingerprintAudit,
@@ -10,10 +10,11 @@ import {
   PromptCommitment, providerKey, recordFingerprintAudit, refundExpiredJob,
   registerProvider, reputationBps, resolveComputeDispute, settleTier1Job,
   signComputeDisputeVerdict, signFingerprintAudit, signTeeComputeAttestation,
-  signZkComputeReceipt, slashSplit, TeeComputeAttestation, verdictFromFingerprintAudit,
+  signZkComputeReceipt, TeeComputeAttestation, verdictFromFingerprintAudit,
   withdrawBond, ZkComputeReceipt, type ProviderOffer,
 } from './compute.js'
 import type { Thing } from './intent.js'
+import { applyLatencySla, billTokens, bondRequired, slashSplit } from './sums.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
 const [buyer, provider, challenger, arbitrator] = ['buyer', 'provider', 'challenger', 'arbitrator'].map(testSigner) as [

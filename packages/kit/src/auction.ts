@@ -1,6 +1,7 @@
 import { codec, concatBytes, fixedBytes, prefixedHash, utf8, type Of } from '@chronolog-ledger/core'
 import { accountOf } from './accounts.js'
 import type { Asking, IntentPlan, Party, Thing } from './intent.js'
+import { dividedUp } from './sums.js'
 
 /**
  * Sealed bids for one lot, and one price for everybody who wins (`crates/contracts/solver_auction`, Spec 26 §3).
@@ -88,7 +89,7 @@ export type SolverAuctionWish = Of<typeof SolverAuctionWish>
 
 /** Exact ceiling payment `ceil(quantity * maxPriceNum / AUCTION_PRICE_SCALE)`, matching `auction::ceil_cost`. */
 export function ceilBidCost(quantity: bigint, maxPriceNum: bigint): bigint {
-  return (quantity * maxPriceNum + (AUCTION_PRICE_SCALE - 1n)) / AUCTION_PRICE_SCALE
+  return dividedUp(quantity * maxPriceNum, AUCTION_PRICE_SCALE)
 }
 
 /**

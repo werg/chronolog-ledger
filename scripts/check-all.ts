@@ -251,6 +251,7 @@ const tools = [
   need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)', join(root, 'crates')),
   need('java', ['-version'], 'java (for TLC)'),
   need('sha256sum', ['--version'], 'sha256sum (wasm:check)'),
+  ...share ? [] : [`dafny ${need('dafny', ['--version'], 'dafny (its release from GitHub, with z3 in it)')}`],
 ]
 // What turns the contracts' Rust into Lean, for the proofs about them (scripts/contracts.sh)
 if (!share) for (const name of ['AENEAS', 'AENEAS_LEAN'] as const) if (!existsSync(env[name] ?? '')) fail(`missing tool: ${name} has to name a folder, see scripts/contracts.sh`)
@@ -346,6 +347,25 @@ async function checkContracts(): Promise<void> {
   ok('contracts', `built; proved about the Rust itself: ${r.out.trim().split('\n').filter(l => / theorems$/.test(l)).sort().join(', ')}`)
 }
 
+// --- laws of our TypeScript --------------------------------------------------------------------
+/** Each file with `//@ verify` is translated anew and its laws are proved by Dafny, with the additions of `formal/dafny`. LemmaScript refuses axioms, assumptions and lemmas without a proof there. */
+async function checkSums(): Promise<void> {
+  const files = need('git', ['ls-files', '-co', '--exclude-standard', '-z', '*.ts', '*.tsx'], 'git').split('\0').filter(f => f !== '' && existsSync(join(root, f)) && /^\s*\/\/@ verify$/m.test(readFileSync(join(root, f), 'utf8')))
+  if (files.length === 0) fail('dafny: no file with `//@ verify`')
+  const proved = await Promise.all(files.map(async file => {
+    const source = readFileSync(join(root, file), 'utf8')
+    if (/^.*\/\/@\s*(assume|extern|skip|havoc|autohavoc|impure)\b/m.test(source)) fail(`dafny: ${file} assumes something instead of proving it`)
+    const generated = join(root, 'formal/dafny', file.replace(/\.tsx?$/, '.dfy.gen'))
+    const before = existsSync(generated) ? readFileSync(generated, 'utf8') : ''
+    const r = await run('node', ['node_modules/lemmascript/tools/dist/lsc.js', 'check', '--backend=dafny', file])
+    const count = Number(/verifier finished with (\d+) verified, 0 errors$/m.exec(r.out)?.[1] ?? 0)
+    if (r.status !== 0 || count === 0) fail(`dafny: ${file}\n${r.out.slice(-6000)}`)
+    if (readFileSync(generated, 'utf8') !== before) fail(`dafny: ${generated} was not that of ${file}; it is now, look at it and commit it`)
+    return `${file} ${count} obligations`
+  }))
+  ok('dafny', `proved about the TypeScript itself: ${proved.sort().join(', ')}`)
+}
+
 // --- TLC ---------------------------------------------------------------------------------------
 async function checkModels(): Promise<void> {
   const cache = process.env.CHRONOLOG_LEDGER_CACHE ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'chronolog-ledger')
@@ -420,7 +440,7 @@ async function checkModels(): Promise<void> {
   ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…) and TLA-ts agree: ${tlcResults.join('; ')}`)
 }
 
-const code = (): Promise<void>[] => [checkTypes(), checkLean().then(checkTests), checkWasm(), checkContracts()]
+const code = (): Promise<void>[] => [checkTypes(), checkLean().then(checkTests), checkWasm(), checkContracts(), checkSums()]
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
 console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
 for (const r of results) console.log(`  ok  ${r}`)

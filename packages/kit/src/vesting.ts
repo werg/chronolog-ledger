@@ -2,6 +2,7 @@ import { codec, utf8, type Of } from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
 import { accountOf } from './accounts.js'
 import type { Asking, IntentPlan, Party, Thing } from './intent.js'
+import { unvested } from './sums.js'
 
 /**
  * Something that becomes somebody's over time (`crates/contracts/vesting`): nothing before `cliffMs`, evenly from `startMs` on, all of it at `endMs`. With all three
@@ -29,4 +30,4 @@ export function cancelVesting(at: Thing, t: VestingTerms, by: Speaking): IntentP
   return asked(at, t, 'cancel', t.canceller, by)
 }
 /** How much of it nobody can have yet, as the contract counts it. */
-export const unvestedAt = (t: VestingTerms, nowMs: bigint): bigint => nowMs >= t.endMs ? 0n : nowMs < t.cliffMs || nowMs <= t.startMs ? t.total : t.total - t.total * (nowMs - t.startMs) / (t.endMs - t.startMs)
+export const unvestedAt = (t: VestingTerms, nowMs: bigint): bigint => unvested(t.total, t.startMs, t.cliffMs, t.endMs, nowMs)

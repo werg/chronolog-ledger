@@ -3,3 +3,7 @@ packages:
   - 'conformance'
   - 'bench'
   - 'examples/*'
+# LemmaScript's tools that ask a language model, with the cloud SDKs these need: no proof does
+overrides:
+  'lemmascript>lemmascript-claimcheck': '-'
+  'lemmascript>lemmascript-guard': '-'
