@@ -10,6 +10,8 @@ function JSTruncDiv(a: int, b: int): int
   if (a < 0) != (b < 0) then -q else q
 }
 
+datatype Move = Move(was: bool, is_: bool, amount: int)
+
 function unvested(total: int, startMs: int, cliffMs: int, endMs: int, nowMs: int): int
   requires (total >= 0)
   requires (startMs <= cliffMs)
@@ -171,7 +173,48 @@ lemma reputation_ensures(jobs: int, late: int, passes: int, fails: int, slashes:
   if trials != 0 { LemmaDivIsOrdered(good * 10000, trials * 10000, trials); LemmaDivMultiplesVanish(10000, trials); LemmaMulIsCommutative(trials, 10000); LemmaDivPosIsPos(good * 10000, trials); }
 }
 
+function wentOut(moves: seq<Move>, n: int): int
+  requires (0 <= n)
+  requires (n <= |moves|)
+  decreases n
+{
+  if (n == 0) then
+    0
+  else
+    (wentOut(moves, (n - 1)) + (if (moves[(n - 1)].was && !(moves[(n - 1)].is_)) then moves[(n - 1)].amount else 0))
+}
+
+function cameIn(moves: seq<Move>, n: int): int
+  requires (0 <= n)
+  requires (n <= |moves|)
+  decreases n
+{
+  if (n == 0) then
+    0
+  else
+    (cameIn(moves, (n - 1)) + (if (!(moves[(n - 1)].was) && moves[(n - 1)].is_) then moves[(n - 1)].amount else 0))
+}
+
 const AUCTION_PRICE_SCALE: int := 1000000
+
+method net(moves: seq<Move>) returns (res: int)
+  ensures (res == (cameIn(moves, |moves|) - wentOut(moves, |moves|)))
+{
+  var sum := 0;
+  var i := 0;
+  while (i < |moves|)
+    invariant (0 <= i)
+    invariant (i <= |moves|)
+    invariant (sum == (cameIn(moves, i) - wentOut(moves, i)))
+  {
+    var m := moves[i];
+    if (m.was != m.is_) {
+      sum := (if m.was then (sum - m.amount) else (sum + m.amount));
+    }
+    i := (i + 1);
+  }
+  return sum;
+}
 
 // The contracts work in parts, to have room for any total (crates/contracts). What follows says that they come to the same numbers.
 

@@ -32,6 +32,8 @@ choice! { Wish {
     Answer = "answer" { claims: Claims = "claims" },
     /// `payee` gets as much over there. Should it never arrive, `refund` has it again. `name`: 32 random bytes not in use here.
     Deposit = "deposit" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount", refund: Id = "refund" },
+    /// It arrived, as is shown here, so nobody needs its row any more.
+    Arrived = "arrived" { name: Id = "name" },
     /// To whom exit `name` names.
     Pay = "pay" { name: Id = "name" },
     Close = "close" {},
@@ -113,6 +115,16 @@ fn answer(q: &Question) -> Result<Yes, No> {
             let e: Exit = decode(said(x, &c.thing, &key)?).map_err(|_| MALFORMED)?;
             yes.give(q.mine(&v.asset)?, e.amount.low(), Goes::One { id: e.to });
             yes.put(paid, &1u64);
+        }
+        (Wish::Arrived { name }, Some(c)) => {
+            let key = row_of(IN, &name);
+            let (row, Some(_)) = q.own::<Deposit>(&key)? else { return Err(MALFORMED) };
+            let x = shown(q)?;
+            // It can't go back from now on. So the last state is none in which it hadn't arrived yet, and whoever has the claims is in it
+            let s = v.peer.sees(q, x)?;
+            v.note(q, s)?;
+            said(x, &c.thing, &key)?;
+            yes.drop(row);
         }
         (Wish::Show {}, Some(_)) => {
             let s = v.peer.sees(q, shown(q)?)?;

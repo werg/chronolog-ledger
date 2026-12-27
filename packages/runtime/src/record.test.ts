@@ -2,13 +2,13 @@ import { expect, it } from 'vitest'
 import { reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex } from '@chronolog-ledger/core'
 import { asset, keySigner, pay, signTransition } from '@chronolog-ledger/kit'
-import { createLedgerLog, createLogIdentity, exportRecord, LEDGER_DOMAIN, loadLedgerProgram, openLedger, personal, replayRecord } from './index.js'
+import { createLedgerLog, createLogIdentity, exportRecord, LEDGER_DOMAIN, loadLedgerProgram, openLedger, members, replayRecord } from './index.js'
 import { onceNo } from './ordered.fixture.js'
 import { enter, genesisOf, give } from './testing.js'
 
 it('replays a ledger from its record alone, beside a domain that guests write in', async () => {
   const clock = { t: 1_000 }, now = () => clock.t, alice = createLogIdentity(), bob = keySigner(createLogIdentity())
-  const { genesis, entries } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...personal(alice.publicKeyHex), domains: [{ domain: 'notes', topics: ['notes'] }],
+  const { genesis, entries } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...members({ one: alice.publicKeyHex }), domains: [{ domain: 'notes', topics: ['notes'] }],
     initialAuthority: [{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'topic:notes' }] })
   const ledger = await openLedger({ genesis, identity: alice, now }), other = await openLedger({ genesis, identity: createLogIdentity(), now })
   await give(ledger, entries)

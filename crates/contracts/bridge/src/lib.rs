@@ -29,6 +29,8 @@ pub const STANDS: &[u8] = b"stands";
 
 /// The rows that go across: what was brought into a vault (`in/`), what is to be paid out of it (`out/`),
 /// and on a closed vault who already took their claim balance (`left/`).
+///
+/// Whoever takes such a row leaves a mark under the same name, which stays for good. So it is taken once, and once the mark is shown to whoever wrote the row, they drop it.
 pub const IN: &[u8] = b"in/";
 pub const OUT: &[u8] = b"out/";
 pub const LEFT: &[u8] = b"left/";

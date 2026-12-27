@@ -67,6 +67,19 @@ describe('a ledger that its members settle', () => {
     expect(await net.run(70_000, everywhere(all, id, 'final'))).toBe(true)
   }, 240_000)
 
+  it('says after one exchange that a payment lasts, and of none while an earlier one, for which there was too little, could still go through', async () => {
+    const { net, clock, all, send, balances } = await ledger(5, 5, FIXED - 180_000)
+    // In the hour in which the program was bound, a payment lasts only once the log's authority is final past it
+    await pass(net, clock, NEXT + 60_000)
+    const much = await send(0, 1, 130n), some = await send(0, 1, 60n), other = await send(2, 1, 10n), ids = [much, some, other]
+    await net.exchange()
+    expect(await net.run(5_000, () => all.every(r => ids.every(id => r.status(id) === 'accepted') && r.lasts(other)))).toBe(true)
+    // 40 more for the payer, dated before both, would let the first one through and leave too little for the second
+    for (const r of all) expect([r.outcome(much), r.outcome(some), r.lasts(much), r.lasts(some)]).toEqual(['row:too_little', 'accepted', false, false])
+    expect(await net.run(70_000, () => all.every(r => r.lasts(some)))).toBe(true)
+    expect(await balances(all[0]!)).toEqual([40n, 170n, 90n, 100n, 100n])
+  }, 240_000)
+
   it('pays the same money once, also where it is spent on two devices at the same time; payments that cross all count', async () => {
     const { net, clock, all, people, open, send, balances } = await ledger(5), twin = await open(people[0]!, new MemoryBytesStore())
     net.linkAll(twin, all[1]!)

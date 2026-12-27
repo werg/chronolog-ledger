@@ -7,7 +7,7 @@ import { fromLane, piecesCost } from './sums.js'
  * What somebody sets aside or offers (Spec 17 §2): a row of theirs that says itself how it may leave. It stays theirs, the kernel looks after its terms, and no
  * contract is asked. An allowance, a hold, a deposit, an offer, an order, a standing offer to lend: they differ only in the terms.
  */
-type Until = RowTerms['until']
+export type Until = RowTerms['until']
 /** Days from the one on which a row is laid, or a day. */
 export const forDays = (n: number | bigint): Until => ({ kind: 'days', number: BigInt(n) })
 export const DAY_MS = 86_400_000n

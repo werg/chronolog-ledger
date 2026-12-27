@@ -20,7 +20,7 @@ import {
   newOnce, newVault, pay, payExit, peerOf, showState, signTransition, sourceBy, takeClaim, VAULT_KEY, VaultBook, type IntentPlan, type LedgerTerms, type Thing,
 } from '@chronolog-ledger/kit'
 import {
-  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadContract, loadLedgerProgram, openLedger, market, reconcilePeerSessions, showsOf, type SettlementPolicy,
+  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadContract, loadLedgerProgram, openLedger, members as validatedBy, reconcilePeerSessions, showsOf, type SettlementPolicy,
 } from '@chronolog-ledger/runtime'
 import { beginning, enter, genesisOf, give } from '@chronolog-ledger/runtime/testing'
 import type { LogSession } from '@chronolog/peer-session'
@@ -37,7 +37,7 @@ const QUIET_MS = 1_000
 /** One page log with a ledger, which goes by `clock`, a replica for each of `parties` (the first owns the log) and each committee member. */
 async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[], members: readonly LogIdentity[]) {
   const [owner, ...others] = parties
-  const windows = { quietMs: QUIET_MS, intervalMs: 0 }, preset = market(members.map(m => ({ key: m.publicKeyHex })))
+  const windows = { quietMs: QUIET_MS, intervalMs: 0 }, preset = validatedBy({ committee: members.map(m => ({ key: m.publicKeyHex })) })
   const within = (policy: typeof preset.ledgerFinality) => ({ ...policy as SettlementPolicy & object, ...windows })
   const { genesis, entries } = createLedgerLog({ creator: owner!, createdAtMs: clock.t, finality: within(preset.finality), ledgerFinality: within(preset.ledgerFinality), initialAuthority: others.flatMap(o => admitAs(o.id, 'writer')) })
   const program = await loadLedgerProgram()

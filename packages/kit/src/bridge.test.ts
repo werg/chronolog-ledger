@@ -3,7 +3,7 @@ import { balanceKey, sha256, stateKey, utf8, type RowKey } from '@chronolog-ledg
 import { acting, group, newAccount, noteKey, rules } from './account.js'
 import { pay } from './accounts.js'
 import {
-  answerFor, beginClaims, bridgeSource, claimAsset, CLAIMS_KEY, ClaimsBook, closeVault, deposit, enterClaims, inKey, isBridge, leaveClaims,
+  answerFor, arrived, beginClaims, bridgeSource, claimAsset, CLAIMS_KEY, ClaimsBook, closeVault, deposit, enterClaims, exitPaid, inKey, isBridge, leaveClaims,
   newVault, outKey, payExit, peerOf, randomBridgeName, returnDeposit, showState, sourceBy, STANDS_KEY, ShownState, takeClaim, VAULT_KEY, VaultBook, type Deposit, type Word,
 } from './bridge.js'
 import type { Thing } from './intent.js'
@@ -89,6 +89,32 @@ describe('a bridge', () => {
     const wrong = w.overThere([stateKey(note!, noteKey('x'))])
     expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, wrong))).toBe('ask:no(8)')
     expect(w.home.outcome(payExit(w.vault, w.v, name(2), B))).toBe('ask:no(1)')
+  })
+  it('drops a row once the other side is shown to have taken it, and never pays it twice', () => {
+    const w = new World().open(), key = stateKey(w.vault.thing, outKey(name(1)))
+    w.pays(1, 100n)
+    expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)])))).toBe('ask:no(8)')
+    const row = w.atHome([stateKey(w.vault.thing, inKey(name(1)))])
+    w.enters(1, 100n)
+    expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)], null)))).toBe('ask:no(3)')
+    w.home.apply(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)])))
+    expect([w.home.state.said(w.vault.thing, inKey(name(1))), w.v.latest!.throughMs]).toEqual([null, w.away.now])
+    // The name is used up over there, whatever is shown
+    expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, row))).toBe('ask:no(2)')
+    both(w, 2_000n)
+    w.leaves(1, 40n)
+    const exit = w.overThere([w.exitKey(1)]), last = w.copy()
+    expect(w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))).toBe('ask:no(8)')
+    w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
+    w.away.apply(exitPaid(w.claims, w.b, name(1), w.atHome([key])))
+    expect(w.away.state.said(w.claims.thing, outKey(name(1)))).toBeNull()
+    expect([w.home.outcome(payExit(w.vault, w.v, name(1), B, exit)), w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))]).toEqual(['ask:no(2)', 'ask:no(2)'])
+    // And a vault that closes later still has enough for everybody
+    w.home.now += DAY
+    w.home.apply(closeVault(w.vault, w.v))
+    w.home.now += 7n * DAY
+    w.home.apply(takeClaim(w.vault, w.v, B, B, { signers: [B] }, w.overThere([balanceKey(B, w.claim.resourceId)], null, last)))
+    expect(w.has(w.vault.thing)).toBe(0n)
   })
   it('believes only the source it names, and no state from the future', () => {
     const w = new World().open()

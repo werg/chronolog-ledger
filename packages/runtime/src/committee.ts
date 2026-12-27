@@ -7,7 +7,7 @@ export type SeatOptions = Omit<CommitteeMemberOptions, 'domain' | 'engine'>
 export type { Seat }
 
 /**
- * Take the seat of this replica's ordering key in the committee that orders its ledger (`replicated`, `consensus`), and in
+ * Take the seat of this replica's ordering key in the committee that orders its ledger (`agreed`, with several), and in
  * every later one that key is in. What it votes for stands in the replica's journal first (`LedgerSessionOptions.signing`), which must outlast the
  * process: a member that forgets could vote twice at one height. A single orderer has no seat: it settles by `runMember` alone. Node only.
  */

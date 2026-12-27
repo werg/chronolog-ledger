@@ -192,6 +192,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobs"
+version = "0.1.0"
+dependencies = [
+ "contract",
+]
+
+[[package]]
+name = "leaving"
+version = "0.1.0"
+
+[[package]]
 name = "ledger"
 version = "0.1.0"
 dependencies = [
@@ -243,6 +254,7 @@ name = "market"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "leaving",
  "pool",
 ]
 

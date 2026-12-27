@@ -8,7 +8,7 @@ type ShowRowsOptions = Parameters<LogSession['showRows']>[3]
 import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
-  admitAs, consensus, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, openLedger, ordered, replicated, type LedgerProfile, type LedgerSession, type Orderer,
+  admitAs, agreed, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, openLedger, type LedgerProfile, type LedgerSession, type Orderer,
 } from './index.js'
 import { historyOf, takeHistory } from './history.js'
 import { enter, genesisOf, give, LedgerNetwork, ManualClock } from './testing.js'
@@ -22,11 +22,11 @@ export const QUIET = 1_000
 export const TIMES = { quietMs: QUIET, intervalMs: 0 }
 /** Who orders a test's ledger. */
 export interface Kind { readonly name: string; readonly members: number; readonly profile: (members: readonly Orderer[], owner: string) => LedgerProfile; readonly seats: boolean }
-export const ONE: Kind = { name: 'one orderer', members: 1, seats: false, profile: ([one]) => ordered(one!, TIMES) }
-export const CRASH: Kind = { name: 'a crash-tolerant committee of 3', members: 3, seats: true, profile: members => replicated(members, TIMES) }
+export const ONE: Kind = { name: 'one orderer', members: 1, seats: false, profile: ([one]) => agreed([one!], TIMES) }
+export const CRASH: Kind = { name: 'a crash-tolerant committee of 3', members: 3, seats: true, profile: members => agreed(members, { ...TIMES, mayLie: false }) }
 /** A Byzantine committee with these weights. */
 export const byzantine = (...weights: number[]): Kind => ({ name: `a Byzantine committee of ${weights.length}`, members: weights.length, seats: true,
-  profile: members => consensus(members.map((m, i) => ({ ...m, weight: weights[i]! })), TIMES) })
+  profile: members => agreed(members.map((m, i) => ({ ...m, weight: weights[i]! })), TIMES) })
 export const BFT = byzantine(1, 1, 1, 1)
 /** The same on a log that its owner governs, and whose authority it makes final: the members only order the ledger. */
 export const OWNED: Kind = { ...BFT, profile: (members, owner) => ({ ...BFT.profile(members, owner), authorityFinality: notaryPolicy(owner, TIMES), signers: undefined }) }

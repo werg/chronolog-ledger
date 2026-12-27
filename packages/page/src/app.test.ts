@@ -8,7 +8,7 @@ import { connectLogApplication, createLog, LogApplicationSession, LogService, ty
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, sha256, thingId, toHex, topic, txId } from '@chronolog-ledger/core'
-import { asset, BOOK_KEY, drawUp, forDays, handBack, leavePool, newOnce, newPool, openPool, pay, PoolBook, purse, sell, trade, type IntentPlan } from '@chronolog-ledger/kit'
+import { asset, BOOK_KEY, collect, drawUp, forDays, handBack, leavePool, newOnce, newPool, openPool, pay, PoolBook, PoolTicket, purse, sell, ticketKey, trade, USUAL_LIMIT, type IntentPlan } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadContract, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
@@ -294,10 +294,10 @@ describe('on a ledger', () => {
     closing.push(() => it.close())
     const terms = { logId: ref.logId, domainId: ref.domainId, author: who[0] }, free = async () => (await ledger.balances(who[0])).get(toHex(usd.resourceId))
     /** What a press gave to sign has to be what the kit makes of `plan`. Then the ledger does it, and the app hears of it. */
-    const goes = async (step: GuardStepResult, plan: IntentPlan): Promise<void> => {
+    const goes = async (step: GuardStepResult, plan: IntentPlan | ((once: Uint8Array) => IntentPlan)): Promise<void> => {
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
       const once = newOnce(2)
-      expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...plan, once: { id: once } }).body)))
+      expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...typeof plan === 'function' ? plan(once) : plan, once: { id: once } }).body)))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('This device has the key itself') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)
@@ -372,9 +372,9 @@ describe('on a ledger', () => {
     expect((await ledger.submit({ intent: { body: opened.body, signatures: [null] } }, { commandId: toHex(opened.body.once.id), keys: [ada.publicKey], approved: txId(opened.body) })).outcome).toBe('accepted')
     await app.sync()
 
-    let convicted = false
+    let convicted = false, pool = poolId
     const world = await ofPool(async () => ({
-      poolId, poolProgram: market.id,
+      poolId: pool, poolProgram: market.id,
       assetA: { name: 'points', asset: points.resourceId },
       assetB: { name: 'gold', asset: gold.resourceId },
       people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }],
@@ -390,10 +390,10 @@ describe('on a ledger', () => {
       const { id, sentence } = it.guard.pendingSheet!
       return await it.guard.confirm('tab', id, ++it.press, ['sheet', onSheet(sentence)])
     }
-    const goes = async (step: GuardStepResult, plan: IntentPlan): Promise<void> => {
+    const goes = async (step: GuardStepResult, plan: IntentPlan | ((once: Uint8Array) => IntentPlan)): Promise<void> => {
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
       const once = newOnce(2)
-      expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...plan, once: { id: once } }).body)))
+      expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...typeof plan === 'function' ? plan(once) : plan, once: { id: once } }).body)))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)
@@ -423,5 +423,29 @@ describe('on a ledger', () => {
     expect(myShares).toBeGreaterThan(0n)
     await goes(await onSheetFirst(await it.click('Leave pool'), 'Leave pool'), leavePool({ thing: poolId, program: market.id }, bookAfterSwap, who[0], myShares))
     expect(await ledger.read({ kind: 'balance', owner: poolId, resourceId: points.resourceId }, { kind: 'balance', owner: poolId, resourceId: gold.resourceId })).toEqual([0n, 0n])
+
+    // 3. A pool that lets half of it go in a day: leaving waits under the entry's own name, and what is through is collected
+    const second = drawUp(terms, { ...newPool(market.id, who[0]), once: { id: newOnce() } })
+    expect((await ledger.submit({ intent: { body: second.body, signatures: [null] } }, { commandId: toHex(second.body.once.id), keys: [ada.publicKey], approved: txId(second.body) })).outcome).toBe('accepted')
+    const slow = { thing: thingId(txId(second.body), 0), program: market.id }, slowShare = asset(ref, slow.thing, { name: 'slow-share', decimals: 2 })
+    const begun = drawUp(terms, { ...openPool(slow, slowShare, who[0], [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }], { ...USUAL_LIMIT, days: 2 }), once: { id: newOnce() } })
+    expect((await ledger.submit({ intent: { body: begun.body, signatures: [null] } }, { commandId: toHex(begun.body.once.id), keys: [ada.publicKey], approved: txId(begun.body) })).outcome).toBe('accepted')
+    ;[pool, convicted] = [slow.thing, false]
+    await it.told((await world.known())!)
+    const slowBook = async () => PoolBook.decode((await ledger.read({ kind: 'state', thing: slow.thing, rowKey: BOOK_KEY }))[0]!), atFirst = await slowBook()
+    const sheet = await it.click('Leave pool')
+    expect(JSON.stringify(sheet)).toContain('in turn, within 2 days')
+    const left = await onSheetFirst(sheet, 'Leave pool')
+    await goes(left, once => leavePool(slow, atFirst, who[0], 1000n, once))
+    expect([...it.places.keys()].flatMap(p => textsOf(it.places, p))).toContain('Coming to you')
+    expect([offered(it.places).includes('Collect'), (await slowBook()).limit!.lines.map(l => l.through)]).toEqual([false, [500n, 500n]])
+    // An app that is told too early that it is through sends what the kit would, and the pool refuses it
+    const early = (await world.known())!, state = early.state as { waiting: { ticket: string } }, ticket = fromHex(state.waiting.ticket)
+    await it.told({ ...early, state: { ...state, waiting: { ...state.waiting, ready: true } } })
+    const step = await onSheetFirst(await it.click('Collect'), 'Collect from pool'), once = newOnce(2), book = await slowBook()
+    if (step?.kind !== 'send') throw new Error('It was not sent')
+    const waits = PoolTicket.decode((await ledger.read({ kind: 'state', thing: slow.thing, rowKey: ticketKey(ticket) }))[0]!)
+    expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp(terms, { ...collect(slow, book, ticket, waits, who[0]), once: { id: once } }).body)))
+    expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toContain('no(7)')
   }, 60_000)
 })

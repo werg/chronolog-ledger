@@ -64,7 +64,7 @@ export interface LedgerCalls {
   asking(id: string, who: Uint8Array, more?: AskingMore): Promise<TransactionAsked>
   decline(id: string): Promise<void>
   /** Whether a written transition still stands and is final. */
-  fact(factId: string): Promise<{ readonly status: string; readonly outcome: string | null }>
+  fact(factId: string): Promise<{ readonly status: string; readonly outcome: string | null; /** Whether what it did stays: say "paid" from then on. */ readonly lasts: boolean }>
   /** What was shown as final here and is not, because the ledger's committee certified two histories; null when it did not. */
   dispute(): Promise<Dispute | null>
   /** Who can change the rules here, how long everybody sees it before, and what is decided and waits. */
@@ -144,7 +144,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
         return await askingFor(app, ledger, waits.body, who, { ...more, cost: waits.drawn && await ledger.cost(unsignedPayload(await ledger.terms(), waits.drawn), who) })
       },
       async decline(id) { waiting.delete(id) },
-      async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null } },
+      async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null, lasts: ledger.lasts(factId) } },
       async dispute() { return ledger.dispute() },
       async rules() { return { ...ledger.rulesStand, hash: rulesHash(ledger.rules) } },
     }

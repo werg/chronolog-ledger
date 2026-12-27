@@ -3,8 +3,8 @@
  * payment are Lean's (`Pay.rules`). The key signs just these, which `ledger.submit` holds to the name of what is in the entry, and nothing else (`OnLedger.OnlyMade`).
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { assetId, equalBytes, feePayload, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, type Cost, type SignedFee } from '@chronolog-ledger/core'
-import { AccountRules, BOOK_KEY, formatAmount, group, newOnce, PoolBook, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
+import { assetId, equalBytes, feePayload, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, type Cost, type SignedFee, utf8 } from '@chronolog-ledger/core'
+import { AccountRules, BOOK_KEY, formatAmount, group, isReady, newOnce, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
 import { LedgerSession, NoticeWatch, transitionPayload, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
 import { CONFIRM, type Confirm, type MakeWorld } from '@chronolog-ledger/ui/device'
 import { TRANSACTION } from './asked.js'
@@ -251,19 +251,26 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
         { kind: 'balance' as const, owner: me, resourceId: of.assetA.asset },
         { kind: 'balance' as const, owner: me, resourceId: of.assetB.asset },
         { kind: 'balance' as const, owner: me, resourceId: book.share },
-        { kind: 'balance' as const, owner: of.poolId, resourceId: of.assetA.asset },
-        { kind: 'balance' as const, owner: of.poolId, resourceId: of.assetB.asset },
       ]
       const has = await ledger.read(...asked), final = await ledger.readFinal(...asked)
       const fin = (i: number) => nat(final.kind === 'final' ? final.answers[i]! : 0n)
       const meName = of.people.find(p => equalBytes(p.key, me))?.name ?? 'You'
+      // What I have coming: whatever is through, or else what is through next
+      const out = toHex(utf8('out')), today = BigInt(Math.floor(Date.now() / 86_400_000))
+      const mine = book.limit ? [...await ledger.stateOf(of.poolId)].filter(([key]) => key.startsWith(out)).map(([key, row]) => ({ ticket: key.slice(out.length), waits: PoolTicket.decode(row) }))
+        .filter(x => equalBytes(x.waits.payee, me)).map(x => ({ ...x, ready: isReady(book, x.waits, today) })).sort((a, b) => Number(b.ready) - Number(a.ready) || Number(a.waits.day - b.waits.day)) : []
+      const first = mine[0], { dispute, change } = news(), next = book.limit?.next
+      // Another program of the pool is told of in the same place as another set of rules, which comes first
+      const planned = next ? `From ${new Date(Number(next.dueMs)).toISOString().slice(0, 10)} on this pool can get another program. Whoever leaves before is paid by the one it has now.` : null
       return { me: toHex(me), state: {
         logId: toHex(logId), domainId, meKey: toHex(me), meName,
+        waitDays: book.limit && nat(BigInt(book.limit.limit.days)),
+        waiting: first ? { ticket: first.ticket, getsA: nat(first.waits.gets[0]!), getsB: nat(first.waits.gets[1]!), by_: new Date(Number(first.waits.day) * 86_400_000).toISOString().slice(0, 10), ready: first.ready } : null,
         poolId: toHex(of.poolId), poolProgram: toHex(of.poolProgram),
-        assetA: { name: of.assetA.name, asset: toHex(of.assetA.asset), poolHas: nat(has[3]!), myHas: nat(has[0]!), myFinal: fin(0) },
-        assetB: { name: of.assetB.name, asset: toHex(of.assetB.asset), poolHas: nat(has[4]!), myHas: nat(has[1]!), myFinal: fin(1) },
+        assetA: { name: of.assetA.name, asset: toHex(of.assetA.asset), poolHas: nat(book.has[0]!), myHas: nat(has[0]!), myFinal: fin(0) },
+        assetB: { name: of.assetB.name, asset: toHex(of.assetB.asset), poolHas: nat(book.has[1]!), myHas: nat(has[1]!), myFinal: fin(1) },
         shareAsset: toHex(book.share), totalShares: nat(book.shares), myShares: nat(has[2]!), myFinalShares: fin(2),
-        ...news(), convicted: Boolean(of.convicted),
+        dispute, change: change ?? planned, convicted: Boolean(of.convicted),
       } }
     },
   }

@@ -74,3 +74,35 @@ export function reputation(jobs: bigint, late: bigint, passes: bigint, fails: bi
   const base = trials === 0n ? 5_000n : good * 10_000n / trials, less = slashes * 2_500n + fails * 2_000n
   return base > less ? base - less : 0n
 }
+
+/** One line of a transaction, for one asset and one person: whether it was theirs before, and whether it is afterwards. */
+export interface Move { readonly was: boolean; readonly is: boolean; readonly amount: bigint }
+/** What leaves them in the first `n` lines, each line for itself. */
+export function wentOut(moves: readonly Move[], n: number): bigint {
+  //@ verify
+  //@ requires 0 <= n && n <= moves.length
+  //@ decreases n
+  if (n === 0) return 0n
+  return wentOut(moves, n - 1) + (moves[n - 1]!.was && !moves[n - 1]!.is ? moves[n - 1]!.amount : 0n)
+}
+/** What comes to them in the first `n` lines, each line for itself. */
+export function cameIn(moves: readonly Move[], n: number): bigint {
+  //@ verify
+  //@ requires 0 <= n && n <= moves.length
+  //@ decreases n
+  if (n === 0) return 0n
+  return cameIn(moves, n - 1) + (!moves[n - 1]!.was && moves[n - 1]!.is ? moves[n - 1]!.amount : 0n)
+}
+/** What the lines of one asset come to for somebody, as an approval shows it: what comes less what leaves, over all of them, and nothing for what only goes round among their own. */
+export function net(moves: readonly Move[]): bigint {
+  //@ verify
+  //@ ensures \result === cameIn(moves, moves.length) - wentOut(moves, moves.length)
+  let sum = 0n
+  for (let i = 0; i < moves.length; i++) {
+    //@ invariant 0 <= i && i <= moves.length
+    //@ invariant sum === cameIn(moves, i) - wentOut(moves, i)
+    const m = moves[i]!
+    if (m.was !== m.is) sum = m.was ? sum - m.amount : sum + m.amount
+  }
+  return sum
+}

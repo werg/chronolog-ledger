@@ -129,7 +129,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 1. Devices, permissions and helpers, as above.
 2. *Settled on 2026-12-24:* an object could lie with a holder *and* have a guard program. Now there are only rows and things with a program.
 3. A vault's own check knows eight kinds of facts (Spec 07 §8.2), because it knows what a person is. With writers it would need balance, writers, program, and what was carried out or sent.
-4. The guards against "twice" are three and a bit (Spec 15 §2). Whether a place in a history can be the guard for a signature too, so that running numbers go, is *not thought through*: an entry carried inside another one has no place of its own.
+4. *Settled on 2026-12-27:* the guards against "twice" were three and a bit. An entry in the log is the guard for a signature, so there are no running numbers. Who pays for an entry that others write signs that by itself, with a number of its own (Spec 15 §2).
 ## Before anything is built
 
 1. A hostile writer in the model. *First answer: no,* so only my own keys write often, and a change of who may write comes first. Both come from a search over the steps of one topic. The model with several topics has to take them in, with proposers who let rounds run out.

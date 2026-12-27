@@ -15,6 +15,8 @@ choice! { Wish {
     Enter = "enter" { name: Id = "name" },
     /// Somebody gives theirs back, so that the vault pays `payee`. `name`: 32 random bytes not in use here.
     Leave = "leave" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount" },
+    /// The vault has paid it, as is shown here, so nobody needs its row any more.
+    Paid = "paid" { name: Id = "name" },
 } }
 
 contract::program!(answer);
@@ -47,6 +49,14 @@ fn answer(q: &Question) -> Result<Yes, No> {
             }
             yes.want(b.asset, amount.low());
             yes.put(row, &Exit { to: payee, amount });
+        }
+        (Wish::Paid { name }, Some(b)) => {
+            let key = row_of(OUT, &name);
+            let (row, Some(_)) = q.own::<Exit>(&key)? else { return Err(MALFORMED) };
+            let x = shown(q)?;
+            b.peer.sees(q, x)?;
+            said(x, &b.vault, &key)?;
+            yes.drop(row);
         }
         _ => return Err(MALFORMED),
     }

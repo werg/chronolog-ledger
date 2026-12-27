@@ -1,0 +1,5 @@
+[package]
+name = "leaving"
+version = "0.1.0"
+edition = "2021"
+description = "The base of whatever lets go only so much a day: a queue that nobody can jump, and who may stop everything else"

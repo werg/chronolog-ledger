@@ -1,7 +1,7 @@
 /** What `scripts/package.ts` runs against the packed archive alone: a payment, a contract, the program a log takes and every entry. */
 import { encodeBalance, fromHex, LEDGER_DOMAIN, ledgerConfig, LedgerSession, Payload, toHex, Transaction } from '@chronolog/ledger'
 import { ESCROW_RIGHTS, rightKey, byRight, escrow, pay, setAside } from '@chronolog/ledger/kit'
-import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerProgram, openLedger, personal, ResultChecker } from '@chronolog/ledger/node'
+import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerProgram, openLedger, members, ResultChecker } from '@chronolog/ledger/node'
 import {
   balanceKey, boundOf, enter, entered, firstFalseStep, History, isSo, LedgerState, markKey, rowKey, rulesOf, stateKey, stepEntered, stepLeaf, topic,
   type Entered, type HeldStep, type Outcome, type Row, type RowKey, type ShownFinding,
@@ -40,7 +40,7 @@ const _checkTypes: _CheckProgramTypes | null = null
 void _checkTypes
 
 // The same rules on a log, as the program that its members run
-const owner = createLogIdentity(), { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: Date.now(), ...personal(owner.publicKeyHex), initialAuthority: admitAs(createLogIdentity().id, 'writer') })
+const owner = createLogIdentity(), { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: Date.now(), ...members({ one: owner.publicKeyHex }), initialAuthority: admitAs(createLogIdentity().id, 'writer') })
 const replica = await openLedger({ genesis, identity: owner })
 await replica.session.ingestPeerEntries('authority', entries.map(e => e.entry), { keys: entries.flatMap(e => e.keys) })
 need(await replica.refusal() === 'LEDGER_UNBOUND', 'a log has a ledger that nobody made')

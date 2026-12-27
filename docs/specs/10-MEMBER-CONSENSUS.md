@@ -4,15 +4,15 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 
 | Part | State |
 | :-- | :-- |
-| Signed chains, and closings that come by themselves (Chronolog's anchors, `market` in `packages/runtime/src/profiles.ts`) | Built |
+| Signed chains, and closings that come by themselves (Chronolog's anchors, `members({ committee })` in `packages/runtime/src/profiles.ts`) | Built |
 | Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`) | Built |
 | In or out by topic, in one exchange (section 3) | Built. A ledger uses it with the preset `members` (`packages/runtime/src/profiles.ts`). In its tests (`members.test.ts`, five and six devices on one machine) a payment counts after one vote of each, money spent on two devices at once is paid once, an escrow is settled like a payment, and a new device comes to the same state from the entries alone. A model of several topics and the Lean go with it |
 | What settles a disagreement (one chain of settlements for each group, by Malachite) | Built and running (`place-voter.ts`) |
 | Presence that runs out (section 5) | Built, without a service (Chronolog's `signers: { present }`, `member-draw.ts`, `member-call.ts`), and part of the preset (`oneLiarIn` default 20, counted among enrolled devices active in the last 7 days; optional `groups`). Devices stand once (`stands`) with a hash chain and show a 32-byte number at the call over links or the relay; `present` carries one bit per asked device and the openers' numbers. Checked in TLA+ (`formal/tla/Presence.tla`) |
 | Groups and the draw | Built and running in sessions in Chronolog, without a service (`member-draw.ts`, `member-groups.ts`), asking at most 2,048 people per period and cutting those present into topic groups. Who may open a number is checked in TLA+ (`formal/tla/Draw.tla`), the counts are calculated. One device reading the votes of 1,000 members on 1,000 open topics takes 0.5 ms a vote |
 | Votes by tag, to the own group only (section 6) | Built in Chronolog (`log-session-tags.ts`), over links and, for whom none leads to, the service's relay. From 16 voters on, both place votes and time closings travel by 16-byte tag with one signed vote per hour standing for all of them (57 kB vs 1,055 kB per closing at 100 voters) |
-| Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
-| Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
+| Final by account | Built: a payment *lasts* after about one exchange (`LedgerSession.lasts`, [14-TOPICS.md](14-TOPICS.md) §6) |
+| Option: agreement on batches (`agreed`, Malachite in Chronolog) | Built |
 | Option: what the next batch must contain, entries ordered while sealed | Design. The counting is proven (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small committees (`formal/tla/ForcedInclusion.tla`) |
 
 > **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when persons are built.
@@ -464,7 +464,7 @@ When it is final in the payer's history, and the balance that is final covers th
 
 ## 8. Option: an agreed order
 
-`consensus` puts a ledger on Chronolog's lane for agreed batches: members propose batches in turn and vote, with more than two thirds of the weight. A payment is final with its batch, about a second after the members have it. It suits a small committee that is always on. It has no presence and no shards, and stands still when a third is away. This section is about what a batch must contain.
+`agreed` puts a ledger on Chronolog's lane for agreed batches: members propose batches in turn and vote, with more than two thirds of the weight. A payment is final with its batch, about a second after the members have it. It suits a small committee that is always on. It has no presence and no shards, and stands still when a third is away. This section is about what a batch must contain.
 
 **The gap.** The proposer changes with each height, so one dishonest member delays an entry by a height. But nothing obliges the others to put in what they have seen, and nobody could tell that it was left out on purpose.
 

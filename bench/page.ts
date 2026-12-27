@@ -13,7 +13,7 @@ import { loadavg, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { MessageChannel } from 'node:worker_threads'
-import { admitAs, createLedgerLog, createLogIdentity, LedgerSession, ordered } from '@chronolog-ledger/runtime'
+import { admitAs, createLedgerLog, createLogIdentity, LedgerSession, agreed } from '@chronolog-ledger/runtime'
 import { sha256, utf8, type LogIdentity } from '@chronolog-ledger/core'
 import { buildPageFiles } from '@chronolog-ledger/page/build'
 import type * as Client from '@chronolog-ledger/page'
@@ -54,7 +54,7 @@ class Wire {
   }
 }
 const [payer, payee, orderer, orders] = Array.from({ length: 4 }, () => createLogIdentity()) as [Identity, Identity, Identity, Identity]
-const { genesis, entries } = createLedgerLog({ creator: payer, createdAtMs: Date.now() - 10_000, ...ordered({ key: orderer.publicKeyHex, orders: orders.publicKeyHex }),
+const { genesis, entries } = createLedgerLog({ creator: payer, createdAtMs: Date.now() - 10_000, ...agreed([{ key: orderer.publicKeyHex, orders: orders.publicKeyHex }]),
   initialAuthority: [payee, orderer].flatMap(k => admitAs(k.id, 'writer')) })
 await service.openLog({ genesis, entries: entries.map(e => ({ domain: 'authority', ...e })) })
 

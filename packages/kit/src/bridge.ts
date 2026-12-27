@@ -47,9 +47,9 @@ export const Exit = record({ to: id, amount })
 export type Exit = Of<typeof Exit>
 const VaultWish = choice({
   begin: { peer: Peer, asset: id, limit: amount, waitMs: u64, founder: id }, answer: { claims: Claims }, deposit: { name: id, payee: id, amount, refund: id },
-  pay: { name: id }, close: {}, show: {}, leave: { payee: id, principal: id }, return: { name: id },
+  arrived: { name: id }, pay: { name: id }, close: {}, show: {}, leave: { payee: id, principal: id }, return: { name: id },
 })
-const ClaimsWish = choice({ begin: { peer: Peer, asset: id, limit: amount, vault: id }, enter: { name: id }, leave: { name: id, payee: id, amount } })
+const ClaimsWish = choice({ begin: { peer: Peer, asset: id, limit: amount, vault: id }, enter: { name: id }, leave: { name: id, payee: id, amount }, paid: { name: id } })
 export const VAULT_KEY = utf8('vault'), CLAIMS_KEY = utf8('claims'), STANDS_KEY = utf8('stands')
 export const inKey = (name: Uint8Array) => concatBytes(utf8('in/'), name)
 export const outKey = (name: Uint8Array) => concatBytes(utf8('out/'), name)
@@ -98,6 +98,7 @@ export function bridgeSource(
 export const depositRowPath = (vault: Uint8Array, name: Uint8Array) => stateRowPath(vault, inKey(name))
 export const exitRowPath = (claims: Uint8Array, name: Uint8Array) => stateRowPath(claims, outKey(name))
 export const enteredRowPath = (claims: Uint8Array, name: Uint8Array) => stateRowPath(claims, inKey(name))
+export const paidRowPath = (vault: Uint8Array, name: Uint8Array) => stateRowPath(vault, outKey(name))
 export const claimBalancePath = (principal: Uint8Array, claimAssetId: Uint8Array) => balanceRowPath(principal, claimAssetId)
 
 /** What a thing has to be shown to go by a state of the other ledger. */
@@ -123,6 +124,8 @@ export function deposit(at: Thing, v: VaultBook, d: { readonly name?: Uint8Array
 /** Pay what somebody left with over there (`exitRowPath`), to whom it names. */
 export const payExit = (at: Thing, v: VaultBook, name: Uint8Array, to: Uint8Array, shown?: ShownPart): IntentPlan =>
   withShown(vaultAsk(at, v, { kind: 'pay', name }, { ...paying(at, v, to), reads: [outKey(name)] }), shown)
+/** A deposit arrived over there (`enteredRowPath`), so its row goes. Anybody can do that. What stays for good is the mark over there, so its name is used up. */
+export const arrived = (at: Thing, v: VaultBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(vaultAsk(at, v, { kind: 'arrived', name }, { reads: [inKey(name)] }), shown)
 /** Start closing it. Anybody can, and anybody can show that the other ledger is alive. */
 export const closeVault = (at: Thing, v: VaultBook): IntentPlan => ({ asks: [vaultAsk(at, v, { kind: 'close' })] })
 /** Show it a later state, by any shown part from its peer (even with an empty row list). */
@@ -155,6 +158,9 @@ export function leaveClaims(at: Thing, b: ClaimsBook, e: { readonly name?: Uint8
   const name = e.name ?? randomBridgeName()
   return { asks: [claimsAsk(at, b, { kind: 'leave', name, payee: e.to, amount: e.amount }, { reads: [outKey(name)] })], takes: [{ from: { owner: accountOf(e.from), resourceId: b.asset }, amount: e.amount, to: at.thing, by: e.from }] }
 }
+
+/** The vault has paid what somebody left with (`paidRowPath`), so its row goes. Anybody can do that. The mark at home stays, so its name is used up. */
+export const exitPaid = (at: Thing, b: ClaimsBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(claimsAsk(at, b, { kind: 'paid', name }, { reads: [outKey(name)] }), shown)
 
 /** Whether these two are the ends of one bridge. Whose word each takes is for whoever asks to look at. */
 export const isBridge = (home: LedgerId & { readonly vault: Uint8Array; readonly book: VaultBook }, away: LedgerId & { readonly claims: Uint8Array; readonly book: ClaimsBook }): boolean => {

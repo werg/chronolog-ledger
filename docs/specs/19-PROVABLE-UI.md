@@ -145,4 +145,4 @@ For a log's default app (or a curated UI registry topic), the owner pins: `rules
 
 1. **Wallets:** the approval window with a passkey is there (`packages/page/src/approval.ts`). An app for accounts that several people share isn't.
 2. **A second generated library**, and with it a way for a log to say which build of a library a release is for.
-3. **`reviewIntent` proved over its own TypeScript** (LemmaScript) in place of tests that hold it to Lean's.
+3. **The rest of `reviewIntent` proved over its own TypeScript.** What an approval adds up for each asset is: `net` (`packages/kit/src/sums.ts`) is what comes less what leaves, over all lines, proved with LemmaScript and Dafny over the text that runs. Which lines an intent has, and whose they are, is still held to Lean's by tests (`review-parity`).

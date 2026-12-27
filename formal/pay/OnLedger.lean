@@ -235,6 +235,7 @@ open Ui OnLedger ChronologLedger ChronologLedger.Window ChronologLedger.Review
 def State.takes (s : State) (k : AccountKey) : Command → Nat
   | .swap side brings _ => if k = (s.meKey, if side = 0 then s.assetA.asset else s.assetB.asset) then brings else 0
   | .leave shares => if k = (s.meKey, s.shareAsset) then shares else 0
+  | .collect => 0
 
 theorem body_lines {s : State} {c : Command} {once : Digest32} {b : IntentBody} (h : c.body s once = some b) :
     ∃ ls, (∀ tx, Review.lines (fun _ => none) b.sources (b.gos tx) = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
@@ -263,6 +264,10 @@ theorem body_lines {s : State} {c : Command} {once : Digest32} {b : IntentBody} 
         simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
         by_cases h1 : k = (s.meKey, s.shareAsset) <;> simp [h1, eq_comm]
     · cases h
+  | collect =>
+    simp only [Command.body, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨w, _, inp, _, rfl⟩ := h
+    exact ⟨[], fun tx => by simp [IntentBody.gos, Review.lines], fun k => by simp [leaves]⟩
 
 def make (s : State) (c : Command) (once : Digest32) : Option Made :=
   match is : c.body s once with

@@ -14,7 +14,7 @@ import { parseArgs } from 'node:util'
 import { fromHex, sha256, utf8 } from '@chronolog-ledger/core'
 import { asset, keySigner, newOnce, pay, signTransition, type IntentPlan, type LedgerTerms, type Signer } from '@chronolog-ledger/kit'
 import { TestLedger } from '@chronolog-ledger/kit/testing'
-import { createLedgerLog, LEDGER_DOMAIN, loadLedgerProgram, openLedger, personal } from '@chronolog-ledger/runtime'
+import { createLedgerLog, LEDGER_DOMAIN, loadLedgerProgram, openLedger, members } from '@chronolog-ledger/runtime'
 import { genesisOf, give, purchase } from '@chronolog-ledger/runtime/testing'
 import { createLogIdentity } from '@chronolog/peer-session'
 
@@ -38,7 +38,7 @@ console.log(`${new Date().toISOString().slice(0, 16)}, ${cpus()[0]!.model}, ${av
 row(['', '', 'accounts', 'fastest', 'p10', 'median', 'load'])
 for (const accounts of args.accounts.split(',').map(Number)) {
   const payers = Array.from({ length: Math.min(64, accounts) }, () => keySigner(createLogIdentity())), stranger = (i: number) => sha256(utf8('stranger ' + i))
-  const creator = createLogIdentity(), { genesis, entries } = createLedgerLog({ creator, createdAtMs: Date.now() - 10_000, ...personal(creator.publicKeyHex) })
+  const creator = createLogIdentity(), { genesis, entries } = createLedgerLog({ creator, createdAtMs: Date.now() - 10_000, ...members({ one: creator.publicKeyHex }) })
   const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
   const coin = asset(ref, payers[0]!.principalId, { name: 'bench', supply: 'fixed' }), { resourceId } = coin
   const [buyer, seller] = payers as [Signer, Signer], p = purchase(ref, buyer, seller, { purchases: 2 * (count + WARM), deadlineMs: BigInt(Date.now() + 86_400_000) })

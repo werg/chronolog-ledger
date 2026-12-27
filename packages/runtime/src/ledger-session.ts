@@ -473,6 +473,14 @@ export class LedgerSession {
     return this.dispute()?.facts.some(f => f.factId === factId) ? 'provisional' : status
   }
   /**
+   * Whether what an entry did here stays, so an app may say "paid". What is final does. Where the members settle each account by itself (the preset `members`) that mostly
+   * comes about an exchange after it was written, long before it is final: once nothing earlier can come or go through that would take the same money (Spec 14 §6). In the hour in which its program was bound it takes the log's authority to be final past it, about a minute.
+   */
+  lasts(factId: string): boolean {
+    factId = this.#standing(factId)
+    return this.session.lasts(this.domain, factId) && !this.dispute()?.facts.some(f => f.factId === factId)
+  }
+  /**
    * What this replica stopped at, or null: a fault of this device, content or a key it lacks. Entries from there on stay `provisional` here, whatever the others settled, so an app
    * tells its person. It goes on by itself; after several faults it rests (`resting`), and `session.retryFold(domain)` tries at once.
    */

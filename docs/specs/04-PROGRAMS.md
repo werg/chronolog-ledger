@@ -118,8 +118,9 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 | Program | What it is for |
 |---|---|
 | `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. Each right says whether the members gave it (`agreed`): anybody can begin an account for somebody and put a right for themselves in it, so whoever takes an account for a person's own looks at that. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. It keeps notes |
+| `jobs` | What somebody is to do outside the ledger, such as a payout: each job stands there until its keeper says it is done. No money lies with it ([Spec 15 §1](15-ONE-WAY-FOR-EACH-THING.md)) |
 | `vesting` | Something that becomes somebody's over time, or is locked until a day. Somebody may be able to stop it |
-| `market` | A pool of two assets, with shares |
+| `market` | A pool of two assets, with shares. Its first owner can choose that only so much of it leaves in a day, who can stop its trading, and who may give it another program ([17-LAWS.md](17-LAWS.md) §8, §9) |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
 | `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |
 
@@ -135,6 +136,7 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 |---|---|
 | `rights` (`account`, `vesting`) | Nothing is decided below the threshold, nor when nobody said yes. A right never gives more than its total, more at once than it says, or more in a period. What has become somebody's stays theirs |
 | `pool` (`market`) | Whatever terms somebody submits, no trade makes a share worth less. Whoever leaves gets the exact part of everything |
+| `leaving` (`market`) | Whoever leaves is through in as many days as was said at the most, whatever others do. No more than the days' parts gets out, whoever asks and with what. What people wait for stays there. Only shares that count by then, and enough of them, stop it. It always answers |
 | `passage` (`vault`) | A vault closes only when nobody showed that the other ledger was alive, and then for good. What lies in it is enough for all it owes, if the other ledger keeps its rules |
 | `dispute` (`watch`) | What was put up is there to the last coin. A post about which somebody asked for a step that can't be shown never stands |
 

@@ -113,7 +113,7 @@ The ledger registers no interpreter: its module runs the contracts, which are We
 
 ### 3.3 Finality by the entries' own times
 
-On the `authored-order` lane entries count in the order of their authors' times, and signers close their time behind them (Chronolog's `docs/FINALITY.md`). The authority domain of every log works like this, and so does a ledger with the presets `personal`, `team` and `market`.
+On the `authored-order` lane entries count in the order of their authors' times, and signers close their time behind them (Chronolog's `docs/FINALITY.md`). The authority domain of every log works like this, and so does a ledger with the preset `members`, whether those who are there validate it, a `committee`, `one` machine or the `owners`.
 
 **What goes out of a ledger.** A thing writes what it has decided into a row of its own state, and whoever is to act on that reads the row in the final state. So the ledger names no effects, and a transaction has no second part for them. Once Chronolog runs jobs from such rows, a payout to the outside is one.
 
@@ -127,9 +127,9 @@ On the `settled-sequence` lane the ledger's members put its entries into batches
 
 | Preset | Who orders | It stops when | A member that lies can |
 | :--- | :--- | :--- | :--- |
-| `ordered(orderer)` | one service or device | that one is away | do anything the order allows: leave entries out, put one spend before another, tell two replicas different things |
-| `replicated(members)`, 3 or more | most of the members (Raft) | half of them are away | the same |
-| `consensus(members)`, 4 or more, with weights | members with more than two thirds of the weight (Malachite) | a third of the weight is away | nothing, while liars weigh less than a third in all |
+| `agreed([orderer])` | one service or device | that one is away | do anything the order allows: leave entries out, put one spend before another, tell two replicas different things |
+| `agreed(members, { mayLie: false })`, 3 or more | most of the members (Raft) | half of them are away | the same |
+| `agreed(members)`, 4 or more, with weights | members with more than two thirds of the weight (Malachite) | a third of the weight is away | nothing, while liars weigh less than a third in all |
 
 No member can write a payment for somebody else on either lane, since every replica checks every signature and runs every transaction itself.
 
@@ -141,14 +141,14 @@ No member can write a payment for somebody else on either lane, since every repl
 
 **What is guaranteed, and what is not.** With liars below a third of the weight, two replicas never settle different things. With a third or more there can be two histories, each with a valid certificate, and an honest replica believes the one it saw first. No protocol of this kind can do better. What honest replicas get is evidence: as soon as they meet, each holds two certificates for one height, and whoever signed both is named. Then nothing more turns final for them until a step of the log says who orders now and which history goes on. A replica that had settled the other one goes over to it by itself, or, where that has been final there for longer than the log's waiting time (a week by default), once its person says so (`session.followOrderer`). What falls away is entered again where it still counts.
 
-**`LedgerSession.dispute()`** tells an app of this: which batch the histories part at, who signed both, and which entries this replica had shown as final and takes back, with their outcomes. Those are `provisional` again, and `readFinal` is `pending` with the reason `disputed`. There is no certified state and no checkpoint meanwhile. It can only happen when a third or more of the weight lies; under `ordered` and `replicated`, one member is enough.
+**`LedgerSession.dispute()`** tells an app of this: which batch the histories part at, who signed both, and which entries this replica had shown as final and takes back, with their outcomes. Those are `provisional` again, and `readFinal` is `pending` with the reason `disputed`. There is no certified state and no checkpoint meanwhile. It can only happen when a third or more of the weight lies; where one machine orders alone or `mayLie` is false, one member is enough.
 
 **`LedgerSession.stopped`** says what this replica itself stopped at: a fault of the device, or content or a key it lacks. What comes after it stays `provisional` here although the others settled it, so an app tells its person. A page's `status()` has it too.
 
 **Who governs is one thing, and who orders another.** The log keeps a list of the devices that sign for it (Chronolog's `docs/AUTHORITY_MODEL.md` §2.11), and only a step of the log changes that list or who orders.
 
-* *A log of a group.* `market` and `consensus` make one with `governedBy(devices)`: more than two thirds of the devices, each person counted once, must agree to a step. They also sign the state's roots. From the act that binds the ledger on, they decide together about its program and rules, and about who enters, writes and leaves (`GATED` in `voters.ts`). Whoever made the log can do none of it alone.
-* *A log of one owner.* With `ordered` and `replicated` the owner's keys make a step: two of the passkey, the recovery code and most of the owner's devices. An owner who has only one key can never replace a lost orderer. So a passkey or a recovery code belongs beside the device from the start.
+* *A log of a group.* `members({ committee })` and `agreed(members)` make one with `governedBy(devices)`: more than two thirds of the devices, each person counted once, must agree to a step. They also sign the state's roots. From the act that binds the ledger on, they decide together about its program and rules, and about who enters, writes and leaves (`GATED` in `voters.ts`). Whoever made the log can do none of it alone.
+* *A log of one owner.* With `agreed` under one machine or `mayLie: false` the owner's keys make a step: two of the passkey, the recovery code and most of the owner's devices. An owner who has only one key can never replace a lost orderer. So a passkey or a recovery code belongs beside the device from the start.
 
 **Changing them.** `changeVoters(registers, next, orders)` gives the parts of one step that lets new voters in, takes others out, and names who orders each domain. `LedgerSession.proposeStep` proposes it and `endorse` agrees to it. All of it comes into force together, so there is never a committee without its voters. The old members run on until a batch has settled under an authority cut past that step; from then on the new ones order. With vaults on other ledgers the order of the steps matters, and Spec 06 §2.5 gives it.
 
@@ -163,8 +163,8 @@ No member can write a payment for somebody else on either lane, since every repl
 | **Entries** | Signed with ML-DSA-65, dated by their authors, with an id each | One entry carries one transaction. Its author, id and time are what the kernel gets | `packages/runtime/src/ledger-session.test.ts` |
 | **Batch programs** | `batchProgramOf`, `BATCH_LIMITS`, `LogSession.query`, `boundOf` | The ledger's module (§3.2) | `conformance/`: the module against the native kernel and Lean |
 | **State tree** | Paths under the hashes of their steps, witnesses, private states with a key for each place (`docs/STATE_TREE.md`) | The ledger's state and all proofs of it: rows shown to others, checked steps. In Rust from the crate `chronolog-tree`; the paths are in `packages/core/src/places.ts` | `packages/runtime/src/tables.test.ts` |
-| **Finality by times** | Votes on entries, and closings that voters agree on; `notaryPolicy`, `committeePolicy`, whoever is there (`present`) | `personal`, `team`, `market`, `members`, and the authority domain of every log (§3.3) | `packages/runtime/src/profiles.test.ts` |
-| **Agreed order** | The `settled-sequence` lane: `sequencerPolicy`, `crashQuorumPolicy`, `bftPolicy`, `joinCommittee`, `ProtocolStepJournal` | `ordered`, `replicated`, `consensus`, `runMember`, `takeSeat`, `dispute` (§3.4) | `packages/runtime/src/ordered-*.test.ts` |
+| **Finality by times** | Votes on entries, and closings that voters agree on; `notaryPolicy`, `committeePolicy`, whoever is there (`present`) | `members`, and the authority domain of every log (§3.3) | `packages/runtime/src/profiles.test.ts` |
+| **Agreed order** | The `settled-sequence` lane: `sequencerPolicy`, `crashQuorumPolicy`, `bftPolicy`, `joinCommittee`, `ProtocolStepJournal` | `agreed`, `runMember`, `takeSeat`, `dispute` (§3.4) | `packages/runtime/src/ordered-*.test.ts` |
 | **Who signs for a log** | Lists that only steps change: `signers`, `signers_ask`, `signers_say` | `governedBy`, `changeVoters`, `proposeStep` (§3.4) | `packages/runtime/src/voters.test.ts` |
 | **Private domains** | Epoch keys for the group's members | An encrypted ledger is the same ledger; its members read all of it | `packages/runtime/src/ledger-page.test.ts` |
 | **Checkpoints** | A final state with its root; `signCheckpoint`, `installCheckpoints` | `exportCheckpoint`, `installLedgerCheckpoint` | `packages/runtime/src/ledger-session.test.ts` |

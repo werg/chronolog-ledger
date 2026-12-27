@@ -6,9 +6,11 @@ open Ui ChronologLedger Finality
 /-!
 # Flagship Pool App (`crates/contracts/market`, `packages/kit/src/market.ts`, Spec 19 §4–§5)
 
-Two commands producing the EXACT canonical `IntentBody` CBOR bytes of `kit/market.ts`:
+Three commands producing the EXACT canonical `IntentBody` CBOR bytes of `kit/market.ts`:
 - `swap side brings least`: trade `brings` of one pool asset for at least `least` of the other (`MarketWish.swap` + `RowWant`).
-- `leave shares`: burn `shares` for a proportional part of every pool reserve (`MarketWish.leave`, the unconditional way out).
+- `leave shares`: burn `shares` for a proportional part of every pool reserve (`MarketWish.leave`, the unconditional way out). Where the
+  pool lets only so much go in a day (Spec 17 §9), it waits under the entry's own name, and the sheet says for how long at the most.
+- `collect`: what has waited and is through by now (`MarketWish.collect`).
 
 Security & Liveness theorems (zero `sorry`, standard 3 axioms only):
 - `same_effect`: same words imply the exact same signed ledger bytes (`Signed.SameEffect`).
@@ -33,6 +35,16 @@ structure PoolAsset where
   myHas : Nat
   myFinal : Nat
 
+/-- What somebody has coming who left a pool that lets only so much go in a day. -/
+structure Waiting where
+  ticket : ByteArray
+  getsA : Nat
+  getsB : Nat
+  /-- When all of it is through at the latest. -/
+  by_ : String
+  /-- Some of it is through by now. -/
+  ready : Bool
+
 structure State where
   logId : ByteArray
   domainId : String
@@ -52,17 +64,24 @@ structure State where
   change : Option String := none
   /-- True if the pool's manager/strategy was convicted (`wayOut` still lets members leave). -/
   convicted : Bool
+  /-- For how many days somebody waits at the most who leaves. None: not at all. -/
+  waitDays : Option Nat := none
+  /-- What I have coming: what is through, or else what is through next. -/
+  waiting : Option Waiting := none
 
 inductive Command
   /-- Trade `brings` of side `0` (assetA → assetB) or `1` (assetB → assetA) for at least `least`. -/
   | swap (side brings least : Nat)
   /-- Burn `shares` for proportional part of both pool assets (`wayOut` / `can_leave`). -/
   | leave (shares : Nat)
+  /-- Have what is through. -/
+  | collect
   deriving DecidableEq, BEq
 
 def Command.isOutbound : Command → Bool
   | .swap _ _ _ => true
   | .leave _ => false
+  | .collect => false
 
 -- ---- Exact CBOR encoding of `MarketWish` matching `packages/kit/src/market.ts`
 
@@ -75,12 +94,22 @@ def encodeSwapWish (payee : PrincipalId) (side brings least : Nat) : Option Byte
     ("side", .uint side)
   ])).toOption
 
-def encodeLeaveWish (payee : PrincipalId) (shares : Nat) : Option ByteArray :=
+def encodeLeaveWish (payee : PrincipalId) (shares : Nat) (ticket : Option ByteArray) : Option ByteArray :=
   (encodeLedgerCbor (fields [
     ("kind", .text "leave"),
     ("payee", .bytes payee),
-    ("shares", .uint shares)
+    ("shares", .uint shares),
+    ("ticket", ticket.elim .null .bytes)
   ])).toOption
+
+def encodeCollectWish (ticket : ByteArray) : Option ByteArray :=
+  (encodeLedgerCbor (fields [
+    ("kind", .text "collect"),
+    ("ticket", .bytes ticket)
+  ])).toOption
+
+/-- Where the contract keeps what somebody has coming (`ticketKey`). -/
+def ticketKey (ticket : ByteArray) : ByteArray := "out".toUTF8 ++ ticket
 
 /-- Build the exact `IntentBody` matching `@chronolog-ledger/kit`'s `drawUp(..., trade(...))` and `drawUp(..., leavePool(...))`. -/
 def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
@@ -112,13 +141,14 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
     else none
   | .leave shares =>
     if h : shares < 2^256 then
-      (encodeLeaveWish s.meKey shares).map fun input =>
+      let ticket := s.waitDays.map fun _ => once
+      (encodeLeaveWish s.meKey shares ticket).map fun input =>
         let ask : Ask := {
           thing := some s.poolId,
           program := s.poolProgram,
           input := input,
           units := ASK_UNITS,
-          reads := [⟨none, BOOK_KEY⟩],
+          reads := ⟨none, BOOK_KEY⟩ :: (ticket.map (⟨none, ticketKey ·⟩)).toList,
           pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
           lays := 0,
           forSigners := some [],
@@ -133,6 +163,26 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
           asks := [ask],
         }
     else none
+  | .collect =>
+    s.waiting.bind fun w => (encodeCollectWish w.ticket).map fun input =>
+      let ask : Ask := {
+        thing := some s.poolId,
+        program := s.poolProgram,
+        input := input,
+        units := ASK_UNITS,
+        reads := [⟨none, BOOK_KEY⟩, ⟨none, ticketKey w.ticket⟩],
+        pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
+        lays := 0,
+        forSigners := some [],
+      }
+      {
+        logId := s.logId, domainId := s.domainId,
+        validUntilMs := (untilMinute once).map (· * 60000),
+        once := ⟨s.meKey, once⟩,
+        signers := [s.meKey],
+        sources := [.balance (s.poolId, s.assetA.asset), .balance (s.poolId, s.assetB.asset)],
+        asks := [ask],
+      }
 
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray :=
   (c.body s once).bind fun b => (encodeLedgerCbor (encodeIntentBody b)).toOption
@@ -140,6 +190,11 @@ def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray
 -- ---- Truthful, effect-determining `means` (with dispute halting for `swap` and unconditional `leave`)
 
 def money (n : Nat) (name : String) : String := amount n ++ " " ++ name
+
+/-- When it is paid, if not at once. -/
+def paidOut (s : State) : List Field := match s.waitDays with
+  | none => []
+  | some d => [⟨"Paid out", "in turn, within " ++ d.repr ++ " days"⟩]
 
 def means (s : State) (_ : String) : Command → Option Sentence
   | .swap side brings least =>
@@ -161,9 +216,17 @@ def means (s : State) (_ : String) : Command → Option Sentence
       some ⟨.sheet, "Leave pool",
         [⟨"Burn shares", shares.repr ++ " of " ++ s.totalShares.repr⟩,
          ⟨"Proportional " ++ s.assetA.name, money estA s.assetA.name⟩,
-         ⟨"Proportional " ++ s.assetB.name, money estB s.assetB.name⟩],
+         ⟨"Proportional " ++ s.assetB.name, money estB s.assetB.name⟩] ++ paidOut s,
         some "Leave pool", "en"⟩
     else none
+  | .collect => match s.waiting with
+    | none => none
+    | some w =>
+      if w.ready && safeText s.assetA.name && safeText s.assetB.name then
+        some ⟨.sheet, "Collect from pool",
+          [⟨"What is through of", money w.getsA s.assetA.name ++ " and " ++ money w.getsB s.assetB.name⟩],
+          some "Collect", "en"⟩
+      else none
 
 def rules : Signed where
   State := State
@@ -176,6 +239,7 @@ theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.i
   intro s me c hdisp hout
   cases c with
   | leave _ => simp [Command.isOutbound] at hout
+  | collect => simp [Command.isOutbound] at hout
   | swap side brings least =>
     cases hd : s.dispute with
     | none => simp [hd] at hdisp
@@ -207,8 +271,9 @@ theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : 
       w = ⟨.sheet, "Leave pool",
         [⟨"Burn shares", shares.repr ++ " of " ++ s.totalShares.repr⟩,
          ⟨"Proportional " ++ s.assetA.name, money (shares * s.assetA.poolHas / s.totalShares) s.assetA.name⟩,
-         ⟨"Proportional " ++ s.assetB.name, money (shares * s.assetB.poolHas / s.totalShares) s.assetB.name⟩],
-        some "Leave pool", "en"⟩ := by
+         ⟨"Proportional " ++ s.assetB.name, money (shares * s.assetB.poolHas / s.totalShares) s.assetB.name⟩] ++ paidOut s,
+        some "Leave pool", "en"⟩
+    | .collect => w.title = "Collect from pool" := by
   cases c with
   | swap side brings least =>
     simp only [means] at h
@@ -232,6 +297,13 @@ theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : 
       simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
       exact ⟨ok.1.1.1.1, ok.1.1.1.2, ok.1.1.2, rfl⟩
     · cases h
+  | collect =>
+    simp only [means] at h
+    split at h
+    · cases h
+    · split at h
+      · cases h; rfl
+      · cases h
 
 /-- **Same words, same ledger bytes:** `Pool.means` uniquely determines every swap and leave transaction. -/
 theorem same_effect : rules.SameEffect := by
@@ -264,6 +336,9 @@ theorem same_effect : rules.SameEffect := by
       have e := w₁.symm.trans w₂
       simp only [Sentence.mk.injEq] at e
       exact absurd e.2.1 (by decide)
+    | collect =>
+      have t : w.title = "Collect from pool" := s₂
+      rw [w₁] at t; exact absurd (show "Swap in pool" = "Collect from pool" from t) (by decide)
   | leave sh₁ =>
     obtain ⟨_, _, _, w₁⟩ := s₁
     cases c₂ with
@@ -275,10 +350,24 @@ theorem same_effect : rules.SameEffect := by
     | leave sh₂ =>
       obtain ⟨_, _, _, w₂⟩ := s₂
       have e := w₁.symm.trans w₂
-      simp only [Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq, true_and, and_true] at e
+      simp only [Sentence.mk.injEq, List.cons_append, List.cons.injEq, Field.mk.injEq, true_and, and_true] at e
       have hsh : sh₁.repr ++ " " ++ ("of " ++ s.totalShares.repr) = sh₂.repr ++ " " ++ ("of " ++ s.totalShares.repr) := by
         simpa [String.append_assoc] using e.1
       rw [(nat_repr_then hsh).1]
+    | collect =>
+      have t : w.title = "Collect from pool" := s₂
+      rw [w₁] at t; exact absurd (show "Leave pool" = "Collect from pool" from t) (by decide)
+  | collect =>
+    cases c₂ with
+    | swap _ _ _ =>
+      obtain ⟨_, _, w₂⟩ := s₂
+      have t : w.title = "Collect from pool" := s₁
+      rw [w₂] at t; exact absurd (show "Swap in pool" = "Collect from pool" from t) (by decide)
+    | leave _ =>
+      obtain ⟨_, _, _, w₂⟩ := s₂
+      have t : w.title = "Collect from pool" := s₁
+      rw [w₂] at t; exact absurd (show "Leave pool" = "Collect from pool" from t) (by decide)
+    | collect => rfl
 
 -- ---- UI Model and View (with loud dispute alert, provisional vs. final distinction, and unconditional Leave button)
 
@@ -332,6 +421,22 @@ def leaveButton (s : State) : V :=
   else
     <Button variant="outlined" disabled>No shares to withdraw</Button>
 
+/-- What I have coming from it. -/
+def waitingCard (s : State) : V := match s.waiting with
+  | none => .nothing
+  | some w =>
+    <Card variant="outlined">
+      <CardContent>
+        <Typography variant="overline" color="textSecondary">Coming to you</Typography>
+        <Typography variant="h6">{money w.getsA s.assetA.name ++ " and " ++ money w.getsB s.assetB.name}</Typography>
+        <Typography variant="body2" color="textSecondary">{"All of it is through by " ++ w.by_ ++ " at the latest"}</Typography>
+      </CardContent>
+      <CardActions>{if w.ready && safeText s.assetA.name && safeText s.assetB.name then
+          <Button variant="contained" sendSheet={Command.collect} after={.started "Collecting"}>Collect</Button>
+        else
+          <Button variant="outlined" disabled>Not through yet</Button>}</CardActions>
+    </Card>
+
 def view (k : Known rules) (m : Model) : V :=
   let s := k.state;
   <Container maxWidth="sm" sx={{py: 3}}>
@@ -347,6 +452,7 @@ def view (k : Known rules) (m : Model) : V :=
         </CardContent>
         <CardActions>{leaveButton s}</CardActions>
       </Card>
+      {waitingCard s}
       {match m.notice with
         | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert>
         | none => .nothing}
@@ -394,14 +500,21 @@ private theorem swapCard_quiet (s : State) (m : Model) : (swapCard s m).links = 
 private theorem leaveButton_quiet (s : State) : (leaveButton s).links = [] ∧ (leaveButton s).fetches = [] := by
   unfold leaveButton; split <;> simp [ui]
 
+private theorem waitingCard_quiet (s : State) : (waitingCard s).links = [] ∧ (waitingCard s).fetches = [] := by
+  unfold waitingCard; split <;> (try split) <;> simp [ui]
+
+private theorem waitingCard_no_modal (s : State) : (waitingCard s).hasModal = false := by
+  unfold waitingCard; split <;> (try split) <;> rfl
+
 private theorem leaveButton_no_modal (s : State) : (leaveButton s).hasModal = false := by
   unfold leaveButton; split <;> rfl
 
 private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
   have hs := swapCard_quiet k.state m
   have hb := leaveButton_quiet k.state
+  have hw := waitingCard_quiet k.state
   unfold view; dsimp only
-  cases k.state.convicted <;> cases m.notice <;> simp [ui, View.when, hs, hb]
+  cases k.state.convicted <;> cases m.notice <;> simp [ui, View.when, hs, hb, hw]
 
 private theorem swapCard_no_modal (s : State) (m : Model) : (swapCard s m).hasModal = false := by
   unfold swapCard; dsimp only
@@ -417,10 +530,11 @@ theorem truthful_finality : TruthfulFinality app (·.myShares) (·.myFinalShares
   have hcv : (View.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert> : V)).hasModal = false := by cases s.convicted <;> rfl
   have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
   have hbtn : (leaveButton s).hasModal = false := leaveButton_no_modal s
+  have hwt : (waitingCard s).hasModal = false := waitingCard_no_modal s
   have hsc : (swapCard s m).hasModal = false := swapCard_no_modal s m
   change (view ⟨s, me⟩ m).Says (provisionalShares s)
   unfold view; dsimp only
-  simp [settledShares, hne, ui, hcv, hnt, hbtn, hsc]
+  simp [settledShares, hne, ui, hcv, hnt, hbtn, hwt, hsc]
 
 /-- Whatever the banners say can be read on every screen: nothing stands before it. -/
 theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
@@ -428,9 +542,10 @@ theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners
   have hcv : (View.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert> : V)).hasModal = false := by cases s.convicted <;> rfl
   have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
   have hbtn : (leaveButton s).hasModal = false := leaveButton_no_modal s
+  have hwt : (waitingCard s).hasModal = false := waitingCard_no_modal s
   have hsc : (swapCard s m).hasModal = false := swapCard_no_modal s m
   unfold view; dsimp only
-  simp [ui, said, hcv, hnt, hbtn, hsc]
+  simp [ui, said, hcv, hnt, hbtn, hwt, hsc]
 
 /-- **S3 — Loud dispute** on every reachable screen. -/
 theorem loud_dispute : LoudDispute app (·.dispute) := by
@@ -452,7 +567,7 @@ theorem keeps : app.KeepsHistory promise := keeps_quiet view_quiet
 theorem always_can_leave :
     app.CanSend
       (fun k _ => 0 < k.state.myShares ∧ 0 < k.state.totalShares ∧ safeText k.state.assetA.name = true ∧ safeText k.state.assetB.name = true)
-      (fun c => match c with | .leave n => 0 < n | .swap _ _ _ => False) := by
+      (fun c => match c with | .leave n => 0 < n | .swap _ _ _ => False | .collect => False) := by
   intro tr sent k m _ ⟨hsh, htot, hsA, hsB⟩
   rcases k with ⟨s, me⟩
   dsimp only at hsh htot hsA hsB
@@ -463,16 +578,17 @@ theorem always_can_leave :
   let w : Sentence := ⟨.sheet, "Leave pool",
     [⟨"Burn shares", s.myShares.repr ++ " of " ++ s.totalShares.repr⟩,
      ⟨"Proportional " ++ s.assetA.name, money estA s.assetA.name⟩,
-     ⟨"Proportional " ++ s.assetB.name, money estB s.assetB.name⟩],
+     ⟨"Proportional " ++ s.assetB.name, money estB s.assetB.name⟩] ++ paidOut s,
     some "Leave pool", "en"⟩
   refine ⟨["Leave pool"], .sheet, .leave s.myShares, some (.started "Leaving pool"), w, .sheet w.sheet, ?_, ?_, ?_, hsh⟩
   · have hcv : (View.when s.convicted (<Alert severity="warning"><AlertTitle>Strategy convicted</AlertTitle>Swaps are paused; you can still leave the pool with your full share.</Alert> : V)).hasModal = false := by cases s.convicted <;> rfl
     have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
     have hsc : (swapCard s m).hasModal = false := swapCard_no_modal s m
+    have hwt : (waitingCard s).hasModal = false := waitingCard_no_modal s
     change (view ⟨s, me⟩ m).Did ["Leave pool"] (.send .sheet (.leave s.myShares) (some (.started "Leaving pool")))
     unfold view leaveButton; dsimp only
-    simp [hcond, ui, hcv, hnt, hsc]
+    simp [hcond, ui, hcv, hnt, hwt, hsc]
   · simp [rules, means, hsh, htot, hsA, hsB, w, estA, estB]
-  · simp [Sentence.unread, w]
+  · cases h : s.waitDays <;> simp [Sentence.unread, w, paidOut, h]
 
 end Pool

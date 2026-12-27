@@ -1,6 +1,7 @@
 import { equalBytes, suppliedAsset, thingId, toHex, txId, type GivesCap, type Goes, type IntentBody, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
 import { AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
+import { net, type Move } from './sums.js'
 
 /**
  * What an intent does, to show before somebody's key signs it. An app must call this on the intent it is about to sign, not on the plan it built it from. It reads the
@@ -88,15 +89,13 @@ const same = (a: Uint8Array | null, b: Uint8Array | null) => a === b || !!a && !
 export const ownerOf = (l: Line): Uint8Array | null => l.from.kind === 'made' ? null : l.from.owner
 /** What some lines come to for one person, who may have several accounts: what leaves them, and what comes to them free. */
 export function sheet(lines: readonly Line[], self: readonly Uint8Array[]): { readonly gives: readonly Sum[]; readonly receives: readonly Sum[] } {
-  const net = new Map<string, { resourceId: Uint8Array; amount: bigint }>(), me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p))
+  const of = new Map<string, { resourceId: Uint8Array; moves: Move[] }>(), me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p))
   for (const l of lines) {
+    const k = toHex(l.resourceId), was = me(ownerOf(l)), { moves } = of.get(k) ?? of.set(k, { resourceId: l.resourceId, moves: [] }).get(k)!
     // What they lay for themselves stays theirs. What somebody else laid for them isn't theirs to count on
-    const out = me(ownerOf(l)), into = me(l.to) && (l.laid === null || out)
-    if (out === into) continue
-    const k = toHex(l.resourceId), n = net.get(k) ?? { resourceId: l.resourceId, amount: 0n }
-    net.set(k, { ...n, amount: out ? n.amount - l.amount : n.amount + l.amount })
+    moves.push({ was, is: me(l.to) && (l.laid === null || was), amount: l.amount })
   }
-  const side = (sign: bigint): Sum[] => [...net.values()].filter(n => n.amount * sign > 0n).map(n => ({ resourceId: n.resourceId, amount: n.amount * sign }))
+  const side = (sign: bigint): Sum[] => [...of.values()].map(({ resourceId, moves }) => ({ resourceId, amount: net(moves) * sign })).filter(s => s.amount > 0n)
   return { gives: side(-1n), receives: side(1n) }
 }
 

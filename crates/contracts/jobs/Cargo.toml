@@ -1,0 +1,11 @@
+[package]
+name = "jobs"
+version = "0.1.0"
+edition = "2021"
+description = "What somebody is to do outside the ledger"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }

@@ -19,7 +19,7 @@
 import { availableParallelism, cpus, loadavg } from 'node:os'
 import { MessageChannel, Worker } from 'node:worker_threads'
 import { parseArgs } from 'node:util'
-import { admitAs, consensus, createLedgerLog, createLogIdentity, ordered, replicated, type DomainHistory } from '@chronolog-ledger/runtime'
+import { admitAs, agreed, createLedgerLog, createLogIdentity, type DomainHistory } from '@chronolog-ledger/runtime'
 import type { Command, Identity, Paid, ReplicaData, Status } from './replica.js'
 
 const { values: args } = parseArgs({ options: {
@@ -70,7 +70,7 @@ const GENESIS = 40_000
 async function measure(members: number, accounts: number) {
   const [owner, ...rest] = Array.from({ length: members + 1 }, () => createLogIdentity()) as [Identity, ...Identity[]]
   const orders = rest.map(() => createLogIdentity()), keys = rest.map((k, i) => ({ key: k.publicKeyHex, orders: orders[i]!.publicKeyHex })), payers = Array.from({ length: 64 }, () => createLogIdentity())
-  const profile = members === 1 ? ordered(keys[0]!) : args.crash ? replicated(keys) : consensus(keys)
+  const profile = agreed(keys, { mayLie: !args.crash })
   const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: Date.now() - 10_000, ...profile,
     initialAuthority: rest.flatMap(k => admitAs(k.id, 'writer')) })
   const replicas = [owner, ...rest].map((identity, i) => new Replica(identity, orders[i - 1] ?? null, { genesis, authority: entries, payers })), [reader, ...writers] = replicas as [Replica, ...Replica[]]

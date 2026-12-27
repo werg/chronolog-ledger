@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { bftPolicy, deviceSubjectOf, inviteIdOf, signInviteRedeem, type AuthorityAssertion } from '@chronolog/peer-session'
 import { keySigner, pay, signTransition } from '@chronolog-ledger/kit'
-import { changeVoters, createLedgerLog, createLogIdentity, GATED, governedBy, handToVoters, LEDGER_DOMAIN, NOTICE_MS, NoticeWatch, openLedger, personal, runMember, type LedgerSession } from './index.js'
+import { changeVoters, createLedgerLog, createLogIdentity, GATED, governedBy, handToVoters, LEDGER_DOMAIN, NOTICE_MS, NoticeWatch, openLedger, members, runMember, type LedgerSession } from './index.js'
 import { BFT, onceNo, openLog, setup, type Member } from './ordered.fixture.js'
 import { enter } from './testing.js'
 
@@ -13,7 +13,7 @@ const keys = (who: readonly Member[]) => who.map(k => k.orders.publicKeyHex)
 
 it('refuses a voter listed twice', async () => {
   const four = Array.from({ length: 4 }, () => createLogIdentity()), creator = four[0]!, twice = [...ids(four), creator.id]
-  expect(() => createLedgerLog({ creator, createdAtMs: 1, ...personal(creator.publicKeyHex), signers: governedBy(twice) })).toThrow('GENESIS_SIGNERS_INVALID')
+  expect(() => createLedgerLog({ creator, createdAtMs: 1, ...members({ one: creator.publicKeyHex }), signers: governedBy(twice) })).toThrow('GENESIS_SIGNERS_INVALID')
   const { a } = await openLog(BFT)
   expect(() => changeVoters(registers(a), twice)).toThrow('VOTERS_INVALID')
 })

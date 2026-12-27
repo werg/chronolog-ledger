@@ -85,7 +85,7 @@ describe('the ledger a page ships', () => {
     expect(row).toMatchObject({ owner: owner.principalId, amount: 5n })
     expect(await b!.ledger.row(rowId)).toEqual(row)
     expect(await b!.ledger.assets()).toMatchObject([{ definition: points.definition, supply: { circulating: 100n } }])
-    expect(await b!.ledger.fact(paid!.factId)).toEqual({ status: 'provisional', outcome: 'accepted' })
+    expect(await b!.ledger.fact(paid!.factId)).toEqual({ status: 'provisional', outcome: 'accepted', lasts: false })
   })
   it('settles between two people who each sign on their own device', async () => {
     const { all: [a, b], sync } = await devices(createLogIdentity())

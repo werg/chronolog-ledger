@@ -93,9 +93,9 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 
 | Where | Change |
 |---|---|
-| Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. Next its sums are proved over that very TypeScript, and the first condition of S1 is no longer a comparison |
-| Ledger | **A signature says for whom it speaks.** Today it counts for everything that is asked in the same transaction, also a stranger's program. The window makes up for that by refusing programs it can't read. An entry names which of its asks a signer speaks to, and the kernel tells no other |
-| Ledger | **An ask says the most that it may give.** The kernel holds the program to it. So the window can explain any program, not just the account's |
+| Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. What it adds up is proved over that very TypeScript (`net` in `sums.ts`). Which lines there are is still a comparison with Lean's review, and so the first condition of S1 is one in part |
+| Ledger | **A signature says for whom it speaks.** Built: an ask names the signers it is told of (`forSigners`), and its program hears of no other |
+| Ledger | **An ask says the most that it may give.** Built (`maxGives`): the kernel holds the program to it. So the window can explain any program, not just the account's |
 | Ledger | The account's program keeps to its wish, proved. Then S1 is about accounts, too |
 | Tendriller | A release names its derivation; the host's additions leave the HTML; a policy that lets a page load only what the release names |
 | Tendriller | Page code can't reach the device's key: it lies in the worker, can't be exported, and the worker loads no code that the release doesn't name |

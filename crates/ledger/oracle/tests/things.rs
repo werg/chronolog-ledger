@@ -4,9 +4,9 @@ mod common;
 use common::*;
 
 choice! { Wish {
-    Open = "open" { payee: Id = "payee", share: Id = "share", of: Vec<Id> = "assets", puts: Vec<u64> = "brings" },
+    Open = "open" { limit: Option<Id> = "limit", payee: Id = "payee", share: Id = "share", of: Vec<Id> = "assets", puts: Vec<u64> = "brings" },
     Swap = "swap" { side: u32 = "side", least: u64 = "least", payee: Id = "payee", brings: u64 = "brings" },
-    Leave = "leave" { payee: Id = "payee", shares: u64 = "shares" },
+    Leave = "leave" { payee: Id = "payee", shares: u64 = "shares", ticket: Option<Id> = "ticket" },
     Begin = "begin" {},
 } }
 struct Market {
@@ -27,7 +27,7 @@ fn market() -> (Ledger, Market) {
         definitions: vec![shares],
         rows: vec![free(who(ALICE), gold()), free(who(ALICE), silver()), Source::Supply { unit: None, resource_id: share }],
         takes: vec![take(who(ALICE), 0, 100_000, Goes::One { id: pool }), take(who(ALICE), 1, 50_000, Goes::One { id: pool })],
-        asks: vec![ask(Some(pool), &program, &Wish::Open { payee: who(ALICE), share, of: vec![gold(), silver()], puts: vec![100_000, 50_000] }, &[(share, Some(who(ALICE)))])],
+        asks: vec![ask(Some(pool), &program, &Wish::Open { payee: who(ALICE), share, of: vec![gold(), silver()], limit: None, puts: vec![100_000, 50_000] }, &[(share, Some(who(ALICE)))])],
         ..plan(ALICE, 2)
     };
     assert_eq!(l.code(ALICE, open), "accepted");
@@ -61,7 +61,7 @@ fn a_pool_from_its_beginning_to_the_last_one_who_leaves() {
     let leave = IntentBody {
         rows: vec![free(who(ALICE), m.share), free(m.pool, gold()), free(m.pool, silver())],
         takes: vec![take(who(ALICE), 0, 100_000, Goes::Supply { unit: None, resource_id: m.share })],
-        asks: vec![ask(Some(m.pool), &m.program, &Wish::Leave { payee: who(ALICE), shares: 100_000 }, &[(gold(), Some(who(ALICE))), (silver(), Some(who(ALICE)))])],
+        asks: vec![ask(Some(m.pool), &m.program, &Wish::Leave { payee: who(ALICE), shares: 100_000, ticket: None }, &[(gold(), Some(who(ALICE))), (silver(), Some(who(ALICE)))])],
         ..plan(ALICE, 6)
     };
     assert_eq!(l.code(ALICE, leave), "accepted");
@@ -75,7 +75,7 @@ fn nobody_opens_a_pool_twice() {
     let (mut l, m) = market();
     let shares = defined(4, m.pool, MintedBy::Issuer);
     let share = shares.id();
-    let mut again = ask(Some(m.pool), &m.program, &Wish::Open { payee: who(BOB), share, of: vec![gold(), silver()], puts: vec![1, 1] }, &[(share, Some(who(BOB)))]);
+    let mut again = ask(Some(m.pool), &m.program, &Wish::Open { payee: who(BOB), share, of: vec![gold(), silver()], limit: None, puts: vec![1, 1] }, &[(share, Some(who(BOB)))]);
     again.reads[0].key = bytes(b"other");
     let open = IntentBody {
         definitions: vec![shares],

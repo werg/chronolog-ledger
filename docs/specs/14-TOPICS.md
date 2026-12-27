@@ -1,6 +1,6 @@
 # Accounts and contracts are topics
 
-Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset, supply and program, each with a state tree of its own, and `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). **Not built:** freezes, the plain payment of §4, and what becomes final by account (§6). Devices are members of an account of the account program ([13-people.md](13-people.md)), and what work costs is decided in [20-FOUNDATION-COMPLETENESS.md](20-FOUNDATION-COMPLETENESS.md) §2.5, not here.
+Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset, supply and program, each with a state tree of its own, `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)), and freezes ([Spec 13 §12](13-people.md)). What becomes final by account (§6) is Chronolog's `lasts`, which `LedgerSession.lasts` passes on. **Not needed:** the running number of a device, of which §3 and §4 speak ([Spec 15 §2](15-ONE-WAY-FOR-EACH-THING.md)), and the plain payment as a form of its own (§4). Devices are members of an account of the account program ([13-people.md](13-people.md)), and what work costs is decided in [20-FOUNDATION-COMPLETENESS.md](20-FOUNDATION-COMPLETENESS.md) §2.5, not here.
 
 It changes Spec 05 (the tables), Spec 13 (accounts, assets, devices, the plain payment) and Chronolog's fold. Section 8 lists it.
 
@@ -132,6 +132,8 @@ A smallest amount for each asset would not help: anybody can define an asset of 
 
 ## 4. The plain payment
 
+**Not needed as a form of its own.** Whoever pays writes the entry themselves, so its signature, date, device and place after their last entry are the log's own ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)). What is left of a payment is 639 bytes in the general form (measured), and there is no card in it. A second way to say the same would save about 400 of some 4,000 bytes, most of which are the signature, and the kernel, Lean and every window that shows a payment would have to know both. Each thing the form below does has its place: the salt is `once.id`, the last minute is in it too, and the hash of the rules is `rules`. What follows is kept for its reasons.
+
 ```text
 transaction = 01 ‖ payment (236) ‖ card (192) ‖ signature (3,280)          3,709 bytes
 ```
@@ -197,6 +199,8 @@ A chain alone does not stop somebody from spending twice. They can sign two entr
 How much that saves depends on the ledger. Estimated from 0.16 ms for each payment, measured without the signature check on a prototype of the Rust rules: with a window of 5 s one late payment costs up to 8 ms today at 10 payments a second, 80 ms at 100 and 0.8 s at 1,000. So speed counts in large ledgers. Sections 6 and 7 matter in all of them.
 
 ## 6. Final by account
+
+**Built,** by the name of *lasting* (Chronolog's `docs/FINALITY.md`; `LedgerSession.lasts`). An app says "paid" once a payment lasts, about one exchange after it was written, and final it is at the next closing. The ledger's program says for each topic whether more money there could make the entry fail (`spend`, `crates/ledger/src/topics.rs`). The second condition below is kept in a stricter form that needs no sums: *while an earlier entry over the same account is refused or open, no later one lasts.* So the case of 2, then 1, then a late 1 can't happen to anybody who was told "paid" (`members.test.ts`). In the hour in which its program was bound, a payment also waits until the log's authority is final past it.
 
 A window is closed for the entries of one owner as soon as the validators have decided about all of that owner's entries up to then ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)). **A payment is final before the rest of the ledger is closed if**
 
