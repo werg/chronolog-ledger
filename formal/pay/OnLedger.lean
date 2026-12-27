@@ -1,5 +1,6 @@
 import Account
 import Pool
+import AgentControl
 import Pocket
 import ChronologLedger.Window
 
@@ -392,3 +393,76 @@ theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sen
       simpa [all] using most (me, asset)
 
 end Pocket
+
+namespace AgentControl
+open Ui OnLedger ChronologLedger ChronologLedger.Window ChronologLedger.Review
+
+/-- What a command takes from `k`: money that is put in, and nothing else. -/
+def State.takes (s : State) (k : AccountKey) : Command → Nat
+  | .fund much => if k = (s.meKey, s.asset) then much else 0
+  | _ => 0
+
+/-- What the owner says to the purse takes nothing from anybody by itself. -/
+theorem says_nothing_of_mine (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) (tx : Digest32) :
+    Review.lines (fun _ => none) (ownerSays s once input paid).sources ((ownerSays s once input paid).gos tx) = some [] := by
+  simp [ownerSays, IntentBody.gos, Review.lines]
+theorem body_lines {s : State} {c : Command} {once : Digest32} {b : IntentBody} (h : c.body s once = some b) :
+    ∃ ls, (∀ tx, Review.lines (fun _ => none) b.sources (b.gos tx) = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+  cases c with
+  | fund much =>
+    simp only [Command.body] at h
+    split at h
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨inp, _, rfl⟩ := h
+      refine ⟨[⟨.free (s.meKey, s.asset), much, .one s.thing, true⟩], ?_, ?_⟩
+      · intro tx
+        simp [IntentBody.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+      · intro k
+        simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
+        by_cases h1 : k = (s.meKey, s.asset) <;> simp [h1, eq_comm]
+    · cases h
+  | stop =>
+    simp only [Command.body] at h
+    split at h <;> (simp only [Option.map_eq_some_iff] at h; obtain ⟨inp, _, rfl⟩ := h; exact ⟨[], says_nothing_of_mine s once inp _, fun k => by simp [leaves]⟩)
+  | limits each period =>
+    simp only [Command.body] at h
+    split at h
+    · simp only [Option.map_eq_some_iff] at h; obtain ⟨inp, _, rfl⟩ := h; exact ⟨[], says_nothing_of_mine s once inp _, fun k => by simp [leaves]⟩
+    · cases h
+  | _ =>
+    simp only [Command.body, Option.map_eq_some_iff] at h
+    obtain ⟨inp, _, rfl⟩ := h
+    exact ⟨[], says_nothing_of_mine s once inp _, fun k => by simp [leaves]⟩
+
+def make (s : State) (c : Command) (once : Digest32) : Option Made :=
+  match is : c.body s once with
+  | none => none
+  | some b => match are : encodeLedgerCbor (encodeIntentBody b) with
+    | .error _ => none
+    | .ok bytes => some ⟨b, bytes, are, fun _ => none, (Review.lines (fun _ => none) b.sources (b.gos .empty)).getD [],
+        by obtain ⟨ls, all, _⟩ := body_lines is; rw [all, all]; rfl⟩
+
+def writes : Writes rules where
+  make := make
+  same s c once := by
+    simp only [make, rules, Command.bytes]
+    split <;> rename_i e <;> simp only [e, Option.map_none, Option.bind_none, Option.bind_some]
+    split <;> rename_i e <;> simp [e, Except.toOption]
+
+/-- **From the press to the ledger, for ANY app over these rules under the Guard:** what leaves `me` is at most the money they put into the purse, with what was taken
+    for entries they wrote. Whatever the agent does takes nothing from its owner but what is in the purse already. -/
+theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
+    (run : Guard.Run p tr sent k m) (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {os : List Owed} {ms : Nat}
+    (history : ChronologLedger.Run s txs os t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyMade me (writes.all sent onces) txs) :
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => x.known.state.takes (me, asset) x.command).sum + charged (me, asset) os) ∧
+    ∀ x ∈ sent, means x.known.state x.known.me x.command = some x.sentence := by
+  refine ⟨fun asset => writes.most asset (fun s c => s.takes (me, asset) c) (fun s c once m e => ?_) sent onces history good timely forward only, fun x hx => Guard.always_means run x hx⟩
+  simp only [writes, make] at e
+  split at e
+  · cases e
+  · rename_i b is
+    split at e <;> cases e
+    obtain ⟨ls, all, most⟩ := body_lines is
+    simpa [all] using most (me, asset)
+
+end AgentControl

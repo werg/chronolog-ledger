@@ -4,7 +4,7 @@
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, equalBytes, feePayload, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, type Cost, type SignedFee, utf8 } from '@chronolog-ledger/core'
-import { AccountRules, BOOK_KEY, formatAmount, group, isReady, newOnce, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
+import { AccountRules, AGENT_KEY, AgentState, BOOK_KEY, formatAmount, group, isReady, newOnce, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY } from '@chronolog-ledger/kit'
 import { LedgerSession, NoticeWatch, transitionPayload, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
 import { CONFIRM, type Confirm, type MakeWorld } from '@chronolog-ledger/ui/device'
 import { TRANSACTION } from './asked.js'
@@ -35,6 +35,12 @@ export interface PoolAbout {
   readonly assetB: { readonly name: string; readonly asset: Uint8Array }
   readonly people: readonly { readonly key: Uint8Array; readonly name: string }[]
   readonly convicted?: boolean
+}
+/** For the app of whoever owns an agent's purse (`formal/pay/AgentControl.lean` over `crates/contracts/agent`). */
+export interface AgentAbout extends About {
+  readonly agentId: Uint8Array
+  readonly agentProgram: Uint8Array
+  readonly name: string
 }
 /** `said`: what the app was told became of it, and undefined before that. `waits`: whoever still waits for the first answer. */
 interface Sent { readonly once: Uint8Array; readonly at: Uint8Array; readonly name: Uint8Array; factId: string | null; said: string | null | undefined; waits: ((why: string | null) => void) | null }
@@ -76,7 +82,7 @@ export const changeMessage = ({ decides, noticeMs, waiting }: RulesStand, short:
   return said.length === 0 ? null : `${said.join('. ')}.`
 }
 
-/** Shared Guard-backed ledger transport for `ofLedger`, `ofAccount`, and `ofPool`. */
+/** Shared Guard-backed ledger transport for `ofLedger`, `ofAccount`, `ofPool`, and `ofAgent`. */
 const ledgerTransport = (
   { app, identity }: WorkerContext,
   later: (id: string, why: string | null) => Promise<void>,
@@ -271,6 +277,40 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
         assetB: { name: of.assetB.name, asset: toHex(of.assetB.asset), poolHas: nat(book.has[1]!), myHas: nat(has[1]!), myFinal: fin(1) },
         shareAsset: toHex(book.share), totalShares: nat(book.shares), myShares: nat(has[2]!), myFinalShares: fin(2),
         dispute, change: change ?? planned, convicted: Boolean(of.convicted),
+      } }
+    },
+  }
+}
+
+/** For an app over `AgentControl.rules`: what an agent has and may pay. Its owner sets the limits and can stop it at any time; everybody else can put money in. */
+export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => (context, later) => {
+  const { app } = context
+  const { ledger, payer, base, news } = ledgerTransport(context, later, passkey, async a => {
+    const of = await about(a)
+    return { ...Object.fromEntries([...of?.people ?? []].map(p => [toHex(p.key), p.name])), ...of && { ...of.names, [toHex(of.currency.asset)]: of.currency.name, [toHex(of.agentId)]: of.name } }
+  })
+  let checked = false
+  return {
+    ...base,
+    async known() {
+      const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
+      if (!of || !key) return null
+      const me = principalId(key), [raw] = await ledger.read({ kind: 'state', thing: of.agentId, rowKey: AGENT_KEY })
+      if (!raw) return null
+      const is = AgentState.decode(raw), { asset } = of.currency, { logId, domainId } = await ledger.terms()
+      if (!equalBytes(is.asset, asset)) throw new Error(`${of.name} has another asset than ${of.currency.name}`)
+      if (!checked) { await hasOurDecimals(ledger, of.currency); checked = true }
+      const purse = { kind: 'balance' as const, owner: of.agentId, resourceId: asset }
+      const [has, mine] = await ledger.read(purse, { kind: 'balance', owner: me, resourceId: asset }), final = await ledger.readFinal(purse)
+      // As the program counts: a period that the state doesn't know of yet begins with nothing spent
+      const { constitution: { epochMs, maxPerTx, longestTaskMs, maxEpochDrawdown, minRunwayReserve, maxComputePerEpoch } } = is
+      const now = epochMs === 0n ? 0n : BigInt(app.session.nowMs()) / epochMs
+      return { me: toHex(me), state: {
+        logId: toHex(logId), domainId, meKey: toHex(me), owner: equalBytes(is.owner, me), agentName: of.name, thing: toHex(of.agentId), program: toHex(of.agentProgram),
+        asset: toHex(asset), unitName: of.currency.name, frozen: is.frozen, has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n),
+        promised: nat(is.encumbered), spent: nat(now > is.epoch ? 0n : is.economicSpent),
+        limits: { epochMs: nat(epochMs), maxPerTx: nat(maxPerTx), longestTaskMs: nat(longestTaskMs), maxEpochDrawdown: nat(maxEpochDrawdown), minRunwayReserve: nat(minRunwayReserve), maxComputePerEpoch: nat(maxComputePerEpoch) },
+        myHas: nat(mine!), ...news(),
       } }
     },
   }

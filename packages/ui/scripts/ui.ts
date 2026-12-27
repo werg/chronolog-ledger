@@ -100,7 +100,7 @@ try {
     const program = new TextDecoder().decode(await take(module))
     // An app that signs is over a ledger here. Its rules are only loaded for that
     const runtime = makeApp(program, module).reducer === null ? await import('../../runtime/src/index.js') : null
-    const over = runtime ? { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await runtime.loadLedgerProgram(), ...(module === 'Pool' ? { market: runtime.loadContract('market').bytes } : {}) } } : null
+    const over = runtime ? { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await runtime.loadLedgerProgram(), ...(module === 'Pool' || module === 'AgentControl' ? { contract: runtime.loadContract(module === 'Pool' ? 'market' : 'agent').bytes } : {}) } } : null
     const files = await buildTry({ program, module, title, ...(over ? { over } : {}) })
     const server = createServer((request, response) => {
       const name = (request.url ?? '/').slice(1) || 'index.html', body = Object.hasOwn(files, name) ? files[name as keyof typeof files] : undefined

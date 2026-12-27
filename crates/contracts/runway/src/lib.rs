@@ -1,8 +1,5 @@
-//! The pure `#![no_std]` economic core of an autonomous agent treasury (Spec 22).
-//!
-//! Every rule here is whole-number arithmetic without overflow or panics, structured so that its laws
-//! (runway reserve conservation, bounded epoch drawdown, compute-lane isolation, monotonic epochs,
-//! and unconditional unencumbered kill-switch payout) can be translated and proved in Lean via Aeneas.
+//! What an agent may spend of a purse that somebody else owns (Spec 22). About this the laws are proved (`proof/RunwayProof.lean`): no payment takes from what is
+//! promised or from the reserve, all payments of one epoch together keep to its limit whatever the clock does, and the owner has back all that isn't promised.
 #![no_std]
 
 /// Constitutional spending bounds fixed for an agent treasury.
@@ -31,12 +28,17 @@ pub struct Usage {
     pub compute_spent: u128,
 }
 
+/// The epoch in which a time lies. With a length of 0 there is one alone.
+pub fn epoch_of(epoch_ms: u64, at_ms: u64) -> u64 {
+    if epoch_ms == 0 { 0 } else { at_ms / epoch_ms }
+}
+
 /// Advances usage into the epoch containing `at_ms`.
 ///
 /// A timestamp earlier than the latest recorded epoch counts against that latest epoch so a slow clock
 /// never resets allowances or creates a retroactive budget window.
 pub fn advance_epoch(epoch_ms: u64, u: &Usage, at_ms: u64) -> Usage {
-    let now = if epoch_ms == 0 { 0 } else { at_ms / epoch_ms };
+    let now = epoch_of(epoch_ms, at_ms);
     if now > u.epoch {
         Usage { epoch: now, economic_spent: 0, compute_spent: 0 }
     } else {
@@ -109,6 +111,17 @@ pub fn check_compute_spend(
         economic_spent: cur.economic_spent,
         compute_spent: cur.compute_spent + amount,
     })
+}
+
+/// What counts as spent once the limits are others. An epoch of the same length goes on. One of another length begins, with what was spent in the one before: so nobody has
+/// more than the new limits by it, and the next one starts at 0 as always.
+pub fn amended(before_ms: u64, epoch_ms: u64, u: &Usage, at_ms: u64) -> Usage {
+    let cur = advance_epoch(before_ms, u, at_ms);
+    if before_ms == epoch_ms {
+        cur
+    } else {
+        Usage { epoch: epoch_of(epoch_ms, at_ms), economic_spent: cur.economic_spent, compute_spent: cur.compute_spent }
+    }
 }
 
 /// Unconditional payout available to the owner on kill-switch: all unencumbered treasury funds,
@@ -217,6 +230,18 @@ mod tests {
         // New epoch resets both economic and compute usage
         let u3 = check_compute_spend(&c, &u2, 500, 0, 2_000, 250).unwrap();
         assert_eq!(u3, Usage { epoch: 2, economic_spent: 0, compute_spent: 250 });
+    }
+
+    #[test]
+    fn other_limits_never_give_back_what_was_spent_in_this_epoch() {
+        let u = Usage { epoch: 3, economic_spent: 40, compute_spent: 7 };
+        // In the same epoch, and by a clock that is behind
+        for at_ms in [3_999, 10] {
+            assert_eq!(amended(1_000, 1_000, &u, at_ms), u);
+        }
+        assert_eq!(amended(1_000, 500, &u, 3_999), Usage { epoch: 7, ..u });
+        assert_eq!(amended(1_000, 0, &u, 3_999), Usage { epoch: 0, ..u });
+        assert_eq!(amended(1_000, 500, &u, 4_000), Usage { epoch: 8, economic_spent: 0, compute_spent: 0 });
     }
 
     #[test]

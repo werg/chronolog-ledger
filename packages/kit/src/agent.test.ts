@@ -2,7 +2,7 @@ import { sha256, utf8 } from '@chronolog-ledger/core'
 import { describe, expect, it } from 'vitest'
 import { acting, group, newAccount, rules } from './account.js'
 import {
-  AGENT_KEY, AGENT_REFUSAL, AgentState, AgentSubtask, agentSpend, fundAgent, killAgent, newAgent,
+  AGENT_KEY, AGENT_REFUSAL, AgentState, AgentSubtask, agentSpend, amendAgent, fundAgent, killAgent, newAgent,
   postSubtask, reclaimSubtask, refillCompute, setAgentFrozen, settleSubtask, signSubtaskVerdict, taskKey,
   type SubtaskSpec,
 } from './agent.js'
@@ -345,6 +345,27 @@ describe('agent treasury contract (Spec 22)', () => {
     expect(l.balance(board!, usd)).toBe(300n)
     expect(l.balance(boardAgent!, usd)).toBe(0n)
   })
+  it('lets the owner set other limits, which forget nothing that was spent', () => {
+    const { l, usd, at, state } = setup(), spend = (much: bigint) => agentSpend(at, usd.resourceId, AG, M, much), was = state().constitution
+    l.apply(spend(150n))
+    const more = { ...was, maxPerTx: 400n, maxEpochDrawdown: 500n }
+    expect(l.outcome(amendAgent(at, AG, more))).toBe(AGENT_REFUSAL.notAllowed)
+    expect(l.outcome(amendAgent(at, O, { ...more, maxPerTx: 2n ** 128n }))).toBe(AGENT_REFUSAL.malformed)
+    l.apply(amendAgent(at, O, more))
+    expect(state()).toMatchObject({ constitution: more, economicSpent: 150n, epoch: 1n })
+    // 150 of the 500 are gone
+    expect(l.outcome(spend(351n))).toBe(AGENT_REFUSAL.overLimit)
+    l.apply(spend(350n))
+    // Another length of the period gives nothing back either, and less than was spent is no debt: the next period begins at nothing
+    l.apply(amendAgent(at, O, { ...more, maxEpochDrawdown: 100n, epochMs: 5_000n }))
+    expect(state()).toMatchObject({ economicSpent: 500n, epoch: 2n })
+    expect(l.outcome(spend(1n))).toBe(AGENT_REFUSAL.overLimit)
+    l.now = 15_000n
+    expect(l.outcome(spend(101n))).toBe(AGENT_REFUSAL.overLimit)
+    l.apply(spend(100n))
+    expect([state().epoch, state().economicSpent, l.balance(at.thing, usd)]).toEqual([3n, 100n, 400n])
+  })
+
   it('pays for one task with a verdict, and holds nothing longer or for others than the owner said', () => {
     const { l, usd, at, state } = setup(1_000n)
     const [first, second] = [0n, 1n].map(number => ({ number, worker: W, verifier: V, budget: 100n, deadlineMs: l.now + 5_000n })) as [SubtaskSpec, SubtaskSpec]

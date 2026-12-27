@@ -9,7 +9,7 @@ import { buildTry } from '../src/build.js'
 
 const [engine = 'chromium', shots, app = 'Pay'] = process.argv.slice(2), made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/pay/out/${name}`, import.meta.url)))
 const files = await buildTry({ program: new TextDecoder().decode(await made(`${app}.program`)), module: app, title: 'Money', release: { spec: await made(`${app}.spec.json`), release: await made(`${app}.release`) },
-  over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram(), ...(app === 'Pool' ? { market: loadContract('market').bytes } : {}) } } })
+  over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram(), ...(app === 'Pool' || app === 'AgentControl' ? { contract: loadContract(app === 'Pool' ? 'market' : 'agent').bytes } : {}) } } })
 const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch(), page = await browser.newPage({ viewport: { width: 1600, height: 700 } }), errors: string[] = []
 if (shots) await mkdir(shots, { recursive: true })
 try {
@@ -63,6 +63,19 @@ try {
       await a.getByText('0.00 points / 0.00 gold').waitFor()
       await b.getByText('0.00 points / 0.00 gold').waitFor()
     })
+  } else if (app === 'AgentControl') {
+    await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('10.00 points', { exact: true }).first().waitFor(); await b.getByText('Only its owner can stop it').waitFor() })
+    await shot('home')
+    await step('Ada lets it spend more', async () => {
+      await a.getByLabel('Each payment at most, now 5.00 points').fill('6'); await a.getByLabel('In each period at most, now 10.00 points').fill('7.5'); await page.waitForTimeout(260)
+      await press(a, 'Set limits'); await agree(['Travel agent', '6.00 points', '7.50 points', '1 day'], 'Set limits')
+      await b.getByText('Spent in this period: 0.00 points of 7.50 points').waitFor()
+    })
+    await step('Ada stops it and has all of it back', async () => {
+      await page.waitForTimeout(260); await press(a, 'Stop agent'); await agree(['Comes back to you', '10.00 points'], 'Stop and take back')
+      await a.getByText('You have 50.00 points').waitFor(); await b.getByText('Stopped', { exact: true }).waitFor()
+    })
+    await shot('stopped')
   } else {
     await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('50.00 points').waitFor() })
     await step('Ada pays', async () => {

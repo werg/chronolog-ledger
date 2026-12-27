@@ -1,6 +1,6 @@
 # 22 · Economically Autonomous Agents
 
-Status: specification + pure-Rust `#![no_std]` base (`crates/contracts/runway`), zero-import Wasm contract (`crates/contracts/agent`), and TypeScript SDK (`packages/kit/src/agent.ts`).
+Status: built. The contract (`crates/contracts/agent`) rests on a base in plain Rust (`crates/contracts/runway`) whose laws are proved in Lean over that source (`proof/RunwayProof.lean`); the kit has its plans (`packages/kit/src/agent.ts`), and its owner has a proved app (`formal/pay/AgentControl.lean`, Spec 24 §4).
 
 ## 1. Motivation and Scope
 
@@ -25,7 +25,7 @@ For lightweight or short-lived agents that only need a bounded allowance out of 
 
 ### 2.2 Sovereign Agent Treasuries (`agent.wasm` + `runway`)
 
-When an agent holds its own balance, earns revenue from third parties, manages a dedicated compute runway, and hires sub-agents with proof-gated bounties, its capital lives in an `agent.wasm` thing. The thing's state is governed by an immutable constitutional policy checked by the pure `#![no_std]` Rust crate `crates/contracts/runway`.
+When an agent holds its own balance, earns revenue from third parties, manages a dedicated compute runway, and hires sub-agents with proof-gated bounties, its capital lives in an `agent.wasm` thing. The thing's state is governed by limits that its owner sets and nobody else can change, checked by the pure `#![no_std]` Rust crate `crates/contracts/runway`.
 
 | Capability | Revocable Purse (`account.wasm` Right) | Sovereign Agent Treasury (`agent.wasm`) |
 |---|---|---|
@@ -34,13 +34,14 @@ When an agent holds its own balance, earns revenue from third parties, manages a
 | Runway reserve protection | None (allowance can hit 0) | Hard floor `minRunwayReserve` for non-compute spends |
 | Separate compute lane | Shares single right limit | Dedicated `maxComputePerEpoch` + provider allowlist |
 | Proof-gated subcontracting | Requires external escrow setup | Native encumbered `Subtask` + `SubtaskVerdict` settlement |
+| Other limits | Another right in its place | Owner's `amend`; what was spent still counts |
 | Emergency stop | Revoke right (`act.revokes`) | Owner's `setFrozen` and `killSwitch`; promised money after its deadline |
 
 ---
 
 ## 3. Agent Constitution Laws (`crates/contracts/runway`)
 
-Every economic decision of `agent.wasm` delegates its numerical checks to the pure `#![no_std]`, zero-dependency crate `crates/contracts/runway`. Its arithmetic is strictly whole-number (`u128` amounts, `u64` millisecond timestamps), overflow-free, and written so that Aeneas can translate it to Lean. **No proof over it exists yet;** tests are all there is.
+Every economic decision of `agent.wasm` delegates its numerical checks to the pure `#![no_std]`, zero-dependency crate `crates/contracts/runway`. Its arithmetic is strictly whole-number (`u128` amounts, `u64` millisecond timestamps), and overflow-free. Laws 1 to 3 and what is paid out in Law 5 are proved about that Rust itself: a payment goes through just where it keeps to every limit (`ordinary_says`, `computing_says`), none touches what is promised (`what_is_promised_stays`), all payments of one epoch together keep to its limits whatever times they say (`never_more_in_an_epoch`), other limits forget nothing (`other_limits_forget_nothing`), and all that isn't promised comes back (`the_rest_comes_back`). That the program asks this base, and who may ask for what, is read and tested.
 
 Let $B$ be the treasury's current free balance row for `asset` (`q.rows[q.mine(&asset)].amount`), $E$ be `state.encumbered`, and $F = B - E$ (when $B \ge E$) be the unencumbered balance.
 
@@ -90,6 +91,7 @@ A dishonest agent can post tasks to a worker of its own, but a verifier from the
 The designated `owner` (a human passkey key or a multi-sig/recovery `account.wasm` board, checked via `contract::account::says(q, &state.owner)`) has the last word:
 
 - `setFrozen { frozen }`: immediately sets `state.frozen` regardless of current usage, balance, or epoch. While `frozen == true`, `spend`, `refillCompute`, and `postSubtask` are unconditionally refused (`FROZEN`).
+- `amend { constitution }`: other limits from now on. What counts as spent in this epoch still does. If the epoch gets another length, one of that length begins with what was spent in the last, so nobody has more than the new limits by the change. What is promised to workers stays promised, under the deadlines it had. The agent, its asset, its providers and its verifiers stay.
 - `killSwitch { payee }`: immediately sets `state.frozen = true` and pays out `kill_switch_payout(B, E) = max(0, B - E)` to `payee`, bypassing `minRunwayReserve`, `maxPerTx`, `maxEpochDrawdown`, and `frozen`. If $B \le E$, `killSwitch` still succeeds with payout `0` and `frozen = true`. After reclaiming any expired subtasks, the owner may invoke `killSwitch` again to sweep the newly unencumbered balance. **So the switch is not instant for all of the money:** what is promised to workers stays for at most `longestTaskMs`.
 
 ---
@@ -117,7 +119,8 @@ The records, the wishes and the refusals are those of `crates/contracts/agent/sr
 
 | Artifact | Path | Role |
 |---|---|---|
-| Pure `#![no_std]` base | `crates/contracts/runway/src/lib.rs` | Aeneas-friendly constitutional arithmetic + unit tests |
+| Pure `#![no_std]` base | `crates/contracts/runway/src/lib.rs` | The arithmetic of the limits, proved in `proof/RunwayProof.lean` |
 | Zero-import Wasm contract | `crates/contracts/agent/src/lib.rs` | `contract::program!` wrapper enforcing Spec 22 over `runway` |
 | TypeScript SDK | `packages/kit/src/agent.ts` | Canonical CBOR codecs, verdict signer, and `IntentPlan` builders |
 | Integration test suite | `packages/kit/src/agent.test.ts` | End-to-end `TestLedger` tests over `agent.wasm` and `account.wasm` |
+| The owner's app | `formal/pay/AgentControl.lean`, `ofAgent` in `packages/page/src/app.ts` | Proved over the bytes of the kit's plans |

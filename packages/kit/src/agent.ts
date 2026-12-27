@@ -75,6 +75,7 @@ export const AgentWish = choice({
   settleSubtask: { subtask: u64, artifactHash: id },
   reclaimSubtask: { subtask: u64 },
   setFrozen: { frozen: flag },
+  amend: { constitution: AgentConstitution },
   killSwitch: { payee: id },
 })
 export type AgentWish = Of<typeof AgentWish>
@@ -285,6 +286,11 @@ export function setAgentFrozen(at: Thing, by: Authority, frozen: boolean): Inten
       ...speakingOf(by),
     }],
   }
+}
+
+/** Other limits for the agent from now on, by `owner`. What was spent in this epoch still counts, and what is promised for tasks stays so. */
+export function amendAgent(at: Thing, by: Authority, constitution: AgentConstitution): IntentPlan {
+  return { asks: [{ ...at, input: AgentWish.encode({ kind: 'amend', constitution }), reads: [AGENT_KEY], decides: true, ...speakingOf(by) }] }
 }
 
 /** Stops the agent and pays all that isn't promised for a task to `to`, whatever the reserve. An empty purse is stopped with `setAgentFrozen`. */

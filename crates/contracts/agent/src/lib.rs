@@ -7,10 +7,12 @@
 //! 4. The owner can stop the agent at any time and take back what isn't promised. What is promised stays for the worker until the deadline, so the longest task is
 //!    also how long the last of the money may take to come back.
 //!
+//! 5. The owner can set other limits at any time. What counts as spent stays spent, and what is promised stays promised.
+//!
 //! Tasks are counted and a count never comes again, so a verdict pays for one task only.
 use contract::account::says;
 use contract::{choice, decode, record, statement_type, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
-use runway::{check_compute_spend, check_economic_spend, kill_switch_payout, Constitution, Usage};
+use runway::{amended, check_compute_spend, check_economic_spend, epoch_of, kill_switch_payout, Constitution, Usage};
 
 const NOT_ALLOWED: No = No(3);
 const FROZEN: No = No(4);
@@ -119,9 +121,17 @@ choice! { Wish {
     ReclaimSubtask = "reclaimSubtask" { number: u64 = "subtask" },
     /// Freeze or unfreeze agent spending. Authorized unconditionally by `owner`.
     SetFrozen = "setFrozen" { frozen: bool = "frozen" },
+    /// Other limits from now on. Authorized by `owner`.
+    Amend = "amend" { constitution: AgentConstitution = "constitution" },
     /// Unconditional owner kill-switch: freezes the agent and drains all unencumbered funds to `to`.
     KillSwitch = "killSwitch" { to: Id = "payee" },
 } }
+
+impl AgentConstitution {
+    fn fits(&self) -> bool {
+        [self.min_runway_reserve, self.max_per_tx, self.max_epoch_drawdown, self.max_compute_per_epoch].iter().all(|a| a.is_u128())
+    }
+}
 
 impl AgentState {
     fn constitution_values(&self) -> Constitution {
@@ -188,34 +198,21 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if !says(q, &owner) {
                 return Err(NOT_ALLOWED);
             }
-            if !min_runway_reserve.is_u128()
-                || !max_per_tx.is_u128()
-                || !max_epoch_drawdown.is_u128()
-                || !max_compute_per_epoch.is_u128()
-                || named_twice(&compute_providers)
-                || named_twice(&verifiers)
-            {
+            let constitution = AgentConstitution { epoch_ms, max_per_tx, longest_task_ms, max_epoch_drawdown, min_runway_reserve, max_compute_per_epoch };
+            if !constitution.fits() || named_twice(&compute_providers) || named_twice(&verifiers) {
                 return Err(MALFORMED);
             }
-            let epoch = if epoch_ms == 0 { 0 } else { q.at_ms / epoch_ms };
             let state = AgentState {
                 agent,
                 asset,
-                epoch,
+                epoch: epoch_of(epoch_ms, q.at_ms),
                 owner,
                 tasks: 0,
                 frozen: false,
                 verifiers,
                 encumbered: Amount::ZERO,
                 compute_spent: Amount::ZERO,
-                constitution: AgentConstitution {
-                    epoch_ms,
-                    max_per_tx,
-                    longest_task_ms,
-                    max_epoch_drawdown,
-                    min_runway_reserve,
-                    max_compute_per_epoch,
-                },
+                constitution,
                 economic_spent: Amount::ZERO,
                 compute_providers,
             };
@@ -362,6 +359,19 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 return Err(NOT_ALLOWED);
             }
             s.frozen = frozen;
+            yes.once = true;
+            yes.put(at, &s);
+        }
+        Wish::Amend { constitution } => {
+            if !says(q, &s.owner) {
+                return Err(NOT_ALLOWED);
+            }
+            if !constitution.fits() {
+                return Err(MALFORMED);
+            }
+            let spent = amended(s.constitution.epoch_ms, constitution.epoch_ms, &s.usage(), q.at_ms);
+            s.apply_usage(spent);
+            s.constitution = constitution;
             yes.once = true;
             yes.put(at, &s);
         }

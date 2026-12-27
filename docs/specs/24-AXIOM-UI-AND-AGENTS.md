@@ -1,6 +1,6 @@
 # 24 · Axiom-Guided Agent Programming & Provable UI Axiom Kit
 
-Status: The axiom kit (`formal/ui/Ui/Axioms.lean`) and one interface that uses it (`formal/pay/AgentControl.lean`) are there and proved. **§3, §5 and §6 are design, not built:** the admission code for generated interfaces (`packages/ui/src/agent-ui.ts`) took a proof's verdict from whoever submitted it and was removed on 2026-12-26. `AgentControl` is proved about a state of its own, which is not the treasury of Spec 22: in it any writer may fund, cap and stop the agent. So it shows the method and does not control an agent.
+Status: The axiom kit (`formal/ui/Ui/Axioms.lean`) and one interface that uses it (`formal/pay/AgentControl.lean`) are there and proved. **§3, §5 and §6 are design, not built:** the admission code for generated interfaces (`packages/ui/src/agent-ui.ts`) took a proof's verdict from whoever submitted it and was removed on 2026-12-26. `AgentControl` is the app of whoever owns an agent's purse (Spec 22): its commands are the bytes that `agent.wasm` takes.
 
 Builds directly on:
 - **Spec 01 (`01-COMPUTATION-AND-EVIDENCE.md`)**: relying parties bring their own pins; missing verification is refusal, never tacit acceptance.
@@ -91,26 +91,25 @@ Tendriller Signed Shell (`tendril verify`) + App Worker + Rattle-Proved `guard.w
 
 ---
 
-## 4. Reference Proved Agent Control UI (`formal/pay/AgentControl.lean`)
+## 4. An app that uses the kit: `formal/pay/AgentControl.lean`
 
-`AgentControl` demonstrates the Axiom Kit on an **Autonomous Agent Treasury & Multi-Party Governance** interface written in Material UI JSX-in-Lean:
+What an agent has, what it may pay, and what it spent, for whoever owns its purse. Its commands are the exact `IntentBody` bytes of `packages/kit/src/agent.ts`, held against the kit in `packages/page/src/app.test.ts` on a real ledger. `ofAgent` (`packages/page/src/app.ts`) tells it the state.
 
-- **State:** `agentName`, `ownerName`, `status : AgentStatus` (`active | frozen`), `reserve`, `dailyCap`, `spentToday`, `dispute : Option String`.
-- **Commands:**
-  - `fundAgent (amount : Nat)` — adds runway reserve (outbound; sheet confirmation; halted during disputes or while frozen).
-  - `setDailyCap (newCap : Nat)` — updates daily/epoch spend cap (outbound; sheet confirmation; halted during disputes or while frozen).
-  - `pauseAgent` — freezes the agent without draining (protective; action button; permitted during disputes).
-  - `killSwitch` — **unconditional** emergency halt and runway drain to owner (protective; sheet confirmation; permitted in **every** state).
-- **Machine-Checked Theorems (`#print axioms` guarded to `[propext, Classical.choice, Quot.sound]`):**
-  - `AgentControl.same_effect` (`rules.SameEffect`)
-  - `AgentControl.no_hidden_terms` (`Ui.Axioms.noHiddenTerms`)
-  - `AgentControl.halted_on_dispute` (`Finality.HaltedOnDispute`)
-  - `AgentControl.keeps` (`app.KeepsHistory promise` via `Ui.Axioms.conjoin_keeps` of `quietLinksAndMedia`, `noDisputedOutbound`, and `noHiddenTermsTrace`)
-  - `AgentControl.loud_dispute` (`Finality.LoudDispute`)
-  - `AgentControl.kill_switch_in_view` & `AgentControl.kill_switch_always_available` (`Ui.Axioms.unconditionalExit`)
-  - `AgentControl.anti_dark_pattern` (`Ui.Axioms.antiDarkPatternParity`)
-  - `AgentControl.two_run_non_interference` (`Ui.Axioms.twoRunNonInterference`)
-  - `AgentControl.keeps_constitution` (full conjoined Agent Control Constitution)
+| Command | On the ledger | In a dispute |
+|---|---|---|
+| Put money in | `fund`. Everybody can | halted |
+| Set limits: for each payment, and for each period | `amend`. The owner; the other limits stay | halted |
+| Let agent go on | `setFrozen { false }`. The owner | halted |
+| Pause agent | `setFrozen { true }`. The owner | open |
+| Stop agent | `killSwitch`, to the owner; `setFrozen { true }` where nothing can come back | open |
+
+Proved, on Lean's three axioms alone:
+
+- `same_effect`: the same words are the same bytes. `no_hidden_terms`: whatever gives the agent money or room stands on a sheet with every limit that then holds.
+- `halted_on_dispute`, `loud_dispute`, `loud_change`, `truthful_finality` (Spec 18 S2 and S3, Spec 12 §4).
+- `always_can_stop`: on every screen the owner can stop it, also in a dispute, with an empty purse and while another command is on its way. `anti_dark_pattern`: so also on every screen that offers to give it more room.
+- `keeps`, `two_run_non_interference`: nothing goes out by itself.
+- `from_press_to_ledger` (`OnLedger.lean`), for any app over these rules: what leaves the owner's own balance is at most what they put in, over any history.
 
 ---
 

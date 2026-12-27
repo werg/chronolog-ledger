@@ -35,7 +35,7 @@ const [radixFiles, payFiles, poolFiles] = await Promise.all([
     module: 'Pool',
     title: 'Pool Fallback',
     release: { spec: await readPay('Pool.spec.json'), release: await readPay('Pool.release') },
-    over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram(), market: loadContract('market').bytes } },
+    over: { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await loadLedgerProgram(), contract: loadContract('market').bytes } },
   }),
 ])
 

@@ -1,95 +1,134 @@
-import Ui
+import Pay
 import Finality
-import Std.Data.String.ToNat
-open Ui Ui.Axioms Finality
+import ChronologLedger.Window
+open Ui Ui.Axioms Finality ChronologLedger
 
 /-!
-# Proved Agent Control UI (`AgentControl`, Spec 24 & Spec 19 §5)
+# An app for whoever owns an agent's purse (`crates/contracts/agent`, `packages/kit/src/agent.ts`, Spec 22 and 24)
 
-A realistic JSX-in-Lean application for governing an **Autonomous Agent Treasury & Multi-Party
-Governance** domain with machine-checked behavioral guarantees:
+Its commands are the EXACT canonical `IntentBody` bytes of `kit/agent.ts`: put money in, set other limits, let the agent pay nothing for now, let it go on, and
+stop it and have back all that isn't promised to somebody who works for it. The last four are the owner's alone.
 
-- **State:** agent status (`active | frozen`), remaining runway reserve, daily/epoch cap,
-  amount spent in the current epoch, and certified equivocation dispute status (`none | some msg`).
-- **Commands:** `fundAgent`, `setDailyCap`, `pauseAgent`, and unconditional `killSwitch`
-  (halts the agent and drains remaining runway to the owner).
-- **Proved Theorems (zero `sorry`, Lean's 3 standard axioms only):**
-  - `same_effect`: `rules.SameEffect` (same words always produce the exact same state transition).
-  - `no_hidden_terms`: `Ui.Axioms.noHiddenTerms` (every sensitive command discloses its terms safely).
-  - `halted_on_dispute`: `Finality.HaltedOnDispute` (outbound funding/cap updates stop on dispute).
-  - `loud_dispute`, `loud_change`: `Finality.LoudDispute`, `Finality.LoudChange` (the banners are unmasked on every reachable screen).
-  - `kill_switch_always_available`: `Ui.Axioms.unconditionalExit` (from ANY state and ANY UI model,
-    the `KillSwitch` sending control is visible, enabled, unmasked, and passes the Guard).
-  - `anti_dark_pattern`: `Ui.Axioms.antiDarkPatternParity` (every screen offering an outbound action
-    also offers the unmasked `KillSwitch`).
-  - `two_run_non_interference`: `Ui.Axioms.twoRunNonInterference` (zero side-channel leakage across runs).
-  - `keeps`: `app.KeepsHistory promise` via `Ui.Axioms.conjoin` of quietness, dispute halt, and
-    mandatory term disclosure.
-  - `keeps_constitution`: full conjoined Agent Control Constitution.
+- `same_effect`: the same words are the same bytes on the ledger.
+- `no_hidden_terms`: whatever gives the agent money or room says so on a sheet that can be read, with every limit that then holds.
+- `halted_on_dispute`, `loud_dispute`, `loud_change`, `truthful_finality`: S2, S3 and Spec 12 §4.
+- `always_can_stop`: on every screen an owner can stop the agent, in a dispute and with an empty purse too; `anti_dark_pattern`: so also on each that gives the agent more room.
+- `two_run_non_interference`, `keeps`: nothing goes out by itself, whatever is private.
 -/
 
 namespace AgentControl
+open Pay (amount amount_inj amount_then after typed)
 
--- ---- Domain state and commands
+/-- Where `agent.wasm` has its state (`utf8("agent")`). -/
+def AGENT_KEY : ByteArray := "agent".toUTF8
+/-- `DEFAULT_ASK_UNITS` of the kit. -/
+def ASK_UNITS : Nat := 4000
 
-inductive AgentStatus
-  | active
-  | frozen
-  deriving DecidableEq, BEq
+/-- What the owner lets the agent do (`AgentConstitution`). -/
+structure Limits where
+  epochMs : Nat
+  maxPerTx : Nat
+  longestTaskMs : Nat
+  maxEpochDrawdown : Nat
+  minRunwayReserve : Nat
+  maxComputePerEpoch : Nat
 
 structure State where
+  logId : ByteArray
+  domainId : String
+  meKey : ByteArray
+  /-- I own the purse. -/
+  owner : Bool
   agentName : String
-  ownerName : String
-  status : AgentStatus
-  reserve : Nat
-  dailyCap : Nat
-  spentToday : Nat
+  thing : ByteArray
+  program : ByteArray
+  asset : ByteArray
+  unitName : String
+  frozen : Bool
+  has : Nat
+  final : Nat
+  /-- What is promised to those who work for the agent. -/
+  promised : Nat
+  /-- What was spent in this period. -/
+  spent : Nat
+  limits : Limits
+  myHas : Nat
   dispute : Option String := none
   /-- What is said of a change of the ledger's rules that is decided and waits, or that came too soon (Spec 12 §4). -/
   change : Option String := none
-  deriving DecidableEq, BEq
 
 inductive Command
-  /-- Add `amount` base units to the agent's runway reserve. -/
-  | fundAgent (amount : Nat)
-  /-- Set the agent's per-epoch/daily spending cap. -/
-  | setDailyCap (newCap : Nat)
-  /-- Pause the autonomous agent without draining its reserve. -/
-  | pauseAgent
-  /-- Unconditional emergency halt: freeze the agent and drain remaining runway to the owner. -/
-  | killSwitch
+  /-- Put so much into the purse. -/
+  | fund (much : Nat)
+  /-- From now on so much for each payment and so much in each period. The other limits stay. -/
+  | limits (each period : Nat)
+  /-- The agent pays nothing until it is let go on. -/
+  | pause
+  | resume
+  /-- It pays nothing any more, and all that isn't promised comes back to me. -/
+  | stop
   deriving DecidableEq, BEq
 
+/-- What gives the agent money or room. -/
 def Command.isOutbound : Command → Bool
-  | .fundAgent _ => true
-  | .setDailyCap _ => true
-  | .pauseAgent => false
-  | .killSwitch => false
-
+  | .fund _ | .limits _ _ | .resume => true
+  | .pause | .stop => false
+/-- What only its owner can do for it, and gives it room. -/
+def Command.loosens : Command → Prop
+  | .limits _ _ | .resume => True
+  | _ => False
 def Command.isSensitive : Command → Prop
-  | .fundAgent _ => True
-  | .setDailyCap _ => True
-  | .pauseAgent => False
-  | .killSwitch => True
+  | .pause => False
+  | _ => True
 
--- ---- Safe text & digit parsing helpers (computable on device)
+-- ---- The bytes, as `packages/kit/src/agent.ts` has them
+
+def encodeWish (kind : String) (more : List (String × CborVal)) : Option ByteArray := (encodeLedgerCbor (fields (("kind", .text kind) :: more))).toOption
+def encodeLimits (l : Limits) : CborVal := fields [
+  ("epochMs", .uint l.epochMs), ("maxPerTx", amountBytes l.maxPerTx), ("longestTaskMs", .uint l.longestTaskMs),
+  ("maxEpochDrawdown", amountBytes l.maxEpochDrawdown), ("minRunwayReserve", amountBytes l.minRunwayReserve), ("maxComputePerEpoch", amountBytes l.maxComputePerEpoch)]
+def State.with_ (s : State) (each period : Nat) : Limits := { s.limits with maxPerTx := each, maxEpochDrawdown := period }
+
+/-- What the owner says to the purse. It says so itself, so the entry counts once there, whichever of its owners sent it. -/
+def ownerSays (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) : IntentBody :=
+  { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.thing, once⟩, signers := [s.meKey],
+    sources := if paid then [.balance (s.thing, s.asset)] else [],
+    asks := [{ thing := some s.thing, program := s.program, input := input, units := ASK_UNITS, reads := [⟨none, AGENT_KEY⟩],
+               pays := if paid then [⟨s.asset, some s.meKey⟩] else [] }] }
+
+def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
+  | .fund much =>
+    if h : much < 2^256 then
+      (encodeWish "fund" [("amount", amountBytes much)]).map fun input =>
+        { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
+          sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none⟩],
+          asks := [{ thing := some s.thing, program := s.program, input := input, units := ASK_UNITS, reads := [⟨none, AGENT_KEY⟩] }] }
+    else none
+  -- More than the program can count is no limit that it takes
+  | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("constitution", encodeLimits (s.with_ each period))]).map (ownerSays s once · false) else none
+  | .pause => (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · false)
+  | .resume => (encodeWish "setFrozen" [("frozen", .bool false)]).map (ownerSays s once · false)
+  -- Of a purse with nothing to give back nothing can be taken: then it is only stopped
+  | .stop => if s.has > s.promised then (encodeWish "killSwitch" [("payee", .bytes s.meKey)]).map (ownerSays s once · true)
+    else (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · false)
+
+def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray :=
+  (c.body s once).bind fun b => (encodeLedgerCbor (encodeIntentBody b)).toOption
+
+-- ---- Words that can be read
 
 /-- Use `s` if it contains only safe visible text; otherwise fall back to a guaranteed-safe label. -/
 def safeOrDefault (s fallback : String) : String :=
   if safeText s then s else fallback
-
-def parseNatDigit (c : UInt8) : Option Nat :=
-  if 48 ≤ c.toNat ∧ c.toNat ≤ 57 then some (c.toNat - 48) else none
-
-def parseNatLoop : List UInt8 → Nat → Option Nat
-  | [], acc => some acc
-  | b :: bs, acc => (parseNatDigit b).bind fun d => parseNatLoop bs (acc * 10 + d)
-
-/-- Parse a non-empty ASCII decimal whole number (device-computable, without `String.toNat?`). -/
-def parseNat (s : String) : Option Nat :=
-  match s.toByteArray.data.toList with
-  | [] => none
-  | bs => parseNatLoop bs 0
+def money (s : State) (n : Nat) : String := amount n ++ " " ++ safeOrDefault s.unitName "units"
+def State.agent (s : State) : String := safeOrDefault s.agentName "agent"
+def several (n : Nat) (what : String) : String := n.repr ++ " " ++ what ++ (if n = 1 then "" else "s")
+/-- How long a period is. -/
+def span (ms : Nat) : String :=
+  if ms = 0 then "all the time there is"
+  else if ms % 86400000 = 0 then several (ms / 86400000) "day"
+  else if ms % 3600000 = 0 then several (ms / 3600000) "hour"
+  else ms.repr ++ " ms"
 
 private theorem safeChar_of_digit {c : Char} (h : c.isDigit = true) : safeChar c = true := by
   simp only [Char.isDigit, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -131,226 +170,172 @@ private theorem safeText_safeOrDefault (s fallback : String) (hf : safeText fall
   · assumption
   · exact hf
 
--- ---- Owner's structured `means`, `rules`, and `same_effect`
+private theorem zip_all (f : Char × Char → Bool) : ∀ (a b : List Char) (p : Char),
+    ((a ++ b).zip (p :: (a ++ b))).all f = ((a.zip (p :: a)).all f && (b.zip ((a.getLast?.getD p) :: b)).all f)
+  | [], b, p => by simp
+  | c :: a, b, p => by
+    have ih := zip_all f a b c
+    simp only [List.cons_append, List.zip_cons_cons, List.all_cons, ih, Bool.and_assoc]
+    cases a <;> simp [List.getLast?_cons]
+/-- Two texts that can be read are one that can be read. -/
+private theorem safe_append {lines : Bool} {a b : String} (ha : safe lines a = true) (hb : safe lines b = true) : safe lines (a ++ b) = true := by
+  unfold safe at *
+  rw [String.toList_append, zip_all, ha, Bool.true_and]
+  revert hb
+  cases b.toList with
+  | nil => simp
+  | cons c b =>
+    simp only [List.zip_cons_cons, List.all_cons, Bool.and_eq_true]
+    refine fun ⟨h, r⟩ => ⟨?_, r⟩
+    simp only [safeAfter, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+    rcases h with h | h
+    · exact Or.inl h
+    · exact absurd h.1.2 (by decide)
+private theorem safeLines_append {a b : String} (ha : safeLines a = true) (hb : safeLines b = true) : safeLines (a ++ b) = true := safe_append ha hb
+private theorem safeLines_money (s : State) (n : Nat) : safeLines (money s n) = true := by
+  have hu : safeLines (safeOrDefault s.unitName "units") = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by decide))
+  unfold money amount
+  exact safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by decide)) (safeLines_repr _)) (safeLines_repr _)) (by decide)) hu
+private theorem safeLines_span (n : Nat) : safeLines (span n) = true := by
+  have h : ∀ n what, safeLines what = true → safeLines (several n what) = true := fun n what w => by
+    unfold several; exact safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by decide)) w) (by split <;> decide)
+  unfold span
+  repeat' split
+  · decide
+  · exact h _ _ (by decide)
+  · exact h _ _ (by decide)
+  · exact safeLines_append (safeLines_repr _) (by decide)
+private theorem safeLines_agent (s : State) : safeLines s.agent = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by decide))
 
-/-- Required disclosure fields for sensitive agent treasury commands (`Ui.Axioms.noHiddenTerms`). -/
+-- ---- What each command says
+
+/-- The limits, each with its number. -/
+def limitFields (s : State) (l : Limits) : List Field :=
+  [⟨"Each payment at most", money s l.maxPerTx⟩, ⟨"In each period at most", money s l.maxEpochDrawdown⟩, ⟨"For computing in each period", money s l.maxComputePerEpoch⟩,
+   ⟨"Always kept back", money s l.minRunwayReserve⟩, ⟨"A period is", span l.epochMs⟩, ⟨"Longest promise", span l.longestTaskMs⟩]
+/-- What has to be said before somebody agrees. -/
 def requiredTerms (s : State) (_ : String) : Command → List Field
-  | .fundAgent amount =>
-      [⟨"Amount", amount.repr⟩,
-       ⟨"Daily cap", s.dailyCap.repr⟩,
-       ⟨"Agent", safeOrDefault s.agentName "agent"⟩]
-  | .setDailyCap newCap =>
-      [⟨"New daily cap", newCap.repr⟩,
-       ⟨"Spent today", s.spentToday.repr⟩]
-  | .killSwitch =>
-      [⟨"Drain reserve", s.reserve.repr⟩,
-       ⟨"Drain recipient", safeOrDefault s.ownerName "owner"⟩]
-  | .pauseAgent => []
+  | .fund much => ⟨"Agent", s.agent⟩ :: ⟨"Amount", money s much⟩ :: limitFields s s.limits
+  | .limits each period => ⟨"Agent", s.agent⟩ :: limitFields s (s.with_ each period)
+  | .resume => ⟨"Agent", s.agent⟩ :: limitFields s s.limits
+  | .stop => [⟨"Agent", s.agent⟩, ⟨"Comes back to you", money s (s.has - s.promised)⟩, ⟨"Stays promised for work", money s s.promised⟩]
+  | .pause => []
 
-/-- Owner's truthful, effect-determining `means`.
-    Outbound actions (`fundAgent`, `setDailyCap`) halt during any dispute or while frozen;
-    `killSwitch` is ALWAYS permitted in every state so funds can never be trapped. -/
-def means (s : State) (_ : String) : Command → Option Sentence
-  | .fundAgent amount =>
-      if s.dispute.isNone && s.status == .active && amount != 0 then
-        some ⟨.sheet, "Fund agent treasury",
-          [⟨"Amount", amount.repr⟩,
-           ⟨"Current reserve", s.reserve.repr⟩,
-           ⟨"Daily cap", s.dailyCap.repr⟩,
-           ⟨"Agent", safeOrDefault s.agentName "agent"⟩],
-          some "Fund agent", "en"⟩
-      else none
-  | .setDailyCap newCap =>
-      if s.dispute.isNone && s.status == .active then
-        some ⟨.sheet, "Update agent daily cap",
-          [⟨"New daily cap", newCap.repr⟩,
-           ⟨"Spent today", s.spentToday.repr⟩,
-           ⟨"Current reserve", s.reserve.repr⟩],
-          some "Update cap", "en"⟩
-      else none
-  | .pauseAgent =>
-      if s.status == .active then
-        some ⟨.action, "Pause agent", [], none, "en"⟩
-      else none
-  | .killSwitch =>
-      some ⟨.sheet, "Emergency kill switch",
-        [⟨"Action", "Halt agent and drain runway to owner"⟩,
-         ⟨"Drain reserve", s.reserve.repr⟩,
-         ⟨"Drain recipient", safeOrDefault s.ownerName "owner"⟩],
-        some "Halt and drain", "en"⟩
+def means (s : State) (me : String) : Command → Option Sentence
+  | .fund much => if s.dispute.isNone && 0 < much && much ≤ s.myHas then some ⟨.sheet, "Put money in", requiredTerms s me (.fund much), some "Put in", "en"⟩ else none
+  | .limits each period => if s.dispute.isNone && s.owner then some ⟨.sheet, "Other limits", requiredTerms s me (.limits each period), some "Set limits", "en"⟩ else none
+  | .pause => if s.owner && !s.frozen then some ⟨.action, "Pause agent", [], none, "en"⟩ else none
+  | .resume => if s.dispute.isNone && s.owner && s.frozen then some ⟨.sheet, "Let agent go on", requiredTerms s me .resume, some "Let it go on", "en"⟩ else none
+  | .stop => if s.owner then some ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back", "en"⟩ else none
 
-def rules : Rules where
+def rules : Signed where
   State := State
   Command := Command
   means := means
-  start := {
-    agentName := "Treasury Agent",
-    ownerName := "Owner",
-    status := .active,
-    reserve := 0,
-    dailyCap := 0,
-    spentToday := 0,
-    dispute := none,
-  }
-  apply s _ c := match c with
-    | .fundAgent amount =>
-        if s.dispute.isNone && s.status == .active && amount != 0 then
-          .ok { s with reserve := s.reserve + amount }
-        else .error "Agent cannot be funded right now"
-    | .setDailyCap newCap =>
-        if s.dispute.isNone && s.status == .active then
-          .ok { s with dailyCap := newCap }
-        else .error "Daily cap cannot be updated right now"
-    | .pauseAgent =>
-        if s.status == .active then
-          .ok { s with status := .frozen }
-        else .error "Agent is already frozen"
-    | .killSwitch =>
-        .ok { s with status := .frozen, reserve := 0, dailyCap := 0 }
+  bytes := Command.bytes
 
-/-- **Same words, same effect (Spec 19 §2):** two commands with the same structured `means`
-    are identical and produce the exact same state transition under `rules.apply`. -/
+private theorem money_inj {s : State} {a b : Nat} (h : money s a = money s b) : a = b := (amount_then h).1
+
+/-- **The same words are the same command,** and so the same bytes. -/
+theorem same_command {s : State} {me : String} {c₁ c₂ : Command} {w : Sentence} (h₁ : means s me c₁ = some w) (h₂ : means s me c₂ = some w) : c₁ = c₂ := by
+  cases c₁ <;> cases c₂ <;> simp only [means] at h₁ h₂ <;> split at h₁ <;> (try cases h₁) <;> split at h₂ <;> (try cases h₂)
+  all_goals first
+    | rfl
+    | (simp only [Option.some.injEq, Sentence.mk.injEq] at h₂; exact absurd h₂.2.1 (by decide))
+    | (simp only [Option.some.injEq, Sentence.mk.injEq, requiredTerms, limitFields, State.with_, List.cons.injEq, Field.mk.injEq, true_and, and_true] at h₂
+       first
+       | rw [money_inj h₂]
+       | rw [money_inj h₂.1, money_inj h₂.2])
 theorem same_effect : rules.SameEffect := by
-  intro s tx c₁ c₂ w h₁ h₂
-  have hcmd : c₁ = c₂ := by
-    cases c₁ <;> cases c₂ <;> simp only [rules, means] at h₁ h₂
-    all_goals (try split at h₁) <;> (try cases h₁)
-    all_goals (try split at h₂) <;> (try cases h₂)
-    all_goals
-      first
-      | rfl
-      | (simp only [Option.some.injEq, Sentence.mk.injEq, List.cons.injEq, Field.mk.injEq] at h₂
-         first
-         | exact absurd h₂.2.1 (by decide)
-         | (have heq := Nat.repr_injective h₂.2.2.1.1.2.symm; subst heq; rfl))
-  subst hcmd; rfl
+  intro s me c₁ c₂ w h₁ h₂ once
+  rw [same_command h₁ h₂]
 
-/-- **Mandatory fee/cap/recipient disclosure (`Ui.Axioms.noHiddenTerms`):** every sensitive command
-    accepted by `means` has `sentence.safe = true` and explicitly lists every required term. -/
-theorem no_hidden_terms : noHiddenTerms rules Command.isSensitive requiredTerms := by
-  intro s me c sentence hsens hmeans
+private theorem safe_limits (s : State) (l : Limits) : (limitFields s l).all (fun f => safeText f.label && safeLines f.value) = true := by
+  simp only [limitFields, List.all_cons, List.all_nil, safeLines_money, safeLines_span]; decide
+/-- **Whatever gives the agent money or room says all its limits,** in words that can be read. -/
+theorem no_hidden_terms : noHiddenTerms rules.toWorld Command.isSensitive requiredTerms := by
+  intro s me c w hs hm
+  have hl := safe_limits s
+  have ha := safeLines_agent s
+  have hn : ∀ n, safeLines (money s n) = true := safeLines_money s
   cases c with
-  | pauseAgent => exact False.elim hsens
-  | fundAgent amount =>
-    simp only [rules, means] at hmeans
-    split at hmeans <;> try cases hmeans
-    have ha : safeText (safeOrDefault s.agentName "agent") = true :=
-      safeText_safeOrDefault s.agentName "agent" (by decide)
-    refine ⟨?_, ?_⟩
-    · simp [Sentence.safe, safeLines_repr, safeLines_of_safeText ha,
-            show safeText "Fund agent treasury" = true by decide,
-            show safeText "en" = true by decide,
-            show safeText "Fund agent" = true by decide,
-            show safeText "Amount" = true by decide,
-            show safeText "Current reserve" = true by decide,
-            show safeText "Daily cap" = true by decide,
-            show safeText "Agent" = true by decide]
-    · intro req hreq
-      simp only [requiredTerms, List.mem_cons, List.not_mem_nil, or_false] at hreq
-      rcases hreq with rfl | rfl | rfl <;> simp
-  | setDailyCap newCap =>
-    simp only [rules, means] at hmeans
-    split at hmeans <;> try cases hmeans
-    refine ⟨?_, ?_⟩
-    · simp [Sentence.safe, safeLines_repr,
-            show safeText "Update agent daily cap" = true by decide,
-            show safeText "en" = true by decide,
-            show safeText "Update cap" = true by decide,
-            show safeText "New daily cap" = true by decide,
-            show safeText "Spent today" = true by decide,
-            show safeText "Current reserve" = true by decide]
-    · intro req hreq
-      simp only [requiredTerms, List.mem_cons, List.not_mem_nil, or_false] at hreq
-      rcases hreq with rfl | rfl <;> simp
-  | killSwitch =>
-    simp only [rules, means] at hmeans
-    cases hmeans
-    have ho : safeText (safeOrDefault s.ownerName "owner") = true :=
-      safeText_safeOrDefault s.ownerName "owner" (by decide)
-    refine ⟨?_, ?_⟩
-    · simp [Sentence.safe, safeLines_repr, safeLines_of_safeText ho,
-            show safeText "Emergency kill switch" = true by decide,
-            show safeText "en" = true by decide,
-            show safeText "Halt and drain" = true by decide,
-            show safeText "Action" = true by decide,
-            show safeLines "Halt agent and drain runway to owner" = true by decide,
-            show safeText "Drain reserve" = true by decide,
-            show safeText "Drain recipient" = true by decide]
-    · intro req hreq
-      simp only [requiredTerms, List.mem_cons, List.not_mem_nil, or_false] at hreq
-      rcases hreq with rfl | rfl <;> simp
+  | pause => exact hs.elim
+  | _ =>
+    simp only [rules, means] at hm
+    split at hm <;> cases hm
+    refine ⟨?_, fun _ h => h⟩
+    simp only [Sentence.safe, requiredTerms, List.all_cons, List.all_nil, hl, ha, hn]; decide
 
-/-- **S3 — Halted on dispute:** while a dispute stands, `means` refuses outbound funding and cap changes,
-    while `pauseAgent` and `killSwitch` remain available. -/
-theorem halted_on_dispute : HaltedOnDispute rules (·.dispute) Command.isOutbound := by
-  intro s me c hdisp hout
+/-- **S3:** in a dispute nothing gives the agent money or room. Pausing and stopping it go on. -/
+theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.isOutbound := by
+  intro s me c hd ho
+  have hn : s.dispute.isNone = false := by cases h : s.dispute with | none => simp [h] at hd | some _ => rfl
   cases c with
-  | pauseAgent => simp [Command.isOutbound] at hout
-  | killSwitch => simp [Command.isOutbound] at hout
-  | fundAgent _ =>
-    cases hd : s.dispute with
-    | none => simp [hd] at hdisp
-    | some _ => simp [rules, means, hd]
-  | setDailyCap _ =>
-    cases hd : s.dispute with
-    | none => simp [hd] at hdisp
-    | some _ => simp [rules, means, hd]
+  | pause | stop => simp [Command.isOutbound] at ho
+  | _ => simp only [rules, means, hn, Bool.false_and, Bool.false_eq_true, ite_false]
 
--- ---- Local UI model, events, and JSX view
+-- ---- The screen
 
 structure Model where
   fundInput : String := ""
-  capInput : String := ""
+  eachInput : String := ""
+  periodInput : String := ""
+  busy : Bool := false
   notice : Option String := none
-  deriving DecidableEq, BEq
 
 inductive Happens
-  | setFundInput (s : String)
-  | setCapInput (s : String)
-  | cleared
+  | setFund (s : String)
+  | setEach (s : String)
+  | setPeriod (s : String)
+  | started
   | clearNotice
-  deriving DecidableEq, BEq
 
 def next (_ : Known rules) (m : Model) : Happens → Model
-  | .setFundInput s => { m with fundInput := s }
-  | .setCapInput s => { m with capInput := s }
-  | .cleared => { m with fundInput := "", capInput := "", notice := none }
+  | .setFund s => { m with fundInput := s }
+  | .setEach s => { m with eachInput := s }
+  | .setPeriod s => { m with periodInput := s }
+  | .started => { busy := true }
   | .clearNotice => { m with notice := none }
-
 def answered (m : Model) (_ : Command) : Option String → Model
-  | none => { m with notice := some "Applied to agent treasury" }
-  | some why => { m with notice := some ("Refused: " ++ why) }
+  | none => { m with busy := false, notice := some "Done on ledger" }
+  | some why => { m with busy := false, notice := some ("Refused: " ++ why) }
 
 abbrev V := View Happens Command
 
-def statusLabel : AgentStatus → String
-  | .active => "Active"
-  | .frozen => "Frozen"
+def provisionalText (s : State) : String := money s s.final ++ " of it is final so far"
+def settled (s : State) : String := if s.has = s.final then ALL_FINAL else provisionalText s
 
-def pauseControl (s : State) : V :=
-  match s.status with
-  | .active => <Button variant="outlined" color="warning" send={Command.pauseAgent} after={.cleared}>Pause agent</Button>
-  | .frozen => <Button variant="outlined" disabled>Agent frozen</Button>
-
-def fundControl (s : State) (m : Model) : V :=
-  match parseNat m.fundInput with
-  | some amt =>
-      if s.dispute.isNone && s.status == .active && amt != 0 then
-        <Button variant="contained" sendSheet={Command.fundAgent amt} after={.cleared}>Fund agent treasury</Button>
-      else
-        <Button variant="contained" disabled>Fund agent treasury</Button>
-  | none =>
-      <Button variant="contained" disabled>Fund agent treasury</Button>
-
-def capControl (s : State) (m : Model) : V :=
-  match parseNat m.capInput with
-  | some cap =>
-      if s.dispute.isNone && s.status == .active then
-        <Button variant="outlined" sendSheet={Command.setDailyCap cap} after={.cleared}>Update agent daily cap</Button>
-      else
-        <Button variant="outlined" disabled>Update agent daily cap</Button>
-  | none =>
-      <Button variant="outlined" disabled>Update agent daily cap</Button>
+def goControl (s : State) : V :=
+  if s.owner && !s.frozen then <Button variant="outlined" color="warning" send={Command.pause} after={.started}>Pause agent</Button>
+  else if s.dispute.isNone && s.owner && s.frozen then <Button variant="outlined" sendSheet={Command.resume} after={.started}>Let agent go on</Button>
+  else <Button variant="outlined" disabled>Only its owner can pause it</Button>
+def stopControl (s : State) : V :=
+  if s.owner then <Button variant="contained" color="error" sendSheet={Command.stop} after={.started}>Stop agent</Button>
+  else <Button variant="contained" disabled>Only its owner can stop it</Button>
+def fundControl (s : State) (m : Model) : V := match typed m.fundInput with
+  | some much =>
+    if s.dispute.isNone && !m.busy && 0 < much && much ≤ s.myHas then <Button variant="contained" sendSheet={Command.fund much} after={.started}>Put money in</Button>
+    else <Button variant="contained" disabled>Put money in</Button>
+  | none => <Button variant="contained" disabled>Put money in</Button>
+def limitControl (s : State) (m : Model) : V := match typed m.eachInput, typed m.periodInput with
+  | some each, some period =>
+    if s.dispute.isNone && s.owner && !m.busy then <Button variant="outlined" sendSheet={Command.limits each period} after={.started}>Set limits</Button>
+    else <Button variant="outlined" disabled>Set limits</Button>
+  | _, _ => <Button variant="outlined" disabled>Set limits</Button>
+def limitCard (s : State) (m : Model) : V := .when s.owner (
+  <Card variant="outlined">
+    <CardHeader title="Limits"/>
+    <CardContent>
+      <Stack spacing={2}>
+        <TextField label={"Each payment at most, now " ++ money s s.limits.maxPerTx} value={m.eachInput} onChange={.setEach}/>
+        <TextField label={"In each period at most, now " ++ money s s.limits.maxEpochDrawdown} value={m.periodInput} onChange={.setPeriod}/>
+        {limitControl s m}
+      </Stack>
+    </CardContent>
+  </Card>)
+def noticeView (m : Model) : V := match m.notice with
+  | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert>
+  | none => .nothing
 
 def view (k : Known rules) (m : Model) : V :=
   let s := k.state;
@@ -358,35 +343,32 @@ def view (k : Known rules) (m : Model) : V :=
     <Stack spacing={2}>
       {banners s.dispute s.change}
       <Card variant="outlined">
-        <CardHeader title="Autonomous Agent Treasury" subheader={s.agentName}/>
+        <CardHeader title={s.agent} subheader={if s.frozen then "Stopped" else "May pay within its limits"}/>
         <CardContent>
           <Stack spacing={1}>
-            <Typography variant="body1">{"Status: " ++ statusLabel s.status}</Typography>
-            <Typography variant="h5">{"Runway reserve: " ++ s.reserve.repr}</Typography>
-            <Typography variant="body2" color="textSecondary">{"Daily cap: " ++ s.dailyCap.repr ++ " (spent: " ++ s.spentToday.repr ++ ")"}</Typography>
-            <Typography variant="body2" color="textSecondary">{"Drain owner: " ++ s.ownerName}</Typography>
+            <Typography variant="h5">{money s s.has}</Typography>
+            <Typography variant="body2" color="textSecondary">{settled s}</Typography>
+            <Typography variant="body1">{"Promised for work: " ++ money s s.promised}</Typography>
+            <Typography variant="body1">{"Spent in this period: " ++ money s s.spent ++ " of " ++ money s s.limits.maxEpochDrawdown}</Typography>
+            <Typography variant="body2" color="textSecondary">{"A period is " ++ span s.limits.epochMs ++ ". Always kept back: " ++ money s s.limits.minRunwayReserve}</Typography>
           </Stack>
         </CardContent>
         <CardActions>
-          {pauseControl s}
-          <Button variant="contained" color="error" sendSheet={Command.killSwitch} after={.cleared}>Emergency kill switch</Button>
+          {goControl s}
+          {stopControl s}
         </CardActions>
       </Card>
-      {match m.notice with
-        | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert>
-        | none => .nothing}
+      {noticeView m}
       <Card variant="outlined">
-        <CardHeader title="Runway & Daily Cap Controls"/>
+        <CardHeader title="Put money in" subheader={"You have " ++ money s s.myHas}/>
         <CardContent>
           <Stack spacing={2}>
-            <OutlinedInput placeholder="Fund amount" value={m.fundInput} onChange={.setFundInput}/>
+            <TextField label="Amount" value={m.fundInput} onChange={.setFund}/>
             {fundControl s m}
-            <Divider/>
-            <OutlinedInput placeholder="New daily cap" value={m.capInput} onChange={.setCapInput}/>
-            {capControl s m}
           </Stack>
         </CardContent>
       </Card>
+      {limitCard s m}
     </Stack>
   </Container>
 
@@ -398,78 +380,47 @@ def app : App rules where
   answered := answered
   view := view
 
--- ---- Whole-history law (`Ui.Axioms.conjoin`) & behavioral proofs
+-- ---- What always holds of it
 
-/-- Composed whole-history law combining:
-    1. Leak-freedom (`quietLinksAndMedia`: zero outbound links and zero CAS fetches),
-    2. Dispute halt (`noDisputedOutbound`: no outbound funding/cap update ever sent during a dispute),
-    3. Mandatory term disclosure (`noHiddenTermsTrace`: every sensitive command disclosed all required
-       fields safely and was completely read before sending). -/
+/-- Nothing goes out by itself, nothing that gives the agent money or room goes out in a dispute, and all that does was said on a sheet and read. -/
 def promise : HistoryLaw rules :=
-  conjoin
-    (quietLinksAndMedia rules)
-    (conjoin
-      (noDisputedOutbound rules (·.dispute) Command.isOutbound)
-      (noHiddenTermsTrace rules Command.isSensitive requiredTerms))
+  conjoin (quietLinksAndMedia rules.toWorld) (conjoin (noDisputedOutbound rules.toWorld (·.dispute) Command.isOutbound) (noHiddenTermsTrace rules.toWorld Command.isSensitive requiredTerms))
 
-private theorem pauseControl_quiet (s : State) : (pauseControl s).links = [] ∧ (pauseControl s).fetches = [] := by
-  unfold pauseControl; cases s.status <;> simp [ui]
-
-private theorem fundControl_quiet (s : State) (m : Model) : (fundControl s m).links = [] ∧ (fundControl s m).fetches = [] := by
-  unfold fundControl
-  cases parseNat m.fundInput with
-  | none => simp [ui]
-  | some _ => dsimp only; split <;> simp [ui]
-
-private theorem capControl_quiet (s : State) (m : Model) : (capControl s m).links = [] ∧ (capControl s m).fetches = [] := by
-  unfold capControl
-  cases parseNat m.capInput with
-  | none => simp [ui]
-  | some _ => dsimp only; split <;> simp [ui]
-
-private theorem pauseControl_no_modal (s : State) : (pauseControl s).hasModal = false := by
-  unfold pauseControl; cases s.status <;> rfl
-
-private theorem fundControl_no_modal (s : State) (m : Model) : (fundControl s m).hasModal = false := by
-  unfold fundControl
-  cases parseNat m.fundInput with
-  | none => rfl
-  | some _ => dsimp only; split <;> rfl
-
-private theorem capControl_no_modal (s : State) (m : Model) : (capControl s m).hasModal = false := by
-  unfold capControl
-  cases parseNat m.capInput with
-  | none => rfl
-  | some _ => dsimp only; split <;> rfl
+/-- A part of the screen that covers nothing and fetches nothing. -/
+private def Plain (v : V) : Prop := v.links = [] ∧ v.fetches = [] ∧ v.hasModal = false
+private theorem goControl_plain (s : State) : Plain (goControl s) := by
+  unfold goControl; repeat' split
+  all_goals exact ⟨by simp [ui], by simp [ui], rfl⟩
+private theorem stopControl_plain (s : State) : Plain (stopControl s) := by
+  unfold stopControl; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
+private theorem fundControl_plain (s : State) (m : Model) : Plain (fundControl s m) := by
+  unfold fundControl; split <;> (try split) <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
+private theorem limitControl_plain (s : State) (m : Model) : Plain (limitControl s m) := by
+  unfold limitControl; split <;> (try split) <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
+private theorem limitCard_plain (s : State) (m : Model) : Plain (limitCard s m) := by
+  obtain ⟨a, b, c⟩ := limitControl_plain s m
+  unfold limitCard Plain; cases s.owner <;> simp [ui, View.when, a, b, c]
+private theorem noticeView_plain (m : Model) : Plain (noticeView m) := by
+  unfold noticeView; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
 
 theorem app_quiet : app.Quiet := by
   intro k m
-  have hp := pauseControl_quiet k.state
-  have hf := fundControl_quiet k.state m
-  have hc := capControl_quiet k.state m
+  have hg := goControl_plain k.state; have hs := stopControl_plain k.state; have hf := fundControl_plain k.state m
+  have hl := limitCard_plain k.state m; have hn := noticeView_plain m
+  unfold Plain at hg hs hf hl hn
   change (view k m).links = [] ∧ (view k m).fetches = []
   unfold view; dsimp only
-  cases m.notice <;> simp [ui, hp, hf, hc]
-
-/-- **Whole-history law proved by `Ui.Axioms.conjoin_keeps`:** quietness ∧ dispute halt ∧ mandatory term disclosure. -/
+  simp [ui, hg, hs, hf, hl, hn]
 theorem keeps : app.KeepsHistory promise :=
-  conjoin_keeps
-    (quietLinksAndMedia_keeps app_quiet)
-    (conjoin_keeps
-      (noDisputedOutbound_keeps halted_on_dispute)
-      (noHiddenTermsTrace_keeps no_hidden_terms))
+  conjoin_keeps (quietLinksAndMedia_keeps app_quiet) (conjoin_keeps (noDisputedOutbound_keeps halted_on_dispute) (noHiddenTermsTrace_keeps no_hidden_terms))
 
 /-- Whatever the banners say can be read on every screen: nothing stands before it. -/
 theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
-  have hp := pauseControl_no_modal s
-  have hf := fundControl_no_modal s m
-  have hc := capControl_no_modal s m
-  have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by
-    cases m.notice <;> rfl
+  have hg := (goControl_plain s).2.2; have hs := (stopControl_plain s).2.2; have hf := (fundControl_plain s m).2.2
+  have hl := (limitCard_plain s m).2.2; have hn := (noticeView_plain m).2.2
   unfold view; dsimp only
-  simp [ui, said, hp, hf, hc, hnt]
-
+  simp [ui, said, hg, hs, hf, hl, hn]
 /-- **S3 — Loud dispute** on every reachable screen. -/
 theorem loud_dispute : LoudDispute app (·.dispute) := by
   intro tr sent k m _ msg hd
@@ -481,57 +432,42 @@ theorem loud_change : LoudChange app (·.change) := by
   dsimp only at hc
   exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
-/-- **Unconditional Kill-Switch presence in view:** from ANY state `k` and ANY UI model `m`,
-    the `Emergency kill switch` sending place is unmasked and interactive in `view k m`. -/
-theorem kill_switch_in_view (k : Known rules) (m : Model) :
-    (view k m).Did ["Emergency kill switch"] (.send .sheet .killSwitch (some .cleared)) := by
+private theorem provisionalText_ne_allFinal (s : State) : provisionalText s ≠ ALL_FINAL := by
+  intro h
+  have l := congrArg (fun t : String => t.toList.getLast?) h
+  simp only [provisionalText, ALL_FINAL, String.toList_append] at l
+  rw [List.getLast?_append] at l
+  exact absurd l (by simp)
+/-- **S2 — Truthful finality:** what isn't final yet of the purse is never shown as if it were. -/
+theorem truthful_finality : TruthfulFinality app (·.has) (·.final) provisionalText := by
+  intro tr sent k m _ hne
   rcases k with ⟨s, me⟩
-  have hp := pauseControl_no_modal s
-  have hf := fundControl_no_modal s m
-  have hc := capControl_no_modal s m
-  have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by
-    cases m.notice <;> rfl
+  dsimp only at hne
+  refine ⟨?_, provisionalText_ne_allFinal s⟩
+  have hg := (goControl_plain s).2.2; have hs := (stopControl_plain s).2.2; have hf := (fundControl_plain s m).2.2
+  have hl := (limitCard_plain s m).2.2; have hn := (noticeView_plain m).2.2
+  change (view ⟨s, me⟩ m).Says (provisionalText s)
   unfold view; dsimp only
-  simp [ui, hp, hf, hc, hnt]
+  simp [settled, hne, ui, hg, hs, hf, hl, hn]
 
-/-- **Unconditional Kill-Switch Liveness (`Ui.Axioms.unconditionalExit`):** from ANY reachable state
-    and ANY local model (even frozen, even under an equivocation dispute, even with reserve 0),
-    the `KillSwitch` button is present, unmasked, permitted by `means`, and passes the Guard. -/
-theorem kill_switch_always_available : unconditionalExit app (· = .killSwitch) := by
-  refine unconditionalExit_of_view fun k m => ?_
-  let w : Sentence := ⟨.sheet, "Emergency kill switch",
-    [⟨"Action", "Halt agent and drain runway to owner"⟩,
-     ⟨"Drain reserve", k.state.reserve.repr⟩,
-     ⟨"Drain recipient", safeOrDefault k.state.ownerName "owner"⟩],
-    some "Halt and drain", "en"⟩
-  refine ⟨["Emergency kill switch"], .sheet, .killSwitch, some .cleared, w, .sheet w.sheet, ?_, ?_, ?_, rfl⟩
-  · exact kill_switch_in_view k m
-  · rfl
-  · exact sheet_read_ok rfl
-
-/-- **Anti-dark-pattern parity:** whenever a screen offers any outbound funding or cap update,
-    the exact same screen also offers the unmasked `KillSwitch`. -/
-theorem anti_dark_pattern : antiDarkPatternParity app (fun c => c.isOutbound = true) (· = .killSwitch) :=
-  antiDarkPatternParity_of_unconditionalExit kill_switch_always_available
-
-/-- **2-run non-interference:** across any two equal-length `Guard.Run` traces (regardless of private
-    state differences), outbound links and CAS image fetches are identical. -/
-theorem two_run_non_interference :
-    twoRunNonInterference app (fun tr₁ tr₂ => tr₁.length = tr₂.length) :=
-  twoRunNonInterference_of_quiet app_quiet
-
-/-- **Full Agent Control Constitution:** conjoins trace safety (`keeps`), loud dispute and loud change (`loud_dispute`, `loud_change`),
-    dispute halt (`halted_on_dispute`), unconditional kill-switch liveness (`kill_switch_always_available`),
-    anti-dark-pattern parity (`anti_dark_pattern`), and 2-run non-interference (`two_run_non_interference`). -/
-theorem keeps_constitution :
-    app.KeepsHistory promise ∧
-    LoudDispute app (·.dispute) ∧
-    LoudChange app (·.change) ∧
-    HaltedOnDispute rules (·.dispute) Command.isOutbound ∧
-    unconditionalExit app (· = .killSwitch) ∧
-    antiDarkPatternParity app (fun c => c.isOutbound = true) (· = .killSwitch) ∧
-    twoRunNonInterference app (fun tr₁ tr₂ => tr₁.length = tr₂.length) :=
-  ⟨keeps, loud_dispute, loud_change, halted_on_dispute, kill_switch_always_available, anti_dark_pattern, two_run_non_interference⟩
+/-- **Whoever owns it can always stop it:** the button is there, and it passes the Guard, on every screen, in a dispute, with an empty purse and while another command is on its way. -/
+theorem always_can_stop : exitLiveness app (fun k => k.state.owner = true) (· = .stop) := by
+  refine exitLiveness_of_view fun k m own => ?_
+  rcases k with ⟨s, me⟩
+  dsimp only at own
+  let w : Sentence := ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back", "en"⟩
+  refine ⟨["Stop agent"], .sheet, .stop, some .started, w, .sheet w.sheet, ?_, by simp [rules, means, own, w], sheet_read_ok rfl, rfl⟩
+  have hg := (goControl_plain s).2.2; have hf := (fundControl_plain s m).2.2; have hl := (limitCard_plain s m).2.2; have hn := (noticeView_plain m).2.2
+  change (view ⟨s, me⟩ m).Did ["Stop agent"] (.send .sheet .stop (some .started))
+  unfold view stopControl; dsimp only
+  simp [own, ui, hg, hf, hl, hn]
+/-- **No screen offers to give the agent more room without offering to stop it.** -/
+theorem anti_dark_pattern : antiDarkPatternParity app Command.loosens (· = .stop) := by
+  intro tr sent k m run ⟨_, _, c, _, _, _, _, hm, _, hc⟩
+  refine always_can_stop tr sent k m run ?_
+  cases c <;> simp only [Command.loosens] at hc <;> simp only [rules, means] at hm <;> split at hm <;> simp_all
+/-- **Two runs of the same length reach the net in the same way,** whatever is private in them. -/
+theorem two_run_non_interference : twoRunNonInterference app (fun tr₁ tr₂ => tr₁.length = tr₂.length) := twoRunNonInterference_of_quiet app_quiet
 
 end AgentControl
 
@@ -545,11 +481,13 @@ end AgentControl
 #guard_msgs in #print axioms AgentControl.keeps
 /-- info: 'AgentControl.loud_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AgentControl.loud_dispute
-/-- info: 'AgentControl.kill_switch_always_available' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AgentControl.kill_switch_always_available
+/-- info: 'AgentControl.loud_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AgentControl.loud_change
+/-- info: 'AgentControl.truthful_finality' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AgentControl.truthful_finality
+/-- info: 'AgentControl.always_can_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AgentControl.always_can_stop
 /-- info: 'AgentControl.anti_dark_pattern' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AgentControl.anti_dark_pattern
 /-- info: 'AgentControl.two_run_non_interference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AgentControl.two_run_non_interference
-/-- info: 'AgentControl.keeps_constitution' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AgentControl.keeps_constitution
