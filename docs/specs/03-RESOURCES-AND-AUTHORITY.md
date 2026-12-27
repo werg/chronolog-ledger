@@ -3,8 +3,6 @@
 **Central question:** *Who has what, who may take it from them, and what does each entry change?*  
 **Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `SupplyRecord`, `Mark`, `RowTerms`, `LaidRow`, `StatementCore`, `SignedStatement`, what the ledger's tables hold ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md) owns their layout), `IntentBody`, `TransitionIntent` and the six stages. `Ask` and what a program says are [Spec 04](04-PROGRAMS.md)'s. Code: `crates/ledger/src`; types in TypeScript: `packages/core/src/transition.ts`; in Lean: `formal/lean/ChronologLedger/{Types,Kernel}.lean`. No format is frozen before the first public release.
 
-> **Will change with [Spec 13](13-people.md)** (persons and their devices, a plain payment, its price, freezing by asset): its §16 lists what in this page.
-
 ---
 
 ## 1. What there is
@@ -45,7 +43,7 @@ interface ResourceDescriptor {
   kind: 'fungible' | 'non-fungible'
   originLogId: Bytes32; originDomainId: string
   issuerPrincipalId: Bytes32
-  freezer: Bytes32 | null                       // who can freeze what others have of it (Spec 13 §12)
+  freezer: Bytes32 | null                       // who can freeze what others have of it (Spec 13 §6)
   salt: Bytes32
   displayDecimals: number                       // display only; 0 for a collection
   mintedBy: 'nobody' | 'issuer'                 // who may make more of it later
@@ -70,9 +68,6 @@ The state is a tree over topics, each with a tree of its own over the rows of it
 | :--- | :--- | :--- | :--- |
 | `balances` | an account | asset | what its owner has free of it, above zero |
 | `state` | a thing's account | what the program chose; empty for which program it has | what the program wrote |
-| `seat` | an account | its one row | which seat of the log its key has, and until when that counts ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)) |
-| `agreed` | an account | its one row | which numbers of fees it signed for entries of other keys were used (Spec 20 §2.5) |
-| `work` | a member of the log | its one row | what is used of their share |
 | `marks`, `marks/even`, `marks/odd` | an account or a supply | the mark | `{ txId }` |
 | `rows` | a row | its one row | `LaidRow` |
 | `definitions` | an asset | its one row | the descriptor |
@@ -144,7 +139,7 @@ interface IntentBody {
   rows: RowSource[]                   // what the takes take from, each once
   takes: RowTake[]                    // what the signers let go
   wants: RowWant[]                    // what somebody has to get from others in all, beside what their rows say
-  freezes: Freeze[]                   // whom it freezes in an asset or releases (Spec 13 §12)
+  freezes: Freeze[]                   // whom it freezes in an asset or releases (Spec 13 §6)
   holders: Holder[]                   // whose the laid rows are that it takes from, where that can be frozen
   asks: Ask[]                         // the things whose word it needs (Spec 04 §2)
   shows: number                       // how many bytes of other logs it shows at most (§2.2, Spec 06 §1). 0 for most
@@ -192,15 +187,13 @@ One type has no signer: a **finding** (`chronolog-ledger/finding/v1`), which the
 Whoever something is taken from has a say, and the kernel derives who that is from the rows. A person says it by signing. A thing says it by its program's answer to an ask, and a take in its name comes from there and from nowhere else. An ask for a thing that isn't needed does no harm: its program can still refuse.
 
 #### The six stages
-`transition(state, intent, call, host)` (`crates/ledger/src/kernel.rs`) is the kernel. The first check that fails decides the code; it is reported with its stage, and the state stays as it was, but for what the entry paid. The kernel knows no module.
+`transition(state, intent, call, host)` (`crates/ledger/src/kernel.rs`) is the kernel. The first check that fails decides the code; it is reported with its stage, and the state stays as it was. The kernel knows no module.
 
 ```text
 Stage 0  Bytes
   no more than maxFuel, before anything is decoded                    bounds:exceeded
   the intent, the statements, what is shown and the evidence decode   codec:invalid_cbor
 Stage 1  Form
-  where work costs something (Spec 20 §2.5), it says how it pays        fee:not_taken | fee:not_offered | fee:not_by_author |
-                                                                      fee:right_not_shown
   in a checkable ledger, nothing of its home that isn't so there, and
   the size of its step (Spec 07 §7)                                   import:not_checkable | bounds:not_checkable
   this ledger                                                         intent:wrong_domain
@@ -217,9 +210,6 @@ Stage 1  Form
   whose balance is named, and with whom the mark lies, signs or is
   asked                                                               intent:no_say
   it was not carried out before                                       once:done
-  it is paid for, no dearer than its author signed, or whoever pays
-  instead. From here on a refusal leaves the payment                  fee:not_agreed | fee:right_not_shown | fee:not_a_member |
-                                                                      fee:above_most | fee:not_covered | fee:other_number
 Stage 2  Signatures
   each signer signed the body or else the entry, and never both       auth:not_signed | auth:signed_twice | auth:invalid_signature
   each named statement: digest, ledger, shape, and every signature    statement:mismatch | statement:wrong_domain | statement:malformed
@@ -238,7 +228,7 @@ Stage 5  The deal: what the signers said and the things answered (§2.3)
   each take in order: its sayer owns the row and is not bound, or its
   terms allow it; enough is left                                      row:not_allowed | row:too_little
   everybody is paid what their rows and wants say                     row:underpaid
-  nothing leaves whoever is frozen in it (Spec 13 §12)                freeze:holder_not_named | asset:frozen
+  nothing leaves whoever is frozen in it (Spec 13 §6)                freeze:holder_not_named | asset:frozen
   who freezes and releases is the asset's freezer                     freeze:not_freezable | freeze:not_allowed | freeze:not_frozen
   supplies                                                            supply:too_large
   each finding, by its evidence                                       finding:mismatch | finding:not_found
@@ -248,32 +238,31 @@ Stage 6  What is written: balances, rows, supplies, freezes, definitions, progra
 * Every program of a transition is told the same. There are no calls and no writes, so there is no reentrancy.
 * The kernel reads rows only through what was counted before. A row that was forgotten is a fault, and never a silent read. A fault is no refusal: nothing was decided.
 * What it counts is reported on refusal too.
-* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came in stages 0 to 3 and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`ask:absent`, `ask:other_program`, `row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `bounds:not_checkable`) or whoever pays (`fee:above_most`, `fee:not_covered`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the programs answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same program and config (`refused_for_good` in Lean, for any programs). One that has paid is never reported so, since its payment rests on where it stands. So nobody who votes has to wait for it.
+* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came in stages 0 to 3 and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`ask:absent`, `ask:other_program`, `row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `bounds:not_checkable`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the programs answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same program and config (`refused_for_good` in Lean, for any programs). So nobody who votes has to wait for it.
 
 #### What a transition counts
-Everything whose size the sender chooses costs replicas work, not only programs. So all of it has a price, in *units* of 500 instructions, and the binding's `maxFuel` bounds the sum (`crates/ledger/src/work.rs`, `formal/lean/ChronologLedger/Work.lean`):
+Everything whose size the sender chooses costs replicas work, not only programs. So all of it has a price, in instructions of Chronolog's runner. The sum is told in *fuel*, 10,000 instructions each, rounded up once, and the binding's `maxFuel` bounds it (`crates/ledger/src/work.rs`, `formal/lean/ChronologLedger/Work.lean`):
 
-| What | Price |
+| What | Instructions |
 |---|---:|
-| An entry, also one that cannot be read | 5,000 |
-| Showing that its author is a member of the log (Spec 20 §2.5) | 20,000 |
-| Each byte of the intent and the statements, and each byte of other logs that it says it shows (`shows`), once and then once more for each ask. Every signature brings 3,309 of them | 1 |
-| Each byte of evidence | 3 |
-| Each row, take, want and definition, each row that an ask reads, may pay or may lay, and each that an admission writes | 1,000 |
-| Each ask, and each program added | 40,000 |
-| Each unit that an ask names, used or not | 1 |
-| Evidence that shows a step or a refusal of another ledger ([Spec 07](07-DISPUTES.md)) | 4,000,000 |
+| An entry, also one that cannot be read | 5,000,000 |
+| Each byte of the intent and the statements, and each byte of other logs that it says it shows (`shows`), once and then once more for each ask. Every signature brings 3,309 of them | 1,000 |
+| Each byte of evidence | 2,000 |
+| Each row, take, want and definition, each row that an ask reads, may pay or may lay, and each that an admission writes | 1,000,000 |
+| Each ask, and each program added | 150,000,000 |
+| Each unit of fuel that an ask names, used or not | 10,000 |
+| Evidence that shows a step or a refusal of another ledger ([Spec 07](07-DISPUTES.md)) | 2,000,000,000 (200,000 fuel) |
 
 * **All of it is known from the bytes** (`fuel_counted`), before anything is looked up. So whoever orders knows it, and keeps the sum in bounds for each batch and each author. That decides when something gets in, and never what comes out. What costs too much by its bytes alone is not read, and what can't be read counts them and the entry. Nothing past stage 1 counts more than the binding allows (`fuel_bounded`).
 * **A shown step always costs the same.** This ledger cannot count a transaction whose form it need not know, and must not believe another program's count.
-* **How much memory it takes** is told from the bytes too (`size.rs`, `room`): 16 MiB, 8 bytes for each byte, those it shows too, and 256 KiB for each row it can reach.
-* **What a unit is worth** is measured, not proved: `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, through the metered module.
-* The default is 10,000,000, and 4,000,000 at most for a checkable ledger.
+* **How much memory it may take** is the same for every entry, and Chronolog's: an instance has 128 MiB, and one that wants more has no outcome but `program:work_limit`. How long each list of an intent may be is said before anything else is read (`fits`).
+* **That the prices cover what is really taken** is measured, not proved: `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, in Chronolog's runner, which counts instructions and words alike and lets none take more than it said.
+* `maxFuel` is at most 200,000 for a checkable ledger.
 * **What it shows of other logs, it names itself.** Those rows lie beside the payload, and every thing that is asked is given all of them. So the body says in `shows` how many bytes that is at most, measured as the program is given them (`shownSize`; `showsOf` tells it of what `showRows` gave). That counts, whether it shows so much or not (`shown_counted`), and what shows more is refused. Thus whoever orders, whoever runs it and whoever judges the step later count the same, though the first and the last don't have the rows from the author. `planId` leaves it out, like the signers and statements.
 
 ### 2.3 Rows, takes and supplies
 
-A deal is a list of takes. All are carried out, or none. [Spec 17 §2](17-LAWS.md) says why it is built like this; the rules are these (`crates/ledger/src/rows.rs`, `formal/lean/ChronologLedger/Rows.lean`):
+A deal is a list of takes. All are carried out, or none. [Spec 17 §2](17-LAWS.md) says why it is built like this; the rules are these (`crates/book/src/rows.rs`, `formal/lean/ChronologLedger/Rows.lean`):
 
 1. **Whose word it is.** A signer's, a thing's by its answer, or the asset's, by its issuer's word, for what is made of it (`row:not_signed`).
 2. **Whether they may.** The owner may take from a row at any time, or once `until` has come if it is `bound`. Anybody else only as its terms say: `by`, `only`, from the day `from` on and before `until`. Only the owner attaches something to what they take. Whoever is named in `by` may also hand it back. A balance has no terms, so nobody but its owner takes from it (`row:not_allowed`).
@@ -455,4 +444,4 @@ Assumed, not proved:
 * **[04](04-PROGRAMS.md), [17](17-LAWS.md):** programs, what they see, and what is proved about them.
 * **[05](05-AUTHENTICATED-STATE-AND-WITNESSES.md):** how the state is stored and shown.
 * **[06](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md):** rows of other ledgers, vaults, and checking another ledger's steps.
-* **[13](13-people.md):** persons, devices, payments, freezing.
+* **[13](13-people.md):** who somebody is, what happens once, hidden payments, freezing.

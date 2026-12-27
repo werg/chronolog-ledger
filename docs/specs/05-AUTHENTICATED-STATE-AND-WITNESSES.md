@@ -1,39 +1,36 @@
 # 05 — The Ledger's State
 
-What a ledger keeps, byte by byte: its tables, their root, how they lie in content nodes, what a ledger starts from, and how it is read. Whoever holds only the root can be shown a row, or that there is none, and can run a transition again.
+What a ledger keeps, byte by byte: its tables, their root, what a ledger starts from, and how it is read. Whoever holds only the root can be shown a row, or that there is none, and can run a transition again.
 
 The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `chronolog/state-tree/v1`). The messages between host and module are in [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md). The records in the rows are in [Spec 03](03-RESOURCES-AND-AUTHORITY.md). Lean has the same layout (`LedgerState.tables`, `StateTreeRows.lean`).
 
 **Three rules for names.**
 
-* A **domain id** is what Chronolog allows: `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, so 1 to 128 characters of ASCII. This holds wherever a ledger reads one: in an intent, a statement, a definition, an import, a genesis. Anything else does not decode.
+* A **domain id** says where a ledger stands: the name of a topic in the tree of its log, or `/` for the root. It is `/`, or parts of 1 to 64 of `[A-Za-z0-9._-]`, none of them `.` or `..`, with a `/` between them. In all it has at most 86 characters: Chronolog makes no topic with a longer name than 160, and the ledger's longest add 74. The names of the ledger's own topics (§1) follow after it and a `/` in the state of the log, and its program is told them without. This holds wherever a ledger reads one: in an intent, a statement, a definition, an import, a genesis. Anything else does not decode.
 * **CBOR** means the Strict Ledger CBOR of [Spec 00 §2](00-CHRONOLOG-REFACTORS.md): one spelling for each value.
-* An **amount** is a byte string of 32 bytes, the highest first. A stored balance is the one exception (§1).
+* An **amount** is a byte string of 32 bytes, the highest first. A stored balance is the one exception: a number (§1).
 
 ## 1. Topics, tables and rows
 
-**The state is a map from topic names to topics.** A topic that nothing lies in has no entry. Its name is `<kind>/<64 lowercase hex>`, with the kinds `account`, `admitted`, `asset`, `member`, `program`, `row` and `supply`.
+**The state is a map from topic names to topics.** A topic that nothing lies in has no entry. Its name is `<kind>/<64 lowercase hex>`, with the kinds `account`, `admitted`, `asset`, `frozen`, `program`, `row` and `supply`.
 
-**A topic is a map from byte strings to rows**, with a root of its own. The key is one byte for the table and then the row's key there. So all tables of a topic lie in one map, and none has to be shown to be empty. Only `marks/even` and `marks/odd` are maps of their own under their byte, so that one write empties them.
+**A topic is a map of its tables.** A table stands under its name and is a map from the row's key to the row. A kind of row of which a topic has just one stands under the table's name itself. So a table can be shown to be empty or emptied in one write, which is why the marks with a time lie in `marks/even` and `marks/odd`.
 
-**A row is a plain byte string**: the CBOR of its record. A balance is its 16 bytes, the lowest first, and a program its canonical bytes, neither wrapped once more.
+**A row is a byte string**: the CBOR of its record, or a program's canonical bytes. **A balance is an amount of Chronolog's trees**, a plain number that others may add to without looking. Its name says so in every path (`docs/STATE_TREE.md` §1 there, `crates/ledger/src/paths.rs`), so nothing else ever stands in its place.
 
-| Table | Byte | In | Key | Row |
-|---|---:|---|---|---|
-| `balances` | 1 | account | asset | 16 bytes. No row at 0 |
-| `definitions` | 2 | asset | none | `ResourceDescriptor` |
-| `seat` | 3 | account | none | the seat's number, 4 bytes, and until when in ms, 8 bytes, each the lowest first ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)) |
-| `marks` | 4 | account, supply | the mark, below | `Marked { txId }` |
-| `marks/even` | 5 | account | the same, and under the empty key the number of the period | the same |
-| `marks/odd` | 6 | account | the same | the same |
-| `programs` | 7 | program | none | the program |
-| `rows` | 8 | row | none | `LaidRow`, with the names and the day filled in ([Spec 17 §2](17-LAWS.md)). No row when nothing is left |
-| `state` | 9 | account of a thing | what the program chose, 1 to 64 bytes. Under the empty key, which program the thing has | what the program wrote, 1 to 4,096 bytes. A program's id, 32 bytes |
-| `supply` | 10 | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
-| `admitted` | 11 | admitted | none, or 1 and a checker's id | [Spec 17](17-LAWS.md) |
-| `work` | 12 | member | none | the window's number and what is used in it, 8 bytes each, the lowest first |
-| `agreed` | 13 | account | none | the number after the highest one of a fee that was used, 8 bytes, the lowest first, then 8 bytes of the same kind with a bit for each of the 64 before it that was used, the lowest bit for the highest |
-| `frozen` | 14 | frozen | none | `{ atMs, owner, reason, resourceId }`: since when this holder is frozen in this asset, and why ([Spec 13 §12](13-people.md)). No row while they aren't |
+| Table | In | Key | Row |
+|---|---|---|---|
+| `balances` | account | asset | a number. No row at 0 |
+| `definitions` | asset | none | `ResourceDescriptor` |
+| `marks` | account, supply | the mark, below | `Marked { txId }` |
+| `marks/even` | account | the same, and under the empty key the number of the period | the same |
+| `marks/odd` | account | the same | the same |
+| `programs` | program | none | the program |
+| `rows` | row | none | `LaidRow`, with the names and the day filled in ([Spec 17 §2](17-LAWS.md)). No row when nothing is left |
+| `state` | account of a thing | what the program chose, 1 to 64 bytes. Under the empty key, which program the thing has | what the program wrote, 1 to 4,096 bytes. A program's id, 32 bytes |
+| `supply` | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
+| `admitted` | admitted | none, or 1 and a checker's id | [Spec 17](17-LAWS.md) |
+| `frozen` | frozen | none | `{ atMs, owner, reason, resourceId }`: since when this holder is frozen in this asset, and why ([Spec 13 §6](13-people.md)). No row while they aren't |
 
 **The key of a mark** is one byte for its kind and then its parts: `0 ‖ once id`, `2 ‖ unit`. The byte is there because people choose the ids of what they carry out.
 
@@ -43,12 +40,12 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 
 | Table | Greatest | Changes | Can its topic or key be guessed? |
 |---|---:|---|---|
-| `balances` | 17 | Yes: anyone can pay in | **Yes**, by whoever knows a member and an asset |
+| `balances` | 18 | Yes: anyone can pay in | **Yes**, by whoever knows a member and an asset |
 | `definitions` | 486 | Never | By whoever knows the asset |
 | `marks` | 40 | Never, once there | Of an intention, no, if its id is random. Of a unit, **yes**, if an issuer numbers them |
 | `frozen` | 141 | Yes: by the asset's freezer | By whoever knows the holder and the asset |
 | `programs` | 262,144 | Never | **Yes**: the kit's contracts are known to all, so this tells which are used |
-| `rows` | 722 | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
+| `rows` | 817 | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
 | `state` | 4,099 | Yes, by whatever lets its program change it | Often: whoever knows the thing and its program knows what its rows are called. So names in it are random where they are nobody else's business |
 | `supply` | 138 | Yes: by whoever may make or destroy some | By whoever knows the asset |
 
@@ -71,7 +68,7 @@ A test makes the greatest row of each table and one that is larger by a byte, wh
 **The ledger's root** is that of the map of all topics. It is `domainStateRoot` wherever this ledger says so.
 
 * In a public log it is the digest of that map, the same as if it stood alone.
-* In a private one it is the blinded digest. The host gives the module the keys of the places it works at (`keys` in Spec 11), so the module never holds the domain's.
+* In a private one it is the blinded digest. Chronolog's runner blinds and opens the places, so the program never sees a key.
 
 So an answer to another log is one path: topic, row. The root names neither log nor domain. Whoever trusts one knows from elsewhere which ledger it is of.
 
@@ -81,29 +78,7 @@ So an answer to another log is one path: topic, row. The root names neither log 
 
 ## 3. How the tables lie in content nodes
 
-Only the module reads and writes these bytes, and **no root and no outcome depends on how the tree is cut**. They are fixed here so that a later version of the module can read what an earlier one wrote.
-
-A node is one part of the tree, written out down to where the next nodes begin. Numbers are little-endian. `[k]` is there in a private state only: 4 bytes, the number of the state key under which the place was last written.
-
-```text
-node:             1 ‖ part of a map                            any node but the top one
-                  2 ‖ place                                    the top node: the topic's root
-place:            [k] ‖ 1 ‖ length (4) ‖ bytes                 a row
-                  [k] ‖ 5 ‖ length (4) ‖ 0 ‖ digest (32), for each piece
-                                                               a row of more than 4,096 bytes. Each piece is a node by itself
-                  [k] ‖ 3 ‖ count (8) ‖ part of a map          a topic, or its marks of one period; nothing after the count if it is 0
-part of a map:    0 ‖ digest (32)                              in the next node below
-                  7                                            empty
-                  8 ‖ length (4) ‖ the key's step ‖ place      an entry, with its key and not only the hash of it
-                  9 ‖ left part ‖ right part
-piece:            3 ‖ the piece's bytes
-```
-
-* **The links of a node** are the nodes for each `0 ‖ digest` in it, in the order in which they stand there.
-* A node is loaded only if the digests made from it, with the secrets of its places, lead to the digest that the node above names. A wrong key number gives other digests, so such a node is *missing*.
-* The rules of `STATE_TREE.md` §8.7 for parts of a map hold here too: no empty part beside an entry or beside another empty one, no more than 256 turns, an entry only where its place belongs.
-* **How this module cuts:** a part's size is its bytes as above, with 64 for each part that lies in a node of its own. From below, each part of at most 4,096 whose next part above has more becomes a node; then the same again with those as nodes, until all of it fits. So the cut follows from the content.
-* It reads any other cut as well. A node of more than 8,192 bytes, or one that does not read, is *missing*.
+That is Chronolog's alone (`docs/STATE_TREE.md` and `docs/BATCH_PROGRAMS.md` there). The program names paths and never sees a node, and **no root and no outcome depends on how the tree is cut**.
 
 ## 4. What a ledger starts from
 
@@ -155,7 +130,7 @@ A genesis has at most 16 MiB. A test starts the same one in many logs, and the k
 { format: "chronolog-ledger/config/1", maxFuel, programs: "open" | "genesis", checkable: null | { home: { logId, domainId } } }
 ```
 
-`maxFuel` is at least 1, and at most 4,000,000 if `checkable` is there. It says nothing about the log this ledger is in, its members or their roles, and nothing about other ledgers: whom to believe is up to whoever relies on it ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+`maxFuel` is at least 1, and at most 200,000 if `checkable` is there. It says nothing about the log this ledger is in, its members or their roles, and nothing about other ledgers: whom to believe is up to whoever relies on it ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 **A payload** is the CBOR of `{ evidence, transaction }`. `transaction` is the bytes of a `Transaction` (Spec 07), and they are what a step commits to. `evidence` is a list of at most 16 byte strings and belongs to no commitment. The bytes that a transition counts (Spec 03 §2.2) are those of `transaction`, and those of the evidence at their own price. This form is offered as `ledger/transaction/1`.
 
@@ -227,4 +202,4 @@ A witness of a public ledger discloses the rows it opens, how many rows their to
 | Other cuts into nodes, other cuts into batches, a warm instance and a cold one change nothing | Tests, at random |
 | No row is larger than §1 says; no way costs more than §2 says | Tests |
 | A genesis gives the same ledger, but for the ids, in every log | A test over many log ids |
-| A domain id of 128 characters is read and one of 129 is not, in every place | Vectors |
+| A domain id of 86 characters is read and one of 87 is not, in every place | Vectors |

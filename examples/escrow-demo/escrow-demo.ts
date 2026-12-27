@@ -76,8 +76,11 @@ export interface PurchaseOptions {
   readonly peers?: readonly LogIdentity[]
 }
 
+/** What both draft in. */
+const DOCUMENT = 'collab/document'
+
 /**
- * A page log with the `ledger` and `collab` domains, one replica each for Alice, Bob and `peers`, and
+ * A page log with a ledger and `collab`, each with a history of its own, one replica each for Alice, Bob and `peers`, and
  * the ledger and the document program bound by Alice (owner).
  */
 export async function openPurchase(options: PurchaseOptions = {}) {
@@ -87,7 +90,7 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   const peers = [...(options.peers ?? []), ...(options.finality === 'notary' && !options.peers?.length ? [notaryId] : [])]
   const { genesis, entries } = createLedgerLog({ creator: aliceId, createdAtMs: clock.t, finality: policy,
     ...(ledgerPolicy !== policy ? { ledgerFinality: ledgerPolicy } : {}),
-    domains: [{ domain: 'collab', topics: ['document'] }],
+    settings: { collab: { order: policy } },
     initialAuthority: admitAs(bobId.id, 'writer') })
   const document = utf8(DOCUMENT_SOURCE), program = await loadLedgerProgram()
   const open = (who: LogIdentity) => openLedger({ genesis, identity: who, now: clock.now, after: clock.after, content: [document, program] })
@@ -95,9 +98,9 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   const others = await Promise.all(peers.map(open))
   const replicas = [alice, bob, ...others]
   await give(alice, entries)
-  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }, p = purchase(ref, keySigner(aliceId), keySigner(bobId), { deadlineMs: DEADLINE_MS })
+  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }, p = purchase(ref, keySigner(aliceId), keySigner(bobId), { deadlineMs: DEADLINE_MS })
   await alice.bind(program, genesisOf(p.start))
-  const bound = await alice.session.submitAuthority([{ relation: 'bind', domain: 'collab', topics: ['document'], module: await alice.putContent(document), exportName: 'default', imports: {}, builtins: {}, initialState: null }])
+  const bound = await alice.session.submitAuthority([{ relation: 'bind', topics: [DOCUMENT], module: await alice.putContent(document), exportName: 'default', imports: {}, builtins: {}, initialState: null }])
   ensure(bound.ok, 'document refused')
   /** Every replica exchanges entries and votes with Alice's, then back: peers, no host. */
   const sync = async () => {
@@ -128,10 +131,10 @@ export async function openPurchase(options: PurchaseOptions = {}) {
 export type Purchase = Awaited<ReturnType<typeof openPurchase>>
 
 export async function readDocument(replica: LedgerSession): Promise<DocumentState> {
-  return await replica.session.query('collab', 'document', null) as DocumentState
+  return await replica.session.query(DOCUMENT, null) as DocumentState
 }
 export async function edit(replica: LedgerSession, text: string, authorTimeMs: number, index?: number) {
-  return replica.session.authorCommand({ domain: 'collab', topic: 'document', command: index === undefined ? 'append' : 'set',
+  return replica.session.authorCommand({ topic: DOCUMENT, command: index === undefined ? 'append' : 'set',
     input: index === undefined ? { text } : { index, text }, authorTimeMs })
 }
 
@@ -174,8 +177,7 @@ export const payout = (escrow: Thing, branch: 'Release' | 'Refund') => ({ kind: 
 export const paidTo = (row: Uint8Array): { readonly to: string; readonly amount: bigint } => { const { terms, taken } = Right.decode(row); return { to: toHex(terms.to!), amount: taken.all } }
 /** All of a replica's log in one hash: what came of each entry, the refused ones too, and the state. */
 export function ledgerRoot({ session }: LedgerSession): string {
-  const snapshot = session.captureSnapshot()
-  try { return snapshot.stateRoot } finally { session.releaseSnapshot(snapshot.pinId) }
+  return session.captureSnapshot().stateRoot
 }
 
 export async function runEscrowDemo(branch: 'Release' | 'Refund' = 'Release') {

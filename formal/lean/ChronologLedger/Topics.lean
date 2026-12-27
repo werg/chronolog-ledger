@@ -1,4 +1,5 @@
 import ChronologLedger.Rules
+import ChronologLedger.StateTreeLayout
 
 /-!
 # The topics of a ledger, and what a transaction does to each (Spec 14 §2 and §3)
@@ -16,8 +17,6 @@ inductive Topic where
   | asset (id : ResourceId)
   /-- Whether somebody is frozen in an asset (`frozenId`). -/
   | frozen (id : Digest32)
-  /-- A member of the log: what is used of their share. -/
-  | member (id : Digest32)
   | program (ref : Digest32)
   /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
   | row (id : Digest32)
@@ -29,7 +28,6 @@ def Topic.name : Topic → String
   | .admitted id => "admitted/" ++ lowerHex id
   | .asset id => "asset/" ++ lowerHex id
   | .frozen id => "frozen/" ++ lowerHex id
-  | .member id => "member/" ++ lowerHex id
   | .program id => "program/" ++ lowerHex id
   | .row id => "row/" ++ lowerHex id
   | .supply id => "supply/" ++ lowerHex id
@@ -146,14 +144,22 @@ def toldUses (all : Uses) (b : IntentBody) (tx : Digest32) (looks : List Princip
     | .write, _ => ⟨t.name, "spend", turn⟩
   if all.length ≤ maxNamed then (all.map one).mergeSort (·.name ≤ ·.name) else []
 
-/-- The kinds of rows in a topic, each under a first byte of its own. -/
-inductive Slot where
-  | balances | definitions | seat | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | work | agreed | frozen
+/-- The tables that a topic can have. -/
+inductive Table where
+  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | frozen
   deriving DecidableEq
-def Slot.tag : Slot → UInt8
-  | .balances => 1 | .definitions => 2 | .seat => 3 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11 | .work => 12 | .agreed => 13 | .frozen => 14
-/-- Where a row is in its topic. -/
-def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
+def Table.name : Table → String
+  | .balances => "balances" | .definitions => "definitions" | .marks => "marks" | .marksEven => "marks/even" | .marksOdd => "marks/odd" | .programs => "programs" | .rows => "rows"
+  | .state => "state" | .supply => "supply" | .admitted => "admitted" | .frozen => "frozen"
+/-- Whether it is the one row of its topic, which has no key. -/
+def Table.isRow : Table → Bool
+  | .definitions | .programs | .rows | .supply | .frozen => true
+  | _ => false
+open StateTree in
+/-- The steps to a row from the top of its topic: the table's name, and then its key if there can be several. Amounts stand under keys of a kind of their own. -/
+def Table.path (t : Table) (key : ByteArray) : List ByteArray := match t with
+  | .balances => [amountsStep (textStep t.name), amountStep (bytesStep key)]
+  | _ => if t.isRow then [textStep t.name] else [textStep t.name, bytesStep key]
 
 /-! ## What can happen once -/
 

@@ -21,8 +21,8 @@ open Pay (amount amount_inj amount_then after typed)
 
 /-- Where `agent.wasm` has its state (`utf8("agent")`). -/
 def AGENT_KEY : ByteArray := "agent".toUTF8
-/-- `DEFAULT_ASK_UNITS` of the kit. -/
-def ASK_UNITS : Nat := 4000
+/-- `DEFAULT_ASK_FUEL` of the kit. -/
+def ASK_FUEL : Nat := 200
 
 /-- What the owner lets the agent do (`AgentConstitution`). -/
 structure Limits where
@@ -93,7 +93,7 @@ def State.with_ (s : State) (each period : Nat) : Limits := { s.limits with maxP
 def ownerSays (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) : IntentBody :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.thing, once⟩, signers := [s.meKey],
     sources := if paid then [.balance (s.thing, s.asset)] else [],
-    asks := [{ thing := some s.thing, program := s.program, input := input, units := ASK_UNITS, reads := [⟨none, AGENT_KEY⟩],
+    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL, reads := [⟨none, AGENT_KEY⟩],
                pays := if paid then [⟨s.asset, some s.meKey⟩] else [] }] }
 
 def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
@@ -102,7 +102,7 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
       (encodeWish "fund" [("amount", amountBytes much)]).map fun input =>
         { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
           sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none⟩],
-          asks := [{ thing := some s.thing, program := s.program, input := input, units := ASK_UNITS, reads := [⟨none, AGENT_KEY⟩] }] }
+          asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL, reads := [⟨none, AGENT_KEY⟩] }] }
     else none
   -- More than the program can count is no limit that it takes
   | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("constitution", encodeLimits (s.with_ each period))]).map (ownerSays s once · false) else none
@@ -193,19 +193,19 @@ private theorem safe_append {lines : Bool} {a b : String} (ha : safe lines a = t
     · exact absurd h.1.2 (by decide)
 private theorem safeLines_append {a b : String} (ha : safeLines a = true) (hb : safeLines b = true) : safeLines (a ++ b) = true := safe_append ha hb
 private theorem safeLines_money (s : State) (n : Nat) : safeLines (money s n) = true := by
-  have hu : safeLines (safeOrDefault s.unitName "units") = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by decide))
+  have hu : safeLines (safeOrDefault s.unitName "units") = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
   unfold money amount
-  exact safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by decide)) (safeLines_repr _)) (safeLines_repr _)) (by decide)) hu
+  exact safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by simp only [safeLines, safeLit])) (safeLines_repr _)) (safeLines_repr _)) (by simp only [safeLines, safeLit])) hu
 private theorem safeLines_span (n : Nat) : safeLines (span n) = true := by
   have h : ∀ n what, safeLines what = true → safeLines (several n what) = true := fun n what w => by
-    unfold several; exact safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by decide)) w) (by split <;> decide)
+    unfold several; exact safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by simp only [safeLines, safeLit])) w) (by split <;> simp only [safeLines, safeLit])
   unfold span
   repeat' split
-  · decide
-  · exact h _ _ (by decide)
-  · exact h _ _ (by decide)
-  · exact safeLines_append (safeLines_repr _) (by decide)
-private theorem safeLines_agent (s : State) : safeLines s.agent = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by decide))
+  · simp only [safeLines, safeLit]
+  · exact h _ _ (by simp only [safeLines, safeLit])
+  · exact h _ _ (by simp only [safeLines, safeLit])
+  · exact safeLines_append (safeLines_repr _) (by simp only [safeLines, safeLit])
+private theorem safeLines_agent (s : State) : safeLines s.agent = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
 
 -- ---- What each command says
 
@@ -238,7 +238,12 @@ private theorem money_inj {s : State} {a b : Nat} (h : money s a = money s b) : 
 
 /-- **The same words are the same command,** and so the same bytes. -/
 theorem same_command {s : State} {me : String} {c₁ c₂ : Command} {w : Sentence} (h₁ : means s me c₁ = some w) (h₂ : means s me c₂ = some w) : c₁ = c₂ := by
-  cases c₁ <;> cases c₂ <;> simp only [means] at h₁ h₂ <;> split at h₁ <;> (try cases h₁) <;> split at h₂ <;> (try cases h₂)
+  -- The equality is taken as it is: `cases` would compare the sentences letter by letter, in every check of this app
+  cases c₁ <;> cases c₂ <;> simp only [means] at h₁ h₂ <;> split at h₁ <;> first
+    | exact absurd h₁.symm (Option.some_ne_none _)
+    | (split at h₂ <;> first
+        | exact absurd h₂.symm (Option.some_ne_none _)
+        | replace h₂ := h₂.trans h₁.symm)
   all_goals first
     | rfl
     | (simp only [Option.some.injEq, Sentence.mk.injEq] at h₂; exact absurd h₂.2.1 (by decide))
@@ -251,20 +256,22 @@ theorem same_effect : rules.SameEffect := by
   rw [same_command h₁ h₂]
 
 private theorem safe_limits (s : State) (l : Limits) : (limitFields s l).all (fun f => safeText f.label && safeLines f.value) = true := by
-  simp only [limitFields, List.all_cons, List.all_nil, safeLines_money, safeLines_span]; decide
+  simp only [limitFields, List.all_cons, List.all_nil, safeLines_money, safeLines_span, safeText, safeLit, Bool.and_self]
 /-- **Whatever gives the agent money or room says all its limits,** in words that can be read. -/
 theorem no_hidden_terms : noHiddenTerms rules.toWorld Command.isSensitive requiredTerms := by
   intro s me c w hs hm
-  have hl := safe_limits s
+  have hl : ∀ l, (limitFields s l).all (fun f => safe false f.label && safeLines f.value) = true := safe_limits s
   have ha := safeLines_agent s
   have hn : ∀ n, safeLines (money s n) = true := safeLines_money s
   cases c with
   | pause => exact hs.elim
   | _ =>
     simp only [rules, means] at hm
-    split at hm <;> cases hm
+    split at hm <;> first
+      | exact absurd hm.symm (Option.some_ne_none _)
+      | rw [← Option.some.inj hm]
     refine ⟨?_, fun _ h => h⟩
-    simp only [Sentence.safe, requiredTerms, List.all_cons, List.all_nil, hl, ha, hn]; decide
+    simp only [Sentence.safe, requiredTerms, List.all_cons, List.all_nil, hl, ha, hn, safeText, safeLit, Option.toList_some, Bool.and_self]
 
 /-- **S3:** in a dispute nothing gives the agent money or room. Pausing and stopping it go on. -/
 theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.isOutbound := by

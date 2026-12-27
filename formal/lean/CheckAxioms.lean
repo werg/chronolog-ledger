@@ -26,12 +26,9 @@ def mainTheorems : List Name := [
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home, ``only_these_rules,
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown,
-  ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word, ``goes_over_to_what_was_let_in, ``laws_stay, ``size_rests_on, ``accepted_can_be_shown, ``size_stays, ``outcome_rests_on, ``commit_same,
+  ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word, ``by_the_book, ``untouched_balance, ``untouched_state, ``goes_over_to_what_was_let_in, ``way_out_of_the_convicted, ``laws_stay, ``size_rests_on, ``accepted_can_be_shown, ``size_stays, ``outcome_rests_on, ``commit_same,
   ``fuel_bounded, ``fuel_counted, ``shown_counted, ``bound_holds, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
-  ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state,
-  ``Allowance.row_roundtrip, ``Allowance.spend_bounds, ``Allowance.spend_zero_unchanged,
-  ``never_dearer, ``refused_leaves_payment, ``no_work_unpaid, ``free_is_shared, ``agreed_once, ``paid_balance, ``entered_run, ``entered_for_good,
-  ``Allowance.spend_same_window_additive, ``Allowance.spend_next_window_resets, ``Allowance.spend_window_cap]
+  ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.at_built]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
@@ -69,7 +66,7 @@ def lookedAt : List Name := [
   ``Apart, ``Good, ``Timely,
   -- Of the few rows that one transition can lay, and of what there is afterwards (`Checks.Clear` counts them)
   ``NoCollision,
-  -- Nothing is asked: the two are proved of every accepted transition (`accepted_deals`), and speak of the rows it names
+  -- Nothing is asked: the two are proved of every accepted transition (`carried_deals`), and speak of the rows it names
   ``Deals, ``Rests,
   -- The answers are entries: whatever nobody named has nothing behind it, so only those named can be the one that most name
   ``Places.Allowed,
@@ -80,14 +77,12 @@ def lookedAt : List Name := [
   -- That it signs nothing else; and that what was settled is what the votes shown allow, which asks nothing of any other answer
   ``Places.one_state, ``Places.one_answer,
   -- That it was not accepted
-  ``refused_unchanged, ``refused_leaves_payment, ``entered_for_good,
-  -- Of the one outcome that this entry has
-  ``entered_run,
+  ``refused_unchanged,
   -- That what a window knows of a laid row is so. It looks at the rows that one transaction names, and gets each from a replica
   ``Review.Honest,
   -- What is due is due for some row or want of the deal, and nothing is due of anything else: `okB` tells it for all by looking at those
   ``Rows.Ok,
-  ``StateTree.ChangeOk,
+  ``StateTree.ChangeOk, ``StateTree.at_built,
   ``StateTree.covered_edit, ``StateTree.map_rebuilt, ``StateTree.one_content_one_root, ``StateTree.other_secret_refused, ``StateTree.refusal_sound,
   ``StateTree.veiled_inj, ``StateTree.veiled_whole]
 

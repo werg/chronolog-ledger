@@ -24,10 +24,6 @@ def LedgerState.sameAt (s t : LedgerState) : RowKey → Prop
   | (topic, .admitted, key) => ∀ id, topic = .admitted id → (key = .empty → look s.admitted id = look t.admitted id) ∧
       ∀ checker, admitCommitKey checker = key → look s.admitCommits (id, checker) = look t.admitCommits (id, checker)
   | (topic, .frozen, _) => ∀ k, topic = frozenTopic k → look s.frozen k = look t.frozen k
-  -- What only fees are about, which a ledger that others check takes none of
-  | (topic, .seat, _) => ∀ p, topic = .account p → look s.seats p = look t.seats p
-  | (topic, .agreed, _) => ∀ p, topic = .account p → look s.agreed p = look t.agreed p
-  | (topic, .work, _) => ∀ m, topic = .member m → look s.shares m = look t.shares m
 
 /-- Two states of one ledger that have the same in every row that a transaction can reach. What they have elsewhere is open. -/
 structure SameWhere (s t : LedgerState) (b : IntentBody) (tx : Digest32) : Prop where
@@ -107,7 +103,7 @@ theorem frozen {k : AccountKey} (hk : k ∈ b.looksFrozen ∨ ∃ f ∈ b.freeze
   refine h.rows (frozenTopic k, .frozen, .empty) ?_ k rfl
   simp only [reached, List.mem_append]
   rcases hk with hk | ⟨f, hf, rfl⟩
-  · have := List.mem_map_of_mem (f := fun k => (frozenTopic k, Slot.frozen, ByteArray.empty)) hk
+  · have := List.mem_map_of_mem (f := fun k => (frozenTopic k, Table.frozen, ByteArray.empty)) hk
     simp [this]
   · simp only [or_assoc]; exact .inr (.inr (.inr (.inr (.inr (.inr (.inl (List.mem_flatMap.mpr ⟨f, hf, List.mem_cons_of_mem _ List.mem_cons_self⟩)))))))
 
@@ -192,7 +188,7 @@ theorem load : loadRows (s.ledgered b) b.sources s.accounts s.laid (b.gos tx) = 
     · rename_i y e
       exact bind_same (h.supplyCheck (.inl (IntentBody.counted_go hg e))) fun _ _ => rfl
 
-theorem readThings : collect (readThing s.said s.admitted tx) b.asks.zipIdx = collect (readThing t.said t.admitted tx) b.asks.zipIdx := by
+theorem readThings : collect (readThing s.said (some s.admitted) tx) b.asks.zipIdx = collect (readThing t.said (some t.admitted) tx) b.asks.zipIdx := by
   refine collect_same fun x hx => ?_
   have mem : x.1 ∈ b.asks := (numbered hx).1
   refine bind_same (bind_same ?_ fun _ _ => ?_) fun _ _ => ?_
@@ -203,7 +199,8 @@ theorem readThings : collect (readThing s.said s.admitted tx) b.asks.zipIdx = co
       have := h.said hx
       simp only [Ask.id, e, Option.getD_some] at this
       rw [this]
-  · unfold checkThingLaws
+  · unfold byRules checkThingLaws
+    dsimp only
     split
     · rfl
     · rename_i l e
@@ -269,7 +266,8 @@ theorem hears {uses : Uses} {rows : Rows.State} {x : (Thing × Answer) × Nat} (
   · rename_i y _
     refine bind_same rfl fun _ _ => bind_same rfl fun _ may => bind_same ?_ fun _ _ => bind_same (collect_same fun g _ => ?_) fun _ _ => rfl
     · obtain ⟨_, becomes, laws⟩ := require_ok.mp may
-      unfold checkBecomes
+      unfold byRules checkBecomes
+      dsimp only
       split
       · rename_i l e
         have named : l ∈ x.1.1.ask.named := by
@@ -378,57 +376,48 @@ private theorem used {xs : Uses} : ∀ {acc : Uses} {y : Topic × How}, y ∈ xs
 theorem supply_named {c : BatchContext} {b : IntentBody} {tx : Digest32} {r : ResourceId} {how : How} (h : (c.uses b tx).how (.supply r) = some how) : r ∈ b.counted := by
   obtain ⟨y, hy, _⟩ := Option.map_eq_some_iff.mp h
   have is : y.1 = .supply r := by simpa using List.find?_some hy
-  rcases used (List.mem_of_find?_eq_some hy) with ⟨z, hz, e⟩ | ⟨z, hz, e⟩
-  · rcases used hz with ⟨_, no, _⟩ | ⟨w, hw, e'⟩
-    · cases no
-    · have w1 : w.1 = .supply r := e'.trans (e.trans is)
-      simp only [List.mem_append, or_assoc] at hw
-      rcases hw with hw | hw | hw | hw | hw | hw | hw | hw | hw | hw | hw | hw | hw
+  rcases used (List.mem_of_find?_eq_some hy) with ⟨_, no, _⟩ | ⟨w, hw, e⟩
+  · cases no
+  · have w1 : w.1 = .supply r := e.trans is
+    simp only [List.mem_append, or_assoc] at hw
+    rcases hw with hw | hw | hw | hw | hw | hw | hw | hw | hw | hw | hw | hw | hw
+    · cases List.mem_singleton.mp hw; cases w1
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
+    · obtain ⟨x, _, e⟩ := List.mem_filterMap.mp hw
+      cases x <;> simp only [RowSource.topic, Option.map_some, Option.map_none, Option.some.injEq, reduceCtorEq] at e <;> (subst e; cases w1)
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
+    · obtain ⟨_, _, hw⟩ := List.mem_flatMap.mp hw
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with rfl | rfl <;> cases w1
+    · obtain ⟨topic, lands, rfl⟩ := List.mem_map.mp hw
+      obtain ⟨x, _, lands⟩ := List.mem_flatMap.mp lands
+      cases w1
+      unfold RowTake.landTopics at lands
+      split at lands <;> split at lands <;> simp at lands
+    · obtain ⟨x, _, hw⟩ := List.mem_flatMap.mp hw
+      simp only [Ask.uses, List.mem_append, or_assoc] at hw
+      rcases hw with hw | hw | hw | hw
       · cases List.mem_singleton.mp hw; cases w1
-      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
-      · obtain ⟨x, _, e⟩ := List.mem_filterMap.mp hw
-        cases x <;> simp only [RowSource.topic, Option.map_some, Option.map_none, Option.some.injEq, reduceCtorEq] at e <;> (subst e; cases w1)
-      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
-      · obtain ⟨_, _, hw⟩ := List.mem_flatMap.mp hw
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
-        rcases hw with rfl | rfl <;> cases w1
-      · obtain ⟨topic, lands, rfl⟩ := List.mem_map.mp hw
-        obtain ⟨x, _, lands⟩ := List.mem_flatMap.mp lands
-        cases w1
-        unfold RowTake.landTopics at lands
-        split at lands <;> split at lands <;> simp at lands
-      · obtain ⟨x, _, hw⟩ := List.mem_flatMap.mp hw
-        simp only [Ask.uses, List.mem_append, or_assoc] at hw
-        rcases hw with hw | hw | hw | hw
-        · cases List.mem_singleton.mp hw; cases w1
-        · obtain ⟨k, _, e⟩ := List.mem_filterMap.mp hw
-          obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp e; cases w1
-        · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
-        · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
-      · obtain ⟨_, _, hw⟩ := List.mem_flatMap.mp hw
-        obtain ⟨_, _, hw⟩ := List.mem_flatMap.mp hw
-        rcases List.mem_cons.mp hw with rfl | hw
-        · cases w1
-        · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
-      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
-      · obtain ⟨x, hx, hw⟩ := List.mem_flatMap.mp hw
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
-        rcases hw with rfl | rfl <;> cases w1
-        exact List.mem_append_left _ (List.mem_map_of_mem hx)
+      · obtain ⟨k, _, e⟩ := List.mem_filterMap.mp hw
+        obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp e; cases w1
       · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
       · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
-      · obtain ⟨d, hd, hw⟩ := List.mem_flatMap.mp hw
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
-        rcases hw with rfl | rfl <;> cases w1
-        exact List.mem_append_right _ (List.mem_map_of_mem hd)
-  · split at hz
-    · rcases List.mem_append.mp hz with hz | hz
-      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hz
-        rcases hz with rfl | rfl <;> cases e.trans is
-      · obtain ⟨m, _, hz⟩ := List.mem_flatMap.mp hz
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hz
-        rcases hz with rfl | rfl <;> cases e.trans is
-    · cases hz
+    · obtain ⟨_, _, hw⟩ := List.mem_flatMap.mp hw
+      obtain ⟨_, _, hw⟩ := List.mem_flatMap.mp hw
+      rcases List.mem_cons.mp hw with rfl | hw
+      · cases w1
+      · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
+    · obtain ⟨x, hx, hw⟩ := List.mem_flatMap.mp hw
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with rfl | rfl <;> cases w1
+      exact List.mem_append_left _ (List.mem_map_of_mem hx)
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
+    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hw; cases w1
+    · obtain ⟨d, hd, hw⟩ := List.mem_flatMap.mp hw
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with rfl | rfl <;> cases w1
+      exact List.mem_append_right _ (List.mem_map_of_mem hd)
 
 /-! ## What it leaves is the same too -/
 
@@ -541,14 +530,6 @@ private theorem marks_same {p : Topic} {m : Mark} : ∀ {xs : List (Topic × Mar
   | [], _, _, h => h
   | x :: xs, _, _, h => marks_same (xs := xs) (marked_same h x)
 
-private theorem marks_keep : ∀ (xs : List (Topic × Mark × Marked)) (s : LedgerState),
-    (xs.foldl LedgerState.mark s).seats = s.seats ∧ (xs.foldl LedgerState.mark s).agreed = s.agreed ∧ (xs.foldl LedgerState.mark s).shares = s.shares
-  | [], _ => ⟨rfl, rfl, rfl⟩
-  | x :: xs, s => by
-    have one : (s.mark x).seats = s.seats ∧ (s.mark x).agreed = s.agreed ∧ (s.mark x).shares = s.shares := by unfold LedgerState.mark; dsimp only; split <;> exact ⟨rfl, rfl, rfl⟩
-    obtain ⟨a, b, c⟩ := marks_keep xs (s.mark x)
-    exact ⟨a.trans one.1, b.trans one.2.1, c.trans one.2.2⟩
-
 private theorem programs_same {id : Digest32} : ∀ {ps : List (Digest32 × ByteArray)} {s t : List (Digest32 × ByteArray)}, s.lookup id = t.lookup id →
     (ps.foldl (fun t (r, q) => put t r q) s).lookup id = (ps.foldl (fun t (r, q) => put t r q) t).lookup id
   | [], _, _, h => h
@@ -591,9 +572,6 @@ theorem commit_same {s t : LedgerState} {b : IntentBody} {p : Prepared} {a : Loa
     intro s t e; unfold writeFrozen; split
     · exact local_put _ _ _ s t e
     · exact local_drop _ _ s t e
-  | seat => intro q e; simp only [commit, (marks_keep _ _).1]; exact h q e
-  | agreed => intro q e; simp only [commit, (marks_keep _ _).2.1]; exact h q e
-  | work => intro q e; simp only [commit, (marks_keep _ _).2.2]; exact h q e
 
 /-! ## The transition -/
 
@@ -636,7 +614,7 @@ private theorem same_at {id : Digest32} (named : txId tx.body = .ok id) : SameWh
   exact this ▸ h
 private theorem syntax_same : syntaxStage c s tx = syntaxStage c t tx := by
   unfold syntaxStage
-  refine bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun id named => ?_
+  refine bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun id named => ?_
   have k := same_at h (recode_ok.mp named)
   refine bind_same rfl fun _ _ => bind_same (by rw [h.log, h.domain]) fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ =>
     bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ => bind_same rfl fun _ _ =>

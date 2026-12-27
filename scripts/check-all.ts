@@ -300,15 +300,13 @@ async function checkLean(): Promise<void> {
     }
   }
   walk(lean)
-  for (const name of ['ui', 'pay']) walk(join(root, 'formal', name))
+  walk(join(root, 'formal/pay'))
   if (holes.length) fail(`Lean holes:\n  ${holes.join('\n  ')}`)
   // The proved apps: a warning fails them, and the tests and the log's check read what comes of them
-  for (const name of ['ui', 'pay']) {
-    const apps = await run('lake', ['build', '--wfail'], { cwd: join(root, 'formal', name), threads: 2 })
-    if (apps.status !== 0) fail(`formal/${name}\n${apps.out.slice(-4000)}`)
-  }
+  const apps = await run('lake', ['build', '--wfail'], { cwd: join(root, 'formal/pay'), threads: 2 })
+  if (apps.status !== 0) fail(`formal/pay\n${apps.out.slice(-4000)}`)
   // It bundles much of the source, so it rests on all of that. The tests read what it leaves
-  await passed.once('apps', { on: [...below('formal/ui', 'formal/pay', 'crates'), ...files.filter(f => f.startsWith('packages/') && !f.endsWith('.test.ts')), 'package.json', 'tsconfig.json', 'tsconfig.base.json'], also: [CHRONOLOG], leaves: ['formal/ui/out', 'formal/pay/out'] }, async () => {
+  await passed.once('apps', { on: [...below('formal/pay', 'crates'), ...files.filter(f => f.startsWith('packages/') && !f.endsWith('.test.ts')), 'package.json', 'tsconfig.json', 'tsconfig.base.json'], also: [CHRONOLOG], leaves: ['formal/pay/out'] }, async () => {
     const made = await run('pnpm', ['-s', 'ui', 'all'], { threads: Math.min(2, workers), env: { ...env, UI_WORKERS: String(Math.min(2, workers)) } })
     if (made.status !== 0) fail(`the apps' programs, specs and releases\n${made.out.slice(-4000)}`)
     return 'made'
@@ -330,7 +328,7 @@ async function checkTests(): Promise<void> {
   for (const suite of VECTOR_SUITES) if (!suites.includes(suite)) fail(`suite that compares Lean and Rust is not there: ${suite}`)
   const all = new Map<string, { readonly rests: Rests; readonly key: string; said: string | null }>()
   for (const suite of suites) {
-    const rests = { on: [...SETUP, ...(await restsOf(root, suite, files, KNOWN)).on], also: [CHRONOLOG], leaves: ['formal/ui/out', 'formal/pay/out'] }, name = `suite ${suite}`
+    const rests = { on: [...SETUP, ...(await restsOf(root, suite, files, KNOWN)).on], also: [CHRONOLOG], leaves: ['formal/pay/out'] }, name = `suite ${suite}`
     all.set(suite, { rests, key: passed.key(name, rests), said: passed.recall(name, rests) })
   }
   const open = suites.filter(s => all.get(s)?.said === null)

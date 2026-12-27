@@ -1,6 +1,6 @@
 # 22 · Economically Autonomous Agents
 
-Status: built. The contract (`crates/contracts/agent`) rests on a base in plain Rust (`crates/contracts/runway`) whose laws are proved in Lean over that source (`proof/RunwayProof.lean`); the kit has its plans (`packages/kit/src/agent.ts`), and its owner has a proved app (`formal/pay/AgentControl.lean`, Spec 24 §4).
+Status: built. The contract (`crates/contracts/agent`) rests on a base in plain Rust (`crates/contracts/runway`) whose laws are proved in Lean over that source (`proof/RunwayProof.lean`); the kit has its plans (`packages/kit/src/agent.ts`), and its owner has a proved app (`formal/pay/AgentControl.lean`, Spec 19 §6).
 
 ## 1. Motivation and Scope
 
@@ -109,7 +109,7 @@ Because `SubtaskVerdict` statements are domain-separated and bound to `(logId, d
 
 ## 5. Canonical Schemas and Hash Domains
 
-All records use canonical ledger CBOR (`00-CHRONOLOG-REFACTORS.md`, `crates/ledger/src/cbor.rs`): text map keys sorted shortest-first, then lexicographically; `Amount` encoded as 32-byte big-endian `U256` (constrained to `< 2^128` for balances and limits); `Id` as 32-byte byte strings; `u64` as minimal unsigned CBOR integers; zero floats.
+All records use canonical ledger CBOR (`00-CHRONOLOG-REFACTORS.md`, `crates/book/src/cbor.rs`): text map keys sorted shortest-first, then lexicographically; `Amount` encoded as 32-byte big-endian `U256` (constrained to `< 2^128` for balances and limits); `Id` as 32-byte byte strings; `u64` as minimal unsigned CBOR integers; zero floats.
 
 The records, the wishes and the refusals are those of `crates/contracts/agent/src/lib.rs`; `packages/kit/src/agent.ts` has the same codecs. State: `agent` (the constitution and what is spent), and `task/` with the task's number as 8 bytes, big-endian. The verdict's statement type is `chronolog-ledger/agent/subtask-verdict/v1`.
 

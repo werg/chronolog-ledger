@@ -1,3 +1,4 @@
+import { AMOUNT, AMOUNTS, type Path, type Step } from '@chronolog/peer-session/canonical'
 import { choice, domainId, id, list, nullable, raw, record, str, u64, type Of } from './codec.js'
 import { balanceKey, stateKey, statePath, type RowKey } from './places.js'
 import type { Bytes32 } from './types.js'
@@ -13,11 +14,20 @@ export const ShownFrom = choice({
 })
 export type ShownFrom = Of<typeof ShownFrom>
 
-/** One step in a Chronolog state-tree path. */
+export type { Path }
+/** What a step of a path is called by. */
+const StepKey = choice({
+  text: { value: str },
+  index: { value: u64 },
+  bytes: { value: raw },
+})
+/** One step of a path in a state tree of Chronolog. An amount, and a table of amounts, are never what a row with the same key is. */
 export const PathStep = choice({
   text: { value: str },
   index: { value: u64 },
   bytes: { value: raw },
+  amount: { step: StepKey },
+  amounts: { step: StepKey },
 })
 export type PathStep = Of<typeof PathStep>
 
@@ -31,7 +41,7 @@ export const ShownEntryRow = record({
 })
 export type ShownEntryRow = Of<typeof ShownEntryRow>
 
-/** One checked shown part passed from Chronolog to a ledger fact (`crates/ledger/src/imports.rs`). */
+/** One checked shown part passed from Chronolog to a ledger fact (`crates/book/src/imports.rs`). */
 export const ShownPart = record({
   of: ShownFrom,
   root: id,
@@ -44,13 +54,24 @@ export type ShownPart = Of<typeof ShownPart>
 /** How many bytes a transaction shows: as many as each thing that is asked is given of it. It names at least so many (`IntentBody.shows`). */
 export const shownSize = (parts: readonly ShownPart[]): number => parts.length === 0 ? 0 : list(ShownPart).encode([...parts]).length
 
-/** Convert a plain Chronolog path (`(string | number | Uint8Array)[]`) to `PathStep[]`. */
-export const toPathSteps = (path: readonly (string | number | Uint8Array)[]): PathStep[] =>
-  path.map((step): PathStep => typeof step === 'string' ? { kind: 'text', value: step } : typeof step === 'number' ? { kind: 'index', value: BigInt(step) } : { kind: 'bytes', value: step })
+const toStepKey = (step: Step): Of<typeof StepKey> => {
+  if (typeof step === 'string') return { kind: 'text', value: step }
+  if (step instanceof Uint8Array) return { kind: 'bytes', value: step }
+  if (typeof step === 'object') throw new TypeError('path: an amount within an amount')
+  return { kind: 'index', value: BigInt(step) }
+}
+/** A path as Chronolog has it, in the ledger's words. */
+export const toPathSteps = (path: Path): PathStep[] =>
+  path.map((step): PathStep => typeof step === 'object' && !(step instanceof Uint8Array) ? { kind: step[0] === AMOUNT ? 'amount' : 'amounts', step: toStepKey(step[1]) } : toStepKey(step))
+/** The same path back. */
+export const fromPathSteps = (path: readonly PathStep[]): Path => {
+  const plain = ({ kind, value }: Of<typeof StepKey>) => kind === 'index' ? Number(value) : value
+  return path.map((step): Step => step.kind === 'amount' ? [AMOUNT, plain(step.step)] : step.kind === 'amounts' ? [AMOUNTS, plain(step.step)] : plain(step))
+}
 
-/** Path of a Ledger row in Chronolog's domain state tree (`['tree', <topic>, <tableTag || key>]`, and for a mark with a time `['tree', <topic>, <tableTag>, <key>]`). */
-export const treeRowPath = (key: RowKey): [string, string, ...Uint8Array[]] => ['tree', ...statePath(key)]
-/** Path of a thing's state row in Chronolog's domain state tree. */
-export const stateRowPath = (thing: Bytes32, rowKey: Uint8Array): [string, string, ...Uint8Array[]] => treeRowPath(stateKey(thing, rowKey))
-/** Path of an account balance row in Chronolog's domain state tree. */
-export const balanceRowPath = (principal: Bytes32, resourceId: Bytes32): [string, string, ...Uint8Array[]] => treeRowPath(balanceKey(principal, resourceId))
+/** Where a row of the ledger at `domain` stands in the state of its log: `['tree', <whole name of the topic>, <table>]`, and then its key where its table can have several. */
+export const treeRowPath = (domain: string, key: RowKey): Path => ['tree', ...statePath(domain, key)]
+/** The same of a row of a thing's state. */
+export const stateRowPath = (domain: string, thing: Bytes32, rowKey: Uint8Array): Path => treeRowPath(domain, stateKey(thing, rowKey))
+/** The same of what an account has of an asset. */
+export const balanceRowPath = (domain: string, principal: Bytes32, resourceId: Bytes32): Path => treeRowPath(domain, balanceKey(principal, resourceId))

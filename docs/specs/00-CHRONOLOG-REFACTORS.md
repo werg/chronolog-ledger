@@ -44,11 +44,9 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 04** | What an ask names, the question a program gets, its answer, and the contracts there are. |
 | **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
 | **Spec 06** | How the ledger reads the rows Chronolog shows it of another log, and the bridge. |
-| **Spec 20** | What work costs: `Fees`, `EntryPays`. |
 | **Spec 21** | What stands in the topic of the releases of other apps for a page: `Offered`. |
 | **Spec 22** | Autonomous agent economy schemas: `AgentConstitution`, `AgentState`, `AgentSubtask`, `SubtaskVerdict`, `AgentWish`. |
 | **Spec 23** | Verified compute market schemas: `ComputeMarketConfig`, `ComputeProvider`, `ComputeJob`, `ZkComputeReceipt`, `TeeComputeAttestation`, `ComputeDisputeVerdict`, `FingerprintAudit`, `PromptCommitment`, `ComputeWish`. |
-| **Spec 24** | Axiom-guided agent UI schemas: `DualCheckerPolicy`, `UiAxiomBundle`, `GenerativeUiProposal`, `CheckerVerification`. |
 | **Spec 25** | Application blueprint (examples layer, `crates/examples/benchmark`): `BenchmarkHubConfig`, `BenchmarkRecord`, `EvalSubmission`, `ZkScoreStatement`, `SaltedWasiJournalBridge`, `ResearchLineageNode`, `BenchmarkWish`. |
 | **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverJob`, `SolverWish`, `SolverAuctionWish`. |
 | **Spec 27** | Draft, not built: private value messages between logs. Sealed offers are the contracts of Spec 26: `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
@@ -86,13 +84,13 @@ Ledger canonical structures (`IntentBody`, rows and what else the tables hold, q
 
 ### 3.1 The domain record
 
-The record is Chronolog's `DomainRecord`: `domain`, `topics`, `isDefaultDomain`, `lane`, `finality`, `privacy`, `factFuel` and `uses` (the names in the registry that the domain may load). The genesis states one for every domain. The log's authority domain changes its parts later, and Chronolog refuses what it cannot run. The ledger defines no record, carrier or validity rule of its own.
+The topics of a log are one tree, and each can set something for itself and what is below it (Chronolog's [`TOPIC_TREE.md`](../../../chronolog/docs/TOPIC_TREE.md), `TopicOptions`): `order` (who makes it final, and how), `readers`, `authorTime`, `limits`, `allows` (the names in the registry that may be loaded there) and `rulesMs`. A topic that sets an order or readers begins a **domain**, a history and a state of its own, called by the topic's name. The genesis states what the topics of a log set at its beginning. The log's rules change it later, or begin another domain, and Chronolog refuses what it cannot run. The ledger defines no record, carrier or validity rule of its own.
 
-`createLedgerLog` (`packages/runtime/src/replica.ts`) makes a log with a domain for a ledger:
+A ledger is a domain at any topic, `ledger` unless somebody says otherwise, so one log can have several. Its **domain id** is that topic's name ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). `ledgerSettings(order)` (`packages/runtime/src/topics.ts`) is what its topic sets, in the log of a page as in any other, and `createLedgerLog` (`replica.ts`) makes a log with one:
 
-* its topics are `LEDGER_TOPICS`, names that end in `*`: every account, asset and contract is a topic of its own ([Spec 14](14-TOPICS.md)). A page puts the same into its own log with `ledgerPageTopics`;
-* its `factFuel` is `LEDGER_FACT_FUEL`, which is what the dearest transaction of a checkable ledger counts;
-* every way for members to order a ledger (`sequencer`, `crash-quorum`, `bft-qc`) is registered and among its `uses`, so a ledger that begins with one orderer can go over to a committee (§3.4);
+* its program is bound to everything below it (`ledger/*/*`, `ledgerTopics`): every account, asset and contract is a topic of its own ([Spec 14](14-TOPICS.md)). The program knows its topics by the part after the ledger's place (`account/<id>`), and whoever shows a row names the topic in full (`ledger/account/<id>`);
+* its limit of work for one entry is `LEDGER_FACT_FUEL`, the most that Chronolog's runner lets any entry take;
+* every way for members to order a ledger (`sequencer`, `crash-quorum`, `bft-qc`) is registered and among what it `allows`, so a ledger that begins with one orderer can go over to a committee (§3.4);
 * each domain names who makes it final. Who makes the authority domain final is a setting of its own (`authorityFinality`).
 
 The ledger registers no interpreter: its module runs the contracts, which are WebAssembly themselves ([Spec 04](04-PROGRAMS.md)). Proof verifiers are entries of the kind `proof` in Chronolog's registry, and the ledger registers none.
@@ -119,7 +117,7 @@ On the `authored-order` lane entries count in the order of their authors' times,
 
 * **A transaction's effective time** is the signed time of its entry. One dated in a time that the signers have closed is refused as `late`, and one dated too far ahead waits. A contract with a deadline is exact on the author's clock, and how far that can be set back depends on what is closed: about a second while the ledger is in use, and any time since the last entry where nobody writes ([Spec 02 §1.1](02-TEMPORAL-SEMANTICS.md)).
 * **Without a replica.** Somebody outside checks what the members certified, which is a final state (`checkShown`). Or they run the ledger's record and believe nobody (`replayRecord`).
-* **The log's authority decides nothing in the ledger.** Who may do what there stands in the ledger, and the program is told of no roles. The one thing it can be shown is that whoever writes an entry is a member of the log, where a ledger does some work for its members for nothing ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)). That never decides whose money moves.
+* **The log's authority decides nothing in the ledger.** Who may do what there stands in the ledger, and the program is told of no roles. It isn't told of the log's members either.
 
 ### 3.4 Ledgers whose members agree on an order
 

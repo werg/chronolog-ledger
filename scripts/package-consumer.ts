@@ -28,13 +28,13 @@ void wrong
 // Public `@chronolog/ledger/program` (and `/node` re-export): LedgerState, boundOf, rulesOf
 const key: RowKey = balanceKey(alice.principalId, usd.resourceId)
 const initialRow: Row = [...key, encodeBalance(42n)]
-const directState = LedgerState.from([initialRow])
+const directState = LedgerState.from(TEST_LEDGER.domainId, [initialRow])
 need(directState.balance(alice.principalId, usd.resourceId) === 42n, 'LedgerState.from did not hold balance')
 need(NodeLedgerState === LedgerState, '/node must re-export LedgerState')
-const directRules = rulesOf(TEST_LEDGER, ledgerConfig({ maxFuel: 10_000_000n, programs: 'open', checkable: null }))
+const directRules = rulesOf(TEST_LEDGER, ledgerConfig({ maxFuel: 800_000n, programs: 'open', checkable: null }))
 const sampleTx = ledger.transaction(send(1n))
-const directBound = boundOf(directRules, Payload.encode({ pays: null, transaction: Transaction.encode(sampleTx), evidence: [] }))
-need(directBound.fuel > 0n && directBound.room > 0n, 'boundOf did not return positive fuel and room')
+const directBound = boundOf(directRules, Payload.encode({ transaction: Transaction.encode(sampleTx), evidence: [] }))
+need(directBound.fuel > 0n, 'boundOf did not return positive fuel')
 type _CheckProgramTypes = [Entered, HeldStep, Outcome, ShownFinding]
 const _checkTypes: _CheckProgramTypes | null = null
 void _checkTypes

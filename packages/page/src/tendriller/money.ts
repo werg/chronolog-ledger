@@ -5,8 +5,8 @@
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { fromHex } from '@chronolog-ledger/core'
-import type { MakeWorld } from '@chronolog-ledger/ui/device'
-import type { Verified } from '@chronolog-ledger/ui/tendriller'
+import type { MakeWorld } from '@chronolog/ui/device'
+import type { Verified } from '@chronolog/ui/tendriller/worker'
 import { ofMoney, type Members } from '../money.js'
 import type { WorkerContext } from '../worker.js'
 
@@ -14,7 +14,7 @@ declare const LEDGER_PROGRAM: string, ACCOUNT_PROGRAM: string, ACCOUNT_ID: strin
 const hashOf = (ref: string): string => ref.slice('cas:sha256-'.length)
 
 const program = async (app: LogApplicationSession, topic: string, hash: string): Promise<Uint8Array> => {
-  const isPublic = app.content.visibilityFor(app.session.domainOfTopic(topic)) === 'public'
+  const isPublic = app.content.visibilityFor(app.session.domainOf(topic)) === 'public'
   const bytes = await app.content.get(hash) ?? (isPublic ? null : await app.content.get({ hash, visibility: 'private' } as unknown as Parameters<typeof app.content.get>[0]))
   if (!bytes) throw new Error('The log of this page has no ledger\'s program, or another one than this host has. Its owner has to publish it again')
   return bytes

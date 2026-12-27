@@ -4,11 +4,11 @@ Status: design & reference example (`crates/examples/benchmark/`, `examples/benc
 
 **What the key is worth to whoever pays.** The evaluator opens the candidate with the key, hashes that key itself and prints the hash beside the score, so it is part of what the proof covers. The verifier's statement names it (`keyCommitment`), and the contract takes a score only if it is the one that was submitted (`BAD_PROOF`). The prize is paid for a key with this very hash. So the key that is shown is the one that the score was reached with, as far as the verifier is honest.
 
-**Open:** the bridge from a proof to the statement reads the journal but doesn't check the receipt yet. It waits for the sealed proofs of Chronolog 0.9.0 (`verifyWasiProcessSealedProof`), which have another journal.
+**What is real in the example.** The evaluator (`crates/examples/evaluator`) scores a candidate that is closed with a key, on tasks that only its run sees. One such run has a Wasm-native proof of Chronolog's (its `docs/WASM_NATIVE_PROOFS.md`): `examples/benchmark-demo/proved/score.json`, made by `prove.ts` beside it. `provedScore` checks that proof with nothing of the curator's but what was handed over, and the suite takes it from there to the paid prize. The candidate is a toy, six tasks for a rule with three weights. Its 72,734 instructions took 24 seconds to prove, on one thread of a busy laptop, and the proof has 1.2 MB. A real evaluation is far more work, and one that doesn't fit into the prover's memory needs shards (§5). *The construction of these proofs is Chronolog's own, and nobody outside has reviewed it.* So who pays prizes by it trusts that it hides the tasks and proves what it says.
 
 This specification defines a **curator-operated, zero-knowledge-verified auto-research and private-task benchmark market** built strictly **on top of** Chronolog and Chronolog Ledger's existing core primitives.
 
-Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what only shows a use is in `examples/` and `crates/examples`, is never in the package, and nothing general rests on it"*), **no new kernel primitive, host import, cryptographic suite, or core package API is added** for this workload. Everything below composes Chronolog's sealed private domains, cross-domain/cross-log `shown` rows, salted `wasi-proc-v3` RISC Zero process proofs, and the ledger's existing `Thing` / signed-statement / `U256`-conserving transaction kernel.
+Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what only shows a use is in `examples/` and `crates/examples`, is never in the package, and nothing general rests on it"*), **no new kernel primitive, host import, cryptographic suite, or core package API is added** for this workload. Everything below composes Chronolog's sealed private domains, cross-domain/cross-log `shown` rows, proofs of hidden runs, and the ledger's existing `Thing` / signed-statement / `U256`-conserving transaction kernel.
 
 ---
 
@@ -17,7 +17,7 @@ Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what onl
 | Layer | Where it lives | What it provides |
 |---|---|---|
 | **Core: Sealed Domains & Cross-Domain / Cross-Log Encryption** | Chronolog (`docs/SOVEREIGN_DOMAINS.md §6`, `docs/POST_QUANTUM_CRYPTOGRAPHY.md`, `docs/CROSS_DOMAIN.md`, `docs/SHOWN.md`) | ML-KEM-768 recipient lockboxes (`hpke-mlkem768-aes256gcm`), epoch-scoped AES-256-GCM content sealing, optional `authorTime: 'sealed'` and `author: 'pseudonym'`, sibling-domain `shown` (`of: ['self', domain]`), cross-log `shown` + asynchronous `outbox`, and Plonky3 BLAKE3 STARK `proof: ['zk', ...]`. |
-| **Core: Deterministic Private Evaluation Proofs** | Chronolog (`docs/WASI_PROCESS_PROOFS.md`, `docs/WASM_RULES.md`, `docs/WASM_CONTINUATIONS.md`) | Salted RISC Zero STARK receipts over `chronolog-wasi-process-run/v3` (`posix/v1`, `chronolog-wasm-rules/v2`) binding a deterministic Wasm evaluator module, a committed VFS prolly tree (`chronolog/vfs`), salted private inputs/reads (`32`-byte private salt), exact metered fuel, and deterministic stdout. |
+| **Core: Deterministic Private Evaluation Proofs** | Chronolog (`docs/WASM_NATIVE_PROOFS.md`, `docs/WASI_PROCESS_PROOFS.md`, `docs/WASM_RULES.md`) | Proofs of hidden runs (`posix/v1`, `chronolog-wasm-rules/v2`) binding a deterministic Wasm evaluator module, a committed VFS prolly tree (`chronolog/vfs`), salted private inputs/reads (`32`-byte private salt), exact metered fuel, and deterministic stdout. |
 | **Core: Value Conservation & Settlement** | Chronolog Ledger (`Spec 03`, `Spec 04`, `Spec 17`) | `U256` balances, conditional rows, zero-import Wasm `Thing` programs, ML-DSA-65 signed statements (`StatementCore`), and atomic all-or-nothing transitions. |
 | **Application Layer: Benchmark Market & Auto-Research Loop** | `crates/examples/benchmark/`, `examples/benchmark-demo/` | Curator-operated benchmark hub contract (`benchmark`), pure fixed-point scoring & anti-overfitting query-budget accounting (`scoring.rs`), Mode A (public artifact) & Mode B (private research IP atomic key-swap) settlement, salted WASI journal-to-statement bridge, and scientific lineage DAG records. |
 
@@ -32,17 +32,17 @@ A benchmark market involves four logical roles, each operating with minimum nece
    - The holdout suite lives in a committed `chronolog/vfs` prolly tree whose root hash is `suiteRoot` (32 bytes).
    - The deterministic scoring harness is a pinned, float-free or canonical-NaN Wasm module (`chronolog-wasm-rules/v2`) addressed by `evaluatorRef` (32-byte CAS digest `cas:sha256-...`).
    - Only `suiteRoot`, `evaluatorRef`, `maxFuel`, and `maxMemoryBytes` are published to the Ledger Domain (directly or via a verified `shown` row from the curator's domain/log). Holdout tasks **never** leave the curator's sealed domain.
-   - Optionally, the curator publishes a **well-formedness baseline proof**: a salted `wasi-proc-v3` receipt showing that a reference baseline candidate evaluates cleanly on `suiteRoot` under `evaluatorRef` within `(maxFuel, maxMemoryBytes)` and yields a valid integer `scorePpm`.
+   - Optionally, the curator publishes a **well-formedness baseline proof**: a proof of a hidden run showing that a reference baseline candidate evaluates cleanly on `suiteRoot` under `evaluatorRef` within `(maxFuel, maxMemoryBytes)` and yields a valid integer `scorePpm`.
 3. **Researcher / Auto-Research Agent:** Iteratively produces candidate artifacts (model weights/adapters, synthesis programs, heuristic kernels, proof scripts) and submits evaluation requests on the Ledger Domain, paying `queryFee` to the sponsor/curator and burning one unit of its per-benchmark query budget.
    - In **Mode A**, the candidate artifact is public (referenced by CAS digest `candidateRef`).
    - In **Mode B**, the candidate artifact is encrypted under a fresh 256-bit content key `K` and committed via `keyCommitment = SHA-256(K)`. To let the curator execute it inside the prover without disclosing `K` publicly, the researcher seals `(encryptedArtifactRef, K)` directly to the curator's ML-KEM-768 `wrapKey` (or posts it into a 2-party sealed cross-domain/cross-log inbox using Chronolog's `hpke-mlkem768-aes256gcm` lockbox + `outbox` delivery) *or* runs the salted prover locally over an oblivious/enclave-shared holdout witness; in either workflow, on-ledger settlement binds the bounty strictly to the hash-locked preimage `K`!
-4. **Proof Verifier (`proofVerifier`):** A pinned principal (or multi-party verification committee `account` / attestation service) that checks the RISC Zero `chronolog-wasi-process-run/v3` STARK receipt and journal commitments off-chain (or in a Chronolog derivation) and issues an ML-DSA-65 signed `ZkScoreStatement` (`chronolog-ledger/benchmark/zk-score/v1`) to the Ledger Domain. Because agreement sits outside ZK (per `docs/CROSS_DOMAIN.md §4`), replicas verify one ML-DSA-65 signature rather than re-running either the evaluator or the STARK prover inside the ledger reducer.
+4. **Proof Verifier (`proofVerifier`):** A pinned principal (or multi-party verification committee `account` / attestation service) that checks the proof of the evaluator's run off-chain (or in a Chronolog derivation) and issues an ML-DSA-65 signed `ZkScoreStatement` (`chronolog-ledger/benchmark/zk-score/v1`) to the Ledger Domain. Because agreement sits outside ZK (per `docs/CROSS_DOMAIN.md §4`), replicas verify one ML-DSA-65 signature rather than re-running either the evaluator or the STARK prover inside the ledger reducer.
 
 ```mermaid
 flowchart LR
   subgraph Private["Curator Sealed Domain (ML-KEM-768 / AES-256-GCM)"]
     VFS["Private Holdout Suite<br/>(chronolog/vfs: suiteRoot)"]
-    Prover["Salted RISC Zero Prover<br/>(wasi-proc-v3, 32B salt)"]
+    Prover["Proof of the hidden run<br/>(wasi-proc-v3, 32B salt)"]
     VFS --> Prover
   end
 
@@ -59,7 +59,7 @@ flowchart LR
 
   Researcher -- "SubmitEval + queryFee" --> Hub
   Researcher -. "Mode B: HPKE-ML-KEM-768 sealed inbox" .-> Prover
-  Prover -- "Salted wasi-proc-v3 Receipt" --> Verifier
+  Prover -- "Proof of a hidden run" --> Verifier
   Verifier -- "Signed ZkScoreStatement" --> Hub
   Hub -- "Mode A: instant payout / Mode B: lock until RevealKey(K)" --> Researcher
 ```
@@ -86,12 +86,11 @@ All scores are expressed as **deterministic integer parts-per-million (`scorePpm
 ### 4.1 Mode A — Public Artifact, Private Holdout Tasks
 
 1. Researcher publishes the candidate artifact to CAS (`candidateRef`) and submits `SubmitEval { subId, author, benchId, candidateRef, keyCommitment: null }`, paying `queryFee` and burning 1 query credit.
-2. Curator executes `evaluatorRef` over `(suiteRoot, candidateRef)` inside Chronolog's `wasi-proc-v3` runtime with a fresh 32-byte private `salt`, generating a RISC Zero STARK receipt committing the `chronolog-wasi-process-run/v3` journal.
-   - `preState = H("chronolog-wasi-pre-state/v2", salt || stableJson(...))`
-   - `reads    = H("chronolog-wasi-reads/v1", salt || stableJson(...))` (hiding all holdout file names, contents, and directory structure)
-   - `outputs  = H("chronolog-wasi-outputs/v1", stableJson(output))` (committing stdout containing `{ scorePpm, suiteRootHex, candidateRefHex, keyCommitmentHex }`)
-   - `fuel.used <= maxFuel`, `maxMemoryBytes <= benchmark.maxMemoryBytes`, `outcome === "exit"`, `exitCode === 0`.
-3. `proofVerifier` checks the RISC Zero receipt and journal invariants via the bridge (`saltedWasiJournalToZkScoreStatement`) and signs a `ZkScoreStatement` under statement type `chronolog-ledger/benchmark/zk-score/v1`.
+2. The curator runs `evaluatorRef` over the tasks and the candidate as a hidden run of Chronolog's (its `docs/WASI_PROCESS_PROOFS.md`): with 32 new random bytes as salt, and with the question itself as the `place` that the proof is for (`runPlace`: the ledger, the submission, the benchmark, its fuel, the tasks' and the candidate's hash, the evaluator, the key's hash). The curator proves it.
+   - *Open* are the program, what it may do, how it ended, what it printed and what it took (`PROVED_RUN_OPEN`). *Closed* is the input, with the tasks and the key in it.
+   - The evaluator reads nothing but its input, and prints `{ scorePpm, suiteRootHex, candidateRefHex, keyCommitmentHex }`, each hash worked out by itself. That is what ties the closed input to the question.
+   - The tasks begin with 32 random bytes. Otherwise somebody could guess few and short tasks by their hash.
+3. `proofVerifier` checks the proof (`provedScore`, on `provedRun` of the runtime) and signs the `ZkScoreStatement` that it gives, under the statement type `chronolog-ledger/benchmark/zk-score/v1`. A proof made for another question is refused, and so is one of a run that read a file, could start other programs, didn't end well or took too much fuel.
 4. Anyone submits `RecordZkScore { subId, benchId, fuelUsed, scorePpm }` carrying the signed statement.
 5. The hub contract verifies the statement, marks `sub.scored = true`, and checks:
    - No active Mode B reveal lock is held on `benchId`.
@@ -110,7 +109,7 @@ When a researcher wants to prove a private artifact beats the benchmark **before
 
 1. Researcher encrypts the artifact with a fresh 256-bit symmetric key `K` (e.g., AES-256-GCM over the artifact bundle), publishes the ciphertext CAS digest as `candidateRef`, and computes `keyCommitment = SHA-256(K)`.
 2. Researcher calls `SubmitEval { subId, author, benchId, candidateRef, keyCommitment: Some(keyCommitment) }`, paying `queryFee` and burning 1 query credit.
-3. The evaluator runs inside the salted `wasi-proc-v3` prover (obtaining `K` through a curator-sealed ML-KEM-768 channel or oblivious witness, checking `SHA-256(K) == keyCommitment` inside the guest, decrypting `candidateRef`, and scoring on private `suiteRoot`).
+3. The evaluator runs as a hidden run (obtaining `K` through a curator-sealed ML-KEM-768 channel or oblivious witness, checking `SHA-256(K) == keyCommitment` inside the guest, decrypting `candidateRef`, and scoring on private `suiteRoot`).
 4. On `RecordZkScore`, if the submission qualifies and no lock is active, the hub **does NOT pay out yet** and **does NOT advance `bestScorePpm` yet** (preventing score-griefing by unrevealed submissions). Instead, it atomically locks:
    - `bountyRemaining -= payout`
    - `lockedBounty = payout`
@@ -126,11 +125,11 @@ When a researcher wants to prove a private artifact beats the benchmark **before
 
 ## 5. Parallel Task Continuation Sharding & Recursive STARK Aggregation
 
-Large benchmark suites (hundreds or thousands of holdout tasks) exceed single-receipt RISC Zero cycle budgets. Chronolog's deterministic WASI continuations (`docs/WASM_CONTINUATIONS.md`, `docs/CONTINUATION_CHAINS.md`) partition evaluation cleanly:
+Large benchmark suites (hundreds or thousands of holdout tasks) are more than one proof takes. Chronolog's deterministic WASI continuations (`docs/WASM_CONTINUATIONS.md`, `docs/CONTINUATION_CHAINS.md`) partition evaluation cleanly:
 
 1. **Deterministic Sharding:** The suite manifest under `suiteRoot` partitions tasks into $M$ disjoint shards $(S_0, \dots, S_{M-1})$ with integer weights $(w_0, \dots, w_{M-1})$ summing to $W = \sum_i w_i > 0$.
-2. **Parallel Salted Proving:** Each shard $i$ executes `evaluatorRef` under its own 32-byte private salt $\sigma_i$ and fuel slice $F_i$ ($\sum_i F_i \le \text{maxFuel}$), emitting a `chronolog-wasi-process-run/v3` receipt committing shard numerator $n_i \in [0, w_i \cdot 10^6]$ and `fuelUsed_i`.
-3. **Recursive STARK Aggregation:** An aggregator guest (or the pinned `proofVerifier` committee) verifies all $M$ shard receipts against the single committed `suiteRoot` manifest, sums `totalFuel = sum(fuelUsed_i)`, computes the exact integer composite score:
+2. **Parallel Salted Proving:** Each shard $i$ executes `evaluatorRef` under its own 32-byte private salt $\sigma_i$ and fuel slice $F_i$ ($\sum_i F_i \le \text{maxFuel}$), giving a proof whose printed line has the shard's numerator $n_i \in [0, w_i \cdot 10^6]$ and `fuelUsed_i`.
+3. **Recursive STARK Aggregation:** *(not built)* An aggregating program, itself run hidden, checks the others' proofs by `chronolog_proc.zk_verify`, so that its own proof has them in it. It (or the pinned `proofVerifier` committee) verifies all $M$ shard receipts against the single committed `suiteRoot` manifest, sums `totalFuel = sum(fuelUsed_i)`, computes the exact integer composite score:
    $$\text{scorePpm} = \left\lfloor \frac{\sum_{i=0}^{M-1} n_i}{W} \right\rfloor \in [0, 1\_000\_000]$$
    and emits a single canonical `ZkScoreStatement` for the ledger. The hub contract remains completely agnostic to shard count $M$.
 
@@ -147,7 +146,7 @@ Autonomous research loops generate branching trees of hypotheses, ablations, and
 
 ## 7. Canonical Schemas (Ledger CBOR)
 
-All schemas use Chronolog Ledger canonical CBOR (Spec 03 / `crates/ledger/src/cbor.rs`): UTF-8 text map keys sorted by byte length first, then ASCII lexicographic order; unsigned integers (`u32`, `u64`); 32-byte fixed-width `Id`s; 32-byte big-endian `Amount` (`U256`); zero floats.
+All schemas use Chronolog Ledger canonical CBOR (Spec 03 / `crates/book/src/cbor.rs`): UTF-8 text map keys sorted by byte length first, then ASCII lexicographic order; unsigned integers (`u32`, `u64`); 32-byte fixed-width `Id`s; 32-byte big-endian `Amount` (`U256`); zero floats.
 
 ### 7.1 State Keys (Hub Thing)
 
@@ -269,4 +268,4 @@ Signed statement with `typeId = statement_type("chronolog-ledger/benchmark/zk-sc
 4. **Submission Replay Resistance:** Every `subId` is unique (`ALREADY_EXISTS`) and scored at most once (`sub.scored == true` refuses subsequent `RecordZkScore`).
 5. **Mode B Atomic Fair Exchange:** `lockedBounty` leaves the hub if and only if `RevealKey` supplies a preimage `K` satisfying `SHA-256(K) == pendingKeyCommitment` before `pendingRevealDeadlineMs`, atomically publishing `K` in `revealedKey` and paying `pendingWinner`. Unrevealed submissions never advance `bestScorePpm` and forfeit their lock back to `bountyRemaining` once `pendingRevealDeadlineMs` passes.
 6. **Unconditional Sponsor Liveness:** After `deadlineMs` (and after forfeiting any expired Mode B lock), `ReclaimExpired` returns 100% of `bountyRemaining` exclusively to `sponsor`.
-7. **Post-Quantum & Tier-1 Deterministic:** ML-DSA-65 statements, ML-KEM-768 + AES-256-GCM sealed curator domains, SHA-256 commitments, BLAKE3 state trees, RISC Zero hash-based STARK proofs; zero classical public-key crypto, zero floats in ledger rules or CBOR.
+7. **Post-Quantum & Tier-1 Deterministic:** ML-DSA-65 statements, ML-KEM-768 + AES-256-GCM sealed curator domains, SHA-256 commitments, BLAKE3 state trees, hash-based proofs without a trusted setup; zero classical public-key crypto, zero floats in ledger rules or CBOR.

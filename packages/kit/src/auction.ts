@@ -225,7 +225,7 @@ export function revealAuctionBid(at: Thing, params: RevealBidParams): IntentPlan
     }, {
       reads: [auctionRoundKey(params.roundId)],
       signers: [params.bidder],
-      units: 12_000,
+      fuel: 600,
     })],
   }
 }
@@ -252,7 +252,7 @@ export function clearAuctionRound(
       rows,
       pays,
       signers: [caller],
-      units: 16_000,
+      fuel: 800,
     })],
   }
 }

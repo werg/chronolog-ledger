@@ -60,7 +60,7 @@ All takes are carried out, or none.
 - *"At least 5 for each 0" is refused.* It would be a price of nothing.
 - *Who signs writes down how much they want in all,* and puts in what they will pay. A rate alone let 6 ku go for one apple when three were wanted, and what is left open goes to the thing.
 
-**In the kernel** (`crates/ledger/src/rows.rs`, and in Lean `Rows.lean` with `Accounts.lean`; the bytes are in [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) §2.1):
+**In the kernel** (`crates/book/src/rows.rs`, and in Lean `Rows.lean` with `Accounts.lean`; the bytes are in [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) §2.1):
 
 - An entry names its rows, each once: a balance, or a row that was laid. Each take names one of them, how much, to whom, who says so, and what is attached. *A take from a balance that attaches nothing is a payment.*
 - A row's id is a hash over the transition and the take's place in it. All of the row lies in one record in its topic: terms, form, owner, asset, amount. One with nothing left is deleted.
@@ -372,7 +372,13 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 
 *Decided by the owner on 2026-12-27. Not built. The setting, what it adds up to and the letting in are Chronolog's to build, for the programs of apps and contracts alike; the ledger's own (`crates/ledger/src/admission.rs`) goes then.*
 
-In Chronolog's words for what a topic is made of (decided there on the same day, `TOPICS_TALKING.md`): laws are shown of its `program` alone, the commands it sends and takes are its `doors`, and the kinds of topics it takes are its `below`, each the description of a topic with blanks in it. They come after its messages and gates.
+**What a topic is made of** (decided by the owner on 2026-12-27, Chronolog's to build) has three parts:
+
+- *program:* what it computes, with the commands it takes and sends. Laws are shown of this alone;
+- *powers:* who may do what here, within which limits, under which laws and until when. Sending a command, reading, beginning a topic below, exchanging the program and changing these rows are all powers, and so is what a role may do and who holds it. A kind of topics is one form of "who": the description of a topic with blanks in it;
+- *history:* who orders its entries, and what makes them final.
+
+So a law always stands at a power, and one law holds for all powers: nobody passes on more than they have. What is *used* has to count for whoever passed it on as well, all the way up, as with the rights of an account (`crates/contracts/account`): else somebody with 100 a day passes on 100 a day to each of two, and all three together take 300. And an entry names the row of the power it goes by, so that nothing is searched and the size of a step still follows from its bytes ([07 §7.2](07-DISPUTES.md)).
 
 Today laws lie flat. A thing names one bundle of them or none, a ledger can't say "whatever is in here keeps at least this", and the proof is about the whole bundle, so nothing can be added to it.
 
@@ -408,7 +414,7 @@ Today laws lie flat. A thing names one bundle of them or none, a ledger can't sa
 It is the same law each time, word for word, so whoever rests on it need not know which way it is kept. Whoever puts money in is shown it.
 
 - *For TypeScript the statement comes from the law, never from the comments in the submitted file.* The translator is a pinned derivation, as in section 5. It has to give the finished terms that the small kernels read: LemmaScript now writes Lean's text, and turning that into terms takes all of Lean, which no member can run on the log. `Uint8Array` is there for Dafny alone so far.
-- *So a program in any language can have the power,* also one that nobody has proved anything about. The test is part of the write: whoever sends it pays the fuel, a no counts as a failure below, and the gate hears of it. A proof saves that.
+- *So a program in any language can have the power,* also one that nobody has proved anything about. The test is part of the write: whoever sends it pays the fuel, and a no refuses the entry like any other no of a contract. A proof saves that.
 - *What can't be tested* are laws about more than one run or about what a program must do, such as that two answers are alike or that it always answers. Those have to be proved, and the law says that it is of this kind.
 - *A test guards the others, and not the thing itself.* A program that breaks the law gets no further with that step, and may get stuck. Who puts money into it is shown that it is tested and not proved.
 
@@ -433,7 +439,7 @@ It is the same law each time, word for word, so whoever rests on it need not kno
 
 **A way out is the thing's own.** It fits its state, so no law from above can name one. A thing names it as it begins, as now (section 6), and it answers when the program is convicted of any law on its path.
 
-**A person's own laws come last on the path.** Somebody who holds the app of a page to laws of their own ([19 §7](19-PROVABLE-UI.md)) adds them for their device alone. They are the same laws, shown in the same way, so what the log has let in already counts, and only what is missing is checked there.
+**A person's own laws come last on the path.** Somebody who holds the app of a page to laws of their own ([19 §6](19-PROVABLE-UI.md)) adds them for their device alone. They are the same laws, shown in the same way, so what the log has let in already counts, and only what is missing is checked there.
 
 **What nobody can prove or test, a law shuts out of the power, and of nothing else.** Only a law on beginning at the top of a log would shut it out of the log. Whoever sets one is told so before.
 

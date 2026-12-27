@@ -1,11 +1,12 @@
-//! Freezing (Spec 13 §12). Whoever defines an asset may say who can freeze what others have of it, once and for good, and its id tells that there is somebody.
+//! Freezing (Spec 13 §6). Whoever defines an asset may say who can freeze what others have of it, once and for good, and its id tells that there is somebody.
 //! Nothing that a frozen account has of the asset leaves it. The freezer can't take it either.
 use crate::ids::{can_freeze, frozen_id, Id};
 use crate::record;
 use crate::rows::{Go, Row, Source, To};
 use crate::state::{require, OrRefuse, Rule, State, Table, Topic};
 use crate::supply::{self, Definitions, Supply};
-use crate::types::IntentBody;
+use crate::intent::IntentBody;
+use crate::topics::{How, Uses};
 use alloc::vec::Vec;
 
 pub const MAX_FREEZES: usize = 8;
@@ -47,6 +48,14 @@ pub fn looked_at(b: &IntentBody) -> impl Iterator<Item = Id> + '_ {
         _ => None,
     });
     own.chain(b.holders.iter().map(|h| (&h.owner, &h.resource_id))).filter(|(_, what)| can_freeze(what)).map(|(owner, what)| frozen_id(owner, what))
+}
+/// The topics that freezing needs.
+pub fn name(b: &IntentBody, uses: &mut Uses) {
+    looked_at(b).for_each(|id| uses.note(Topic::Frozen(id), How::Read));
+    for f in &b.freezes {
+        uses.note(Topic::Frozen(f.at()), How::Write);
+        uses.note(Topic::Asset(f.resource_id), How::Read);
+    }
 }
 /// Stage 1: each of them once, and nobody named without need.
 pub fn check_shapes(b: &IntentBody) -> Rule<()> {

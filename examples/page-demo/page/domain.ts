@@ -54,13 +54,7 @@ export const imports: Record<string, string> = {
   }),
 }
 
-interface TopicBinding {
-  readonly module: string | null
-  readonly domain?: string
-}
+export const topics: Readonly<Record<string, { readonly module: string }>> = { names: { module: 'app/names' } }
 
-// The ledger's own domain (`ledgerPageTopics()` in ledger.mjs), reserved here and bound by its owner once the log exists
-export const topics: Record<string, TopicBinding> = {
-  names: { module: 'app/names' },
-  ...Object.fromEntries(['account/*', 'admitted/*', 'asset/*', 'member/*', 'program/*', 'row/*', 'supply/*'].map((topic): [string, TopicBinding] => [topic, { module: null, domain: 'ledger' }])),
-}
+/** What the page's log sets for its ledger, `ledgerSettings(order)` in ledger.mjs: a history of its own, in the order the page's log has, and room for its work, which the root has to allow too. Its owner binds it once the log exists. */
+export const settings = <Order>(order: Order) => ({ '/': { limits: { fuel: 858_993 } }, ledger: { order, limits: { fuel: 858_993 } } })

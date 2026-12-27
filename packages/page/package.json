@@ -15,8 +15,11 @@
     "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
     "@chronolog-ledger/runtime": "workspace:*",
-    "@chronolog-ledger/ui": "workspace:*",
-    "@chronolog/peer-session": "0.8.0",
+    "@chronolog/peer-session": "0.11.0",
+    "@chronolog/ui": "0.11.0",
     "esbuild": "0.28.2"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.0"
   }
 }

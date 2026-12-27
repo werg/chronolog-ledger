@@ -15,7 +15,7 @@ answer everywhere is Chronolog's to see to. So everything proved about the kerne
 namespace ChronologLedger
 
 /-- What the program with this name says to a question, if it says anything. -/
-abbrev Answers := (program : Digest32) → (units : Nat) → (question : ByteArray) → Option ByteArray
+abbrev Answers := (program : Digest32) → (fuel : Nat) → (question : ByteArray) → Option ByteArray
 
 def maxAsks : Nat := 16
 def maxAskedRows : Nat := 64
@@ -49,7 +49,7 @@ def askShape (signers : List PrincipalId) (a : Ask) : Prop :=
 instance (signers : List PrincipalId) (a : Ask) : Decidable (askShape signers a) := by unfold askShape; infer_instance
 /-- Each thing is asked once. -/
 def checkAskShapes (b : IntentBody) : Result Unit :=
-  require (b.asks.length ≤ maxAsks ∧ (∀ a ∈ b.asks, askShape b.signers a) ∧ (b.asks.filterMap (·.thing)).Nodup ∧ (b.asks.map (·.rows)).sum ≤ maxAskedRows)
+  require ((∀ a ∈ b.asks, askShape b.signers a) ∧ (b.asks.filterMap (·.thing)).Nodup ∧ (b.asks.map (·.rows)).sum ≤ maxAskedRows)
     "ask:malformed"
 
 /-! ## Stage 3: the things as they are -/
@@ -93,11 +93,16 @@ def checkThingLaws (admitted : AdmittedMap) (a : Ask) : Result Unit := match a.l
     | none => requireAdmitted admitted l a.program
     | some own => requireConvicted admitted l own.program
 
+/-- What the rules see to with what was let in under which laws. None: the book goes by itself (`strike`), and nobody looks. -/
+def byRules (admitted : Option AdmittedMap) (check : AdmittedMap → Result Unit) : Result Unit := match admitted with
+  | none => .ok ()
+  | some m => check m
+
 /-- That a thing is there and has the program (and laws) its asker agreed to, or that its own was convicted and the way out answers that its laws name. One that begins here has whatever they say. -/
-def checkThing (said : Said) (admitted : AdmittedMap) (a : Ask) : Result Unit := do
+def checkThing (said : Said) (admitted : Option AdmittedMap) (a : Ask) : Result Unit := do
   checkThingMeta said a
-  checkThingLaws admitted a
-def readThing (said : Said) (admitted : AdmittedMap) (tx : Digest32) (x : Ask × Nat) : Result Thing := do
+  byRules admitted (checkThingLaws · a)
+def readThing (said : Said) (admitted : Option AdmittedMap) (tx : Digest32) (x : Ask × Nat) : Result Thing := do
   checkThing said admitted x.1
   let id := x.1.id tx x.2
   .ok ⟨id, x.1, x.1.reads.map fun k => (k, look said (k.at_.getD id, k.key))⟩
@@ -194,7 +199,7 @@ end Read
 /-- Puts its question to a thing. Whatever is no answer refuses the transition. -/
 def putQuestion (answers : Answers) (q : Told) (t : Thing) : Result Answer := do
   let question ← recode "ask:no_answer" (encodeLedgerCbor (q.question t))
-  match answers t.ask.program t.ask.units question with
+  match answers t.ask.program t.ask.fuel question with
   | none => throw "ask:no_answer"
   | some raw => do
     require (raw.size ≤ maxAnswerBytes) "ask:no_answer"
@@ -228,8 +233,8 @@ structure Allowed where
   rows : Rows.State
   /-- The programs the transition brings, by their names. -/
   brought : List Digest32
-  /-- Permanent admission records for checking `becomes` upgrades of law-governed things. -/
-  admitted : AdmittedMap := []
+  /-- What was let in under which laws (`byRules`). -/
+  admitted : Option AdmittedMap := some []
 
 /-- In whose name a thing takes: its own, or that of an asset it issues, for what it makes of that. -/
 def heardBy (a : Allowed) (t : Thing) : Option SupplyOf → Result PrincipalId
@@ -325,7 +330,7 @@ def hearThing (a : Allowed) (x : (Thing × Answer) × Nat) : Result Heard :=
     let t := x.1.1
     require y.formed "ask:no_answer"
     require ((∀ p ∈ y.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true) ∧ (∀ id ∈ y.becomes, id ∈ a.brought) ∧ ∀ l ∈ y.laws, t.ask.nextLaws = some l) "ask:beyond"
-    checkBecomes a.admitted t.ask y
+    byRules a.admitted (checkBecomes · t.ask y)
     let takes ← collect (hearTake a t x.2) (withLaid 0 y.takes)
     checkMaxGives a.rows t.ask.maxGives takes
     .ok ⟨t, y, takes⟩

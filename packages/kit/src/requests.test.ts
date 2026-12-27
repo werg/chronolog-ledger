@@ -1,4 +1,4 @@
-import { balanceKey, fromHex, markKey, onceId, sha256, toHex, topic, treeRowPath, utf8, type RowKey } from '@chronolog-ledger/core'
+import { balanceKey, decodeBalance, fromHex, markKey, onceId, sha256, toHex, topic, treeRowPath, utf8, type Path, type RowKey } from '@chronolog-ledger/core'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -13,7 +13,7 @@ function world() {
   /** What the ledger shows at the request's place. */
   const said = (r: PaymentRequest, from = a) => {
     const key = markKey(topic('account', from), { kind: 'once', onceId: askedPayment(r, from).once!.id! })
-    expect(paidPath(r, from)).toEqual(treeRowPath(key))
+    expect(paidPath(l.ref.domainId, r, from)).toEqual(treeRowPath(l.ref.domainId, key))
     return paidBy(l.ref, r, from, l.state.row(key) ?? null)
   }
   return { l, ku, minute, request, said, balances: () => [l.balance(alice, ku), l.balance(bob, ku)] }
@@ -51,9 +51,11 @@ function inPython(l: TestLedger, asset: Uint8Array, requests: Readonly<Record<st
   const program = `
 import json, sys, types
 given = json.load(sys.stdin)
+def name(step):
+    return step.hex() if isinstance(step, bytes) else f'{step[0]}:{name(step[1])}' if isinstance(step, list) else str(step)
 def row(domain, *path, default=None):
     assert (domain, path[0]) == ('ledger', 'tree')
-    return given['rows'].get('/'.join(step.hex() if isinstance(step, bytes) else step for step in path), default)
+    return given['rows'].get('/'.join(map(name, path)), default)
 os = types.ModuleType('chronolog')
 os.shown, os.query, os.topic_write = row, lambda topic, q: given['requests'].get(q['arguments']['id']), lambda *said: wrote.append(said)
 sys.modules['chronolog'], wrote = os, []
@@ -61,10 +63,12 @@ import chronolog_ledger
 bank = chronolog_ledger.Ledger(given['log'])
 bank.ask(given['people'][1], given['asset'], 30)
 print(json.dumps({'paid': {id: bank.paid(id) for id in given['requests']}, 'has': [bank.balance(who, given['asset']) for who in given['people']], 'wrote': wrote}))`
+  const name = (step: Path[number]): string => step instanceof Uint8Array ? toHex(step) : typeof step === 'object' ? `${step[0]}:${name(step[1])}` : String(step)
   const keys: RowKey[] = [...people.map(who => balanceKey(who, asset)), ...Object.values(requests).map(({ once }) => markKey(topic('account', people[0]!), { kind: 'once', onceId: fromHex(once) }))]
   const rows = Object.fromEntries(keys.flatMap(key => {
     const row = l.state.row(key)
-    return row ? [[treeRowPath(key).map(step => typeof step === 'string' ? step : toHex(step)).join('/'), toHex(row)]] : []
+    // Chronolog shows an amount as a number, and anything else that a ledger has as its bytes
+    return row ? [[treeRowPath(l.ref.domainId, key).map(name).join('/'), key[1] === 'balances' ? Number(decodeBalance(row)) : toHex(row)]] : []
   }))
   return JSON.parse(execFileSync('python3', ['-c', program], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: fileURLToPath(new URL('../python', import.meta.url)), PYTHONDONTWRITEBYTECODE: '1' },
     input: JSON.stringify({ log: toHex(l.ref.logId), asset: toHex(asset), people: people.map(toHex), rows, requests }) }))

@@ -40,21 +40,7 @@ fn law_governed_contract_admission_and_conviction() {
 
     // Build ledger with admission policy configured.
     let mut ledger = Ledger::new(std::slice::from_ref(&program));
-    let place_with_policy = {
-        let mut p = place();
-        let home = Map::new().bytes("logId", &[1; 32]).put("source", |out| out.push(0xf6)).text("domainId", "home");
-        let checkable = Map::new().put("home", |out| home.write(out));
-        let config = Map::new()
-            .put("fees", |out| out.push(0xf6))
-        .text("format", "chronolog-ledger/config/1")
-            .number("maxFuel", 4_000_000)
-            .text("programs", "open")
-            .value("admission", &policy)
-            .put("checkable", |out| checkable.write(out))
-            .encode();
-        p.config = config;
-        p
-    };
+    ledger.config = config(Some(policy));
     let run_body = |l: &mut Ledger, by: &[u8], body: IntentBody, stmts: Vec<SignedStatement>| -> String {
         let tx = body.tx_id();
         let payload_sig = signed_payload(&body.log_id, &body.domain_id, &tx);
@@ -65,14 +51,10 @@ fn law_governed_contract_admission_and_conviction() {
             .map(|id| (*id != author).then(|| decode(&encode(&bytes(&sign(id, &payload_sig)))).unwrap()))
             .collect();
         let t = Transaction { intent: TransitionIntent { body, signatures }, statements: stmts };
-        let raw = encode(&Payload { pays: None, evidence: vec![], transaction: encode(&t).into() });
-        let fact = Fact { id: sha256(&raw), at_ms: l.now, author: Some(author.to_vec()), payload: raw, shown: vec![], right: None };
-        let ran = l.world.run(l.at, &place_with_policy, &fact, false);
-        if ran.code == "accepted" {
-            l.at = ran.state;
-        }
+        let raw = encode(&Payload { evidence: vec![], transaction: encode(&t).into() });
+        let fact = Fact { id: sha256(&raw), at_ms: l.now, author: Some(author), shown: vec![] };
         l.now += 1_000;
-        ran.code
+        l.is.run([7; 32], &l.config, &fact, &raw, &DOUBLE).unwrap().code
     };
     let mut next_once = 1u8;
     let mut base = |signer: Id| {
@@ -80,8 +62,8 @@ fn law_governed_contract_admission_and_conviction() {
         next_once += 1;
         IntentBody {
             asks: vec![],
-            log_id: place_with_policy.log,
-            domain_id: DomainId::new(&place_with_policy.domain).unwrap(),
+            log_id: LOG,
+            domain_id: domain(),
             once: Once { at: signer, id: [&[0xff; 4][..], &[o; 28]].concat().try_into().unwrap() },
             programs: vec![],
             shows: 0,
@@ -121,11 +103,11 @@ fn law_governed_contract_admission_and_conviction() {
     // 3. Reveal before commit -> `admit:uncommitted`; with only 1 claim (< L+1=2) -> `admit:too_few_claims`.
     let make_claim_stmt = |checker: Id, marks: Id| -> SignedStatement {
         let core = StatementCore {
-            log_id: place_with_policy.log,
+            log_id: LOG,
             type_id: admit_claim_type(),
             payload: Canonical::new(encode(&AdmitClaimPayload { laws, marks, proof, module: module_id, passed: true }).into()).unwrap(),
             signers: vec![checker],
-            domain_id: DomainId::new(&place_with_policy.domain).unwrap(),
+            domain_id: domain(),
         };
         let sig = decode(&encode(&bytes(&sign(&checker, &core.digest())))).unwrap();
         SignedStatement { core, signatures: vec![sig] }
@@ -191,14 +173,14 @@ fn law_governed_contract_admission_and_conviction() {
         ],
     }];
     assert_eq!(run_body(&mut ledger, &[ALICE], admit_tx, vec![s0.clone(), s1.clone()]), "accepted");
-    assert!(ledger.world.row(ledger.at, &(Topic::Admitted(admitted_id(&laws, &module_id)), Table::Admitted, vec![])).is_some());
+    assert!(ledger.row(Topic::Admitted(admitted_id(&laws, &module_id)), Table::Admitted, &[]).is_some());
 
     // 6. Now creating & invoking the law-governed contract succeeds and writes state!
     let mut create_ok = base(who(ALICE));
     create_ok.asks = vec![law_ask.clone()];
     let thing = thing_id(&create_ok.tx_id(), 0);
     assert_eq!(run_body(&mut ledger, &[ALICE], create_ok, vec![]), "accepted");
-    assert_eq!(ledger.world.row(ledger.at, &(Topic::Account(thing), Table::State, b"book".to_vec())).as_deref(), Some(b"ok".as_slice()));
+    assert_eq!(ledger.row(Topic::Account(thing), Table::State, b"book"), Some(b"ok".as_slice()));
 
     // Calling the existing thing with wrong laws fails with `ask:other_laws`.
     let mut wrong_laws = ask(Some(thing), &program, &0u64, &[]);
@@ -211,11 +193,11 @@ fn law_governed_contract_admission_and_conviction() {
     // 7. Fraud conviction: L + 1 checkers sign `ADMIT_REFUTE` -> module permanently stopped (`program:convicted`).
     let refuters = vec![checkers[1], checkers[2]];
     let refute_core = StatementCore {
-        log_id: place_with_policy.log,
+        log_id: LOG,
         type_id: admit_refute_type(),
         payload: Canonical::new(encode(&AdmitRefutePayload { laws, proof, module: module_id, reason: "antt-image returned status 1".into() }).into()).unwrap(),
         signers: refuters.clone(),
-        domain_id: DomainId::new(&place_with_policy.domain).unwrap(),
+        domain_id: domain(),
     };
     let refute_sigs = refuters.iter().map(|id| decode(&encode(&bytes(&sign(id, &refute_core.digest())))).unwrap()).collect();
     let refute_stmt = SignedStatement { core: refute_core.clone(), signatures: refute_sigs };

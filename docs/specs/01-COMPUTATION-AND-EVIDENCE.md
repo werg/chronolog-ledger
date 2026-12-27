@@ -69,7 +69,7 @@ Until 2026-12-23 this page described `ClaimBundle`, `VerifiedClaim`, `Acceptance
 | Let evidence run out | The program is told the time of the state and compares |
 | Open the ledger's root in a checkpoint | `showRows` on a signed checkpoint: the way from its root to any row (`examples/committee-demo`) |
 | Check a final cut offline | Chronolog's own `verifyFinalityCertificate` |
-| Run one transition over its witness (`verifyStep`) | `judge.rs`: what home does with a disputed step, over the same nodes |
+| Run one transition over its witness (`verifyStep`) | Chronolog's `judge` runs the ledger's module over the step's evidence; `judge.rs` says what home makes of the verdict |
 | Bind a proof of a step to its effects | The step's claim commits to its outcome and root ([Spec 07 §3.1](07-DISPUTES.md)) |
 | Register a proof system | An entry of the kind `proof` in Chronolog's registry. What gets proven, and how cheaply, is Chronolog's `docs/PROOFS_BY_DESIGN.md` |
 | Combine conditions into a policy ("this committee or a proof, and no older than…") | A contract's program, which can say anything a policy could |

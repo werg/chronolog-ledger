@@ -15,12 +15,7 @@ function once(command: string, args: readonly string[]): void {
   execFileSync(command, args, { cwd: CRATES, env: { CARGO_BUILD_JOBS: '4', ...process.env, CARGO_TARGET_DIR: CRATES + 'target', PATH: join(homedir(), '.cargo/bin') + ':' + process.env.PATH } })
   done.add(what)
 }
-/** The oracle for this machine; where it is. */
-export function buildOracle(): string {
-  once('cargo', ['build', '--quiet', '--locked', '--release', '-p', 'ledger-oracle'])
-  return CRATES + 'target/release/ledger-oracle'
-}
-/** A module of the rules (`ledger-module`, `ledger-worlds`), or a contract; where it is. */
+/** A module of the rules (`ledger-module`, `ledger-worlds`, `ledger-writer`), or a contract; where it is. */
 export function buildModule(kind: 'rules' | 'contracts', name: string): string {
   once('./build.sh', [kind])
   return CRATES + `target/wasm32-unknown-unknown/${kind === 'rules' ? 'release' : 'contract'}/${name.replaceAll('-', '_')}.wasm`

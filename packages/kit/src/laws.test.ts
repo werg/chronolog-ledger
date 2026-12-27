@@ -27,7 +27,7 @@ describe('on-log law-governed contract admission (Spec 17 §5-6)', () => {
     // 1. Before admission: refused with program:not_admitted.
     const askPlan = {
       signers: [alice.principalId],
-      asks: [{ thing: null, program: moduleHash, laws, input: yes, reads: [utf8('book')], units: 1_000 }],
+      asks: [{ thing: null, program: moduleHash, laws, input: yes, reads: [utf8('book')], fuel: 50 }],
       once: { id: onceId(null, new Uint8Array(28).fill(1)) },
     }
     expect(ledger.outcome(askPlan)).toBe('program:not_admitted')

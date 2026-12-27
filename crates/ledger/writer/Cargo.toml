@@ -1,0 +1,14 @@
+[package]
+name = "ledger-writer"
+version = "0.1.0"
+edition = "2021"
+description = "Puts any rows into a state, for suites that begin where no transaction leads"
+
+[lib]
+# For WebAssembly alone: it has nothing but words
+test = false
+doctest = false
+crate-type = ["cdylib"]
+
+[dependencies]
+ledger = { path = ".." }

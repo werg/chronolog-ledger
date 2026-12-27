@@ -22,13 +22,27 @@ def ShownFrom.encode : ShownFrom → CborVal
   | .log logId domainId => fields [("kind", .text "log"), ("logId", .bytes logId), ("domainId", .text domainId)]
   | .none => fields [("kind", .text "none")]
 
-/-- One step in a Chronolog state-tree path. -/
-inductive PathStep where
+/-- The key of a member or an item in Chronolog's state tree. -/
+inductive StepKey where
   | text (value : String)
   | index (value : Nat)
   | bytes (value : ByteArray)
   deriving DecidableEq
+/-- One step in a path of it: such a key, or that of an amount or of a map of amounts. -/
+inductive PathStep where
+  | text (value : String)
+  | index (value : Nat)
+  | bytes (value : ByteArray)
+  | amount (step : StepKey)
+  | amounts (step : StepKey)
+  deriving DecidableEq
+def StepKey.encode : StepKey → CborVal
+  | .text v => fields [("kind", .text "text"), ("value", .text v)]
+  | .index v => fields [("kind", .text "index"), ("value", .uint v)]
+  | .bytes v => fields [("kind", .text "bytes"), ("value", .bytes v)]
 def PathStep.encode : PathStep → CborVal
+  | .amount k => fields [("kind", .text "amount"), ("step", k.encode)]
+  | .amounts k => fields [("kind", .text "amounts"), ("step", k.encode)]
   | .text v => fields [("kind", .text "text"), ("value", .text v)]
   | .index v => fields [("kind", .text "index"), ("value", .uint v)]
   | .bytes v => fields [("kind", .text "bytes"), ("value", .bytes v)]

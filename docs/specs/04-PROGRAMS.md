@@ -1,6 +1,6 @@
 # 04 — Programs: how a contract speaks
 
-It owns the ask, the question, the answer and what a program costs. Contracts are ordinary WebAssembly programs, decided by the owner on 2026-12-23; the ledger's own contract language is gone. Why most things need no program at all, and which need laws and a proof, is [17-LAWS.md](17-LAWS.md). Code: `crates/ledger/src/ask.rs`; for whoever writes one, `crates/contract`; the contracts there are, `crates/contracts`; in Lean, `formal/lean/ChronologLedger/Asks.lean`. What of it runs is said in §8. **Decided and not built:** a contract becomes a topic of its own below the ledger, and asks the ledger for what it wants (§10). Until then this page says how it is.
+It owns the ask, the question, the answer and what a program costs. Contracts are ordinary WebAssembly programs, decided by the owner on 2026-12-23; the ledger's own contract language is gone. Why most things need no program at all, and which need laws and a proof, is [17-LAWS.md](17-LAWS.md). Code: `crates/book/src/ask.rs`; for whoever writes one, `crates/contract`; the contracts there are, `crates/contracts`; in Lean, `formal/lean/ChronologLedger/Asks.lean`. What of it runs is said in §8. **Decided and not built:** a contract becomes a topic of its own below the ledger, and asks the ledger for what it wants (§10). Until then this page says how it is.
 
 ## 1. The idea
 
@@ -29,7 +29,7 @@ interface Ask {
   nextLaws: Bytes32 | null     // the laws that it may go over to here, by its own word (Spec 17 §8)
   instead: { program: Bytes32; rest: Bytes32 } | null   // its own program was convicted, and `program` is the way out that its laws name (Spec 17 §6)
   input: Uint8Array            // what is wanted of it, in the program's own words. At most 16 KiB
-  units: U32                   // the most work it may take, all of which is paid for
+  fuel: U32                    // the most work it may take, all of which is paid for
   reads: { at: Bytes32 | null; key: Uint8Array }[]   // rows of state it is shown. null: its own. At most 16
   pays: { of: Bytes32; to: Bytes32 | null }[]        // accounts that its answer may pay, each in one asset. null: its own. At most 16
   lays: U32                    // how many rows it may lay. At most 16
@@ -91,14 +91,14 @@ type Answer = { kind: 'no'; number: U32 } | { kind: 'yes'
 
 ## 5. How it is run
 
-A module exports `memory`, `alloc(length)` and `call(pointer, length)`, as the ledger's own does ([11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) §2). The question goes in, the answer comes out.
+A module exports `memory`, `alloc(length)` and `call(pointer, length)`, as the ledger's own does ([11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) §2), but has no words to ask the state. The question goes in, the answer comes out.
 
 - **No imports, and a fresh instance for each question.** So an answer depends on the question alone.
-- **Chronolog's host runs it.** The ledger's module hands over the program's bytes, once for a call, and the questions with their limits, and gets the answers or null.
+- **Chronolog's runner runs it.** The ledger's module says `ask` with the program's bytes, the question and its limit, and gets the answer or none.
 - **Work, depth of calls and memory are counted in the module itself** by Chronolog's rewriting, so every engine stops it at the same place. A device that has no memory left stops and tries again; that is no outcome.
 - *Floating point is allowed.* The rewriting makes every "not a number" the same one. Amounts are whole numbers all the same.
 
-**What it costs** (Spec 03 §2.2). One unit is 500 instructions. **The entry pays for all the units it names, used or not,** besides 40,000 for each ask, 1,000 for each row the ask names, and the entry's bytes once more, since every thing is shown all of them. So what an entry counts follows from its bytes, no outcome holds a number that a compiler or an engine could change, and whoever orders knows the sum before anything runs. A client tries the entry first and names a little more than it took.
+**What it costs** (Spec 03 §2.2). One unit of fuel is 10,000 instructions, as everywhere in Chronolog. **The entry pays for all the fuel it names, used or not,** besides 15,000 for each ask, 100 for each row the ask names, and the entry's bytes once more, since every thing is shown all of them. So what an entry counts follows from its bytes, no outcome holds a number that a compiler or an engine could change, and whoever orders knows the sum before anything runs. A client tries the entry first and names a little more than it took.
 
 ## 6. When somebody else checks a step
 
@@ -110,8 +110,8 @@ A step of ledger A is shown to ledger B (Spec 07). B's module asks A's to judge 
 
 So a judge goes two modules deep and never more: **whoever is asked by a module that was itself asked gets no answers.** A step in a ledger that others check carries no evidence about a third one, so it never needs any.
 
-- *What it adds to the size of a step* (Spec 07 §7): the program's bytes, and each row of state counted at 4,096 bytes, whatever is in it. So nobody but the author decides whether a step fits.
-- *What it adds to the work:* the units the entry names, which are in its count already.
+- *What it adds to the size of a step* (Spec 07 §7): the program's bytes, and each row of state counted at the most it can have, whatever is in it. So nobody but the author decides whether a step fits.
+- *What it adds to the work:* the fuel the entry names, which are in its count already.
 - Whoever checks with a proof has to prove the program's run too. That is possible, since it is WebAssembly like the rest, and it isn't cheap. So a ledger that lives by proofs prefers rows.
 
 ## 7. The contracts there are
@@ -158,7 +158,7 @@ On a log Chronolog's host runs them (`examples/fund/fund-log.test.ts`, `packages
 | Before | Now |
 |---|---|
 | A language with bounds of its own, a type checker, an encoding, an evaluator in Rust and one in Lean | WebAssembly, and any language that gives it |
-| Sure to end, and at a known cost | the units an entry names |
+| Sure to end, and at a known cost | the fuel an entry names |
 | An object under a program, with a version and a datum | a thing with its state. No version, so nobody's entry fails because somebody else was first |
 | An object with an owner: a record, a document | a note in the state of their `account` |
 | Redeemers for inputs, outputs, takes, supplies, grants, revocations | one ask, with one input |
@@ -180,22 +180,29 @@ On a log Chronolog's host runs them (`examples/fund/fund-log.test.ts`, `packages
 
 Today a contract's state lies in its account's topic, but for Chronolog the program of that topic is the ledger. The contract's code is known to the ledger alone, which adds, calls, exchanges and reads it by ways of its own (§2 to §5). Chronolog has all of these for topics. The second set goes.
 
-**Between the ledger's rules and its contracts lies the money book** ([07 §8](07-DISPUTES.md), decided the same day). What this section calls the ledger is two topics, one above the other: the rules, which look at the form, the fee and who may enter, and can say no; and the book, which asks the contracts, hears them and keeps the balances. So the gate around the contracts is the book's, and that around the book is the rules'.
+**Between the ledger's rules and its contracts lies the money book** ([07 §8](07-DISPUTES.md), decided the same day). What this section calls the ledger is two topics, one above the other: the rules, which look at the form and at who may enter, and can say no; and the book, which asks the contracts, hears them and keeps the balances. So the gate around the contracts is the book's, and that around the book is the rules'.
 
 **A contract is an ordinary topic below the ledger, with its own program and its own state.** Its program gives its new state and messages, such as "pay Ann 5 from my account". The ledger is an ordinary topic too, with a **gate** around what is below it: nothing that goes in or out there passes it by. A gate has two halves, and each is called at most once for an entry:
 
-1. *In, before the contracts.* The ledger looks at the entry's form, who signed, whether the fee is covered, whether the rows are there and whether each program was let in under its laws ([17](17-LAWS.md)). So nobody has others run programs for nothing. It hands each contract the deal as it stands (`Question`, §3), so a contract knows nothing of the ledger's rows, and changes nothing yet.
+1. *In, before the contracts.* The ledger looks at the entry's form, who signed, whether the rows are there and whether each program was let in under its laws ([17](17-LAWS.md)). So nobody has others run programs for nothing. It hands each contract the deal as it stands (`Question`, §3), so a contract knows nothing of the ledger's rows, and changes nothing yet.
 2. *The contracts,* each once, on its state from before the entry. None hears another's answer.
-3. *Out, after them.* The ledger gets all messages at once, and hears which contracts failed. It goes by its rules: each takes only what is its own, nothing made and nothing lost. It says yes; or no; or no but for its own change, which is the fee.
+3. *Out, after them.* The ledger gets all messages at once. If one contract failed or said no, all is refused, as now, and this half doesn't run. It goes by its rules: each takes only what is its own, nothing made and nothing lost. It says yes or no.
 
-All of it counts or none. Down and up are no circle, since the two halves are two steps. **No topic waits for another in the middle of its run,** so nobody finds one half done. A contract that wants to hear what came of it reads it, or gets a message of a later entry.
+**What a no undoes** *(agreed with Chronolog's session on 2026-12-27; to be modelled there before it is built).* What the *in* halves write stays, always, such as what is counted toward somebody's limit. A no there ends the way down, and there is one kind of no. The contracts and the *out* halves count together or not at all.
+
+- *Why not "refused at the door, so nothing is kept":* a contract that others extend has an *in* of its own, and anybody may have written it. If its no undid what was counted, everybody could be made to run programs for nothing.
+- *A contract that begins in an entry* begins with the contracts and not on the way down, so it isn't there if they are refused.
+
+What contracts send up in an entry is what `out` is given, all at once in the same step (taken over by Chronolog's session on 2026-12-27, not built). Sent later, a payment could still be refused after the contract has written that it let go of the money. Down and up are no circle, since the two halves are two steps. **No topic waits for another in the middle of its run,** so nobody finds one half done. A contract that wants to hear what came of it reads it, or gets a message of a later entry.
 
 What has to hold:
 
 - **Each state has one author.** The ledger never writes a contract's state, and a contract never the ledger's. Balances are the ledger's. A gate never changes what somebody signed.
-- **A contract's program is exchanged by its present program's word alone,** within the laws it is under. Else whoever owns the topic could put in one that pays them everything. Beginning a contract and exchanging its program are messages like any other, so both pass the gate.
-- **The topics that an entry touches follow from its bytes,** those of other contracts that it reads too. So contracts that have nothing to do with each other run side by side.
-- **What an entry can count follows from its bytes:** it names the units for each contract, and pays for all of them.
+- **A contract cannot change its own program, and the ledger's rules give nobody the right to** *(the owner, 2026-12-27; it replaces "exchanged by its present program's word alone")*. So a contract is unchangeable as long as the rules stay as they are. The members can give their rules such a right, by the process that a change of the rules takes, for the ledger is governed by all of it together and by nobody below or beside it. What that process asks for is the strength of the promise: how many votes, and how long a notice. A client says just that before somebody puts money in, and never "nobody can change this".
+- **An exchange is announced first.** It stands in the state with its time, not before the notice in force is over, and Chronolog's runner holds to that whatever the rules say. Ending a contract, setting another state and shortening the notice wait as long, and the rules are under a notice themselves. Else a vote for rules without a notice would exchange every contract the same minute.
+- **What a notice can't do:** those above can refuse entries while it runs, and money that is bound in a contract for longer can't leave in time. For money that has its home in another log there is a way out that doesn't go through them ([07 §8](07-DISPUTES.md)). For money that is the ledger's own there is none.
+- **The topics that an entry touches follow from its bytes,** those of other contracts that it reads too. So contracts that have nothing to do with each other run side by side. The rules and the book are on the way of every entry, and must not put them all in one line: each account, row and supply is a part of the book's state with an order of its own, as now ([14](14-TOPICS.md)), and what is only added to, such as an account that many pay into, keeps nobody waiting.
+- **What an entry can count follows from its bytes:** it names the fuel for each contract, and all of it counts.
 - **Within one domain only.** Between domains nothing happens in one step: that is what [06](06-COMPOSITION-AND-MINIMAL-CORE.md) is for.
 - **Where others check steps** ([07](07-DISPUTES.md)), contracts are WebAssembly without imports, the entry names the rows they read and write, and which program a topic has can be shown from the state. That replay should be Chronolog's, for every topic with a gate above it. On other ledgers a contract can be any program that Chronolog runs.
 

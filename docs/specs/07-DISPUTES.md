@@ -91,7 +91,7 @@ interface LedgerRules {
 }
 ```
 
-A watch holds its hash, `SHA-256("chronolog-ledger/rules/v1" || CBOR(LedgerRules))`. The config of such a ledger has `checkable: { home }`, and a `maxFuel` of at most 4,000,000. The rules know no roles and nothing else of the log, so there is nothing more to say.
+A watch holds its hash, `SHA-256("chronolog-ledger/rules/v1" || CBOR(LedgerRules))`. The config of such a ledger has `checkable: { home }`, and a `maxFuel` of at most 200,000. The rules know no roles and nothing else of the log, so there is nothing more to say.
 
 A **step** is an accepted transaction: its input (the transaction, the time that counted for it, and the entry of the log that brought it, §3.1.1), the root after it, and the *clock*: its time. Time never goes back from one step to the next. Refused transactions are not steps, since they change nothing. What a committee wrongly refused is a thing left out (§5).
 
@@ -120,7 +120,7 @@ From this the kernel has the entry's id, by which the effects are named, and its
 
 An entry under a pseudonym holds another, which its author signed. Programs go by the one inside, so that is the one a step shows, and the one around it is left out. `conformance/entry-seals.test.ts` checks all this against Chronolog's vectors.
 
-The evidence beside a transaction is no part of a step. An entry that carried some has another input than the step says, so in a checkable ledger no transaction may bring any. Who pays for entering a transaction (Spec 20 §2.5) stands beside it too, so a checkable ledger takes no fees: a config with both is none.
+The evidence beside a transaction is no part of a step. An entry that carried some has another input than the step says, so in a checkable ledger no transaction may bring any.
 
 ### 3.2 When the program changes
 
@@ -153,7 +153,6 @@ A dispute shows that a state follows from *some* transactions its people signed,
 * **So a payment away is as safe as the committee until a state holding it has stood at home.** After that nothing can replace it, since the next post has to start there. Two histories cannot both stand. For an amount one would not hand to the committee, wait for that.
 * **Leaving someone's exit out** is answered by a **request**. Someone puts the signed away transaction on home (`request`, with the finding `Carried`, so nobody can say they never saw it). Home's log takes that in only with the keys of all who signed it (Spec 11 §5), so a request can't name a signer who doesn't exist, and whoever has to show why it was refused always can. A post *made* `includeMs` or more after that can be asked about it, and must show `Refused`: the state it brings would refuse that transaction as of the state's own time. That is so if the transaction was carried out, since a repeat is refused, and if it never was valid. So a poster never has to find where in history it happened. If the committee keeps leaving it out, none of its posts stand.
   * The committee must run the requests that are due against a state before signing it. Anyone can carry a request to the away log.
-  * With a price on its entries ([Spec 13 §9](13-people.md)) the away ledger takes only transactions that end at a named time, so `Carried` cannot ask for none. A request then has to be good for at least `includeMs` and twice the vault's `waitMs` from when it is made: long enough that some post must answer it, or that the vault closes for want of one. A shorter one is refused, since waiting could make it void and the promise with it.
   * What counts is when the post was made at home, not a time the committee wrote. And a post's state may be at most `includeMs` old when it is posted.
 * **For which transactions a request is a promise.** Only for those which nobody but their signers can make refusable: a payment or an exit from one's own account. If a transaction depends on something others can change, such as an order somebody else may take first, the committee can have it changed and then show `Refused` truthfully. And it must have no time limits: `Carried` refuses one that has them, since waiting would make it void. The one gap in this promise is §7.2.
 * **When no post stands any more**, for silence or for this, `stands` keeps the last tip, and anybody can close the vaults that go by it ([Spec 06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). They pay by that state: every balance people hold in it, the exits in it, and deposits it had not let in. A post that stands meanwhile, with a state from after closing began, opens a vault again once that is shown.
@@ -192,7 +191,7 @@ A post puts up 2×`bond`, a question 2×`fee`, in the asset the terms name. `fee
 
 ### 6.2 A vault for money that somebody can freeze
 
-An asset may name somebody who can freeze what others have of it ([Spec 13 §12](13-people.md)). If bonds and fees were paid in it, that person could stop everybody else from posting, asking and answering, and so let a false state of their own stand. So:
+An asset may name somebody who can freeze what others have of it ([Spec 13 §6](13-people.md)). If bonds and fees were paid in it, that person could stop everybody else from posting, asking and answering, and so let a false state of their own stand. So:
 
 - A watch names its own asset for `bond` and `fee`, which need not be a vault's. Both are fixed numbers in it, and a client shows them before a deposit.
 - A watch refuses to begin if anybody can freeze that asset, which its id says.
@@ -202,13 +201,15 @@ What a freezer can still do is what the asset promises everybody: delay a payout
 
 ## 7. Size and cost
 
-**The bound.** On a checkable ledger a step may have a size of 512 KiB. Its size is counted by the rule of §7.2 and not measured. A larger one is refused (`bounds:not_checkable`), on the away ledger and in the run at home alike. It may count at most 4,000,000 units in all ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)).
+**The bound.** On a checkable ledger a step may have a size of 512 KiB. Its size is counted by the rule of §7.2 and not measured. A larger one is refused (`bounds:not_checkable`), on the away ledger and in the run at home alike. It may count at most 200,000 fuel in all ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)).
 
-**What showing one costs.** Whoever is shown a step or a refusal has to run it, and home can't count a transaction whose form it need not know. So each costs 4,000,000 units, the most it can take. A home needs a `maxFuel` with room for that and for the evidence itself.
+**What showing one costs.** Whoever is shown a step or a refusal has to run it, and home can't count a transaction whose form it need not know. So each costs 200,000 fuel, the most it can take, and Chronolog's runner takes the whole of it for a verdict (`judgeFuel`). A home needs a `maxFuel` with room for that and for the evidence itself.
 
 **A ledger that holds vaults cannot be checkable itself.** To run a step that rests on a finding, somebody else would need the evidence inside the evidence. So a checkable ledger takes no evidence at all, and there are no vaults inside vaults: a checkable ledger may have a vault that goes by a committee, and none that goes by a watch.
 
-**What it takes in seconds has to be measured again,** in Chronolog's sandbox, once a ledger runs there on 0.4.0. The figures that stood here were of the first kernel. `conformance/work.test.ts` checks that no step takes more than it counts, and `room.rs` how much memory.
+**An entry declares the modules it asks.** Chronolog lets an entry ask only programs that it names as its `content`, and orders it once they are there. Otherwise one entry about a module that nobody has would stop the log. So whoever shows a step declares the away ledger's module (`modulesAsked`), and without that there is no verdict.
+
+`conformance/work.test.ts` checks that no step takes more than it counts.
 
 * **Keeping all replicas busy.** Each answer that makes home run something uses up a question, and someone who plays both sides loses `fee` for each. A finding may also be shown without any question. That is no new way to keep replicas busy: it counts like all else, and what a home asks for a fact covers both.
 * **Asking more than home can answer.** Each answer has to be made within `answerMs`. Whoever has more different questions open at once than home takes in that time can have an honest post struck: they lose 2×`fee` for each that was answered, get the others back, and win `bond`. The vault loses nothing by it, but if it goes on, no state stands and the vault closes by its tip. So `fee` has to be more than nothing, and 2×`fee` for as many answers as home can take in `answerMs` far more than `bond`.
@@ -267,19 +268,19 @@ Nobody can turn a missing row into a larger one while the transaction stays acce
 
 ## 8. The money book: what a vault checks, and what may change without it
 
-> **Decided by the owner on 2026-12-27. By reasoning so far: not modelled, not proved, not built.** It replaces a design in which a vault followed any change of all rules, with a reader module for each release, eight checks on every step and a conversion in pieces. Even that would have left out all money in contracts, and accounts of several devices or people are contracts. *Today* a vault knows the away ledger by all its rules and closes when they change. `LedgerSession.propose` and `endorse` refuse such a change (`VAULT_WOULD_CLOSE`) unless the caller passes `closesVault`.
+> **Decided by the owner on 2026-12-27. The book itself is built (§8.5); that a vault goes by it alone is not, nor is it modelled or proved.** It replaces a design in which a vault followed any change of all rules, with a reader module for each release, eight checks on every step and a conversion in pieces. Even that would have left out all money in contracts, and accounts of several devices or people are contracts. *Today* a vault knows the away ledger by all its rules and closes when they change. `LedgerSession.propose` and `endorse` refuse such a change (`VAULT_WOULD_CLOSE`) unless the caller passes `closesVault`.
 
 ### 8.1 Three layers
 
 | Layer | What it does | How often it changes |
 |---|---|---|
-| **The rules,** on top | who may enter what, what it costs, which programs are let in, freezing, seats, shares of free work | whenever the ledger decides |
-| **The book,** below them | balances, rows that were laid, supplies, definitions, the marks of `once`, the numbers of fees. That nothing is made or lost, that everybody is paid what their rows say, and that nothing leaves without its owner's word | hardly ever |
+| **The rules,** on top | who may enter what, which programs are let in, freezing | whenever the ledger decides |
+| **The book,** below them | balances, rows that were laid, supplies, definitions, the marks of `once`. That nothing is made or lost, that everybody is paid what their rows say, and that nothing leaves without its owner's word | hardly ever |
 | **Contracts,** below the book | each a topic with its own program and state ([04 §10](04-PROGRAMS.md)) | each by its own program's word |
 
 An entry goes down and up again once: rules, book, contracts, book, rules. All of it counts or none.
 
-- **The rules can say no. They can move nothing,** with one exception: they name the fee, and the book takes it only from whom has signed for it, up to what they signed, once for each number.
+- **The rules can say no. They can move nothing.**
 - **The book asks the contracts and hears them.** What a contract is told of a deal comes from the book. If it came from the rules, new rules could show a contract a payment that never was, and it would pay out for it.
 - **The book believes two things only:** a signature of the entry, for what belongs to that key, and a message of a contract, for what is in that contract's own account.
 
@@ -291,9 +292,9 @@ So these hold **whatever the rules are, and whoever wrote them:**
 
 1. Exits, and what is left in balances, rows and contracts, never come to more of the vault's claim than the deposits taken.
 2. Whoever signed nothing, and gave no contract a say, has afterwards what they had before.
-3. Whoever signed loses at most what they signed, with the fee, and it reaches whom they named.
+3. Whoever signed loses at most what they signed, and it reaches whom they named.
 4. What was signed takes effect at most once.
-5. What lies in a contract leaves it only by that contract's own program, and that program is exchanged only by its own word.
+5. What lies in a contract leaves it only by that contract's own program, and another program is in its place only after it stood announced in the state for the whole notice.
 
 They are theorems about the book, with the rules as an unknown that may answer anything. That is the claim to be proved before any vault that goes by a watch is released.
 
@@ -301,13 +302,14 @@ They are theorems about the book, with the rules as an unknown that may answer a
 
 | Attack | What stands against it |
 |---|---|
-| New rules pay somebody else's money to a thief | They have no message for it but the fee |
-| They take the fee again and again, or more than was agreed | Whoever pays signs a most and a number, and the book marks the number |
+| New rules pay somebody else's money to a thief | They have no message for it |
 | They tell a contract of a deal that isn't so | Contracts are asked by the book alone |
-| They put another program into a contract, or write in its state | Each state has one author. Which program a topic has stands in the state, and home sees that only its own word changed it. *This has to hold in Chronolog too: no owner of the log may exchange it from outside* |
+| They put another program into a contract, or write in its state | Each state has one author. Which program a topic has stands in the state, and so does one that is to take its place, with its time. Home takes a step for false if the exchange wasn't announced long enough. The notice for what is below the book is at least `askMs` + `includeMs`, the time that an exit can take at worst |
 | The committee carries out an entry that the rules refused | It harms nobody who didn't sign it. What the rules protect is the away ledger's own order, and home doesn't vouch for that |
 | It leaves out that a contract was asked, or what it said | The entry names whom it asks, and the book does not go through without each answer |
 | It brings one entry twice, or one meant for another ledger | The mark of `once`, and the log and domain in what was signed |
+| **The members vote for another book,** or for rules that need no notice and then for another book | Home runs the book that the vault's terms name, by its hash, and takes no state under another. So the members have full control over their ledger, and none over money that lies in another log. Chronolog's runner holds the notice, so new rules can't shorten it for what is below them |
+| They announce it and show nobody the state, or ask a price for it | An announcement counts at home only once the state it was made in was posted with its data, that of the contracts too, and no question about it is open. If the data is not shown, posts fall, and the vault closes by the last state that everybody could have |
 | It dates an entry to its liking | As in §4: within the bounds of the step before and the state's own time |
 | **New rules let nobody leave** | *An exit is asked for at home, and the book alone decides about it.* A post has to carry it out or show that the **book** refuses it. That the rules said no is no answer |
 | A step is made too large to be shown | The size rule (§7.2) counts the book's rows and the contracts asked, by the entry alone |
@@ -318,7 +320,6 @@ They are theorems about the book, with the rules as an unknown that may answer a
 - **A change of the rules never reaches a vault.** No notice, no conversion, no reader, and nothing for anybody to do. `strandsVault`, `closesVault` and `VAULT_WOULD_CLOSE` then ask only whether the *book* is exchanged.
 - **A change of the book** is rare, and a vault doesn't follow it by itself. The new book stands beside the old one, and people move over by an exit and a deposit whenever they like, or the vault's own terms name the new module after a notice of at least `askMs + includeMs`, four days by default. The tables of a book are never converted under a vault.
 - **"Take me out before the rules change"** is no longer needed for safety. Whoever wants it can still give a contract that right.
-- **Fees on a checkable ledger** become possible, since the book sees who signed for them. Today it takes none.
 - **Money in contracts is under the same protection as all other,** as far as the contract's own program goes. A client no longer has to warn of it, but it still has to say when a contract is one that nobody has proved anything about.
 - **What is left as a risk:** a fault in the book, or in a contract. The book is small, runs in Rust, is written once more in Lean from this page, and is where proofs are worth most.
 - **A member put out of the log** by the voters can still ask for their exit at home, and another member can carry it.
@@ -326,7 +327,22 @@ They are theorems about the book, with the rules as an unknown that may answer a
 
 ### 8.5 In which order
 
-1. *Inside today's kernel:* the book becomes a crate of its own in `crates`, which the rules call and which knows nothing of them. The five sentences of §8.2 are proved about it. This needs nothing of Chronolog, and the kernel's outcomes stay the same on every scenario.
+1. *Inside today's kernel.* This needs nothing of Chronolog, and the outcomes stay the same on every scenario.
+   - **Built:** the book is a crate (`crates/book`; the deal is `deal.rs`). It loads the rows, asks the contracts, strikes the deal and writes all of that down. The rules (`crates/ledger`) look on between its steps and can refuse. What they write themselves has to lie in their own tables (`beside`), and anything else is a fault by which nothing is decided.
+   - **It knows nothing of the rules.** Of a transition it is told its own part alone (`types::Order`), and what the signers signed for the rules lies apart from that (`intent.rs`). Where a contract is asked, or goes over to another program or other laws, it calls a function that the rules hand in, which can only refuse. So every refusal keeps its place and its code.
+   - **It checks by itself who signed, for which ledger and which time, and that it is new** (`signed.rs`). All it asks of others is whether a signature holds and what a contract answers (`Host`). What another ledger's program says of a step is asked by the rules (`Judges`). Contracts written in Rust rest on the book alone.
+   - **Proved in Lean** (`Book.lean`, `BookSound.lean`), where `strike` is all that home runs, written out by itself:
+
+     | Of §8.2 | Theorem |
+     |---|---|
+     | Home comes to the book of the state after without anything of the rules | `by_the_book` |
+     | 1 | `run_conservation` |
+     | 2 | `untouched_balance`, and for a row that somebody laid `Rows.untouched` |
+     | 3 | `Window.never_more_than_shown` |
+     | 4 | `carried_out_once`, `once_until` |
+     | 5 | `untouched_balance` and `untouched_state` for a contract that nobody asked, `balance_falls_by_leave` and `state_by_its_word` for one that was asked. **The notice before another program is in its place isn't built** |
+
+   - **What the rules add for a contract, and home doesn't see:** that its program was let in under its laws, and that the way out which its laws name answers only once its own program is convicted (`way_out_of_the_convicted`). For home, the way out may answer at any time. Whoever puts money into a contract under laws relies on that program too from the first day.
 2. *To measure:* what an entry costs with two layers above a contract, and how large a shown step gets.
 3. *With Chronolog's messages and gates:* rules, book and contracts become topics, and home judges the book's topic and those below it. The kernel's own ways to store, call and exchange contracts go.
 

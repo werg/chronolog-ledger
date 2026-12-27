@@ -64,7 +64,7 @@ impl Accounts {
     fn ask(&self, thing: Option<Id>, wish: &Wish, reads: &[&[u8]], pays: &[Id]) -> Ask {
         let pays: Vec<(Id, Option<Id>)> = pays.iter().map(|to| (gold(), Some(*to))).collect();
         let reads = reads.iter().map(|key| StateKey { at: None, key: bytes(key) }).collect();
-        Ask { reads, units: 4_000, ..ask(thing, &self.program, wish, &pays) }
+        Ask { reads, fuel: 200, ..ask(thing, &self.program, wish, &pays) }
     }
     /// An account with 1,000 gold from Alice.
     fn begin(&mut self, rules: Rules, rights: Vec<NewRight>) -> Id {
@@ -360,7 +360,7 @@ fn whoever_has_the_key_decides() {
             body.rows.push(free(who(by), of));
             body.takes = vec![take(who(by), 1, n, Goes::One { id: who(by) })];
         }
-        a.l.step(by, body).ran.code
+        a.l.code(by, body)
     };
     assert_eq!(with(BOB, None, silver()), NOT_DECIDED);
     assert_eq!(with(BOB, Some(1), gold()), NOT_DECIDED);
@@ -380,7 +380,7 @@ fn a_right_to_make_some_of_an_asset() {
     let give = |a: &mut Accounts, by: u8, wish: Wish, reads: &[&[u8]], row: Source, to: Id, definitions: Vec<Definition>| {
         let ask = Ask { pays: vec![ledger::ask::Pays { of, to: Some(to) }], ..a.ask(Some(bank), &wish, reads, &[]) };
         let body = IntentBody { rows: vec![row], asks: vec![ask], definitions, ..a.plan(&[by]) };
-        a.l.step(by, body).ran.code
+        a.l.code(by, body)
     };
     let terms = |mints: bool| Terms { of, mints, total: Some(Amount::of(100)), ..right(1, BOB).terms };
     let rights = vec![NewRight { id: [1; 32], terms: terms(true) }, NewRight { id: [2; 32], terms: terms(false) }];

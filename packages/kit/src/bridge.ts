@@ -94,12 +94,12 @@ export function bridgeSource(
   } as const
 }
 
-/** Chronolog state-tree paths for bridge rows (`['tree', <topic>, <tableTag || key>]`). */
-export const depositRowPath = (vault: Uint8Array, name: Uint8Array) => stateRowPath(vault, inKey(name))
-export const exitRowPath = (claims: Uint8Array, name: Uint8Array) => stateRowPath(claims, outKey(name))
-export const enteredRowPath = (claims: Uint8Array, name: Uint8Array) => stateRowPath(claims, inKey(name))
-export const paidRowPath = (vault: Uint8Array, name: Uint8Array) => stateRowPath(vault, outKey(name))
-export const claimBalancePath = (principal: Uint8Array, claimAssetId: Uint8Array) => balanceRowPath(principal, claimAssetId)
+/** Where rows of a bridge stand in the state tree of the log whose ledger is at `domain`. */
+export const depositRowPath = (domain: string, vault: Uint8Array, name: Uint8Array) => stateRowPath(domain, vault, inKey(name))
+export const exitRowPath = (domain: string, claims: Uint8Array, name: Uint8Array) => stateRowPath(domain, claims, outKey(name))
+export const enteredRowPath = (domain: string, claims: Uint8Array, name: Uint8Array) => stateRowPath(domain, claims, inKey(name))
+export const paidRowPath = (domain: string, vault: Uint8Array, name: Uint8Array) => stateRowPath(domain, vault, outKey(name))
+export const claimBalancePath = (domain: string, principal: Uint8Array, claimAssetId: Uint8Array) => balanceRowPath(domain, principal, claimAssetId)
 
 /** What a thing has to be shown to go by a state of the other ledger. */
 const seeing = ({ by }: Peer) => by.kind === 'thing' ? [{ at: by.thing, key: STANDS_KEY }] : []

@@ -12,7 +12,7 @@ import type { Approved, AskingMore, LedgerCalls, Proposal } from './worker.js'
 
 export * from '@chronolog-ledger/kit'
 export { fromHex, principalId, toHex } from '@chronolog-ledger/core'
-export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics } from '@chronolog-ledger/runtime/topics'
+export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerSettings, ledgerTopics } from '@chronolog-ledger/runtime/topics'
 export type { Approved, AskingMore, LedgerCalls, LedgerStatus, Proposal, Signature } from './worker.js'
 
 /** The session of a page (`openBrowserOwner(…).session`), as far as this needs it. */

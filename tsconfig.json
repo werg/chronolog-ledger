@@ -18,7 +18,6 @@
       "@chronolog-ledger/runtime/testing": ["./packages/runtime/src/testing.ts"],
       "@chronolog-ledger/runtime/fixture": ["./packages/runtime/src/ordered.fixture.ts"],
       "@chronolog-ledger/page/*": ["./packages/page/src/*.ts"],
-      "@chronolog-ledger/ui/*": ["./packages/ui/src/*.ts"],
       "@chronolog-ledger/page": ["./packages/page/src/client.ts"],
       "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"],
       "@chronolog/peer-session/browser": ["./packages/page/node_modules/@chronolog/peer-session/browser.d.ts"]
@@ -26,10 +25,8 @@
   },
   "include": [
     "packages/*/src/**/*.ts",
-    "packages/ui/src/**/*.tsx",
-    "packages/ui/scripts/**/*.ts",
-    "packages/ui/test/**/*.ts",
-    "packages/ui/test/**/*.tsx",
+    "packages/page/scripts/**/*.ts",
+    "packages/page/test/**/*.ts",
     "conformance/**/*.ts",
     "bench/**/*.ts",
     "examples/**/*.ts",

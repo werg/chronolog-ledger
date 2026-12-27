@@ -10,32 +10,20 @@
 
 extern crate alloc;
 
-pub mod accounts;
+// What people have, and the words of everything: the rules stand on the book
+pub use book::{accounts, ask, cbor, choice, deal, finding, ids, imports, maps, names, reader, record, rows, sha256, signed, state, supply, topics, types, u256, value};
+
 pub mod admission;
-pub mod ask;
-pub mod cbor;
 pub mod entry;
-pub mod fees;
 pub mod findings;
 pub mod freezing;
 pub mod genesis;
-pub mod held;
-pub mod ids;
-pub mod imports;
+pub mod intent;
 pub mod judge;
 pub mod kernel;
 pub mod messages;
+pub mod paths;
 pub mod program;
 pub mod query;
-pub mod reader;
-pub mod rows;
-pub mod sha256;
 pub mod size;
-pub mod state;
-pub mod supply;
-pub mod topics;
-pub mod tree;
-pub mod types;
-pub mod u256;
-pub mod value;
 pub mod work;

@@ -26,12 +26,12 @@ theorem fuel_bounded {c : BatchContext} {s : LedgerState} {tx : TransitionIntent
   split at later
   · exact absurd rfl later
   rename_i p syn
-  exact (syntax_ok syn).bounds.2.2.2.2.2.2.2.2.2.2
+  exact (syntax_ok syn).bounds.2.2
 
 /-- **Nothing counts more than its bytes said it could**, whatever they are and whatever the state: so whoever
     bounds the sum of what the transitions of a batch say bounds what the batch takes. -/
 theorem bound_holds {c : BatchContext} {s : LedgerState} {intent : ByteArray} {whole : Bool} :
-    (receive c s intent whole).fuel ≤ workBound c.maxFuel intent c.bytes c.evidence c.payWork := by
+    (receive c s intent whole).fuel ≤ workBound c.maxFuel intent c.bytes c.evidence := by
   unfold receive workBound
   simp only
   split
@@ -42,13 +42,14 @@ theorem bound_holds {c : BatchContext} {s : LedgerState} {intent : ByteArray} {w
     exact Nat.le_of_eq fuel_counted
   · split
     · exact Nat.le_refl _
-    · exact Nat.le_trans (bytes_counted _ _ _) (Nat.le_add_right _ _)
+    · exact bytes_counted _ _ _
 
 /-- **What is shown of other logs is paid for**, and paid again for each thing that is asked, since each is given all of it: nothing that goes past
     its first stage shows more than it counts. -/
 theorem shown_counted {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} (later : (transition c s tx).stage ≠ 1) :
-    byteWork * c.shownSize * (1 + tx.body.asks.length) ≤ (transition c s tx).fuel := by
+    byteWork * c.shownSize * (1 + tx.body.asks.length) ≤ unitWork * (transition c s tx).fuel := by
   rw [fuel_counted]
+  refine Nat.le_trans ?_ (inFuel_covers _)
   unfold transition at later
   simp only at later
   split at later
@@ -59,7 +60,7 @@ theorem shown_counted {c : BatchContext} {s : LedgerState} {tx : TransitionInten
     Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.le_trans shows (Nat.le_add_left _ _)))
   have once : byteWork * c.shownSize ≤ byteWork * tx.body.shows := Nat.mul_le_mul_left _ shows
   rw [Nat.mul_add, Nat.mul_one]
-  simp only [BatchContext.count, IntentBody.count, IntentBody.work]
+  simp only [IntentBody.work]
   generalize byteWork * c.shownSize * tx.body.asks.length = x at *
   generalize byteWork * tx.body.brings c.bytes * tx.body.asks.length = y at *
   omega

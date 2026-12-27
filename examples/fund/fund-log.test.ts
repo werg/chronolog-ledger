@@ -12,7 +12,7 @@ import { provedFund } from './strategies.js'
 it('a strategy that is proved to keep the fund\'s law trades on a replica', async () => {
   const strategy = provedFund('strategy'), clock = { t: 100_000 }, now = () => clock.t, owner = createLogIdentity()
   const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, quietMs: 1_000, intervalMs: 0 } })
-  const alice = keySigner(owner), A = alice.principalId, ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
+  const alice = keySigner(owner), A = alice.principalId, ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
   const ku = asset(ref, A, { name: 'ku', supply: 'fixed' }), corn = asset(ref, A, { name: 'corn', supply: 'fixed' })
   const a = await openLedger({ genesis, identity: owner, now })
   await give(a, entries)
@@ -91,7 +91,7 @@ it('a member who may only write brings a program nobody has seen and starts a co
   const owner = keySigner(bob), B = owner.principalId, corn = asset(ref, B, { name: 'corn', supply: 'fixed' }), terms: FundTerms = { of: [coin.resourceId, corn.resourceId], owner: B }
   // The log's own programs are not for Bob to bind
   const { module, exportName, imports, builtins } = b.session.bindings()[0]!
-  expect(await b.session.submitAuthority([{ relation: 'bind', domain: LEDGER_DOMAIN, topics: ['game'], module, exportName, imports, builtins, initialState: null }])).toMatchObject({ ok: false, code: 'AUTHORITY_UNAUTHORIZED' })
+  expect(await b.session.submitAuthority([{ relation: 'bind', topics: [`${LEDGER_DOMAIN}/game`], module, exportName, imports, builtins, initialState: null }])).toMatchObject({ ok: false, code: 'AUTHORITY_UNAUTHORIZED' })
   await send(b, 40n)
   await net.settle()
   let n = 100

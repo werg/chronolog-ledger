@@ -1,55 +1,73 @@
-import ChronologLedger.Cbor
+import ChronologLedger.StateTree
 
 /-!
-# Topics as rows, and roots that commit to them
+# A ledger's rows as one state
 
-A ledger's state as rows, and what it takes to show one of them to somebody who has only the root. How the root comes
-from the rows is Chronolog's (`TopicTree.lean`). The rules and the disputes use nothing of it but what a `Commitment`
-says.
+Chronolog keeps the state of a program that uses topics as one value: a map of the topics, each a map of its tables, each with its rows or, where there is only
+one, that row itself (its `docs/BATCH_PROGRAMS.md`; Spec 14 §2). A row is bytes, or an amount. Whoever has the root can be shown a row by its path. The rules use nothing
+of that but what a `Commitment` says; that Chronolog's tree is one is proved in `StateTreeRows.lean`.
 -/
 
 namespace ChronologLedger
+open StateTree
 
-/-- What stands at a row's place in its topic. -/
-inductive Row where
+/-- What stands at a row's place. To an amount others can add without looking what is there. -/
+inductive Cell where
   | bytes (b : ByteArray)
-  /-- 64 bytes in one hash of their own: a device. -/
-  | record (b : ByteArray)
-  /-- A map in one place, which goes in one write: marks of one period. -/
-  | marks (rows : List (ByteArray × ByteArray))
+  | amount (n : Nat)
   deriving DecidableEq
 
-/-- Each topic by its name, each row by its place in it: its table's number, then its key (Spec 14 §2). -/
-abbrev Tables := List (String × List (ByteArray × Row))
+/-- A number as canonical CBOR has it, of any size. -/
+def numberBytes (n : Nat) : ByteArray :=
+  if n < 2 ^ 64 then headBytes 0 n else
+    let width := n.log2 / 8 + 1
+    headBytes 6 2 ++ (headBytes 2 width ++ bigEndian width n)
+/-- A row as a value of the tree: a long one is cut in pieces. -/
+def Cell.val : Cell → Val
+  | .bytes b => if b.size ≤ pieceBytes then .plain (headBytes 2 b.size ++ b) else .long .bytes b
+  | .amount n => .plain (numberBytes n)
 
-/-- Two rows that say the same: a map's entries have no order. -/
-def Row.Same : Row → Row → Prop
-  | .marks xs, .marks ys => ∀ x, x ∈ xs ↔ x ∈ ys
-  | a, b => a = b
-theorem Row.Same.refl : ∀ a : Row, a.Same a
-  | .marks _ => fun _ => Iff.rfl
-  | .bytes _ | .record _ => rfl
-theorem Row.Same.trans {a b c : Row} (h : a.Same b) (k : b.Same c) : a.Same c := by
-  cases a <;> cases b <;> simp only [Row.Same, reduceCtorEq] at h <;> cases c <;> simp only [Row.Same, reduceCtorEq] at k ⊢
-  · exact h.trans k
-  · exact h.trans k
-  · exact fun x => (h x).trans (k x)
+/-- Rows, each by its path: the steps of its topic, of its table, and of its key if the table has several. -/
+abbrev StateRows := List (List ByteArray × Cell)
 
-/-- The row is in the topic with this name, or, if there is no value, nothing is there at its place. -/
-def RowIs (tables : Tables) (topic : String) (key : ByteArray) : Option Row → Prop
-  | some v => ∃ rows w, (topic, rows) ∈ tables ∧ (key, w) ∈ rows ∧ w.Same v
-  | none => ∀ rows, (topic, rows) ∈ tables → key ∉ rows.map Prod.fst
+/-- What stands under one step of the rows, each by the rest of its path. -/
+def rowsBelow (step : ByteArray) (rows : StateRows) : StateRows := rows.filterMap fun (path, cell) => match path with
+  | first :: rest => if first = step then some (rest, cell) else none
+  | [] => none
+/-- The row of which this is the whole path. -/
+def ends (rows : StateRows) : Option Cell := (rows.find? (·.1.isEmpty)).map (·.2)
+/-- The value with these rows, whose paths have so many steps at most. -/
+def nest : Nat → StateRows → Val
+  | 0, _ => .map []
+  | depth + 1, rows => .map ((rows.filterMap (·.1.head?)).eraseDups.map fun step => (step, match ends (rowsBelow step rows) with
+    | some cell => cell.val
+    | none => nest depth (rowsBelow step rows)))
+/-- The state of a ledger with these rows. -/
+def stateOf (rows : StateRows) : Val := nest 3 rows
 
-/-- A root of a state, and a check of a proof that the row at a place is this one or that there is none. -/
+/-- Every row has a place of its own, with at most three steps, and none stands on the way to another. -/
+structure Laid (rows : StateRows) : Prop where
+  steps : ∀ r ∈ rows, r.1 ≠ [] ∧ r.1.length ≤ 3
+  apart : ∀ r ∈ rows, ∀ q ∈ rows, r.1 <+: q.1 → r = q
+
+instance (rows : StateRows) : Decidable (Laid rows) :=
+  decidable_of_iff ((∀ r ∈ rows, r.1 ≠ [] ∧ r.1.length ≤ 3) ∧ ∀ r ∈ rows, ∀ q ∈ rows, r.1 <+: q.1 → r = q) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
+
+/-- The row is there, or, if there is none, nothing is at its path. -/
+def RowIs (rows : StateRows) (path : List ByteArray) : Option Cell → Prop
+  | some cell => (path, cell) ∈ rows
+  | none => path ∉ rows.map Prod.fst
+
+/-- A root of a state, none if two rows are in one place, and a check of a proof that the row at a path is this one or that there is none. -/
 structure Commitment where
-  rootOf : Tables → Result Digest32
-  shows : (root : Digest32) → (topic : String) → (key : ByteArray) → (value : Option Row) → (proof : ByteArray) → Result Unit
+  rootOf : StateRows → Result Digest32
+  shows : (root : Digest32) → (path : List ByteArray) → (value : Option Cell) → (proof : ByteArray) → Result Unit
 
 /-- That what a check accepts is so in all states with that root, if the hash can be trusted (`Apart`) for what is hashed
     in the check and in making the root. -/
 structure Commitment.Sound (c : Commitment) where
-  Apart : Tables → (root : Digest32) → (topic : String) → (key : ByteArray) → (value : Option Row) → (proof : ByteArray) → Prop
-  sound : ∀ {tables root topic key value proof}, c.shows root topic key value proof = .ok () → c.rootOf tables = .ok root →
-    Apart tables root topic key value proof → RowIs tables topic key value
+  Apart : StateRows → (root : Digest32) → (path : List ByteArray) → (value : Option Cell) → (proof : ByteArray) → Prop
+  sound : ∀ {rows root path value proof}, path ≠ [] → c.shows root path value proof = .ok () → c.rootOf rows = .ok root →
+    Apart rows root path value proof → RowIs rows path value
 
 end ChronologLedger

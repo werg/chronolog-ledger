@@ -4,8 +4,6 @@ Status: the agreed direction, 22 December 2026. **Built, in Chronolog 0.8.0 and 
 
 It builds on Chronolog's designs `PROVEN_LOGS.md` and `STATE_TREE.md` (branch `proven-logs`) and on the study of fast proofs (spec 08, branch `proven-kernel`). The kernel in Rust is taken as given.
 
-> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when persons are built.
-
 ## 1. In short
 
 - **One sequence for the whole log.** The authority's facts (who belongs, who may do what, who the committee is) are ordered in the same batches as the payments. Then there is one kind of finality. The authority needs no closings of its own, and nothing waits for one.
@@ -89,7 +87,7 @@ The two faults this ledger found in Chronolog, an authority that could not chang
 
 | | Keys | At once | One alone |
 | --- | --- | --- | --- |
-| An owner | The passkey, the recovery code, more than half of the devices ([13-people.md](13-people.md) §4) | Any two | After the waiting time, 7 days by default, unless it is stopped |
+| An owner | The passkey, the recovery code, more than half of the devices ([Spec 13 §1](13-people.md)) | Any two | After the waiting time, 7 days by default, unless it is stopped |
 | Several parties | The account of each | More than two thirds, settled in rounds | Never |
 
 - **A log has one chain of steps,** whatever they change: who may decide, who orders. **Every batch names the last one by number and hash.** Within one chain of steps the batch with the higher number is later, then the one with the greater height. *Between two chains the numbers say nothing:* a device that goes over to a stronger step can come from step 4 to another step 3. There the chain of steps decides, by its hashes. Two different batches at one height under the same step prove that their signer lied.

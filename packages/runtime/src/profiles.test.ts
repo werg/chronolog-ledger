@@ -5,13 +5,13 @@ import { admitAs, agreed, createLogIdentity, createLedgerLog, members, VOTER, ty
 const ids = Array.from({ length: 5 }, (_, i) => createLogIdentity({ signingSeed: new Uint8Array(32).fill(i + 1) }))
 const keys = ids.map(i => i.publicKeyHex), orders = ids.map((_, i) => createLogIdentity({ signingSeed: new Uint8Array(32).fill(i + 101) }).publicKeyHex)
 const orderers = keys.map((key, i) => ({ key, orders: orders[i]! }))
-const domainsOf = (p: LedgerProfile) => createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...p, domains: [{ domain: 'notes', topics: ['notes'] }] }).genesis.domains
+const settingsOf = (p: LedgerProfile) => createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...p, settings: { notes: { order: p.finality } } }).genesis.settings
 
 describe('ledger presets', () => {
   it('make logs Chronolog accepts, and committees guard the ledger domain alone', () => {
-    for (const p of [members({ one: keys[1]! }), members({ owners: true })]) expect(domainsOf(p).map(d => d.domain)).toEqual(expect.arrayContaining(['ledger', 'notes']))
-    const domains = domainsOf(members({ committee: keys.slice(1).map(key => ({ key })) }))
-    const named = (d: string) => JSON.stringify(domains.find(x => x.domain === d)).includes(ids[1]!.id)
+    for (const p of [members({ one: keys[1]! }), members({ owners: true })]) expect(Object.keys(settingsOf(p))).toEqual(expect.arrayContaining(['ledger', 'notes']))
+    const settings = settingsOf(members({ committee: keys.slice(1).map(key => ({ key })) }))
+    const named = (d: string) => JSON.stringify(settings[d]).includes(ids[1]!.id)
     expect([named('ledger'), named('notes')]).toEqual([true, false])
   })
   it('needs more than two thirds of a committee, whatever the weights', () => {
@@ -27,7 +27,7 @@ describe('ledger presets', () => {
   })
   it('lets whoever is there vote on a ledger that its members settle, and needs four to begin', () => {
     const profile = members({ first: keys.slice(1), governors: keys.slice(0, 3), closingEveryMs: 30_000, groups: 4 }), { genesis, entries } = createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...profile, initialAuthority: admitAs(keys[1]!, VOTER, 'one') })
-    const domain = (name: string) => JSON.stringify(genesis.domains.find(d => d.domain === name))
+    const domain = (name: string) => JSON.stringify(genesis.settings[name])
     expect([domain('ledger').includes('"settles":"topics"'), domain('ledger').includes('"oneLiarIn":20'), domain('ledger').includes('"groups":4')]).toEqual([true, true, true])
     // The role comes first, and who has it in the entry after that
     expect(entries).toHaveLength(2)
@@ -46,7 +46,7 @@ describe('ledger presets', () => {
     for (const profile of profiles) {
       expect(profile().ledgerFinality).toMatchObject({ windowMs: 600_000 })
       expect(profile({ windowMs: 60_000 }).ledgerFinality).toMatchObject({ windowMs: 60_000 })
-      expect(() => domainsOf(profile({ windowMs: 60_000 }))).not.toThrow()
+      expect(() => settingsOf(profile({ windowMs: 60_000 }))).not.toThrow()
       expect(() => profile({ quietMs: 5_000, windowMs: 5_000 })).toThrow('ORDERING_TIMES_INVALID')
     }
   })
@@ -55,13 +55,13 @@ describe('ledger presets', () => {
     expect(new Set(sequenceMembers(ledgerFinality as SequencePolicy).map(m => `${m.key}/${m.weight}`))).toEqual(new Set(orders.slice(0, 4).map((k, i) => `${k}/${i ? 3 : 4}`)))
     expect(JSON.stringify(authorityFinality)).toContain(ids[0]!.id)
     expect(signers).toMatchObject({ devices: ids.slice(0, 4).map(i => i.id), need: 3 })
-    expect(() => domainsOf(agreed([{ key: keys[0]!, orders: keys[0]! }]))).toThrow('ORDERING_KEY_IN_USE')
+    expect(() => settingsOf(agreed([{ key: keys[0]!, orders: keys[0]! }]))).toThrow('ORDERING_KEY_IN_USE')
   })
   it('lets any two of three close the authority of a ledger with one orderer', () => {
     const profile = agreed([orderers[0]!], { keepers: [keys[1]!, keys[2]!] })
     expect(profile.authorityFinality).toMatchObject({ quorum: 2 })
     expect(JSON.stringify(profile.ledgerFinality)).not.toContain(keys[1]!)
-    expect(() => domainsOf(profile)).not.toThrow()
+    expect(() => settingsOf(profile)).not.toThrow()
     expect(() => agreed([orderers[0]!], { keepers: [keys[0]!, keys[1]!] })).toThrow('COMMITTEE_INVALID')
     expect(() => agreed(orderers, { keepers: [keys[1]!, keys[2]!] })).toThrow('COMMITTEE_INVALID')
     for (const few of [1, 2]) expect(() => agreed(orderers.slice(0, few + 1), { mayLie: few === 2 })).toThrow('COMMITTEE_INVALID')

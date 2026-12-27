@@ -4,18 +4,19 @@
  */
 import {
   AUTHORITY_DOMAIN, buildLogGenesis, createAuthorityEntry, createBuiltinRuntime, encodeCheckpointBundle, inviteIdOf, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, signInviteRedeem, signJoinAttestation, STANDARD_USES,
-  type AuthorityAssertion, type BootCheckpoint, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
+  type AuthorityAssertion, type BootCheckpoint, type DomainLogGenesis, type SequencePolicy, type SettlementPolicy, type TopicOptions,
 } from '@chronolog/peer-session'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
+import { modulesAsked } from '@chronolog-ledger/core'
 import { ContentAddressedStore, hashCasNode, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
 import { historyOf, takeHistory } from './history.js'
 import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
 import { VOTER } from './profiles.js'
-import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS } from './topics.js'
+import { LEDGER_DOMAIN, ledgerSettings } from './topics.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
 export {
-  admitAs, committeePolicy, createLogIdentity, decodeCheckpointBundle, encodeCheckpointBundle, notaryPolicy, reconcilePeerSessions, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SequencePolicy, type SettlementPolicy,
+  admitAs, committeePolicy, createLogIdentity, decodeCheckpointBundle, encodeCheckpointBundle, notaryPolicy, reconcilePeerSessions, type DomainLogGenesis, type LogCheckpointBundle, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 
 type SessionOptions = ConstructorParameters<typeof LogSession>[0]
@@ -24,8 +25,9 @@ type LogIdentity = SessionOptions['identity']
 export interface LedgerLogOptions {
   readonly creator: LogIdentity
   readonly createdAtMs: number
-  /** Who makes every domain final that names no `finality` of its own: owners or a committee, a notary as one option. */
+  /** Who makes final whatever has no order of its own: owners or a committee, a notary as one option. */
   readonly finality: SettlementPolicy
+  /** At which topic the ledger stands (default: `ledger`), or `/`: then the whole log is its. */
   readonly domain?: string
   /**
    * Who makes the ledger domain final when it is not `finality`. A `SequencePolicy` (`sequencerPolicy`,
@@ -47,8 +49,8 @@ export interface LedgerLogOptions {
    * and who orders (`proposeStep`). Whoever made the log can do none of it alone.
    */
   readonly signers?: Parameters<typeof buildLogGenesis>[0]['signers']
-  /** More domains of the same page log, such as an authored-order document domain. */
-  readonly domains?: readonly DomainOptions[]
+  /** What other topics of the log set, by their names: such as a second ledger (`ledgerSettings`), or documents that only some can read. */
+  readonly settings?: Readonly<Record<string, TopicOptions>>
   readonly initialAuthority?: readonly AuthorityAssertion[]
   /** Who lets people in by confirming whose account a device is (`letIn`), without anybody's vote. They can do nothing else. */
   readonly confirms?: readonly Confirms[]
@@ -71,17 +73,16 @@ export function letIn(confirms: LogIdentity, { logId, deviceHex, accountId, nowM
 
 const byMembers = (policy: SettlementPolicy | undefined) => typeof policy === 'object' && policy.signers.present !== undefined
 
-/** A page log with one domain for a ledger, which its owner binds next (`LedgerSession.bind`), and `domains`. */
+/** A page log with a place for a ledger, which its owner binds next (`LedgerSession.bind`), and what else `settings` say. */
 export function createLedgerLog(options: LedgerLogOptions) {
   const voted = byMembers(options.authorityFinality), finality = options.ledgerFinality ?? options.finality, orders = [...SEQUENCE_REGISTRY]
   // Chronolog's genesis registers the order that the ledger starts with, and only that one. With all of them it can go over to another later: one orderer to a committee
   const others = orders.filter(([name]) => !(isSequencePolicy(finality) && finality.kind === name)).map(([name, entry]) => ({ relation: 'registry_entry' as const, name, ...entry }))
-  // Chronolog gives the authority the policy that domains without one have, so each domain names its own
   const confirms = options.confirms ?? [], invited = confirms.map(c => ({ relation: 'invite' as const, publicKeyHex: c.key, role: voted ? VOTER : 'writer', maxUses: c.most, expiresAtMs: c.untilMs }))
   const more = [...options.initialAuthority ?? [], ...invited], made = buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
     grants: options.grants ?? [], trustedIssuers: confirms.map(c => c.key), ...(options.signers && { signers: options.signers }),
-    domains: [{ domain: options.domain ?? LEDGER_DOMAIN, topics: LEDGER_TOPICS, isDefaultDomain: true, finality, factFuel: LEDGER_FACT_FUEL, uses: [...STANDARD_USES, ...orders.map(([name]) => name)].sort() },
-      ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
+    // What may be used only gets less on the way down as well, so the root allows every order that the ledger may go over to
+    settings: { ...options.settings, ...ledgerSettings(finality, { domain: options.domain ?? LEDGER_DOMAIN, root: { order: options.finality, allows: [...STANDARD_USES, ...orders.map(([name]) => name)].sort(), ...options.settings?.['/'] } }) },
     initialAuthority: [...others, ...voted ? [{ relation: 'role' as const, name: VOTER, label: 'Voter', caps: ['read', 'write', 'anchor'] as const }] : more] })
   if (!voted || !more.length) return made
   // A role can be given from the entry after the one that defines it
@@ -109,11 +110,11 @@ export interface LedgerSessionOptions {
 }
 
 /** A replica this process holds itself; its peers get the entry when someone reconciles. */
-const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore, domain: string): LedgerHost => ({
+const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore): LedgerHost => ({
   session, genesis, cas,
   async write(topic, input, { commandId, ...write }) {
     const own = await session.ownEntryFor(commandId)
-    const factId = own?.entry.id ?? (await session.authorCommand({ domain, topic, command: TRANSITION, input, ...write, request: { id: commandId }, approved: true })).factId
+    const factId = own?.entry.id ?? (await session.authorCommand({ topic, command: TRANSITION, input, content: modulesAsked(input), ...write, request: { id: commandId }, approved: true })).factId
     await session.foldsHeld()
     return factId
   },
@@ -125,9 +126,9 @@ export async function openLedger({ genesis, identity, domain = LEDGER_DOMAIN, co
   // The content goes in first: a replica opened again folds what it holds at once
   for (const bytes of content) await putGenesis(cas, bytes)
   const { now, after, store, orderingKey, gatherMs, signing, accountProgram } = options
-  const session = await LogSession.open({ logId: genesis.logId, genesis, identity, domains: genesis.domains, engine: loadCommitteeEngine, modules: { cas, sandbox: new QuickJsSandbox({ builtins: createBuiltinRuntime({}) }) },
+  const session = await LogSession.open({ logId: genesis.logId, genesis, identity, engine: loadCommitteeEngine, modules: { cas, sandbox: new QuickJsSandbox({ builtins: createBuiltinRuntime({}) }) },
     ...(now && { now }), ...(after && { after }), ...(store && { store }), ...(orderingKey && { orderingKey }), ...(gatherMs !== undefined && { gatherMs }), ...(signing && { signing }) })
-  return LedgerSession.over(hostless(session, genesis, cas, domain), { domain, ...(accountProgram && { accountProgram }) })
+  return LedgerSession.over(hostless(session, genesis, cas), { domain, ...(accountProgram && { accountProgram }) })
 }
 
 /**

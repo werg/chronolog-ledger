@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { balanceRowPath, decodeBalance, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { balanceRowPath, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { ESCROW_RIGHTS, keySigner, rightKey, signTransition } from '@chronolog-ledger/kit'
 import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
 import { checkShown } from '@chronolog/peer-session/shown'
@@ -109,7 +109,7 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
   })
 
   it('lets its state signers sign a final state, and another reader check a row of it offline via Chronolog shown', async () => {
-    const { net, a, m, send, to, coin } = await setup(kind), path = balanceRowPath(to, coin.resourceId)
+    const { net, a, m, send, to, coin } = await setup(kind), path = balanceRowPath(LEDGER_DOMAIN, to, coin.resourceId)
     await send(a, 7n)
     await net.settle()
     const shown = await showFrom(a, stateSigners(kind, a, m), [{ path, taker: null }])
@@ -120,7 +120,7 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     const packed = encodeKernelCbor([['shown/0', part!.of, part!.root, part!.word, part!.rows.map(r => [r.path, r.taker]), part!.proof], shown.keys])
     const checked = checkShown(packed, null)
     expect(checked.given.rows).toHaveLength(1)
-    expect(decodeBalance(checked.given.rows[0]!.value as Uint8Array)).toBe(7n)
+    expect(checked.given.rows[0]!.value).toBe(7)
     // The ledger's program takes rows of another log, and none of another domain of its own
     expect(showsOf(shown)).toBeGreaterThan(part!.root.length)
     expect(() => showsOf({ rows: [{ ...part!, of: ['self', 'elsewhere'] }] })).toThrow('shown:sibling_domain')

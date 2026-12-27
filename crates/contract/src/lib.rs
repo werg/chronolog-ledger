@@ -1,18 +1,18 @@
-//! For whoever writes a contract (Spec 04). A program is one function from a question to an answer, and `program!` makes a module of it. The words are the
-//! kernel's own, so the two can't come apart.
+//! For whoever writes a contract (Spec 04). A program is one function from a question to an answer, and `program!` makes a module of it. The words are those of the
+//! money book, which asks it, so the two can't come apart.
 //!
 //! ```text
 //! contract::program!(answer);
 //! fn answer(q: &Question) -> Result<Yes, No> { … }
 //! ```
-pub use ledger::ask::{Answer, Gets, Gives, Pays, Puts, Question, ShownAsk, ShownDefinition, ShownRow, ShownState, ShownStatement, ShownTake, StateKey};
-pub use ledger::cbor::{decode, encode, Cbor, Malformed, Read, Reader};
-pub use ledger::findings::{Claim, Finding, FINDING};
-pub use ledger::ids::{asset_principal, can_freeze, prefixed, sha256, statement_type, Amount, DomainId, Id};
-pub use ledger::imports::{is_state_row, parse_balance_row, parse_tree_row, PathStep, ShownEntryRow, ShownFrom, ShownPart};
-pub use ledger::rows::{Goes, Laid, Terms, Want};
-pub use ledger::types::MintedBy;
-pub use ledger::{choice, names, record};
+pub use book::ask::{Answer, Gets, Gives, Pays, Puts, Question, ShownAsk, ShownDefinition, ShownRow, ShownState, ShownStatement, ShownTake, StateKey};
+pub use book::cbor::{decode, encode, Cbor, Malformed, Read, Reader};
+pub use book::finding::{Claim, Finding, FINDING};
+pub use book::ids::{asset_principal, can_freeze, prefixed, sha256, statement_type, Amount, DomainId, Id};
+pub use book::imports::{is_state_row, parse_balance_row, parse_tree_row, PathStep, ShownEntryRow, ShownFrom, ShownPart};
+pub use book::rows::{Goes, Laid, Terms, Want};
+pub use book::types::MintedBy;
+pub use book::{choice, names, record};
 use std::rc::Rc;
 
 pub mod account;

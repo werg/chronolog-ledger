@@ -23,7 +23,7 @@ open Pay (amount typed amount_then)
 def RULES_KEY : ByteArray := "rules".toUTF8
 /-- Where what was said to a plan lies (`wordKey`). -/
 def wordKey (word : ByteArray) : ByteArray := "word/".toUTF8 ++ word
-def ASK_UNITS : Nat := 4000
+def ASK_FUEL : Nat := 200
 
 /-- Somebody who can be paid out of it. -/
 structure Person where
@@ -103,12 +103,12 @@ def State.plan (s : State) (word : Option ByteArray) (once : ByteArray) (to : By
   (encode (act to much)).map fun input =>
     { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.thing, once⟩, signers := signers,
       sources := [.balance (s.thing, s.asset)],
-      asks := [{ thing := some s.thing, program := s.program, input := input, units := ASK_UNITS,
+      asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL,
                  reads := ⟨none, RULES_KEY⟩ :: (word.map (⟨none, wordKey ·⟩)).toList, pays := [⟨s.asset, some to⟩] }] }
 /-- What somebody says to the account about a plan that lies there. -/
 def State.tells (s : State) (once : Digest32) (word input : ByteArray) : IntentBody :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-    asks := [{ thing := some s.thing, program := s.program, input := input, units := ASK_UNITS, reads := [⟨none, RULES_KEY⟩, ⟨none, wordKey word⟩] }] }
+    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL, reads := [⟨none, RULES_KEY⟩, ⟨none, wordKey word⟩] }] }
 /-- They agree to this plan, and it waits. -/
 def State.says (s : State) (once : Digest32) (word planOnce : ByteArray) (to : ByteArray) (much : Nat) : Option IntentBody :=
   (untilMinute planOnce).bind fun minute => (s.plan (some word) planOnce to much []).bind fun p => (encode (encodeIntentBody p)).bind fun plan =>

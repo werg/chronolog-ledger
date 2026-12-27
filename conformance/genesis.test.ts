@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { assetId, contentRef, Definition, encodeGenesis, encodeUtf8LenPrefixed, GenesisName as N, prefixedHash, sha256, thingId, toHex, utf8, type GenesisForm } from '@chronolog-ledger/core'
+import { LedgerState } from '@chronolog-ledger/ledger-program/world'
 import { alice, bob, encode, fixed, oracle, random } from './ledger-fixtures.js'
 
 /**
- * What a ledger starts from, as it is written (Spec 05 §4). Lean and the rules in Rust get the same bytes, and
- * `oracle` compares what they say.
+ * What a ledger starts from, as it is written (Spec 05 §4). Lean, the rules in Rust and the module of a replica get the same bytes, and
+ * have to say the same.
  */
 interface Place { logId: Uint8Array; domainId: string; creator: Uint8Array }
 const HERE: Place = { logId: fixed(1), domainId: 'escrow', creator: alice.principalId }
 type Said = { code: string; root?: string }
-const start = (all: readonly (readonly [Place, Uint8Array])[]) =>
-  oracle(['genesis'], all.map(([p, g]) => encode([p.logId, p.domainId, p.creator, g]))) as Said[]
+function start(all: readonly (readonly [Place, Uint8Array])[]): Said[] {
+  const said = oracle('genesis', all.map(([p, g]) => encode([p.logId, p.domainId, p.creator, g]))) as Said[]
+  // And so does a replica
+  expect(all.map(([p, g]): Said => { const is = LedgerState.start(p, p.creator, g); return typeof is === 'string' ? { code: is } : { code: 'accepted', root: toHex(is.root) } })).toEqual(said)
+  return said
+}
 const one = (g: Uint8Array | GenesisForm, p = HERE) => start([[p, g instanceof Uint8Array ? g : encodeGenesis(g)]])[0]!
 const code = (g: Uint8Array | GenesisForm) => one(g).code
 
@@ -55,7 +60,7 @@ describe('a genesis', () => {
   it('starts the same ledger in every log, with its names filled in', () => {
     const r = random(5), bytes = encodeGenesis(EVERYTHING)
     const places: Place[] = [HERE, ...Array.from({ length: 200 }, (_, i) => ({ logId: sha256(utf8('log ' + i)), creator: sha256(utf8('creator ' + r.below(9))),
-      domainId: r.pick(['ledger', 'a', 'L2:main', 'x'.repeat(128)]) }))]
+      domainId: r.pick(['ledger', 'a', 'L2/main', 'x'.repeat(64) + '/' + 'x'.repeat(21)]) }))]
     const said = start(places.flatMap(p => [[p, bytes], [p, encodeGenesis(filled(EVERYTHING, p))]] as const))
     expect(new Set(said.map(x => x.code))).toEqual(new Set(['accepted']))
     places.forEach((_, i) => expect(said[2 * i]).toEqual(said[2 * i + 1]))
@@ -73,14 +78,14 @@ describe('a genesis', () => {
     expect(one(of(rows)).root).not.toBe(one(of([{ ...rows[0]!, value: [fixed(2), fixed(1)] }, rows[1]!])).root)
   })
 
-  it('takes a domain id of 128 characters and none of 129', () => {
-    const at = (domainId: string) => () => one({}, { ...HERE, domainId })
-    for (const good of ['x'.repeat(128), '0', 'A.b_c:d-e']) expect(at(good)().code).toBe('accepted')
-    for (const bad of ['x'.repeat(129), '', '.a', '-a', ':a', '_a', 'a/b', 'a b', 'ä', 'a\n']) expect(at(bad), JSON.stringify(bad)).toThrow()
+  it('takes the name of a topic for a domain id, with 86 characters and none of 87', () => {
+    const LONGEST = 'x'.repeat(64) + '/' + 'x'.repeat(21), at = (domainId: string) => () => one({}, { ...HERE, domainId })
+    for (const good of [LONGEST, '0', 'A.b_c/d-e', '/', '.a', '-a', '_a', 'x'.repeat(64)]) expect(at(good)().code).toBe('accepted')
+    for (const bad of [LONGEST + 'x', '', '.', '..', 'a/..', './a', ':a', 'a//b', '/a', 'a/', 'x'.repeat(65), 'a b', 'ä', 'a\n']) expect(at(bad), JSON.stringify(bad)).toThrow()
     // The writer in TypeScript, on the same edge
     const { issuer: _, ...a } = asset('a'), described = (originDomainId: string) => () => Definition.encode({ freezer: null, ...a, issuerPrincipalId: fixed(1), originLogId: fixed(1), originDomainId } as Definition)
-    expect(described('x'.repeat(128))).not.toThrow()
-    expect(described('x'.repeat(129))).toThrow('domain id')
+    expect(described(LONGEST)).not.toThrow()
+    expect(described(LONGEST + 'x')).toThrow('domain id')
   })
 
   it('is refused where a rule is broken', () => {

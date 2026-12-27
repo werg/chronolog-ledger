@@ -8,14 +8,10 @@ import type { Sum } from './accounts.js'
 import { asset, type Asset, type AssetTerms } from './assets.js'
 import { buildIntent, keySigner, signTransition, type IntentPlan, type LedgerId, type LedgerTerms, type Signer, type Thing } from './intent.js'
 
-/**
- * What a suite may put in place of the usual, before it loads the tests that are to run so (`conformance/kit-parity.test.ts`): signers whose signatures the model
- * in Lean can check, and somebody who is told of all that ledgers here run.
- */
-export const suite: { signer: (name: string) => Signer; ran: ((ledger: TestLedger, fact: Entered, evidence: readonly Uint8Array[], outcome: Outcome) => void) | null } = { signer: realSigner, ran: null }
+/** Somebody who is told of all that ledgers here run (`conformance/kit-parity.test.ts`). */
+export const suite: { ran: ((ledger: TestLedger, fact: Entered, evidence: readonly Uint8Array[], outcome: Outcome) => void) | null } = { ran: null }
 /** A principal with a key from a fixed seed. For tests and examples only. */
-export const testSigner = (name: string): Signer => suite.signer(name)
-function realSigner(name: string): Signer {
+export function testSigner(name: string): Signer {
   const seed = sha256(utf8('chronolog-ledger/test-signer/' + name))
   const publicKey = mldsa65PublicKeyFromSeedSync(seed)
   known.add(publicKey)
@@ -51,7 +47,7 @@ export function startRows({ programs = [], assets = [], things = [], accounts = 
 }
 
 /** The ledger `TestLedger` is. */
-export const TEST_LEDGER: LedgerTerms = { logId: sha256(utf8('test-log')), domainId: 'ledger', maxFuel: 10_000_000n }
+export const TEST_LEDGER: LedgerTerms = { logId: sha256(utf8('test-log')), domainId: 'ledger', maxFuel: 800_000n }
 export interface TestResult extends Outcome {
   /** The things that began, in the order of the asks. */
   readonly things: readonly Uint8Array[]
@@ -77,7 +73,7 @@ export class TestLedger {
 
   constructor(readonly signers: Signer[], start: Start = {}, ref: LedgerId & { readonly maxFuel?: bigint } = TEST_LEDGER) {
     this.ref = { maxFuel: TEST_LEDGER.maxFuel, ...ref }
-    this.state = LedgerState.from(startRows(start))
+    this.state = LedgerState.from(this.ref.domainId, startRows(start))
     this.start = { from: start, state: this.state }
   }
   asset(issuer: Signer | Uint8Array, name: string, more: Partial<AssetTerms> = {}): Asset { return asset(this.ref, issuer instanceof Uint8Array ? issuer : issuer.principalId, { name, ...more }) }
@@ -152,7 +148,7 @@ export class TestLedger {
   /** Whose signatures a plan brings beside that of who enters it, by names in hex. */
   signersOf(plan: IntentPlan): string[] {
     const { transaction, evidence } = this.sign(plan)
-    return boundOf(this.rules, Payload.encode({ pays: null, transaction: Transaction.encode(transaction), evidence })).signers.map(toHex)
+    return boundOf(this.rules, Payload.encode({ transaction: Transaction.encode(transaction), evidence })).signers.map(toHex)
   }
   /**
    * Build a `ShownPart` representing rows of this ledger's state, as Chronolog's checked `shown` passes them to a reading ledger.
@@ -165,7 +161,7 @@ export class TestLedger {
       of,
       root: at.root,
       throughMs: of.kind === 'none' ? null : (options.throughMs ?? this.now),
-      rows: rows.map(key => ({ path: toPathSteps(treeRowPath(key)), value: at.row(key), taken: null })),
+      rows: rows.map(key => ({ path: toPathSteps(treeRowPath(this.ref.domainId, key)), value: at.row(key), taken: null })),
     }
   }
   balance(who: Pick<Signer, 'principalId'> | Uint8Array, { resourceId }: Pick<Asset, 'resourceId'>): bigint { return this.state.balance(who instanceof Uint8Array ? who : who.principalId, resourceId) }

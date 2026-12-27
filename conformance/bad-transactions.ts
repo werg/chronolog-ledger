@@ -9,7 +9,7 @@ import { EMPTY_MODULE, nothing } from './ledger-scenarios.js'
  * is beside the point, but every engine must agree on it. Whoever finds one that takes more for what it counts puts it here, and `work.test.ts` says
  * what that asks for. What a thing's program does is metered apart, so here one only makes the rules read and write much.
  */
-const MAX_FUEL = 4_000_000n
+const MAX_FUEL = 200_000n
 const ids = (name: string, n: number) => times(n, i => sha256(utf8(name + ' ' + i))).sort(bySort)
 /** Ids that differ only at their ends. */
 const close = (n: number, b = 9) => times(n, i => { const x = fixed(b); new DataView(x.buffer).setUint32(28, i); return x })
@@ -105,9 +105,9 @@ function bytes(): Scenario[] {
     at('a mebibyte of signers', nothing, { tamper: i => ({ ...i, body: { ...i.body, signers: close(MIB / 34 - 600 | 0) } }) }),
     at('a mebibyte of rows', nothing, b => { b.rows = close(MIB / 60 | 0).map(rowId => ({ kind: 'row', rowId })) }),
     at('a mebibyte of statements that are named', nothing, b => { b.statements = close(MIB / 34 - 600 | 0) }),
-    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 175 | 0).map(thing => ({ thing, program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(), reads: [], pays: [], lays: 0, units: 0, maxGives: null, forSigners: null })) }),
-    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(), reads: close(MIB / 50 | 0).map(key => ({ at: null, key })), pays: [], lays: 0, units: 0, maxGives: null, forSigners: null }] }),
-    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(MIB - 20_000), reads: [], pays: [], lays: 0, units: 0, maxGives: null, forSigners: null }] }),
+    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 175 | 0).map(thing => ({ thing, program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(), reads: [], pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null })) }),
+    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(), reads: close(MIB / 50 | 0).map(key => ({ at: null, key })), pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null }] }),
+    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(MIB - 20_000), reads: [], pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null }] }),
     at('16 statements', { ...nothing, statements: times(16, i => signStatement(LEDGER, fixed(i), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)) }),
     at('statements of a mebibyte', { ...nothing, statements: [{ ...long, core: { ...long.core, payload: encode(new Uint8Array(MIB - 20_000)) } }] }),
   ]

@@ -3,32 +3,32 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MessageChannel } from 'node:worker_threads'
-import { admitAs, committeePolicy, createLogIdentity, type DomainOptions } from '@chronolog/peer-session'
+import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { equalBytes, fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, sha256, signMLDSA65Sync, sigPayload, thingId, toHex, topic, txId } from '@chronolog-ledger/core'
 import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, drawUp, forDays, fundAgent, goesIn, group, handBack, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, PoolBook, PoolTicket, purse, rules as accountRules, say, sell, setAgentFrozen, ticketKey, trade, unsay, USUAL_LIMIT, type IntentPlan } from '@chronolog-ledger/kit'
-import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadContract, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
+import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerProgram, transitionPayload, type Foretold } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
-import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
-import { bundled, CONFIRM, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
-import { checkers } from '@chronolog-ledger/ui/lean'
-import { verifyAlternativeUi } from '@chronolog-ledger/ui/local-verify'
-import { bindReleases, release, released } from '@chronolog-ledger/ui/release'
-import { serveApp } from '@chronolog-ledger/ui/serve'
-import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog-ledger/ui/testing'
-import type { GuardStepResult } from '@chronolog-ledger/ui/workers'
+import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
+import { bundled, provedApp, several, type Asked, type Known, type Shown } from '@chronolog/ui/device'
+import { checkers } from '@chronolog/ui/lean'
+import { verifyAlternativeUi } from '@chronolog/ui/local-verify'
+import { bindReleases, release, released } from '@chronolog/ui/release'
+import { serveApp } from '@chronolog/ui/serve'
+import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog/ui/testing'
+import type { GuardStepResult } from '@chronolog/ui/workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { changeMessage, ofAccount, ofAgent, ofLedger, ofPool, ofShared, type About } from './app.js'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
-let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule, agentLean: AppModule, sharedLean: AppModule
+let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule, agentLean: AppModule, sharedLean: AppModule, walletLean: AppModule
 beforeAll(async () => {
-  const [pays, account, pool, agent, shared] = await Promise.all(['Pay', 'Account', 'Pool', 'AgentControl', 'Shared'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
+  const [pays, account, pool, agent, shared, wallet] = await Promise.all(['Pay', 'Account', 'Pool', 'AgentControl', 'Shared', 'Wallet'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
   text = pays!
   const dir = await mkdtemp(join(tmpdir(), 'pay-'))
   const load = async (quick: boolean, module = 'Pay', of = text): Promise<AppModule> => {
@@ -37,7 +37,7 @@ beforeAll(async () => {
     await writeFile(join(dir, `${module}-${quick}.mjs`), made.device)
     return await import(/* @vite-ignore */ join(dir, `${module}-${quick}.mjs`)) as AppModule
   }
-  try { [lean, slow, accountLean, poolLean, agentLean, sharedLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool), await load(true, 'AgentControl', agent), await load(true, 'Shared', shared)] } finally { await rm(dir, { recursive: true }) }
+  try { [lean, slow, accountLean, poolLean, agentLean, sharedLean, walletLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool), await load(true, 'AgentControl', agent), await load(true, 'Shared', shared), await load(true, 'Wallet', wallet)] } finally { await rm(dir, { recursive: true }) }
 }, 60_000)
 
 const closing: (() => unknown)[] = []
@@ -113,14 +113,13 @@ const onSheet = (s: Sentence): string[] => [s.title, ...s.fields.flatMap(f => [f
 
 const made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/pay/out/${name}`, import.meta.url)))
 /** `passkeys`: the money is their passkeys' and not their devices'. */
-async function devices(onLog = false, passkeys = false, decimals = 2, fees = false) {
+async function devices(onLog = false, passkeys = false, decimals = 2) {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
-  const domain = (domain: string, topics: string[], isDefaultDomain: boolean): DomainOptions => ({ domain, topics, isDefaultDomain, ...(isDefaultDomain ? {} : { factFuel: LEDGER_FACT_FUEL }) })
-  const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'),
-    domains: [domain('app', ['notes', 'releases'], true), domain(LEDGER_DOMAIN, Object.keys(ledgerPageTopics()), false)] })
+  const order = committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })
+  const genesis = await createLog(host, { creator: ada, finality: order, initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(order) })
   const theirs = await Promise.all([1, 2].map(async n => mldsa65PublicKeyFromSeedSync(await testPasskey(n).derive(approvalPurpose(ada.id)))))
   const who = (passkeys ? theirs : [ada.publicKey, bea.publicKey]).map(principalId) as [Uint8Array, Uint8Array], ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
-  const points = asset(ref, who[0], { name: 'points', decimals, supply: 'fixed' }), gas = asset(ref, who[0], { name: 'gas', decimals: 3, supply: 'fixed' }), about: About = { names: { [toHex(gas.resourceId)]: 'gas' }, currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
+  const points = asset(ref, who[0], { name: 'points', decimals, supply: 'fixed' }), about: About = { currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
   let held: Promise<void> = Promise.resolve()
   const hold = () => { let release = () => {}; held = new Promise(r => { release = r }); return release }
   const open = async (identity: typeof ada) => {
@@ -148,12 +147,11 @@ async function devices(onLog = false, passkeys = false, decimals = 2, fees = fal
       async goPay(typed: string, words: string) { await did('Button', 'onClick', ['here'], (_, t) => t.includes('Bea')); await sees('How much?'); await did('TextField', 'onChange', ['tells', ['text', typed]]); await sees(words) } }
   }
   const a = await open(ada), b = await open(bea)
-  await a.ledger.bind(await loadLedgerProgram(), genesisOf({ assets: fees ? [points, gas] : [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }, ...(fees ? [{ owner: who[0], resourceId: gas.resourceId, amount: 1_000_000n }] : [])] }), fees ? { fees: { to: key(7), asset: gas.resourceId, price: 1n, share: null } } : {})
+  await a.ledger.bind(await loadLedgerProgram(), genesisOf({ assets: [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }] }))
   if (onLog) { await bindReleases(a.app, 'releases', await checkers(), await made('Pay.spec.json')); await release(a.app, 'releases', '1'.repeat(32), await made('Pay.release')) }
   await a.app.sync(); await b.app.sync()
   const has = async (on: typeof a) => Promise.all(who.map(async w => (await on.ledger.balances(w)).get(toHex(points.resourceId)) ?? 0n))
-  const gasOf = async (w: Uint8Array) => (await a.ledger.balances(w)).get(toHex(gas.resourceId)) ?? 0n
-  return { a, b, who, points, has, gasOf, hold, sync: async () => { for (const x of [a, b, a]) await x.app.sync() } }
+  return { a, b, who, points, has, hold, sync: async () => { for (const x of [a, b, a]) await x.app.sync() } }
 }
 
 describe('on a ledger', () => {
@@ -233,41 +231,6 @@ describe('on a ledger', () => {
     expect(await has(a)).toEqual([3750n, 1250n])
   }, 90_000)
 
-  it('asks before it costs something, on a sheet of its own where there is no passkey', async () => {
-    const { a, who, has, gasOf } = await devices(false, false, 2, true), answer = (id: string, is: unknown, why: string | null = null) => a.tab.extensions.call('app.answer', ['tab', id, is, why])
-    const press = async () => { await a.goPay('12.50', PAY); await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(PAY)); await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBe(1); return a.asks.shift()! }
-    await a.open(); await a.sees('50.00 points')
-    const asked = await press()
-    expect(asked).toMatchObject({ kind: CONFIRM, of: { title: 'This costs something', says: expect.stringMatching(/costs you at most \d+(\.\d+)? gas, also if the ledger refuses it/u), yes: 'Pay and send' } })
-    await answer(asked.id, null, 'Nobody approved it.')
-    await a.sees('Not done')
-    expect([await has(a), await gasOf(who[0])]).toEqual([[5000n, 0n], 1_000_000n])
-    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('OK')); await a.sees('Pay someone')
-    await answer((await press()).id, true)
-    await a.sees('Done')
-    const due = await gasOf(key(7))
-    expect([await has(a), await gasOf(who[0]), due > 0n]).toEqual([[3750n, 1250n], 1_000_000n - due, true])
-  }, 60_000)
-
-  it('has the passkey pay what it costs, by a signature on just that', async () => {
-    const { a, who, has, gasOf } = await devices(false, true, 2, true), answer = (id: string, is: unknown) => a.tab.extensions.call('app.answer', ['tab', id, is, null])
-    const press = async () => { await a.goPay('12.50', PAY); await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(PAY)); await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBe(1)
-      const it = a.asks.shift()!, window = await transactionKind([]).show({ origin: 'https://page.example', of: structuredClone(it.of), object: () => Promise.reject(new Error('nothing else')) })
-      return { it, facts: window.shown.writes[0]!.facts, is: (await window.yes(testPasskey(1))).answer as Approved } }
-    await a.open(); await a.sees('50.00 points')
-    // A signature on the payment alone is not enough, and nothing is sent
-    const { it, facts, is } = await press()
-    expect(facts.find(([name]) => name.startsWith('Entering'))![1]).toMatch(/“gas” \[2\], also if the ledger refuses it$/u)
-    await answer(it.id, { ...is, fee: null })
-    await a.sees('no signature of your passkey')
-    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('OK')); await a.sees('Pay someone')
-    const good = await press()
-    await answer(good.it.id, good.is)
-    await a.sees('Done')
-    const due = await gasOf(key(7))
-    expect([await has(a), await gasOf(who[0]), due > 0n]).toEqual([[3750n, 1250n], 1_000_000n - due, true])
-  }, 60_000)
-
   it('lets code in the tab do nothing but what the Guard allows', async () => {
     const { a, who, points, has } = await devices()
     await a.open(); await a.sees('50.00 points')
@@ -281,7 +244,7 @@ describe('on a ledger', () => {
 
   it('sets money aside and takes it back, as the exact bytes the kit makes', async () => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
-    const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), domains: [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }] })
+    const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })) })
     const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, usd = asset(ref, who[0], { name: 'USD', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())
@@ -332,6 +295,58 @@ describe('on a ledger', () => {
     expect([await free(), (await ledger.rows({ owner: who[0] })).size, offered(it.places)]).toEqual([1749n, 0, []])
   }, 30_000)
 
+  it('pays on each of several ledgers under its own name, signed for that one alone, and one that is in trouble holds up no other', async () => {
+    const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], order = committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })
+    const begin = async (amount: bigint) => {
+      const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() }), genesis = await createLog(host, { creator: ada, finality: order, initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(order) })
+      const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, points = asset(ref, who[0], { name: 'points', decimals: 2, supply: 'fixed' })
+      const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
+      closing.push(() => app.close())
+      await app.sync()
+      const ledger = LedgerSession.on(app), currency = { name: 'points', asset: points.resourceId }
+      await ledger.bind(await loadLedgerProgram(), genesisOf({ assets: [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount }] }))
+      await app.sync()
+      const has = async () => (await ledger.balances(who[0])).get(toHex(points.resourceId)) ?? 0n
+      return { ref, points, has, context: { app, identity: ada }, world: ofAccount(async () => ({ currency, quoteCurrency: currency, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n })) }
+    }
+    const club = await begin(5000n), shop = await begin(900n), changes: number[] = []
+    let those = [{ name: 'Club', ...club }, { name: 'Shop', ...shop }]
+    const world = await several(async () => those)(club.context, async () => {})
+    closing.push(() => world.close(), world.watch!(() => { changes.push(1) }))
+    const it = await Trial.of(walletLean, (await world.known())!)
+    closing.push(() => it.close())
+    const PAY_5 = 'Pay 5.00 points to Bea (directory)', under = (name: string): Which => (_, __, at) => at.split('/').includes(`:${name}`)
+    const fill = async (name: string, typed: string): Promise<void> => {
+      await it.did('Select', 'onChange', ['picks', toHex(who[1])], under(name)); await it.did('TextField', 'onChange', ['tells', ['text', typed]], under(name))
+    }
+    await fill('Club', '5'); await fill('Shop', '5')
+    // The same payment on both, and each says where
+    expect(offered(it.places).filter(t => t.includes('Pay'))).toEqual([`Club: ${PAY_5}`, `Shop: ${PAY_5}`])
+    const step = await it.click(`Shop: ${PAY_5}`)
+    if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
+    const once = newOnce(2)
+    expect(toHex(step.sign(once)!)).toBe(toHex(IntentBody.encode(drawUp({ ...shop.ref, author: who[0] }, { ...pay({ from: who[0], to: who[1], resourceId: shop.points.resourceId, amount: 500n }), once: { id: once } }).body)))
+    expect(await world.send('one', step.command, step.sign, async () => { throw new Error('This device has the key itself') })).toBeNull()
+    expect([await club.has(), await shop.has()]).toEqual([5000n, 400n])
+    // Shop is another log than the page's own, and it says that something changed there
+    expect(changes.length).toBeGreaterThan(0)
+    it.frame = await it.guard.answered(step.command, null)
+
+    // No name twice, and none that could pass for another's words
+    const good = those
+    for (const names of [['Club', 'Club'], ['Club', 'Shop: Pay']]) {
+      those = good.map((of, i) => ({ ...of, name: names[i]! }))
+      await expect(world.known()).rejects.toThrow('without a colon')
+    }
+    // Shop can't be read any more: Club goes on
+    those = [good[0]!, { ...good[1]!, name: 'Gone', world: async (...of) => ({ ...await good[1]!.world(...of), known: async () => { throw new Error('unreachable') } }) }]
+    const left = (await world.known())!
+    expect((left.state as unknown as readonly { readonly name: string }[]).map(x => x.name)).toEqual(['Club'])
+    await it.told(left)
+    expect(offered(it.places).filter(t => t.includes('Pay'))).toEqual([`Club: ${PAY_5}`])
+    expect(await world.send('two', step.command, step.sign, async () => null)).toContain('Shop')
+  }, 60_000)
+
   it('surfaces loud dispute alert and halts outbound payments on equivocation dispute (S2 & S3)', async () => {
     const disputed = known(5000, [person(2, 'Bea', 700)], 'Committee equivocation at height 4')
     const it = await paying(lean, '12.5', disputed)
@@ -348,6 +363,9 @@ describe('on a ledger', () => {
     const it = await paying(lean, '12.5', known(5000, [person(2, 'Bea', 700)], null, said)), texts = [...it.places.keys()].flatMap(p => textsOf(it.places, p))
     expect(texts).toEqual(expect.arrayContaining(['The rules of this ledger change', said]))
     expect(offered(it.places)).not.toEqual([])
+    const change = { decides: 'voters', noticeMs: 0, waiting: [{ id: 'c', assertions: [], decidedMs: 0, dueMs: Date.UTC(2027, 0, 10, 14) }] } as const
+    expect([[{ kind: 'same' }], [{ kind: 'same' }, { kind: 'refused', code: 'fuel' }, { kind: 'over' }, { kind: 'untried', code: 'ask:no(1)' }, { kind: 'refused', code: 'x' }]].map(waits => changeMessage(change, null, waits as Foretold[])!.split('goes on. ')[1])).toEqual([
+      'Of the one payment waiting here, nothing would change.', 'Of the 5 payments waiting here, 2 would then be refused, 1 would be over before that, 1 can\'t be tried yet.'])
     const still = { decides: 'voters', noticeMs: 14 * 86_400_000, waiting: [] } as const
     expect([changeMessage(still, null), changeMessage(still, { promisedMs: 14 * 86_400_000, seenMs: 60_000, open: true })]).toEqual([null,
       'Other rules hold now. 14 days were promised to look at them, and this device had not seen them before. Whoever orders this ledger may have kept them back.'])
@@ -356,7 +374,7 @@ describe('on a ledger', () => {
   /** A ledger that Ada makes and Bea is in, where Ada has 50 points and 50 gold, with a contract on it. */
   const ledgerWith = async (contract: { readonly bytes: Uint8Array }) => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
-    const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), domains: [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }] })
+    const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })) })
     const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, points = asset(ref, who[0], { name: 'points', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())

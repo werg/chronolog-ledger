@@ -1,6 +1,5 @@
 import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
 import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u32, u64, type Codec, type Of } from './codec.js'
-import { Fees } from './findings.js'
 import { AdmittedRecord, Definition, Frozen, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
 
 /** What a ledger's program answers about a state, whichever replica holds it (`crates/ledger/src/query.rs`). Whoever asks brings the topics it is about; the program says which one is lacking. */
@@ -20,10 +19,6 @@ export const Question = choice({
   frozen: { owner: id, resourceId: id },
   /** Permanent admission record for `(laws, module)`, if admitted. */
   admitted: { laws: id, module: id },
-  /** What a member of the log, by their seat, still has for nothing at a time, and until when the ledger knows this device as theirs. */
-  share: { seat: u32, nowMs: u64, device: id },
-  /** The number after the highest under which somebody paid for the entry of another key. It and the 63 after it are free. */
-  agreed: { owner: id },
   limits: {},
 })
 export type Question = Of<typeof Question>
@@ -42,11 +37,8 @@ const Answers = {
   frozen: nullable(Frozen),
   /** Permanent admission record for `(laws, module)`, if admitted. */
   admitted: nullable(AdmittedRecord),
-  /** None where the ledger gives nobody a share. `again`: when the next window begins. `until`: null for a device it was never shown. */
-  share: nullable(record({ left: u64, again: u64, until: nullable(u64) })),
-  agreed: u64,
-  /** What a ledger allows, by its config and by its program, and what it takes for that. */
-  limits: record({ maxFuel: u64, open: flag, checkable: flag, fees: nullable(Fees), bounds: asRecordOf(u64) }),
+  /** What a ledger allows, by its config and by its program. */
+  limits: record({ maxFuel: u64, open: flag, checkable: flag, bounds: asRecordOf(u64) }),
 }
 export type LedgerLimits = Of<typeof Answers.limits>
 export type Answer<Q extends Question> = Q extends { readonly kind: 'program'; readonly bytes: true } ? Uint8Array | null : Q extends { readonly kind: 'program'; readonly bytes: false } ? boolean

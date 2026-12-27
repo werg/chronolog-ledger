@@ -1,13 +1,20 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { equalBytes, sha256, utf8 } from '@chronolog-ledger/core'
-import { acting, group, newAccount, rules, type Thing } from '@chronolog-ledger/kit'
-import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { equalBytes, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { acting, group, newAccount, rules, type LedgerId, type Thing } from '@chronolog-ledger/kit'
+import { program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { programRef, type HandedProof } from '@chronolog-ledger/runtime'
 import {
-  benchKey, BenchmarkHubConfig, BenchmarkRecord, BenchmarkWish, buildSaltedWasiJournal, createBenchmark, EvalSubmission,
+  benchKey, BenchmarkHubConfig, BenchmarkRecord, BenchmarkWish, createBenchmark, EvalSubmission,
   forfeitUnrevealed, HUB_KEY, keyCommitmentOf, newBenchmarkHub, QueryCount, queryKey, reclaimExpiredBenchmark,
-  recordZkScore, ResearchLineageNode, revealBenchmarkKey, saltedWasiJournalToZkScoreStatement, signZkScoreStatement,
-  subKey, submitEval, type SaltedWasiJournalBridge,
+  recordZkScore, ResearchLineageNode, revealBenchmarkKey, signZkScoreStatement,
+  subKey, submitEval,
 } from './benchmark.js'
+import { evaluator, input, question, secretKey } from './proved/question.js'
+import { provedScore, type ScoreQuestion } from './run.js'
+
+/** A real proof, made by `proved/prove.ts`. */
+const PROOF = JSON.parse(readFileSync(new URL('proved/score.json', import.meta.url), 'utf8')) as HandedProof
 
 type Person = ReturnType<typeof testSigner>
 const [sponsor, researcherA, researcherB, verifier, stranger] = [
@@ -74,67 +81,34 @@ function setupWorld() {
 }
 
 describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', () => {
-  it('bridges salted chronolog-wasi-process-run/v3 journals into canonical ZkScoreStatements and rejects tampering', () => {
-    const bridge: SaltedWasiJournalBridge = {
-      subId: idOf('sub-bridge'),
-      benchId: idOf('bench-bridge'),
-      maxFuel: 5_000_000n,
-      suiteRoot: idOf('private-suite-v1'),
-      candidateRef: idOf('candidate-alpha'),
-      evaluatorRef: idOf('evaluator-wasm-v1'),
-      keyCommitment: idOf('hash of a key'),
-      maxMemoryBytes: 64n * 1024n * 1024n,
-    }
-    const salt = sha256(utf8('curator-private-salt-32b'))
-    const readsCanonicalJson = '{"dirs":[],"entries":[["/mnt/holdout/task01.json","deadbeef"]],"log":[],"pure":true}'
-    const { journal, outputCanonicalJson } = buildSaltedWasiJournal({
-      evaluatorRef: bridge.evaluatorRef,
-      suiteRoot: bridge.suiteRoot,
-      candidateRef: bridge.candidateRef,
-      keyCommitment: bridge.keyCommitment,
-      scorePpm: 842_500,
-      fuelLimit: 5_000_000,
-      fuelUsed: 1_234_567,
-      maxMemoryBytes: 32 * 1024 * 1024,
-      salt,
-      readsCanonicalJson,
+  it('takes a score out of a real proof, whose tasks nobody but the curator sees', async () => {
+    expect(await provedScore(TEST_LEDGER, question, PROOF)).toEqual({
+      subId: question.subId, benchId: question.benchId, suiteRoot: question.suiteRoot, candidateRef: question.candidateRef, evaluatorRef: question.evaluatorRef,
+      keyCommitment: keyCommitmentOf(secretKey), scorePpm: 833_333n, fuelUsed: expect.any(BigInt),
     })
+    // What is handed over has neither the tasks nor the key in it
+    const handed = Object.values(PROOF.blobs).map(bytes => Buffer.from(bytes, 'base64'))
+    for (const secret of [input.subarray(4, 40), secretKey]) expect(handed.some(bytes => bytes.includes(Buffer.from(secret)))).toBe(false)
+    // The proof names the program by the module that this source gives
+    expect(await programRef(evaluator())).toEqual(question.evaluatorRef)
+  }, 60_000)
 
-    const stmt = saltedWasiJournalToZkScoreStatement(bridge, journal, outputCanonicalJson, { salt, readsCanonicalJson })
-    expect(stmt.scorePpm).toBe(842_500n)
-    expect(stmt.fuelUsed).toBe(1_234_567n)
-    expect(equalBytes(stmt.suiteRoot, bridge.suiteRoot)).toBe(true)
-    expect(equalBytes(stmt.candidateRef, bridge.candidateRef)).toBe(true)
+  it('refuses the proof for anything else than it was made for, and one that was changed', async () => {
+    const refused = (of: Partial<ScoreQuestion>, ledger: LedgerId = TEST_LEDGER, proof = PROOF) => expect(provedScore(ledger, { ...question, ...of }, proof)).rejects
+    // The question is in what the proof is for: neither another candidate, key, benchmark or evaluator, nor another ledger
+    for (const field of ['subId', 'benchId', 'suiteRoot', 'candidateRef', 'evaluatorRef', 'keyCommitment'] as const) await refused({ [field]: idOf('another') }).toThrow('WASI_PROCESS_PLACE_MISMATCH')
+    await refused({ keyCommitment: null }).toThrow('WASI_PROCESS_PLACE_MISMATCH')
+    await refused({}, { ...TEST_LEDGER, domainId: 'other' }).toThrow('WASI_PROCESS_PLACE_MISMATCH')
+    const { certificate, blobs } = PROOF, ref = certificate.proof.receiptRef, receipt = Buffer.from(blobs[ref]!, 'base64')
+    receipt[receipt.length - 9]! ^= 1
+    const node = await programRef(receipt)
+    await refused({}, TEST_LEDGER, { certificate: { ...certificate, proof: { ...certificate.proof, receiptRef: `cas:sha256-${toHex(node)}` } }, blobs: { ...blobs, changed: receipt.toString('base64') } }).toThrow('WASI_PROCESS_PROOF_INVALID')
+  }, 60_000)
 
-    // Wrong salt for private holdout reads must fail
-    const wrongSalt = sha256(utf8('wrong-salt'))
-    expect(() => saltedWasiJournalToZkScoreStatement(bridge, journal, outputCanonicalJson, { salt: wrongSalt, readsCanonicalJson })).toThrow()
-
-    // Tampered stdout digest must fail
-    expect(() => saltedWasiJournalToZkScoreStatement(bridge, journal, '{"exitCode":0,"stderr":"","stdout":"{}"}')).toThrow()
-
-    // The key that opened the candidate is the one that was submitted, and none is named where there was one
-    expect(stmt.keyCommitment).toEqual(bridge.keyCommitment)
-    for (const keyCommitment of [null, idOf('another key')]) expect(() => saltedWasiJournalToZkScoreStatement({ ...bridge, keyCommitment }, journal, outputCanonicalJson)).toThrow('another key')
-
-    // Excess fuel or wrong evaluator module must fail
-    expect(() => saltedWasiJournalToZkScoreStatement(bridge, { ...journal, fuel: { limit: 5_000_000, used: 5_000_001 } }, outputCanonicalJson)).toThrow()
-    expect(() => saltedWasiJournalToZkScoreStatement(bridge, { ...journal, module: `cas:sha256-${'00'.repeat(32)}` }, outputCanonicalJson)).toThrow()
-
-    // Non-exit outcome must fail
-    expect(() => saltedWasiJournalToZkScoreStatement(bridge, { ...journal, outcome: 'fuel_exhausted', exitCode: null }, outputCanonicalJson)).toThrow()
-
-    // Scientific lineage DAG node round-trips cleanly through canonical CBOR
+  it('describes where a result came from so that it reads back the same', () => {
     const node: ResearchLineageNode = {
-      subId: bridge.subId,
-      benchId: bridge.benchId,
-      fuelUsed: stmt.fuelUsed,
-      scorePpm: stmt.scorePpm,
-      suiteRoot: bridge.suiteRoot,
-      parentRefs: [idOf('baseline-candidate')],
-      notesDigest: idOf('experiment-diff-001'),
-      candidateRef: bridge.candidateRef,
-      evaluatorRef: bridge.evaluatorRef,
+      subId: idOf('sub'), benchId: idOf('bench'), fuelUsed: 1_234_567n, scorePpm: 842_500n, suiteRoot: idOf('suite'), parentRefs: [idOf('baseline-candidate')],
+      notesDigest: idOf('experiment-diff-001'), candidateRef: idOf('candidate-alpha'), evaluatorRef: idOf('evaluator'),
     }
     expect(ResearchLineageNode.decode(ResearchLineageNode.encode(node))).toEqual(node)
   })
@@ -232,19 +206,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
       const subId = idOf(`sub-${label}`)
       const candidateRef = idOf(`cand-${label}`)
       ledger.apply(submitEval(hub, config, b0, { subId, benchId, author, candidateRef, keyCommitment: null }))
-      const salt = sha256(utf8(`salt-${label}`))
-      const { journal, outputCanonicalJson } = buildSaltedWasiJournal({
-        evaluatorRef, suiteRoot, candidateRef, keyCommitment: null, scorePpm,
-        fuelLimit: Number(b0.maxFuel), fuelUsed: Math.min(fuelUsed, Number(b0.maxFuel)),
-        maxMemoryBytes: 32 * 1024 * 1024, salt, readsCanonicalJson: '{"entries":[]}',
-      })
-      const stmt = fuelUsed <= Number(b0.maxFuel)
-        ? saltedWasiJournalToZkScoreStatement(
-            { subId, benchId, maxFuel: b0.maxFuel, suiteRoot, candidateRef, evaluatorRef, keyCommitment: null, maxMemoryBytes: 64n * 1024n * 1024n },
-            journal,
-            outputCanonicalJson,
-          )
-        : { subId, benchId, fuelUsed: BigInt(fuelUsed), scorePpm: BigInt(scorePpm), suiteRoot, candidateRef, evaluatorRef, keyCommitment: null }
+      const stmt = { subId, benchId, fuelUsed: BigInt(fuelUsed), scorePpm: BigInt(scorePpm), suiteRoot, candidateRef, evaluatorRef, keyCommitment: null }
       return { subId, statement: signZkScoreStatement(ledger.ref, stmt, [signer]) }
     }
 
@@ -298,41 +260,34 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     expect(ledger.balance(hub.thing, usdc)).toBe(0n)
   })
 
-  it('executes Mode B private-IP atomic ZK fair exchange (wrong key refused, valid key swaps key for bounty)', () => {
+  it('executes Mode B private-IP atomic ZK fair exchange (wrong key refused, valid key swaps key for bounty)', async () => {
     const { ledger, usdc, config, hub, readBench } = setupWorld()
-    const benchId = idOf('bench-mode-b')
-    const suiteRoot = idOf('suite-mode-b')
-    const evaluatorRef = idOf('eval-mode-b')
+    const { benchId, subId, suiteRoot, candidateRef, evaluatorRef, maxFuel } = question, keyCommitment = question.keyCommitment!
     const deadlineMs = ledger.now + DEADLINE_OFFSET_MS
 
     ledger.apply(
       createBenchmark(hub, config, {
         benchId, sponsor: S, bounty: 1_000n, queryFee: 20n, suiteRoot, evaluatorRef,
-        maxFuel: 3_000_000n, maxQueries: 4, thresholdPpm: 700_000n, targetPpm: 1_000_000n,
+        maxFuel, maxQueries: 4, thresholdPpm: 700_000n, targetPpm: 1_000_000n,
         minImprovementPpm: 50_000n, deadlineMs,
       }),
     )
 
-    const secretKey = sha256(utf8('researcher-a-aes256-private-model-key'))
-    const keyCommitment = keyCommitmentOf(secretKey)
-    const subId = idOf('sub-mode-b-1')
-    const candidateRef = idOf('encrypted-artifact-1')
-
     ledger.apply(submitEval(hub, config, readBench(benchId), { subId, benchId, author: RA, candidateRef, keyCommitment }))
 
-    // Verified ZK score of 800_000 ppm locks 800n without paying out yet
-    const score = { subId, benchId, fuelUsed: 1_000_000n, scorePpm: 800_000n, suiteRoot, candidateRef, evaluatorRef }
-    const stmt = signZkScoreStatement(ledger.ref, { ...score, keyCommitment }, [verifier])
+    // The verifier signs what the proof says: 833_333 ppm, which locks 833n and pays nothing yet
+    const score = await provedScore(ledger.ref, question, PROOF)
+    const stmt = signZkScoreStatement(ledger.ref, score, [verifier])
     const raAfterFee = ledger.balance(RA, usdc)
     // A score that was reached with another key, or that says of none, isn't one of what was submitted: its key would be worth nothing to whoever pays
     for (const openedWith of [null, keyCommitmentOf(utf8('another key'))]) {
       expect(ledger.outcome(recordZkScore(hub, config, { ...score, statement: signZkScoreStatement(ledger.ref, { ...score, keyCommitment: openedWith }, [verifier]), caller: X }))).toBe(BAD_PROOF)
     }
-    ledger.apply(recordZkScore(hub, config, { subId, benchId, scorePpm: 800_000n, fuelUsed: 1_000_000n, statement: stmt, caller: X }))
+    ledger.apply(recordZkScore(hub, config, { ...score, statement: stmt, caller: X }))
 
     const locked = readBench(benchId)
-    expect(locked.bountyRemaining).toBe(200n)
-    expect(locked.lockedBounty).toBe(800n)
+    expect(locked.bountyRemaining).toBe(167n)
+    expect(locked.lockedBounty).toBe(833n)
     expect(equalBytes(locked.pendingWinner!, RA)).toBe(true)
     expect(equalBytes(locked.pendingKeyCommitment!, keyCommitment)).toBe(true)
     expect(locked.pendingRevealDeadlineMs).toBe(ledger.now + REVEAL_WINDOW_MS)
@@ -354,7 +309,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     // Premature forfeit before reveal window expires is refused
     expect(ledger.outcome(forfeitUnrevealed(hub, { benchId, caller: X }))).toBe(NOT_EXPIRED)
 
-    // Valid key reveal atomically publishes secretKey on-log and transfers lockedBounty (800n) to RA
+    // Valid key reveal atomically publishes secretKey on-log and transfers lockedBounty (833n) to RA
     ledger.now += REVEAL_WINDOW_MS - 1n
     ledger.apply(revealBenchmarkKey(hub, config, { benchId, secretKey, winner: RA, caller: RA }))
 
@@ -362,16 +317,16 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     expect(revealed.lockedBounty).toBe(0n)
     expect(revealed.pendingWinner).toBe(null)
     expect(revealed.pendingKeyCommitment).toBe(null)
-    expect(revealed.bestScorePpm).toBe(800_000n)
+    expect(revealed.bestScorePpm).toBe(833_333n)
     expect(equalBytes(revealed.bestWinner!, RA)).toBe(true)
     expect(equalBytes(revealed.revealedKey!, secretKey)).toBe(true)
-    expect(ledger.balance(RA, usdc)).toBe(raAfterFee + 800n)
-    expect(ledger.balance(hub.thing, usdc)).toBe(200n)
+    expect(ledger.balance(RA, usdc)).toBe(raAfterFee + 833n)
+    expect(ledger.balance(hub.thing, usdc)).toBe(167n)
 
     // Then the rival has their turn, with what is left of the prize
     const rbBefore = ledger.balance(RB, usdc)
     ledger.apply(rivalScore)
-    expect(ledger.balance(RB, usdc)).toBe(rbBefore + 190n)
+    expect(ledger.balance(RB, usdc)).toBe(rbBefore + 158n) // 95 % of the 167 that are left
   })
 
   it('forfeits unrevealed Mode B lock after revealWindowMs and allows unconditional sponsor reclaim after deadlineMs', () => {

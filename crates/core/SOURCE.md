@@ -4,7 +4,7 @@ Copied verbatim from `werg/chronolog` (`rust/core/tree`) so `chronolog-ledger` b
 
 - **Upstream repo:** `werg/chronolog`
 - **Upstream path:** `rust/core/tree`
-- **Upstream commit:** `84026cb5d94fcd292d815c041b471c9e9cd7e2ba`
+- **Upstream commit:** `f77530dc6b6b59a3d4d8cd70368a52dea85da946`
 
 To refresh from a local Chronolog checkout, run:
 

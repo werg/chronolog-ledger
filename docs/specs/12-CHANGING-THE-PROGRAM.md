@@ -4,8 +4,6 @@ Status: design for review, 23 December 2026. **Built:** a replica runs whatever 
 
 It rests on [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md): the ledger's rules are a WebAssembly module, which is content of the log, and its state is a root.
 
-> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when persons are built.
-
 ## 1. The problem
 
 A ledger's binding names the hash of its program. When this was written a replica refused every ledger that named another program than the one its own code brought, so the first new version of the rules would have made every existing ledger unreadable for whoever had it. That is no way to keep somebody's money. Today a replica runs any program that answers by the ledger's interfaces, and says `LEDGER_INTERFACE_UNKNOWN` of any other (`LedgerSession.refusal`). What is still missing is what holders can rely on when the rules change.
@@ -60,7 +58,7 @@ Against the second row no rule in the log helps. A device can at least notice it
 
 ## 5. Taking over the state
 
-Every module says what it is in one answer that needs no state, `about` ([11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md)): its interfaces, its `guard`, and `adopts`. The last lists the earlier modules, by hash, whose state it can take over, and for each of them one of
+Every module says what it is in one answer that needs no state, `about` ([11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md)): its interfaces, its tables of amounts, and `adopts`. The last lists the earlier modules, by hash, whose state it can take over, and for each of them one of
 
 | Answer | Meaning |
 |---|---|
@@ -69,7 +67,7 @@ Every module says what it is in one answer that needs no state, `about` ([11-BAT
 
 A module that is not in the list is not taken over. So no release can leave the question open: a program that says nothing about the one before it cannot follow it.
 
-**The conversion** is a message of its own, `adopt`, with the root before, the config and the key. It asks for nodes as `run` does and answers with the root after.
+**The conversion** is a message of its own, `adopt`, with the root before, the config and the key. It asks for rows by the same words as `run` and writes by them too.
 
 - **It goes topic by topic, and never moves a row to another topic.** The names of topics and the place of each row belong to the format and not to a release. **What becomes of a topic depends on that topic, its name and the two configs alone.** So it can be shown alone, and a device can do it beforehand while the change waits, and again only for topics that have changed since. Otherwise the switch would stop a ledger with a million accounts.
 - **What it may cost grows with the size of the topic,** and all are converted or none. With a fixed limit somebody could fill their own account until its conversion went past it, and so block every change, repairs included.
@@ -87,28 +85,34 @@ A module that is not in the list is not taken over. So no release can leave the 
 
 Lean proves these of its own version of the rules and of the conversion. That the module does the same rests on comparison runs, as for the kernel. Programs that a group wrote itself come with no such proof, and a client can only say so (§7).
 
-**If taking over fails,** because the module does not know the one before it, or because the conversion fails, the change does not take effect: the program before it goes on running, and everybody sees `PROGRAM_NOT_ADOPTED` with the reason. All replicas come to that alike, since it follows from the log alone. Only a refusal by the module, a fault in it or its own limit counts as that. If a device lacks memory or content, that is its own trouble, and it tries again. Whoever proposes or endorses a change is told beforehand, because their own replica tries it on the present state (`trial`).
+**The same module with another config takes over as it is.** Chronolog doesn't ask the program about it, so no setting may change what a row means. Every setting there is only says what later entries may do.
+
+**If taking over fails,** because the module does not know the one before it, or because the conversion fails, the change does not take effect: the program before it goes on running, and Chronolog keeps the reason beside the binding (`BATCH_PROGRAM_NOT_FOLLOWED` for whoever proposes it). All replicas come to that alike, since it follows from the log alone. Only a refusal by the module, a fault in it or its own limit counts as that. If a device lacks memory or content, that is its own trouble, and it tries again. Whoever proposes or endorses a change is told beforehand, because their own replica tries it on the present state (`trial`).
 
 ## 6. What a transaction was signed for
 
 A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. **By default it stays good after a change all the same:** an accepted change should not undo what somebody signed only because they were not looking. Whoever wants it otherwise says so in what they sign. *Built:* `rules` in `IntentBody` is null, or the hash of the only rules that it is good under.
 
 - *The hash* is that of [Spec 07](07-DISPUTES.md) §7, `SHA-256("chronolog-ledger/rules/v1" || CBOR(LedgerRules))`: log, domain, module and config. So another module changes it, and so does any setting. The program computes it from what its host says of the place, and a page gets it from `rules()`.
-- *Null:* the rules in force when it takes effect decide, whichever they are. Its own limits hold as before: what is taken from whom and who gets it stand in its body, and so does until when it is good. If the price has gone up, whoever enters it pays no more than the `most` that they signed with the entry ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)). What new rules make of those bytes is up to them. That is the price of the default, and the waiting time (§4) is there so that people can look first. What lies in a vault they cannot touch at all, once the book is apart (§8).
+- *Null:* the rules in force when it takes effect decide, whichever they are. Its own limits hold as before: what is taken from whom and who gets it stand in its body, and so does until when it is good. What new rules make of those bytes is up to them. That is the price of the default, and the waiting time (§4) is there so that people can look first. What lies in a vault they cannot touch at all, once the book is apart (§8).
 - *Named:* it is accepted under exactly these rules (`only_these_rules`), and refused under all others with `intent:other_rules`, for good and without effect. An approval window says so in words. If the same rules come back later, it is good again as long as its time lasts, so what is to end names a time as well.
 - *The state keeps no list of earlier rules.* Nothing asks for it: an intent names the rules it is good under, and not those that somebody happened to see.
 - *If it was refused for the change,* the device draws it up again and asks its person again.
-- *Beforehand,* a device can say which open offers and agreements a waiting change would refuse or change, by trying them under the new program. *Not built.*
+- *Beforehand,* a device says what a change that waits makes of transactions that are still open (`LedgerSession.foretell`). It tries each on two copies of the state it has, one under the rules of now and one as if the change had just been carried out (Chronolog's `openCandidate` with `after`), both at the first moment at which the new rules can hold. It compares the answer, the balances of every account the transaction uses, and the rows and the state that it names:
+  - *the same;* *refused then,* with what the new rules say; *something else,* where somebody would end up with other amounts; or *over before that,* by its own `validUntilMs`;
+  - *can't be tried,* where it can't be carried out now either, such as while somebody has yet to agree. A trial says nothing then, and the device doesn't guess.
+
+  One that names its rules is decided by their hash alone. What an entry would cost is left out of both and is said by `cost`. If the new program can't take the ledger over, the one of now goes on, so nothing changes. It is what this device knows now and no promise, since the state goes on until then. A page tells it with the news of the change, for the payments that wait in a shared account for others to agree (`changeMessage`). Their last member's device finds out. The others learn no more than that it can't be tried yet.
 
 **Nobody pays twice by signing again.** If the first was accepted under the old rules after all, a second one would go through as well. So every transaction has a `once` ([14-TOPICS.md](14-TOPICS.md) §3), and the one drawn up again keeps it. Then its mark refuses the second, also across a change of program, since the marks go over with everything else (§5).
 
-Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** A contract is a WebAssembly program, named by the hash of its bytes, and Chronolog's host runs it and counts what it takes. The ledger's version has no part in that. What a new version could change is the question a contract is asked and the price of an ask. So the form of the question stands in the signed intent's version, and a contract asked for under an old price still gets the units its asker named.
+Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** A contract is a WebAssembly program, named by the hash of its bytes, and Chronolog's host runs it and counts what it takes. The ledger's version has no part in that. What a new version could change is the question a contract is asked and the price of an ask. So the form of the question stands in the signed intent's version, and a contract asked for under an old price still gets the fuel its asker named.
 
 ## 7. Any program, and what a client says about it
 
 **A ledger belongs to its log.** The rules are in the log, and Chronolog runs them. So every program that a log's own authority has bound runs, whoever wrote it. No release of ours has to know it, no server has to allow it, and a group may have rules of its own.
 
-**It cannot harm the device that runs it.** That is what makes this safe to say, and it rests on the limits of [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) alone, never on who wrote the module: it has no imports, so no clock, network, files or keys of the device; its work is metered (§5 there) and its memory bounded; and it sees nothing but the state of its own topic and the facts sent to it. In a private ledger it is given that state's key, and has no way to send it anywhere but into its own answers. Bad rules can ruin the ledger they are the rules of, and nothing else.
+**It cannot harm the device that runs it.** That is what makes this safe to say, and it rests on the limits of [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) alone, never on who wrote the module: all it can import are words about the state of its own topics, so it has no clock, network, files or keys of the device; its work is metered (§5 there) and its memory bounded; and it sees nothing but the state of its own topics and the facts sent to it. In a private ledger it never sees a key. Bad rules can ruin the ledger they are the rules of, and nothing else.
 
 **A client reads and writes through named interfaces.** A program says which it offers, by name and version, such as `ledger/read/1` for balances, rows, things, definitions and requests, and `ledger/transaction/1` for the form of what is signed. The client asks the program (`query`) and never goes into its tables. So it works with every program that offers an interface it speaks, and a new layout or new rules do not touch it. If the program offers none, the client goes on folding, so roots and finality stay right, and says by name what is missing (`LEDGER_INTERFACE_UNKNOWN`, with the names). It refuses nothing for good.
 
@@ -127,13 +131,11 @@ A checked vault at home knows the away ledger by its rules ([07-DISPUTES.md](07-
 
 - **Judging an old step.** Home has to run the module the away ledger had at that step. The vault names its hash, so the module has to be content of home's log for as long as the vault is open, and whoever opens the vault puts it there. Home's own program then need not contain any other version of the rules, and a home that changes its program loses nothing: the vaults it has go on with the modules they name. That replaces "a home has to keep the old kernel" in §8 there.
 - **What such a judgment costs, and where it ends.**
-  - *The module's own measure.* Home runs the shown step, alone and in a fresh instance, with the module's own `guard` (from its `about`) and its own `bound`: with exactly what the away ledger ran it with. So a step that ended there ends here, and one that hit the guard there hits it here, with the same outcome.
-  - *Home's ceiling.* A foreign module could name any guard. So home has one of its own: what 4,000,000 units may do at home's guard, twice over. It is no measure of the step, only the point where home stops.
-  - *Past the ceiling there is no answer.* The same if the instance runs out of memory or answers nonsense. That is `null`: **it convicts nobody**, and is no refusal of the transaction either ([07-DISPUTES.md](07-DISPUTES.md) §3). Nor is it a fault of the device, or a bad module could stop home.
-  - *So a module has to fit before anybody relies on it.* If its `guard`, for the largest transaction it takes, comes to more than the ceiling, no vault may name it. That is checked once, when the vault is opened. Of a module that fits, every step can be shown.
-  - *What it costs home* is known from the bytes: the step's own bytes and the 4,000,000 units.
+  - *One measure for everybody.* Home runs the shown step alone, in a fresh instance, with 200,000 fuel (`judgeFuel`), and takes all of it from the entry that asks. The away ledger could let no step count more, or it isn't checkable ([Spec 07 §7](07-DISPUTES.md)). So a step that ended there ends here, with the same outcome.
+  - *Past that there is no answer.* The same if the instance runs out of memory or answers nonsense: **it convicts nobody**, and is no refusal of the transaction either ([07-DISPUTES.md](07-DISPUTES.md) §3). Nor is it a fault of the device, or a bad module could stop home.
+  - *The entry declares the module* as its `content`, or there is no verdict ([Spec 07 §7](07-DISPUTES.md)).
   - *No judge inside a judge.* A judged module may not ask for another. A checkable ledger holds no checked vaults anyway.
-  - *The host answers before judging starts,* as with signatures, and keeps the verdict by the hashes of module, config, root, fact and evidence.
+  - *The runner keeps the verdict* by the module and the question, so whoever asks again hears the same.
   - In Lean the judge is a parameter already. The theorems about vaults then say "by the rules of the module the vault names", whatever they are. That these are a ledger's rules is proved only of our own modules.
 - **When the away ledger changes its rules, its vaults don't notice,** once the money book is a program of its own ([07 §8](07-DISPUTES.md)): a vault then goes by the book and the contracts, and the rules above them can say no but move nothing. *Not built.*
 - **Until then vaults close,** by the last state that stood under the old rules. `LedgerSession.propose` refuses a change that would close a vault, unless the caller says it knows (`VAULT_WOULD_CLOSE`).

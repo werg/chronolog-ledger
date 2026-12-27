@@ -25,7 +25,7 @@ async function ledger(voters: number, first = voters, startMs = NEXT - HOUR / 2,
   const o = await open(owner), all: LedgerSession[] = []
   for (const p of people) all.push(await open(p))
   await give(o, entries)
-  const signers = people.map(p => keySigner(p)), ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
+  const signers = people.map(p => keySigner(p)), ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
   const coin = asset(ref, signers[0]!.principalId, { name: 'coin', supply: 'fixed' })
   const account = program('account')
   await o.bind(await loadLedgerProgram(), genesisOf({ programs: [account.bytes], assets: [coin], accounts: signers.map(s => ({ owner: s.principalId, resourceId: coin.resourceId, amount: 100n })) }))

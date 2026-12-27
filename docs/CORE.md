@@ -63,7 +63,7 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 
 **A change of who may write comes before every other entry,** and one by two keys before one by a single key. An ordinary entry may be dated up to now, or right after the last one in its topic; a change by one key may be dated up to 5 s ahead, one by two keys up to 10 s (proposed, not measured). So nobody can date past somebody with more keys. It goes by what an entry does and not by who sent it.
 
-**Taking off a writer who has no word in the list works at once with one device, and so does switching off any other device's right to give something away.** Every other change of the list takes two of three keys at once (passkey, recovery code or helpers, more than half of the devices), or one and a wait. One rule for accounts and ledgers, in Chronolog ([specs/13-people.md](specs/13-people.md) §4).
+**Taking off a writer who has no word in the list works at once with one device, and so does switching off any other device's right to give something away.** Every other change of the list takes two of three keys at once (passkey, recovery code or helpers, more than half of the devices), or one and a wait. One rule for accounts and ledgers, in Chronolog ([Spec 13 §1](specs/13-people.md)).
 
 - *Why:* otherwise a stolen phone, or an agent in its own topic, could hold up the very entry that is to stop it, by dating small entries ahead.
 - *What it gives:* the longest time no longer depends on how many entries they have left: 5 to 9 one-way messages at most, for an agent as for a stolen phone. (The same search. Hostile proposers add up to three rounds that run out, with two among seven members.)
@@ -134,5 +134,5 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 
 1. A hostile writer in the model. *First answer: no,* so only my own keys write often, and a change of who may write comes first. Both come from a search over the steps of one topic. The model with several topics has to take them in, with proposers who let rounds run out.
 2. Write the stock account as a program and measure an everyday payment against today's. If it is slower or larger, this falls.
-3. Go through Spec 13 act by act and show where each ability went. **Nothing may be lost.**
+3. *Done on 2026-12-27:* where each ability of persons and devices went is in [Spec 13 §1](specs/13-people.md).
 4. Say each spec in these six words. What cannot be said so goes on the list above.

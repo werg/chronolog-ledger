@@ -11,7 +11,8 @@ use crate::rows::{Goes, Source, MAX_LANES};
 use crate::state::{Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
 use crate::supply::Supply;
 use crate::topics::{supplies, Named, Uses};
-use crate::types::{IntentBody, Mark};
+use crate::types::Mark;
+use crate::intent::IntentBody;
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The most a step of a checkable ledger may take.
@@ -24,60 +25,16 @@ pub const TOPIC: usize = 9_300;
 /// The most a row of a table can take (Spec 05 §1). Of a program it is what is there.
 pub fn greatest(table: Table) -> usize {
     match table {
-        Table::Balances => 17,
+        Table::Balances => 18,
         Table::Definitions => 486,
-        Table::Agreed => 16,
-        Table::Seat => 12,
         Table::Marks | Table::MarksEven | Table::MarksOdd => 40,
         Table::Supply => 138,
         Table::Rows => 817,
         Table::State => MAX_VALUE_BYTES + 3,
         Table::Programs => 0,
         Table::Admitted => MAX_ADMISSION_ROW_BYTES,
-        Table::Work => 16,
         Table::Frozen => 141,
     }
-}
-
-/// What judging takes beside the nodes of the state (`conformance/work.test.ts` measures it).
-const JUDGING: u64 = 16 << 20;
-/// What a byte of the payload takes, once it is taken apart.
-const BYTE_ROOM: u64 = 8;
-/// A row with all nodes above it, old and new: five, each at most 48 KiB with what is noted of its parts, and what the row says (`oracle/tests/room.rs`
-/// measures it). A topic of 300,000 rows has four, and each further one takes some 60 times as many rows, or keys whose places agree in 60 bits more. A
-/// host that finds even less gives a fact that is alone twice its share.
-pub const ROW_ROOM: u64 = 256 << 10;
-
-/// The most memory a payload can take that brings so many bytes, with what it shows, and reaches so many rows.
-pub fn room(bytes: u64, rows: usize) -> u64 {
-    JUDGING + BYTE_ROOM * bytes + ROW_ROOM * rows as u64
-}
-/// The most rows that a step can reach, whatever is there and whether or not it is right: a sum over its parts, so that anybody can work it out from the
-/// transaction alone (`Work.lean`). A row that two of them reach counts twice.
-pub fn most_rows(b: &IntentBody, looks: usize) -> usize {
-    // The mark of what it carries out, and the period of the marks beside it
-    2 + looks
-        // Where it lands
-        + b.rows.len()
-        + b.takes
-            .iter()
-            .map(|t| t.laid.as_ref().and_then(|l| l.lanes).map_or(1, |k| (k as usize).min(MAX_LANES as usize)))
-            .sum::<usize>()
-        // Whether they are frozen, and who may freeze
-        + looked_at(b).count()
-        + 2 * b.freezes.len()
-        // Definition, supply, and that a unit was made
-        + 3 * supplies(b).count()
-        + 2 * b.definitions.len()
-        + b.programs.len()
-        // Law-governed admission rows
-        + b.admissions.iter().map(|a| match a {
-            AdmissionAct::Commit { .. } => 2,
-            AdmissionAct::Admit { claims, .. } => 1 + claims.len(),
-            AdmissionAct::Convict { .. } => 1,
-        }).sum::<usize>()
-        // The thing, its program, any admission checks, and what else it names
-        + b.asks.iter().map(|x| 2 + x.lays as usize + x.pays.len() + x.reads.len() + x.laws.iter().chain(&x.next_laws).count() * (1 + b.programs.len())).sum::<usize>()
 }
 
 /// The rows of one step, each counted once, and what is left of the bound.
@@ -157,12 +114,20 @@ impl Tables for Counted<'_> {
     }
 }
 
-/// The rows that a step names, as far as they can be told from what is there: what to load before it is judged.
-pub fn named_rows(state: &State, b: &IntentBody, named: &Named) -> Vec<Key> {
+/// Tables of which nobody says what is there.
+struct Unknown;
+impl Tables for Unknown {
+    fn get(&self, _: &Key) -> Rule<Option<Vec<u8>>> {
+        Ok(None)
+    }
+}
+/// The rows that a step will ask for, as far as its bytes tell them: whoever lacks some can fetch them together.
+pub fn named_rows(b: &IntentBody, named: &Named) -> Vec<Key> {
     let mut sum = Sum { uses: &named.uses, left: usize::MAX, rows: BTreeMap::new() };
+    let state = State { log_id: &b.log_id, domain_id: &b.domain_id, tables: &Unknown };
     // One that is refused half way is refused by the kernel too, and what was found until then does no harm
-    let _ = enter(&mut sum, state, b, named);
-    sum.rows.into_keys().collect()
+    let _ = enter(&mut sum, &state, b, named);
+    sum.rows.into_keys().filter(|(topic, ..)| named.uses.sees(topic)).collect()
 }
 
 /// Counts a step whose form and parts are right. With `bytes`, all that it brings, of a ledger whose steps can be shown, it is refused with one code as soon as it is
@@ -195,7 +160,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<()
         sum.row(Topic::Asset(*id), Table::Definitions, &[])?;
         sum.row(Topic::Supply(*id), Table::Supply, &[])
     };
-    for Supply { resource_id, .. } in supplies(b) {
+    for Supply { resource_id, .. } in supplies(&b.order()) {
         supply(sum, &resource_id)?;
     }
     // Destroying a unit neither reads nor writes who made it

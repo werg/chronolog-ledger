@@ -2,13 +2,13 @@
 use crate::cbor::{decode, decode_part, encode};
 use crate::findings::{
     is_home_part, is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
-    StepInput, StepLeaf, Transaction,
+    StepInput, StepLeaf, TopicRoot, Transaction,
 };
 use crate::ids::Id;
-use crate::fees::ACCEPTED;
-use crate::imports::{parse_tree_row, Right, ShownPart};
-use crate::messages::{judge_message, payload, read_verdict, Shown};
-use crate::state::{require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Table, Topic, Verdict};
+use crate::kernel::{Judges, ACCEPTED};
+use crate::imports::{parse_tree_row, ShownPart};
+use crate::messages::{judge_message, payload, read_verdict, Shown, Verdict};
+use crate::state::{name_below, require, Fault, OrRefuse, Rule, State, Stop, Table, Topic};
 use crate::size;
 use alloc::{rc::Rc, vec::Vec};
 use chronolog_tree::{layout, Edit, EditKeys, Error, Keys, Limits, Store, What};
@@ -16,8 +16,8 @@ use chronolog_tree::{layout, Edit, EditKeys, Error, Keys, Limits, Store, What};
 /// The code of what brings a row of this ledger that is not so.
 const NOT_SO: &str = "import:not_so";
 /// The most fuel a ledger may allow whose steps can be shown, and what each step shown costs at home: that cannot count a transaction whose form
-/// it does not know.
-pub const CHECKABLE_FUEL: u64 = 4_000_000;
+/// it does not know. It is what Chronolog lets a verdict on another module's step take (`BATCH_LIMITS.judgeFuel`).
+pub const CHECKABLE_FUEL: u64 = 200_000;
 
 /// Whether what another ledger was shown of this one is so. Whatever this ledger cannot tell is not so: a thing on whose rows steps elsewhere rest has to
 /// leave them as they are for as long as one of these can be shown here.
@@ -26,7 +26,7 @@ fn is_so(here: &State, rules: &LedgerRules, part: &ShownPart) -> Rule<bool> {
         return Ok(true);
     }
     for row in &part.rows {
-        let Some((Topic::Account(thing), Table::State, key)) = parse_tree_row(&row.path) else {
+        let Some((Topic::Account(thing), Table::State, key)) = parse_tree_row(here.domain_id, &row.path) else {
             return Ok(false);
         };
         let Some(value) = &row.value else { return Ok(false) };
@@ -113,10 +113,8 @@ pub struct Fact {
     pub author: Option<Id>,
     /// What Chronolog showed this fact of other logs (`docs/SHOWN.md`).
     pub shown: Vec<ShownPart>,
-    /// And of its own.
-    pub right: Option<Right>,
 }
-impl<H: Host> Judge<'_, H> {
+impl<H: Judges> Judge<'_, H> {
     /// What another ledger's own program says of a transaction over a witness of its topics.
     fn run(&self, rules: &[u8], hash: &Id, above: &Above, transaction: &[u8], fact: &Fact, shown: &Shown) -> Rule<Verdict> {
         // The witness of a step is never larger than the step counts. Whoever sends more wants to keep others busy
@@ -128,7 +126,10 @@ impl<H: Host> Judge<'_, H> {
         for part in &fact.shown {
             require(is_so(self.here, &rules, part)?, NOT_SO)?;
         }
-        let said = self.host.ask(&Module::Rules(rules.module), &judge_message(&rules, &above.topics, transaction, fact, shown))?;
+        // In the state a topic has its whole name, and that program knows it by the part below the place where its ledger stands
+        let own = |topic: &TopicRoot| Some(TopicRoot { name: name_below(&rules.domain_id, &topic.name)?.into(), root: topic.root });
+        let topics = above.topics.iter().map(own).collect::<Option<Vec<_>>>().or_refuse("finding:mismatch")?;
+        let said = self.host.verdict(&rules.module, &judge_message(&rules, &topics, transaction, fact, shown))?;
         // What is no verdict counts as none
         Ok(said.and_then(|said| read_verdict(&said).ok()).unwrap_or(Verdict::None))
     }
@@ -163,7 +164,7 @@ impl<H: Host> Judge<'_, H> {
         if !above.topics.iter().any(|topic| topic.name == s.entry.command.topic) || !self.host.verify(&s.entry.by, &message, &s.entry.seal.signature)? {
             return Ok(false);
         }
-        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by), shown: s.shown, right: None };
+        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by), shown: s.shown };
         let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: *committed };
         let Some(names) = Names::open(&from, above)? else { return Ok(false) };
         match self.run(rules, &claim.rules, above, &s.transaction, &fact, &shown)? {
@@ -195,7 +196,7 @@ impl<H: Host> Judge<'_, H> {
                     return Ok(false);
                 }
                 // Nobody signed an entry for it, and effects are named only by what is accepted
-                let fact = Fact { at_ms: *clock_ms, id: *input, author: None, shown: Vec::new(), right: None };
+                let fact = Fact { at_ms: *clock_ms, id: *input, author: None, shown: Vec::new() };
                 let shown = Shown { witness, edit_keys: None, committed: None };
                 // Whatever may be asked for and no honest ledger can take has to be shown as refused, or every post would fall for it (Spec 07 §7.1).
                 // Malformed evidence shows nothing.
@@ -208,7 +209,7 @@ impl<H: Host> Judge<'_, H> {
 /// Whether a finding holds by its evidence (`Findings::holds`). Whatever is missing or malformed in what
 /// someone else sent means no, on every replica alike. That this ledger's own tables are not at hand is a
 /// fault, and decides nothing.
-pub fn finding_holds(finding: &[u8], evidence: &[u8], here: &State, host: &impl Host) -> Rule<bool> {
+pub fn finding_holds(finding: &[u8], evidence: &[u8], here: &State, host: &impl Judges) -> Rule<bool> {
     let (Ok(finding), Ok(evidence)) = (decode(finding), decode_part(evidence)) else { return Ok(false) };
     match (Judge { here, host }).holds(&finding, &evidence) {
         Err(Stop::Refused(_) | Stop::Fault(Fault::State(_))) => Ok(false),

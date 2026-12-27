@@ -335,9 +335,11 @@ def app : App rules where
   view := view
 
 /-- Whole-history law: nothing on the screen fetches or leads anywhere; finality and dispute laws hold via `truthful_finality`, `loud_dispute`, `halted_on_dispute`. -/
-def promise : HistoryLaw rules := fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []
+def promise : HistoryLaw rules := quiet rules
 
-private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
+theorem silent : app.Quiet := by
+  intro k m
+  change (view k m).links = [] ∧ (view k m).fetches = []
   have send : (sendTab k.state m).links = [] ∧ (sendTab k.state m).fetches = [] := by
     unfold sendTab people; cases m.payment k.state <;> simp [ui]
   have aside : (asideTab k.state m).links = [] ∧ (asideTab k.state m).fetches = [] := by
@@ -389,7 +391,7 @@ theorem loud_change : LoudChange app (·.change) := by
   dsimp only at hc
   exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
-theorem keeps : app.KeepsHistory promise := keeps_quiet view_quiet
+theorem keeps : app.KeepsHistory promise := silent.keeps
 
 /-- info: 'Account.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms same_effect

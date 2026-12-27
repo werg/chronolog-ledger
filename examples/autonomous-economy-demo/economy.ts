@@ -51,13 +51,11 @@ import {
   benchKey,
   BenchmarkHubConfig,
   BenchmarkRecord,
-  buildSaltedWasiJournal,
   createBenchmark,
   keyCommitmentOf,
   newBenchmarkHub,
   recordZkScore,
   revealBenchmarkKey,
-  saltedWasiJournalToZkScoreStatement,
   signZkScoreStatement,
   submitEval,
 } from '../benchmark-demo/benchmark.js'
@@ -533,26 +531,8 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     keyCommitment: keyCommitmentOf(secretKey),
   }))
 
-  const evalSalt = sha256(utf8('curator-holdout-salt-1'))
-  const evalReadsJson = '{"dirs":[],"entries":[["/mnt/holdout/private01.json","a1b2c3"]],"log":[],"pure":true}'
-  const { journal, outputCanonicalJson } = buildSaltedWasiJournal({
-    evaluatorRef,
-    suiteRoot,
-    candidateRef,
-    keyCommitment: keyCommitmentOf(secretKey),
-    scorePpm: 900_000,
-    fuelLimit: 5_000_000,
-    fuelUsed: 1_450_000,
-    maxMemoryBytes: 32 * 1024 * 1024,
-    salt: evalSalt,
-    readsCanonicalJson: evalReadsJson,
-  })
-  const zkScore = saltedWasiJournalToZkScoreStatement(
-    { subId, benchId, maxFuel: 5_000_000n, suiteRoot, candidateRef, evaluatorRef, keyCommitment: keyCommitmentOf(secretKey), maxMemoryBytes: 64n * 1024n * 1024n },
-    journal,
-    outputCanonicalJson,
-    { salt: evalSalt, readsCanonicalJson: evalReadsJson },
-  )
+  // What the auditor signs once it has checked a proof of the run (`provedScore` in ../benchmark-demo/run.ts, where a real one is checked)
+  const zkScore = { subId, benchId, fuelUsed: 1_450_000n, scorePpm: 900_000n, suiteRoot, candidateRef, evaluatorRef, keyCommitment: keyCommitmentOf(secretKey) }
   ledger.apply(recordZkScore(benchmarkHub, benchCfg, {
     subId,
     benchId,

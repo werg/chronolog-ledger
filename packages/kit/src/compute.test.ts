@@ -5,7 +5,7 @@ import {
   commitOptimisticOutput, commitOutput, commitPrompt, ComputeDisputeVerdict, ComputeJob,
   ComputeMarketConfig, ComputeProvider, deliverJob, effectiveBondBps, finalizeJob,
   FingerprintAudit,
-  fromWasiProcessJournal, JOB_STATUS_CHALLENGED, JOB_STATUS_DELIVERED_PENDING,
+  JOB_STATUS_CHALLENGED, JOB_STATUS_DELIVERED_PENDING,
   JOB_STATUS_OPEN, jobKey, MARKET_KEY, meetsProviderPolicy, newComputeMarket, openComputeJob,
   PromptCommitment, providerKey, recordFingerprintAudit, refundExpiredJob,
   registerProvider, reputationBps, resolveComputeDispute, settleTier1Job,
@@ -142,10 +142,10 @@ it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refu
   }))
   const opened1 = readJob(job1)!
   const out1 = commitOutput(job1, utf8('verified-answer-1'), digest('out-salt-1'))
-  const receipt1 = fromWasiProcessJournal({
+  const receipt1 = {
     jobId: job1, modelDigest, promptCommitment: pc.commitment, outputCommitment: out1, tokensUsed: 1_501n,
-    journalJsonBytes: utf8('{"format":"chronolog-wasi-process-run/v3","outcome":"exit","exitCode":0}'),
-  })
+    journalDigest: digest('the name of its run'),
+  }
 
   // Forged receipt signed by provider (not arbitrator/verifier) is refused.
   const forged = signZkComputeReceipt(l.ref, receipt1, provider)
@@ -172,10 +172,10 @@ it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refu
   }))
   const opened2 = readJob(job2)!
   const out2 = commitOutput(job2, utf8('verified-answer-2'), digest('out-salt-2'))
-  const receipt2 = fromWasiProcessJournal({
+  const receipt2 = {
     jobId: job2, modelDigest, promptCommitment: pc.commitment, outputCommitment: out2, tokensUsed: 1_600n,
-    journalJsonBytes: utf8('{"format":"chronolog-wasi-process-run/v3","outcome":"exit","exitCode":0}'),
-  })
+    journalDigest: digest('the name of its run'),
+  }
   l.now = 4_000n // elapsed = 1_500ms > slaMs = 1_000ms -> basePay = 1_600, penalty = 400 -> pay = 1_200, refund = 800
   const valid2 = signZkComputeReceipt(l.ref, receipt2, arbitrator)
   l.apply(settleTier1Job(market, cfg, opened2, {

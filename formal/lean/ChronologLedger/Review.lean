@@ -148,14 +148,14 @@ theorem resourceOf_assetOf {r : ResourceId} (size : r.size = 32) : resourceOf (a
   simp only [placeOf, resourceOf, assetOf, fromBigEndian_bigEndian, Nat.mod_eq_of_lt this]
 
 section
-variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
+variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a)
 include h
 
 /-- The rows that the kernel loads are of what the window shows. -/
 theorem same_asset {look : Look} (honest : Honest look s.laid) {g : Go} {l : Line} (hl : line look tx.body.sources g = some l) :
     ∃ r, a.loaded.rows[g.row]? = some r ∧ resourceOf r.what = l.from_.what := by
   obtain ⟨x, hx, ho, _⟩ := line_is hl
-  obtain ⟨r, hr, load⟩ := (accepted_deals h).rests.row hx
+  obtain ⟨r, hr, load⟩ := (carried_deals h).rests.row hx
   have sized := (accepted_sized h).sources x (List.mem_of_getElem? hx)
   refine ⟨r, hr, ?_⟩
   cases x with
@@ -180,10 +180,7 @@ theorem same_asset {look : Look} (honest : Honest look s.laid) {g : Go} {l : Lin
 
 /-- All that is taken is what the signers wrote, then what the things answered. -/
 theorem takes_split : a.settled.takes = tx.body.gos a.prepared.id ++ a.heard.flatMap (·.takes) := by
-  have settled := (accepted_stages h).settleOk
-  simp only [settleStage, bind_ok, Except.ok.injEq] at settled
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, e⟩ := settled
-  rw [← e, ← (read_ok (accepted_stages h).readOk).takes]
+  rw [h.takes, ← h.reads.takes]
 
 /-- What the things answered takes nothing from somebody whom none of them speaks for. -/
 theorem nothing_by_things {who : PrincipalId} (key : who ∉ a.loaded.things.map (·.id)) (r : ResourceId) :
@@ -197,7 +194,7 @@ theorem nothing_by_things {who : PrincipalId} (key : who ∉ a.loaded.things.map
     simp only at e; subst e
     have mem : g ∈ a.settled.takes := by rw [takes_split h]; exact List.mem_append_right _ hg
     have mine := (account_by_owner h mem is).1
-    obtain ⟨i, x, y, _, ht, _, _, al⟩ := heard_take (accepted_stages h) hg
+    obtain ⟨i, x, y, _, ht, _, _, al⟩ := heard_take h hg
     have none_ : g.mints = none := by rw [al.mints]; simp [Accepted.allowed, mintsOf, is, RowSource.supply?]
     have by_ := al.by_
     rw [none_] at by_
@@ -260,7 +257,7 @@ theorem ask_gives_bounded_step {x : Heard} (hx : x ∈ a.heard) {caps : List Giv
     (hc : x.thing.ask.maxGives = some caps) (asset : Rows.Asset) :
     askMoved a.loaded.rows x.takes asset ≤ capOf caps asset := by
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
-  obtain ⟨t, _, _, _, hears⟩ := (ask_ok (accepted_stages h)).2.2 i x hi
+  obtain ⟨t, _, _, _, hears⟩ := (ask_ok h).2.2 i x hi
   have hmg := hears.maxGives
   rw [← hears.thing, hc] at hmg
   exact ask_gives_bounded hmg asset

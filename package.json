@@ -9,7 +9,7 @@
     "node": ">=24.5"
   },
   "scripts": {
-    "ui": "tsx packages/ui/scripts/ui.ts",
+    "ui": "tsx packages/page/scripts/ui.ts",
     "check:no-js": "node --import tsx scripts/check-no-js.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && node --import tsx scripts/check-no-js.ts",
     "test": "vitest run",

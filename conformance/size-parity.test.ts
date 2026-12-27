@@ -3,14 +3,14 @@ import { TransitionIntent } from '@chronolog-ledger/core'
 import { fixed, oracle, rowsOf, transactionOf, type Scenario, type Step } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
 import { rowVectors } from './row-scenarios.js'
-import { native } from './rust-oracle.js'
+import { rust } from './rust-oracle.js'
 import { turn } from './turn.js'
 
 /**
  * How large a step is for somebody who has to be shown it (Spec 07 §7.2), in Lean and in Rust. Neither says the number, so it is found: a transaction that says it shows a byte more of other
  * logs counts a byte more. Each transaction of the shared scenarios is tried with just as much as still fits and with a byte more, and both have to say the same of the two.
  */
-const MOST = 512 * 1024, LEAST = 1 << 16, FUEL = 4_000_000n
+const MOST = 512 * 1024, LEAST = 1 << 16, FUEL = 200_000n
 /** The same transaction, with a statement that nobody brings, so that it is refused right after its size was looked at and leaves nothing. */
 const probe = (step: Step, shows: number): Step => {
   const intent = TransitionIntent.decode(step.intent)
@@ -38,16 +38,16 @@ it('is the same to a byte, whatever a transaction does', async () => {
     }))
     return came
   }
-  const rust = (lines: readonly Uint8Array[]) => native('run', lines).map(l => JSON.parse(l) as unknown)
+  const alone = (lines: readonly Uint8Array[]) => lines.map(l => rust('run', l))
   // Those that are refused for something else before, or are too large with the least, have no such place
-  for (const [t, [code]] of ask(scenarios, () => [LEAST], rust)) if (/@[01]$/u.test(code!)) tried.delete(t.step)
+  for (const [t, [code]] of ask(scenarios, () => [LEAST], alone)) if (/@[01]$/u.test(code!)) tried.delete(t.step)
   const mid = (t: Tried) => (t.fits + t.over) >> 1
   while ([...tried.values()].some(t => t.over - t.fits > 1)) {
-    for (const [t, [code]] of ask(scenarios, t => [mid(t)], rust)) if (isOver(code!)) t.over = mid(t); else t.fits = mid(t)
+    for (const [t, [code]] of ask(scenarios, t => [mid(t)], alone)) if (isOver(code!)) t.over = mid(t); else t.fits = mid(t)
     await turn()
   }
   for (let i = 0; i < scenarios.length; i += 16) {
-    for (const [{ step }, came] of ask(scenarios.slice(i, i + 16), t => [t.fits, t.over], lines => oracle(['run'], lines))) expect([isOver(came[0]!), came[1]], step.name).toEqual([false, 'bounds:not_checkable@1'])
+    for (const [{ step }, came] of ask(scenarios.slice(i, i + 16), t => [t.fits, t.over], lines => oracle('run', lines))) expect([isOver(came[0]!), came[1]], step.name).toEqual([false, 'bounds:not_checkable@1'])
     await turn()
   }
   expect(tried.size).toBeGreaterThan(all / 2)

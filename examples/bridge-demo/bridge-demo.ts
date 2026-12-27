@@ -44,7 +44,7 @@ async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[],
   const replicas = await Promise.all([...parties, ...members].map(who => openLedger({ genesis, identity: who, now: () => clock.t, content: [program] })))
   const [first] = replicas as [LedgerSession]
   await give(first, entries)
-  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
+  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
   const sync = async (among = replicas) => {
     for (let round = 0; round < 2; round++) for (const r of among.slice(1)) await reconcilePeerSessions(first.session, r.session)
   }
@@ -122,20 +122,20 @@ export async function runBridgeDemo() {
 
   // Alice sends 100 to Bob on the other ledger; Bob carries the Chronolog shown proof there and has them at once
   await accepted(home, alice, deposit(vault, await book(), { name: name('one'), from: a, to: b, amount: 100n }))
-  const arrival = await home.show([{ path: depositRowPath(vault.thing, name('one')), taker: ['tree', `account/${toHex(there.thing)}`] }], 'home')
+  const arrival = await home.show([{ path: depositRowPath(LEDGER_DOMAIN, vault.thing, name('one')), taker: ['tree', `${LEDGER_DOMAIN}/account/${toHex(there.thing)}`] }], 'home')
   await accepted(away, bob, enterClaims(there, await claimBook(), name('one'), b), [], arrival)
   const again = await away.write(alice, enterClaims(there, await claimBook(), name('one'), b), 'again', [], arrival)
 
   // Bob pays Alice 40 there; she sends them home and is paid out of the vault
   await accepted(away, bob, pay({ from: b, to: a, resourceId: claim, amount: 40n }))
   await accepted(away, alice, leaveClaims(there, await claimBook(), { name: name('two'), from: a, to: a, amount: 40n }))
-  const back = await away.show([{ path: exitRowPath(there.thing, name('two')), taker: ['tree', `account/${toHex(vault.thing)}`] }], 'away')
+  const back = await away.show([{ path: exitRowPath(LEDGER_DOMAIN, there.thing, name('two')), taker: ['tree', `${LEDGER_DOMAIN}/account/${toHex(vault.thing)}`] }], 'away')
   await accepted(home, alice, payExit(vault, await book(), name('two'), a), [], back)
   const kept = await home.balance(vault.thing, usd.resourceId), held = await away.balance(b, claim)
 
   // The other ledger goes silent. Bob shows its last signed state, closes the vault, waits an hour, and takes his 60 out with `of: null`
   const lastSigned = await away.show([], 'away')
-  const lastUnvouched = await away.showUnvouched([{ path: claimBalancePath(b, claim), taker: null }])
+  const lastUnvouched = await away.showUnvouched([{ path: claimBalancePath(LEDGER_DOMAIN, b, claim), taker: null }])
   await accepted(home, bob, showState(vault, await book()), [], lastSigned)
   await accepted(home, bob, closeVault(vault, await book()))
   const early = await home.write(bob, takeClaim(vault, await book(), b, b, { signers: [b] }), 'early', [], lastUnvouched)

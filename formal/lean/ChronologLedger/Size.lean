@@ -21,21 +21,18 @@ def wayToRow : Nat := 9030
 def wayToTopic : Nat := 9300
 
 /-- A row by its topic, its table and its key. -/
-abbrev RowKey := Topic × Slot × ByteArray
+abbrev RowKey := Topic × Table × ByteArray
 
 /-- The most a row can take (Spec 05 §1). Of a program it is what is there, counted apart. The empty key of a thing's state is which program and laws it has. -/
 def greatest : RowKey → Nat
-  | (_, .balances, _) => 17
+  | (_, .balances, _) => 18
   | (_, .definitions, _) => 486
-  | (_, .agreed, _) => 16
-  | (_, .seat, _) => 12
   | (_, .marks, _) | (_, .marksEven, _) | (_, .marksOdd, _) => 40
   | (_, .supply, _) => 138
   | (_, .rows, _) => 817
   | (_, .state, key) => if key = .empty then 66 else 4099
   | (_, .programs, _) => 0
   | (_, .admitted, _) => 4096
-  | (_, .work, _) => 16
   | (_, .frozen, _) => 141
 
 /-- What the size rests on of a state. -/
@@ -50,7 +47,7 @@ structure Sizes where
 /-- A mark. One that goes some time lies in a map of its own, with the period under the empty key. -/
 def markRows (t : Topic) (m : Mark) : List RowKey := match m.half with
   | none => [(t, .marks, m.key)]
-  | some (odd, _) => let half : Slot := if odd then .marksOdd else .marksEven; [(t, half, .empty), (t, half, m.key)]
+  | some (odd, _) => let half : Table := if odd then .marksOdd else .marksEven; [(t, half, .empty), (t, half, m.key)]
 def supplyRows (r : ResourceId) : List RowKey := [(.asset r, .definitions, .empty), (.supply r, .supply, .empty)]
 def RowSource.reached : RowSource → List RowKey
   | .balance k => [(.account k.1, .balances, k.2)]
@@ -140,14 +137,18 @@ def Home.isOf (h : Home) : ShownFrom → Bool
   | .source name => h.source = some name
   | .none => false
 
-/-- Whether a path leads to a row of an account's state. -/
-def isStatePath : List PathStep → Bool
-  | [.text "tree", .text topic, .bytes slot] =>
-    topic.startsWith "account/" && topic.length = 72 && (topic.toList.drop 8).all (fun x => x.isDigit || ('a' ≤ x && x ≤ 'f')) && slot[0]? = some Slot.state.tag
+/-- What stands before the names of a ledger's own topics in the tree of its log: where it stands, and nothing at the root. -/
+def namesUnder (domainId : String) : List Char := if domainId = "/" then [] else domainId.toList ++ ['/']
+/-- Whether a path leads to a row of an account's state in the ledger that stands at `domainId`. -/
+def isStatePath (domainId : String) : List PathStep → Bool
+  | [.text "tree", .text topic, .text "state", .bytes _] =>
+    let before := namesUnder domainId ++ "account/".toList
+    let id := topic.toList.drop before.length
+    before.isPrefixOf topic.toList && id.length = 64 && id.all (fun x => x.isDigit || ('a' ≤ x && x ≤ 'f'))
   | _ => false
 /-- Of its home it takes only rows of accounts' states, with what they say: those the home can look up later. -/
 def homeCanLook (h : Home) (shown : List ShownPart) : Prop :=
-  ∀ p ∈ shown, h.isOf p.of_ = true → ∀ r ∈ p.rows, r.value.isSome ∧ isStatePath r.path = true
+  ∀ p ∈ shown, h.isOf p.of_ = true → ∀ r ∈ p.rows, r.value.isSome ∧ isStatePath h.domainId r.path = true
 instance (h : Home) (shown : List ShownPart) : Decidable (homeCanLook h shown) := by unfold homeCanLook; infer_instance
 
 end ChronologLedger

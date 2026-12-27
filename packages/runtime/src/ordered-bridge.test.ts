@@ -46,7 +46,7 @@ it('bridges an asset between two Chronolog logs using checked shown rows, even a
   // Deposit at home, show the deposit row via Chronolog, enter claims away
   await done(home, home.alice, deposit(vault, await book(), { name: name('one'), from: mine, to: bob, amount: 100n }))
   await home.net.settle()
-  const depositShown = await showFrom(home.a, [home.a], [{ path: depositRowPath(vault.thing, name('one')), taker: ['tree', `account/${toHex(there.thing)}`] }], { as: 'home' })
+  const depositShown = await showFrom(home.a, [home.a], [{ path: depositRowPath(LEDGER_DOMAIN, vault.thing, name('one')), taker: ['tree', `${LEDGER_DOMAIN}/account/${toHex(there.thing)}`] }], { as: 'home' })
   await done(away, away.bob, enterClaims(there, await claimBook(), name('one'), bob), [], depositShown)
   // Showing the same deposit again is refused by Chronolog's OnceMarks (`shown:taken`)
   expect((await write(away, away.bob, enterClaims(there, await claimBook(), name('one'), bob), [], depositShown)).outcome).toBe('shown:taken')
@@ -70,7 +70,7 @@ it('bridges an asset between two Chronolog logs using checked shown rows, even a
 
   // Show the exit row via Chronolog (carrying the signer step from genesis -> step 1) and collect from the vault at home
   if (home.clock.t < away.clock.t) home.clock.t = away.clock.t
-  const exitShown = await showFrom(away.a, [away.a], [{ path: exitRowPath(there.thing, name('two')), taker: ['tree', `account/${toHex(vault.thing)}`] }], { as: 'away' })
+  const exitShown = await showFrom(away.a, [away.a], [{ path: exitRowPath(LEDGER_DOMAIN, there.thing, name('two')), taker: ['tree', `${LEDGER_DOMAIN}/account/${toHex(vault.thing)}`] }], { as: 'away' })
   await done(home, home.alice, payExit(vault, await book(), name('two'), mine), [], exitShown)
   await home.net.settle()
   expect((await home.a.balances(vault.thing)).get(toHex(usd.resourceId))).toBe(70n)

@@ -3,9 +3,9 @@ import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { fromHex, GenesisName, principalId, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { asset } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LedgerSession } from '@chronolog-ledger/runtime/page'
-import { isBound } from '@chronolog-ledger/ui/bind'
-import { ofTopic, together, type MakeWorld } from '@chronolog-ledger/ui/device'
-import { ownerOf, type Members, type OwnedPage, type OwnerCommand } from '@chronolog-ledger/ui/owner'
+import { isBound } from '@chronolog/ui/bind'
+import { ofTopic, together, type MakeWorld } from '@chronolog/ui/device'
+import { ownerOf, type Members, type OwnedPage, type OwnerCommand } from '@chronolog/ui/owner'
 import { ofPocket, type Passkey } from './app.js'
 import type { WorkerContext } from './worker.js'
 
@@ -13,7 +13,7 @@ export type { Members }
 export interface MoneyAbout {
   /** What the currency is called. Its name is in its id, so under another name than its owner gave it nothing is found. */
   readonly currency: string
-  /** The topic that says who is paid at which key (`formal/ui/People.lean`). */
+  /** The topic that says who is paid at which key (`formal/pay/People.lean`). */
   readonly topic: string
   /** The ledger's program, which only the device that begins it needs. */
   readonly program: (app: LogApplicationSession) => Promise<Uint8Array>

@@ -2,7 +2,7 @@ import Pay
 open Ui
 
 /-!
-# Paying small amounts at once, up to so much a day (Spec 19 §4)
+# Paying small amounts at once, up to so much a day (Spec 19 §3)
 
 Somebody's money is their passkey's, and each payment of it is signed in the approval window. Some of it they can put into an account of theirs (`crates/contracts/account`), of which
 the passkey is the only member, and let a device pay out of that up to so much a day, for some days. A payment that fits is signed with the device's own key; every other goes on in
@@ -67,8 +67,8 @@ def State.right (s : State) (id : String) : Option (Purse × Right) := s.purse.b
 -- ---- What it is on the ledger: just what `@chronolog-ledger/kit` makes (`packages/kit/src/account.ts`)
 
 def DAY_MS : Nat := 86400000
-/-- The kit's `DEFAULT_ASK_UNITS`. -/
-def ASK_UNITS : Nat := 4000
+/-- The kit's `DEFAULT_ASK_FUEL`. -/
+def ASK_FUEL : Nat := 200
 def RULES_KEY : ByteArray := "rules".toUTF8
 def rightKey (id : ByteArray) : ByteArray := "right/".toUTF8 ++ id
 def none_ : CborVal := .array []
@@ -87,7 +87,7 @@ def takes (s : State) (r : Right) (much : Nat) (to : PrincipalId) : CborVal :=
   fields [("kind", .text "take"), ("asset", .bytes s.pay.currency.asset), ("right", .bytes r.key), ("uses", amountBytes 0), ("gives", .array [give much to])]
 
 def ask (s : State) (thing : Option PrincipalId) (reads : List ByteArray) (pays : List Pays) (input : ByteArray) : Ask :=
-  { thing, program := s.program, input, units := ASK_UNITS, reads := reads.map (⟨none, ·⟩), pays }
+  { thing, program := s.program, input, fuel := ASK_FUEL, reads := reads.map (⟨none, ·⟩), pays }
 def entry (s : State) (once : Once) (who : PrincipalId) (sources : List RowSource) (takes : List RowTake) (a : Ask) : IntentBody :=
   { logId := s.pay.currency.logId, domainId := s.pay.currency.domainId, validUntilMs := (untilMinute once.id).map (· * 60000), once, signers := [who], sources, takes, asks := [a] }
 def written (v : CborVal) : Option ByteArray := (encodeLedgerCbor v).toOption

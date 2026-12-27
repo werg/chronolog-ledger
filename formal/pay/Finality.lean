@@ -70,16 +70,4 @@ end
 def HaltedOnDispute (w : World) (disputeOf : w.State → Option String) (isOutbound : w.Command → Bool) : Prop :=
   ∀ s me c, (disputeOf s).isSome = true → isOutbound c = true → w.means s me c = none
 
-/-- Helper: any trace-event invariant holding on every `view k m` holds across every step of `Guard.Run`. -/
-theorem keeps_quiet {w : World} {p : App w}
-    (hq : ∀ k m, (p.view k m).links = [] ∧ (p.view k m).fetches = []) :
-    p.KeepsHistory (fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []) := by
-  intro tr sent k m run
-  induction run with
-  | start k => intro e he; cases List.mem_singleton.mp he; exact hq k p.start
-  | told l _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact hq l _
-  | answered _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact hq _ _
-  | didLocal _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact hq _ _
-  | didSend _ _ _ _ ih => intro e he; rcases List.mem_append.mp he with h | h; exact ih e h; cases List.mem_singleton.mp h; exact hq _ _
-
 end Finality

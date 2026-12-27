@@ -23,7 +23,7 @@ async function log() {
     initialAuthority: admitAs(peer.id, 'admin') })
   const a = await openLedger({ genesis, identity: owner, now }), b = await openLedger({ genesis, identity: peer, now })
   await give(a, entries)
-  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
+  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
   // One key per person: the log identity signs entries and intents
   const alice = keySigner(owner), bob = keySigner(peer), sync = () => reconcilePeerSessions(a.session, b.session)
   // Each signer lists what it holds, then, once nothing more came for a moment, closes its time (docs/FINALITY.md)
@@ -46,10 +46,7 @@ async function log() {
   const run = (plan: IntentPlan, on = a, others: readonly Signer[] = []) => submit(on, sign(plan, others, on), others)
   return { clock, a, b, ref, alice, bob, owner, bind, sync, settle, sign, submit, run }
 }
-const root = (l: LedgerSession): string => {
-  const s = l.session.captureSnapshot()
-  try { return s.stateRoot } finally { l.session.releaseSnapshot(s.pinId) }
-}
+const root = (l: LedgerSession): string => l.session.captureSnapshot().stateRoot
 
 /** Alice has 200 dollars; she and Bob agreed on a purchase for 100. */
 async function setup() {
@@ -124,11 +121,10 @@ describe('the ledger on a page log', () => {
 
   it('takes nothing that could need more memory than a device gives it, and comes to the same with the largest entry there can be on every device', async () => {
     const { a, b, p, ref, run, sign, submit, settle, sync, usd } = await setup(), [from, to] = [p.buyer.principalId, p.seller.principalId], pays = (n: number) => payAll(from, Array.from({ length: n }, () => ({ to, resourceId: p.usd.resourceId, amount: 1n })))
-    // An entry says before anything is read how much room it takes: for each of its bytes, and for the nodes above each row that it may reach
     const nobody = { thing: new Uint8Array(32).fill(1), program: new Uint8Array(32).fill(2), input: new Uint8Array(), reads: Array.from({ length: 4 }, (_, i) => new Uint8Array(64).fill(i)) }
     const filled = (kilobytes: readonly number[]) => ({ ...sign({ ...pays(16), asks: Array.from({ length: 16 }, () => nobody) }), evidence: kilobytes.map(k => new Uint8Array(k * 1024)) })
-    const large = filled([1000, 950]), { room } = boundOf(rulesOf(ref, ledgerConfig({ maxFuel: ref.maxFuel, programs: 'genesis', checkable: null })), transitionPayload(large))
-    expect(room > 36n * 2n ** 20n && room < BigInt(BATCH_LIMITS.memoryBytes)).toBe(true)
+    const large = filled([1000, 950]), { fuel } = boundOf(rulesOf(ref, ledgerConfig({ maxFuel: ref.maxFuel, programs: 'genesis', checkable: null })), transitionPayload(large))
+    expect(fuel <= ref.maxFuel).toBe(true)
     await expect(submit(a, filled([1000, 1000, 100]))).rejects.toThrow('ENTRY_TOO_LARGE')
     const { outcome, factId } = await submit(a, large)
     expect(outcome).toBe('ask:absent')
@@ -144,7 +140,7 @@ describe('the ledger on a page log', () => {
     const { a, fund } = await setup(), payload = transitionPayload(fund), { maxFuel } = await a.terms()
     const bound = await a.bound(payload)
     expect(bound > 0n && bound <= maxFuel).toBe(true)
-    expect(await a.bound(new Uint8Array(5))).toBe(5_005n)
+    expect(await a.bound(new Uint8Array(5))).toBe(501n)
   })
 
   it('pays between accounts and settles a hold, final on both replicas', async () => {
@@ -250,12 +246,12 @@ describe('a ledger that a log binds', () => {
 
   it('goes on by other rules with the state it has', async () => {
     const { a, b, p, clock, bind: _, sync, run, settle } = await setup(), before = await a.balances(p.buyer.principalId)
-    expect((await a.terms()).maxFuel).toBe(10_000_000n)
+    expect((await a.terms()).maxFuel).toBe(800_000n)
     clock.t += 10
-    expect(await a.session.submitAuthority([await a.change({ config: { maxFuel: 5_000_000n } })])).toMatchObject({ ok: true })
+    expect(await a.session.submitAuthority([await a.change({ config: { maxFuel: 500_000n } })])).toMatchObject({ ok: true })
     await sync()
     await settle()
-    for (const l of [a, b]) expect([(await l.terms()).maxFuel, l.config.maxFuel, await l.balances(p.buyer.principalId)]).toEqual([5_000_000n, 5_000_000n, before])
+    for (const l of [a, b]) expect([(await l.terms()).maxFuel, l.config.maxFuel, await l.balances(p.buyer.principalId)]).toEqual([500_000n, 500_000n, before])
     expect((await run(pay({ from: p.buyer.principalId, to: p.seller.principalId, resourceId: p.usd.resourceId, amount: 1n }), b)).outcome).toBe('accepted')
   })
 })

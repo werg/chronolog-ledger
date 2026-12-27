@@ -1,6 +1,6 @@
 import type { BatchChanges } from '@chronolog/peer-session'
 import {
-  asRecord, decodeBalance, decodeLedgerCbor, Definition, expectTag, LaidRow, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
+  asRecord, codec, decodeLedgerCbor, Definition, expectTag, LaidRow, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
 } from '@chronolog-ledger/core'
 
 /** The form in which the ledger's program says what differs between two states (`crates/ledger/src/query.rs`). */
@@ -27,7 +27,7 @@ interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord
 type Table = keyof Kept
 const bytes = (v: CborVal) => expectTag(v, 'bytes').value
 const READ: { readonly [T in Table]: (row: CborVal) => Kept[T] } = {
-  balances: v => decodeBalance(bytes(v)), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v), rows: v => LaidRow.read(v), state: bytes }
+  balances: v => codec.amount.read(v), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v), rows: v => LaidRow.read(v), state: bytes }
 const isKept = (table: string): table is Table => Object.hasOwn(READ, table)
 /** `key`: the parts of the row's key, as a program of this interface gives them. */
 export interface Filed<T extends Table> { readonly key: readonly Uint8Array[]; readonly row: Kept[T] }
@@ -49,8 +49,6 @@ export class LedgerTables<State> {
     /** What differs between two states, from nothing if `from` is null. It throws where a part of one is not to be had. */
     changes(from: State | null, to: State, take: (topic: string, part: BatchChanges) => void): Promise<void>
     same(a: State, b: State): boolean
-    /** It is not asked about again. */
-    done(state: State): void
   }) {}
 
   /** The rows of `table` as of now with all of `labels`, in the order of their keys. Beside the program's own labels each has `id`, the last part of its key. */
@@ -71,30 +69,24 @@ export class LedgerTables<State> {
 
   private async follow() {
     const from = this.at, to = this.source.now()
-    if (from !== null && this.source.same(from, to)) return this.source.done(to)
+    if (from !== null && this.source.same(from, to)) return
     const told: [topic: string, part: BatchChanges][] = []
     try {
-      try {
-        await this.source.changes(from, to, (topic, part) => { told.push([topic, part]) })
-      } catch (error) {
-        if (from === null) throw error
-        // This device no longer has all of the older one
-        told.length = 0
-        await this.source.changes(null, to, (topic, part) => { told.push([topic, part]) })
-        this.rows.clear()
-        this.by.clear()
-      }
+      await this.source.changes(from, to, (topic, part) => { told.push([topic, part]) })
     } catch (error) {
-      this.source.done(to)
-      throw error
+      if (from === null) throw error
+      // This device no longer has all of the older one
+      told.length = 0
+      await this.source.changes(null, to, (topic, part) => { told.push([topic, part]) })
+      this.rows.clear()
+      this.by.clear()
     }
     for (const [topic, part] of told) this.take(topic, part)
     this.at = to
-    if (from !== null) this.source.done(from)
   }
 
   private take(topic: string, { emptied, rows }: BatchChanges) {
-    const of = topic.slice(topic.indexOf('/') + 1)
+    const of = topic.slice(topic.lastIndexOf('/') + 1)
     for (const table of emptied) for (const name of [...this.by.get(table) ?? []]) if (name.startsWith(`${table}/${of}`)) this.drop(name)
     for (const { table, key, value, labels } of rows) {
       if (!isKept(table)) continue

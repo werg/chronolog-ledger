@@ -16,7 +16,7 @@ Verification cost must match workload economics. Spec 23 does **not** pretend to
 
 | Tier | Practical Workload Class | Verification Mechanism | Settlement Statement | Finality & Collateral |
 | --- | --- | --- | --- | --- |
-| **Tier 1** | Small deterministic verifiers only (reward models, classifiers, embeddings, deterministic tool runs, verification harnesses) | Chronolog `wasi-proc-v3` hash-based STARK receipts (RISC Zero STARK / FRI / Binius / Plonky3 — zero trusted setup) | `chronolog-ledger/compute/zk-receipt/v1` | **Instant atomic settlement** (`SettleTier1`); zero provider bond required |
+| **Tier 1** | Small deterministic verifiers only (reward models, classifiers, embeddings, deterministic tool runs, verification harnesses) | Chronolog `wasi-proc-v3` hash-based proofs (its `docs/WASM_NATIVE_PROOFS.md` — zero trusted setup) | `chronolog-ledger/compute/zk-receipt/v1` | **Instant atomic settlement** (`SettleTier1`); zero provider bond required |
 | **Tier 2** | Frontier open-weight LLM inference (70B–671B+ unmodified `vLLM` / NVIDIA NIM) | Turnkey Confidential GPU/CPU enclaves (NVIDIA CC `NVAT` + TDX/SEV-SNP, Phala `dstack`, NEAR AI Cloud, Tinfoil, Chutes) bridged across a PQ boundary (~4–8% overhead) | `chronolog-ledger/compute/tee-attestation/v1` | **Instant atomic settlement** when `challengeMs == 0`, or optional audit window `challengeMs > 0`; zero provider bond required |
 | **Tier 3** | Commodity open-weight GPUs & semi-verified closed frontier API resellers | Optimistic delivery + slashable collateral bond + open-weight commitments (**TOPLOC**, **PoL**, **PoSP** random sampling) OR black-box **statistical fingerprinting** (`MET`, `single-token`, `logprob-drift`, `agent-prov`) | `chronolog-ledger/compute/dispute-verdict/v1` & `chronolog-ledger/compute/fingerprint-audit/v1` | **Delayed settlement** after `challengeMs`; locks `ceil(escrow * effectiveBondBps / 10_000)` provider collateral |
 
@@ -112,10 +112,10 @@ Each provider's state row `prov/<providerId>` stores certified integer reputatio
 
 ## 3. Tier 1 Alignment with Chronolog `wasi-proc-v3`
 
-Tier 1 targets **small deterministic workloads where hash-based validity proofs are practical today** (classifiers, reward models, embeddings, deterministic tool execution, verification harnesses) using Chronolog's existing WASI process proof system (`chronolog-wasi-process-run/v3`, see `chronolog/docs/WASI_PROCESS_PROOFS.md`):
+Tier 1 targets **small deterministic workloads where hash-based validity proofs are practical today** (classifiers, reward models, embeddings, deterministic tool execution, verification harnesses) using Chronolog's existing WASI process proof system (its `docs/WASI_PROCESS_PROOFS.md`):
 
-- Hash-based, transparent, post-quantum proof systems only (Chronolog's RISC Zero STARK / FRI, and compatible hash-based backends such as Binius, Plonky3, or BLAKE3 Proofs-by-Design — zero trusted setup, zero classical elliptic curves).
-- The verifier checks the receipt against `chronolog-wasi-process-run/v3`, confirms `(module, input, outputs)` match `(modelDigest, promptCommitment, outputCommitment, tokensUsed)`, hashes `journalDigest = SHA-256(journalJsonBytes)`, and emits an ML-DSA-65 signed `chronolog-ledger/compute/zk-receipt/v1` statement.
+- Hash-based, transparent, post-quantum proof systems only (those registered in Chronolog — zero trusted setup, zero classical elliptic curves).
+- The verifier checks the proof (`provedRun` of the runtime, for a program that prints what its answer rests on), confirms `(module, input, outputs)` match `(modelDigest, promptCommitment, outputCommitment, tokensUsed)`, names the run (`journalDigest`, the hash of its name), and emits an ML-DSA-65 signed `chronolog-ledger/compute/zk-receipt/v1` statement.
 
 ---
 
@@ -124,7 +124,7 @@ Tier 1 targets **small deterministic workloads where hash-based validity proofs 
 Hardware TEE vendor roots (Intel TDX PCK/DCAP, AMD SEV-SNP VCEK, NVIDIA NRAS) currently use classical signatures (ECDSA / RSA). To strictly enforce **AGENTS.md Principle 7**:
 
 1. **Zero classical cryptography ever enters `compute.wasm`, `compute_sla`, or ledger CBOR verification.**
-2. An off-log or enclave-resident **PQ Attestation Verifier** (or a Chronolog RISC Zero STARK-wrapped quote verifier) verifies the off-the-shelf vendor quote chain and emits a strictly post-quantum **ML-DSA-65 signed statement** (`chronolog-ledger/compute/tee-attestation/v1`) binding `providerStack`, `enclaveMeasurement`, `modelDigest`, `promptCommitment`, `outputCommitment`, `tokensUsed`, and `seed`.
+2. An off-log or enclave-resident **PQ Attestation Verifier** (or a quote verifier whose run is proved) verifies the off-the-shelf vendor quote chain and emits a strictly post-quantum **ML-DSA-65 signed statement** (`chronolog-ledger/compute/tee-attestation/v1`) binding `providerStack`, `enclaveMeasurement`, `modelDigest`, `promptCommitment`, `outputCommitment`, `tokensUsed`, and `seed`.
 3. `compute.wasm` stays small, generic, and 100% post-quantum: it validates only kernel-checked ML-DSA-65 statements.
 
 ---

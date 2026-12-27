@@ -1,7 +1,7 @@
 import ChronologLedger.Accounts
 
 /-!
-# Freezing, chosen by each asset (`freezing.rs`; Spec 13 §12)
+# Freezing, chosen by each asset (`freezing.rs`; Spec 13 §6)
 
 Whoever defines an asset may say who can freeze what others have of it, once and for good, and its id tells that there is somebody. Nothing that a frozen
 account has of the asset leaves it. The freezer can't take it either.

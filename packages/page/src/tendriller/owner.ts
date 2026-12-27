@@ -1,6 +1,17 @@
 /** For whoever publishes a verified page (Tendriller): what its log is told, and what a log with money has from its beginning. */
-import { LEDGER_FACT_FUEL, ledgerPageTopics } from '@chronolog-ledger/runtime/topics'
-export { tell } from '@chronolog-ledger/ui/tendriller-owner'
+import { ledgerSettings } from '@chronolog-ledger/runtime/topics'
+import { tell as tellApp, type Files, type Told } from '@chronolog/ui/tendriller/owner'
 
-/** The ledger's topics, for a page with a `currency`: a log gives them a domain and its fuel as it begins, and never after. */
-export const ledgerTopics = Object.fromEntries(Object.entries(ledgerPageTopics()).map(([topic, is]) => [topic, { ...is, factFuel: LEDGER_FACT_FUEL }]))
+type Verified = Parameters<typeof tellApp>[0]
+/** `ledger`: ledger.wasm, and account.wasm for paying up to so much a day without a passkey. */
+export interface MoneyFiles extends Omit<Files, 'more'> { readonly ledger?: { readonly program: Uint8Array; readonly accounts: Uint8Array } }
+
+/** `currency`: for an app with money. The owner begins the ledger in the page, on a sheet of the Guard's. Until then its programs only lie there. */
+export async function tell({ currency, ...verified }: Verified & { readonly currency?: string }, { ledger, ...files }: MoneyFiles): Promise<Told> {
+  if (currency === undefined) return await tellApp(verified, files)
+  if (!ledger) throw new Error('A page with money needs the ledger\'s programs')
+  return await tellApp(verified, { ...files, more: { 'verified/ledger': ledger.program, 'verified/accounts': ledger.accounts } })
+}
+
+/** What the log of a page with a `currency` sets (`settings`): a place for its ledger. `order`: as the page's log orders the rest. */
+export const moneySettings = (order: Parameters<typeof ledgerSettings>[0]) => ledgerSettings(order)

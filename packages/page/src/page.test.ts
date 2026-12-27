@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MessageChannel } from 'node:worker_threads'
-import { admitAs, createLogIdentity, committeePolicy, notaryPolicy, type DomainOptions } from '@chronolog/peer-session'
+import { admitAs, createLogIdentity, committeePolicy, notaryPolicy } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerAccess, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import type * as Client from './client.js'
@@ -38,9 +38,8 @@ async function devices(...others: Identity[]) { return pageOf(others) }
 /** `ownVotes`: the page's owner says what is final, and no service. */
 async function pageOf(others: readonly Identity[], ownVotes = false) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() }), owner = createLogIdentity()
-  const domain = (domain: string, topics: string[], isDefaultDomain: boolean): DomainOptions => ({ domain, topics, isDefaultDomain, ...(isDefaultDomain ? {} : { factFuel: page.LEDGER_FACT_FUEL }) })
-  const genesis = await createLog(host, { creator: owner, finality: ownVotes ? committeePolicy([owner.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }) : notaryPolicy(host.info().voterId, { quietMs: 1_500, intervalMs: 0 }),
-    domains: [domain('app', ['notes'], true), domain(page.LEDGER_DOMAIN, Object.keys(page.ledgerPageTopics()), false)],
+  const order = ownVotes ? committeePolicy([owner.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }) : notaryPolicy(host.info().voterId, { quietMs: 1_500, intervalMs: 0 })
+  const genesis = await createLog(host, { creator: owner, finality: order, settings: page.ledgerSettings(order),
     initialAuthority: others.flatMap(o => admitAs(o.id, 'writer')) })
   const open = async (identity: Identity, access: LogOwnerAccess = 'admin', store = new MemoryBytesStore()) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store, syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
@@ -200,40 +199,6 @@ describe('the ledger a page ships', () => {
     expect(await a!.ledger.approveIn(open(), (await a!.ledger.propose(take)).id, who, { names })).toMatchObject({ outcome: 'accepted' })
     expect([seen.at(-1)!.facts.find(([name]) => name === 'You get')![1], await has(who)]).toEqual(['1 “points” [1]', 10n])
   }, 90_000)
-  it('says what entering something costs, and has a passkey pay for what is its own, by what it signs in the approval window', async () => {
-    const { all: [a], creator } = await pageOf([], true), { me: device } = await a!.ledger.status(), ref = { logId: page.fromHex(a!.app.logId), domainId: page.LEDGER_DOMAIN }
-    const publicKey = mldsa65PublicKeyFromSeedSync(await testPasskey(1).derive(approvalPurpose(creator))), who = page.principalId(publicKey), till = new Uint8Array(32).fill(7)
-    const points = page.asset(ref, device.principalId, { name: 'points', decimals: 1, supply: 'fixed' }), { definition: d, resourceId } = points, id = page.toHex(resourceId), fees = { to: till, asset: resourceId, price: 1n, share: null }
-    await a!.ledger.setUp(program, { resources: [{ issuer: d.issuerPrincipalId, kind: d.kind, salt: d.salt, displayDecimals: d.displayDecimals, mintedBy: d.mintedBy, maxSupply: d.maxSupply, metadataDigest: d.metadataDigest }],
-      accounts: [{ owner: device.principalId, resourceId, amount: 100_000n }, { owner: who, resourceId, amount: 50_000n }] }, { fees })
-    const has = async (whose: Uint8Array) => (await a!.ledger.balances(whose)).get(id) ?? 0n, costs: (bigint | undefined)[] = []
-    expect((await a!.ledger.send(page.pay({ from: device.principalId, to: till, resourceId, amount: 1n }), (_, { cost }) => { costs.push(cost?.most); return true }))?.outcome).toBe('accepted')
-    const [first] = costs as [bigint], left = await has(device.principalId)
-    expect([await has(till), left]).toEqual([1n + first, 99_999n - first])
-
-    // The passkey pays somebody, and pays for entering it. The page's own key pays nothing
-    const seen: ShownWrite[] = [], open = { request: async (_: string, of: unknown) => {
-      const asked = await transactionKind([]).show({ origin: 'https://page.example', of: structuredClone(of), object: () => Promise.reject(new Error('nothing else is asked for')) })
-      seen.push(...asked.shown.writes)
-      return (await asked.yes(testPasskey(1))).answer
-    } }
-    const pays = page.pay({ from: who, to: till, resourceId, amount: 500n }), named = { names: { [id]: 'points' } }, proposed = await a!.ledger.propose(pays), { most, by, number } = (await a!.ledger.asking(proposed.id, who, named)).cost!
-    // Nobody has paid with this key before, so any of the next 16 numbers is free, and one of them is taken
-    expect([by, number! >= 0n && number! < 16n, proposed.cost!.by]).toEqual([who, true, device.principalId])
-    expect((await a!.ledger.approveIn(open, proposed.id, who, named)).outcome).toBe('accepted')
-    const costly = `${page.formatAmount(most, 1)} “points” [1]`
-    expect([seen[0]!.words, seen[0]!.facts.find(([name]) => name.startsWith('Entering'))]).toEqual([[], ['Entering it costs you at most', `${costly}, also if the ledger refuses it`]])
-    expect([await has(who), await has(device.principalId), await has(till)]).toEqual([49_500n - most, left, 501n + first + most])
-
-    // What only the page's key signs, the passkey can pay for as well. Then it signs the cost of just that, and nothing that is in it
-    const own = await a!.ledger.propose(page.pay({ from: device.principalId, to: till, resourceId, amount: 2n })), asks = await a!.ledger.asking(own.id, who, named), less = asks.cost!.most
-    expect((await a!.ledger.approveIn(open, own.id, who, named)).outcome).toBe('accepted')
-    expect(seen[1]).toMatchObject({ title: `Pay up to ${page.formatAmount(less, 1)} “points” [1] for entering something?`, facts: [['For a transaction that you don\'t sign', own.id], ['Entering it costs you at most', expect.any(String)], ['Asset [1]', expect.any(String)], ['Ledger', expect.any(String)]] })
-    expect([await has(who), await has(device.principalId)]).toEqual([49_500n - most - less, left - 2n])
-    // The window signs what it shows: a page that says less than it costs gets nothing in
-    const lies = { request: async (kind: string, of: unknown) => open.request(kind, { ...of as TransactionAsked, cost: { ...(of as TransactionAsked).cost!, most: 1n } }) }
-    await expect(a!.ledger.approveIn(lies, (await a!.ledger.propose(pays)).id, who, named)).rejects.toThrow('LEDGER_COSTS_MORE')
-  }, 60_000)
   it('pays what a program asks for once, and the program sees by a signed row that just that was paid', async () => {
     const { all: [a], creator } = await pageOf([], true), { ref, me: device } = await a!.ledger.setUp(program), shop = new Uint8Array(32).fill(9), seen: ShownWrite[] = []
     const open = { request: async (_: string, of: unknown) => {
@@ -247,7 +212,7 @@ describe('the ledger a page ships', () => {
     const [one, two, tooMuch] = [request(30n), request(30n), request(900n)] as const, more = { names: { [page.toHex(resourceId)]: 'points' } }
     /** What the program finds of a request, under a state that the ledger's signers signed. */
     const found = async (of: typeof one) => {
-      const shown = await a!.app.show(page.LEDGER_DOMAIN, [{ path: page.paidPath(of, who), taker: null }])
+      const shown = await a!.app.show(page.LEDGER_DOMAIN, [{ path: page.paidPath(page.LEDGER_DOMAIN, of, who), taker: null }])
       if (shown === null) return 'unsigned'
       const [row] = checkedRows(shown, a!.app.logId, page.LEDGER_DOMAIN).rows
       return page.paidBy(ref!, of, who, row!.found === false ? null : row!.value as Uint8Array)

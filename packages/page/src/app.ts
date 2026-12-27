@@ -1,12 +1,12 @@
 /**
- * A ledger for an app that is proved in Lean (`formal/pay`, packages/ui): what the app is told of somebody's money, and how a payment that it sends gets there. The bytes of a
+ * A ledger for an app that is proved in Lean (`formal/pay`, `@chronolog/ui`): what the app is told of somebody's money, and how a payment that it sends gets there. The bytes of a
  * payment are Lean's (`Pay.rules`). The key signs just these, which `ledger.submit` holds to the name of what is in the entry, and nothing else (`OnLedger.OnlyMade`).
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { assetId, equalBytes, feePayload, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, type Cost, type SignedFee, utf8 } from '@chronolog-ledger/core'
-import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawUp, formatAmount, group, isReady, newOnce, openPlan, openPlans, pay, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY, votesOf, type LedgerTerms, type OpenPlan, type Thing } from '@chronolog-ledger/kit'
-import { LedgerSession, NoticeWatch, transitionPayload, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
-import { CONFIRM, type Confirm, type MakeWorld } from '@chronolog-ledger/ui/device'
+import { assetId, equalBytes, fromHex, IntentBody, prefixedHash, principalId, sigPayload, toHex, topic, txId, verifyMLDSA65Sync, utf8 } from '@chronolog-ledger/core'
+import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawUp, formatAmount, goesIn, group, isReady, newOnce, openPlan, openPlans, pay, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY, votesOf, type LedgerTerms, type OpenPlan, type Thing } from '@chronolog-ledger/kit'
+import { LEDGER_DOMAIN, LedgerSession, NoticeWatch, transitionPayload, type Foretold, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
+import type { MakeWorld } from '@chronolog/ui/device'
 import { TRANSACTION } from './asked.js'
 import { askingFor } from './asking.js'
 import type { Approved, WorkerContext } from './worker.js'
@@ -53,7 +53,7 @@ interface Sent { readonly once: Uint8Array; readonly at: Uint8Array; readonly na
 
 /**
  * The public key of somebody's passkey in this ledger (`ApprovalWindow.key`), or null as long as they haven't said which. The money is that key's then, the approval window signs
- * for it, and the key of this device owns nothing. What it costs to enter something is that key's to pay as well. Left out, the device's key pays.
+ * for it, and the key of this device owns nothing. Left out, the device's key pays.
  */
 export interface Passkey { key: Uint8Array | null; /** Once they said which. */ readonly used?: (key: Uint8Array) => Promise<void> }
 
@@ -66,7 +66,7 @@ const hasOurDecimals = async (ledger: LedgerSession, { name, asset }: About['cur
 
 const TX = 'chronolog-ledger/tx/v2', SENT = 64
 const WORDS: Readonly<Record<string, string>> = {
-  'row:too_little': 'The account does not hold that much', 'fee:not_covered': 'The account does not hold what it costs to enter this', 'fee:other_number': 'Something else that you paid for came in between. Please send it again',
+  'row:too_little': 'The account does not hold that much',
 }
 const nat = (n: bigint) => (n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n))
 
@@ -79,23 +79,32 @@ const disputeMessage = (ledger: LedgerSession): string | null => {
 
 const DAY_MS = 86_400_000
 const inWords = (ms: number) => { const days = Math.round(ms / DAY_MS); return days >= 2 ? `${days} days` : `${Math.max(1, Math.round(ms / 3_600_000))} hours` }
+/** What becomes of payments that wait here for others to agree, as this device tried them (`LedgerSession.foretell`). */
+const then = (waits: readonly Foretold[]): string[] => {
+  const n = (kind: Foretold['kind']) => waits.filter(w => w.kind === kind).length, said = ([['refused', 'would then be refused'], ['other', 'would then come to something else'], ['over', 'would be over before that'], ['untried', 'can\'t be tried yet']] as const)
+    .flatMap(([kind, what]) => (n(kind) === 0 ? [] : [`${n(kind)} ${what}`]))
+  return waits.length === 0 ? [] : [`Of ${waits.length === 1 ? 'the one payment' : `the ${waits.length} payments`} waiting here, ${said.length === 0 ? 'nothing would change' : said.join(', ')}`]
+}
 /** What everybody who has something here is told of the rules without asking (Spec 12 §4): what is decided and waits, and what came sooner than was promised. Null: nothing. */
-export const changeMessage = ({ decides, noticeMs, waiting }: RulesStand, short: ShortNotice | null): string | null => {
+export const changeMessage = ({ decides, noticeMs, waiting }: RulesStand, short: ShortNotice | null, waits: readonly Foretold[] = []): string | null => {
   const [next] = waiting, said = [
     ...short === null ? [] : [`Other rules hold now. ${inWords(short.promisedMs)} were promised to look at them, and this device ${short.seenMs < 3_600_000 ? 'had not seen them before' : `saw them for ${inWords(short.seenMs)}`}. ${short.open ? 'Whoever orders this ledger may have kept them back' : 'It was not open all that time'}`],
-    ...next === undefined ? [] : [`${decides === 'voters' ? 'Its voters' : 'Its owner'} decided on other rules. They can hold from ${new Date(next.dueMs).toISOString().slice(0, 16).replace('T', ' ')} UTC on${next.noticeMs !== undefined && next.noticeMs < noticeMs ? `, and later changes then wait for ${next.noticeMs === 0 ? 'no time at all' : `only ${inWords(next.noticeMs)}`}` : ''}. Until then what holds now goes on`],
+    ...next === undefined ? [] : [`${decides === 'voters' ? 'Its voters' : 'Its owner'} decided on other rules. They can hold from ${new Date(next.dueMs).toISOString().slice(0, 16).replace('T', ' ')} UTC on${next.noticeMs !== undefined && next.noticeMs < noticeMs ? `, and later changes then wait for ${next.noticeMs === 0 ? 'no time at all' : `only ${inWords(next.noticeMs)}`}` : ''}. Until then what holds now goes on`, ...then(waits)],
   ]
   return said.length === 0 ? null : `${said.join('. ')}.`
 }
 
+/** The ledger that a world is about. A log can have several, and `several` one app over all of them. */
+const ledgerOf = ({ app, domain = LEDGER_DOMAIN }: WorkerContext): LedgerSession => LedgerSession.on(app, { domain })
+
 /** Shared Guard-backed ledger transport for `ofLedger`, `ofAccount`, `ofPool`, `ofAgent`, and `ofShared`. */
 const ledgerTransport = (
-  { app, identity }: WorkerContext,
+  context: WorkerContext,
   later: (id: string, why: string | null) => Promise<void>,
   passkey: Passkey | undefined,
   namesFor: (app: LogApplicationSession) => Promise<Readonly<Record<string, string>>>,
 ) => {
-  const ledger = LedgerSession.on(app), payer = () => (passkey ? passkey.key : identity.publicKey), sent = new Map<string, Sent>()
+  const { app, identity } = context, ledger = ledgerOf(context), payer = () => (passkey ? passkey.key : identity.publicKey), sent = new Map<string, Sent>()
   const became = async ({ once, at, name, factId }: Sent): Promise<string | null | undefined> => {
     if (factId === null) {
       const [{ mark }] = await ledger.read({ kind: 'mark', mark: { kind: 'once', onceId: once }, topic: topic('account', at) })
@@ -112,20 +121,18 @@ const ledgerTransport = (
     }
     if (it.factId !== null && ledger.status(it.factId) === 'final') sent.delete(id)
   }
-  /** What somebody without a passkey is asked before their share is not enough. */
-  const costs = async ({ asset, most }: Cost, names: Readonly<Record<string, string>>): Promise<Confirm> => {
-    const is = (await ledger.assets()).find(a => equalBytes(assetId(a.definition), asset)), much = `${formatAmount(most, is?.definition.displayDecimals ?? 0)} ${names[toHex(asset)] ?? `of ${toHex(asset)}`}`
-    return { title: 'This costs something', says: `Your share of what this ledger does for nothing is used up for now. Sending this costs you at most ${much}, also if the ledger refuses it.`, yes: 'Pay and send' }
-  }
   const stop = app.onChange(() => { for (const [id, it] of sent) check(id, it).catch(() => {}) })
   const watch = new NoticeWatch(app.session.nowMs())
-  let short: ShortNotice | null = null
+  let short: ShortNotice | null = null, tried: { readonly of: string | null; readonly waits: readonly Foretold[] } = { of: null, waits: [] }
   /** What stands over everything on the screen (`Finality.banners`). */
-  const news = () => {
+  const news = async (open: readonly IntentBody[] = []) => {
     if (ledger.binding === null) return { dispute: null, change: null }
-    const stand = ledger.rulesStand
+    const stand = ledger.rulesStand, [next] = stand.waiting
+    // Tried once for each change and each set of plans: it takes a copy of the state
+    const of = next && open.length > 0 ? JSON.stringify([next.id, ledger.rulesName, open.map(body => toHex(txId(body)))]) : null
+    if (of !== tried.of) tried = { of, waits: of === null ? [] : await ledger.foretell(next!, open.map(body => ({ intent: { body, signatures: body.signers.map(() => null) } }))) }
     short = watch.look(ledger.rulesName, stand, app.session.nowMs()) ?? short
-    return { dispute: disputeMessage(ledger), change: changeMessage(stand, short) }
+    return { dispute: disputeMessage(ledger), change: changeMessage(stand, short, tried.waits) }
   }
   return {
     ledger, payer, news,
@@ -147,24 +154,21 @@ const ledgerTransport = (
         // Beside a passkey this device has its own key, for what was laid aside for it. That needs no window
         const purse = payer(), own = body.signers.every(s => equalBytes(s, principalId(identity.publicKey))), key = own ? identity.publicKey : purse
         if (purse === null || key === null || !body.signers.every(s => equalBytes(s, principalId(key)))) return 'This is to be paid by another key than the one in use here'
-        const signs = passkey !== undefined && !own, cost = await ledger.cost(transitionPayload({ intent: { body, signatures: [signs ? new Uint8Array(3309) : null] } }), principalId(purse))
-        let signature: Uint8Array | null = null, fee: SignedFee | null = null
+        const signs = passkey !== undefined && !own
+        let signature: Uint8Array | null = null
         try {
-          if (passkey !== undefined && (signs || cost)) {
-            const { signature: signed, fee: pays } = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(purse), { names: await namesFor(app), cost })) as Approved, tx = txId(body)
-            const good = (it: unknown, message: Uint8Array): it is Uint8Array => it instanceof Uint8Array && verifyMLDSA65Sync(purse, message, it)
-            if (signs && !good(signed, sigPayload(body.logId, body.domainId, tx)) || cost && !good(pays?.signature, feePayload(body.logId, body.domainId, tx, cost.most, cost.number!)))
-              return 'What came back is no signature of your passkey for this. Nothing was sent'
-            if (signs) signature = signed
-            if (cost) fee = { by: cost.by, most: cost.most, number: cost.number!, signature: pays!.signature }
-          } else if (cost) await ask(CONFIRM, await costs(cost, await namesFor(app)))
+          if (signs) {
+            const { signature: signed } = await ask(TRANSACTION, await askingFor(app, ledger, body, principalId(purse), { names: await namesFor(app) })) as Approved
+            if (!(signed instanceof Uint8Array && verifyMLDSA65Sync(purse, sigPayload(body.logId, body.domainId, txId(body)), signed))) return 'What came back is no signature of your passkey for this. Nothing was sent'
+            signature = signed
+          }
         } catch (error) { return `It was not approved. ${error instanceof Error ? error.message : String(error)}` }
         const it: Sent = { once: body.once.id, at: body.once.at, name: prefixedHash(TX, bytes), factId: null, said: undefined, waits: null }
         const answer = new Promise<string | null>(resolve => { it.waits = resolve })
         sent.set(id, it)
         for (const old of [...sent.keys()].slice(0, -SENT)) sent.delete(old)
         try {
-          it.factId = (await ledger.submit({ intent: { body, signatures: [signature] } }, { commandId: toHex(it.once), keys: [key], approved: it.name, fee, ...(cost && { most: cost.most }) })).factId
+          it.factId = (await ledger.submit({ intent: { body, signatures: [signature] } }, { commandId: toHex(it.once), keys: [key], approved: it.name })).factId
           if (it.said === undefined) await check(id, it)
         } catch (error) {
           sent.delete(id)
@@ -210,7 +214,7 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
       return { me: toHex(me), state: {
         me: person(0, of.people.find(p => equalBytes(p.key, me))?.name ?? 'You'), others: others.map((p, i) => person(i + 1, calls(p))),
         currency: { name, logId: app.session.logId, domainId: ledger.domain, asset: toHex(asset) },
-        ...news(),
+        ...await news(),
       } }
     },
   }
@@ -219,7 +223,7 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
 /** For an app over `Account.rules`: the same, with what somebody set aside that they can have back whenever they like. */
 export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => async (context, later) => {
   let of: AccountAbout | null = null, checked: string | null = null
-  const ledger = LedgerSession.on(context.app), world = await ofLedger(async app => (of = await about(app)), passkey)(context, later)
+  const ledger = ledgerOf(context), world = await ofLedger(async app => (of = await about(app)), passkey)(context, later)
   return { ...world, async known() {
     const is = await world.known(), { quoteCurrency: quote, currency, everyday } = of ?? {}
     if (!is || !quote || !currency || everyday === undefined) return null
@@ -271,7 +275,7 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
       const out = toHex(utf8('out')), today = BigInt(Math.floor(Date.now() / 86_400_000))
       const mine = book.limit ? [...await ledger.stateOf(of.poolId)].filter(([key]) => key.startsWith(out)).map(([key, row]) => ({ ticket: key.slice(out.length), waits: PoolTicket.decode(row) }))
         .filter(x => equalBytes(x.waits.payee, me)).map(x => ({ ...x, ready: isReady(book, x.waits, today) })).sort((a, b) => Number(b.ready) - Number(a.ready) || Number(a.waits.day - b.waits.day)) : []
-      const first = mine[0], { dispute, change } = news(), next = book.limit?.next
+      const first = mine[0], { dispute, change } = await news(), next = book.limit?.next
       // Another program of the pool is told of in the same place as another set of rules, which comes first
       const planned = next ? `From ${new Date(Number(next.dueMs)).toISOString().slice(0, 10)} on this pool can get another program. Whoever leaves before is paid by the one it has now.` : null
       return { me: toHex(me), state: {
@@ -316,7 +320,7 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
         asset: toHex(asset), unitName: of.currency.name, frozen: is.frozen, has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n),
         promised: nat(is.encumbered), spent: nat(now > is.epoch ? 0n : is.economicSpent),
         limits: { epochMs: nat(epochMs), maxPerTx: nat(maxPerTx), longestTaskMs: nat(longestTaskMs), maxEpochDrawdown: nat(maxEpochDrawdown), minRunwayReserve: nat(minRunwayReserve), maxComputePerEpoch: nat(maxComputePerEpoch) },
-        myHas: nat(mine!), ...news(),
+        myHas: nat(mine!), ...await news(),
       } }
     },
   }
@@ -366,7 +370,9 @@ export const ofShared = (about: (app: LogApplicationSession) => Promise<SharedAb
       return { me: toHex(me), state: {
         logId: toHex(terms.logId), domainId: terms.domainId, meKey: toHex(me), accountName: of.name, thing: toHex(of.accountId), program: toHex(of.accountProgram), asset: toHex(asset), unitName: of.currency.name,
         has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n), lacks: lacks([me]), waiting, myHas: nat(mine!),
-        people: of.people.map(p => ({ key: toHex(p.key), id: toHex(p.key), name: calls(p), source: ['directory'] })), ...news(),
+        people: of.people.map(p => ({ key: toHex(p.key), id: toHex(p.key), name: calls(p), source: ['directory'] })),
+        // As the last of them would enter it, who is asked here
+        ...await news(openPlans(state).filter(open => paymentOf(terms, at, asset, open) !== null).map(open => goesIn(open, me))),
       } }
     },
   }
@@ -397,7 +403,7 @@ const PURSE_WORDS: Readonly<Record<string, string>> = {
  * of such accounts (`account.wasm`), which the ledger has to have.
  */
 export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | null>, accounts: Uint8Array, passkey?: Passkey, options: { readonly early?: boolean } = {}): MakeWorld<WorkerContext> => async (context, later) => {
-  const { app, identity } = context, device = principalId(identity.publicKey), ledger = LedgerSession.on(app)
+  const { app, identity } = context, device = principalId(identity.publicKey), ledger = ledgerOf(context)
   let purse: Uint8Array | null = null
   const say = (why: string | null) => (why === null ? null : Object.entries(PURSE_WORDS).find(([code]) => why.endsWith(code))?.[1] ?? why)
   const names = () => ({ [toHex(device)]: 'The device you are at', ...purse && { [toHex(purse)]: 'Your money for paying without your passkey' } })

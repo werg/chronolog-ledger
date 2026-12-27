@@ -1,13 +1,17 @@
 /** A ledger for trying an app that pays (`buildTry`, `over`): the first of the two people has 50 points at the start. */
 import { contentRef, fromHex, principalId, thingId, toHex, txId } from '@chronolog-ledger/core'
 import { asset, drawUp, group, newAccount, newAgent, newOnce, newPool, openPool, pay, rules as accountRules } from '@chronolog-ledger/kit'
-import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession } from '@chronolog-ledger/runtime/page'
-import type { TryWorld } from '@chronolog-ledger/ui/try'
+import { LEDGER_DOMAIN, ledgerSettings, LedgerSession } from '@chronolog-ledger/runtime/page'
+import { several } from '@chronolog/ui/device'
+import type { TryWorld } from '@chronolog/ui/try'
 import { ofAccount, ofAgent, ofLedger, ofPool, ofShared, type About, type AgentAbout, type Passkey, type PoolAbout, type SharedAbout } from './app.js'
+import type { WorkerContext } from './worker.js'
 
+const SHOP = 'shop'
 /** `rules`: the ledger's program (`loadLedgerProgram`). `contract`: `market.wasm` when trying `Pool`, `agent.wasm` for `AgentControl`, `account.wasm` for `Shared`. `passkey`: the first person's money is their passkey's, and their device hands it over once it knows the key. `module`: which app it is for. */
 export const over = ({ rules, contract, passkey }: { readonly rules: Uint8Array; readonly contract?: Uint8Array; readonly passkey?: Uint8Array }, module: string): TryWorld => ({
-  domains: [{ domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), factFuel: LEDGER_FACT_FUEL }],
+  // `Wallet` is tried over two ledgers of one log
+  settings: order => ({ ...ledgerSettings(order), ...module === 'Wallet' && ledgerSettings(order, { domain: SHOP }) }),
   async setUp(app, people) {
     const who = people.map(p => principalId(p.publicKey)), ledger = LedgerSession.on(app), ref = { logId: fromHex(app.session.logId), domainId: LEDGER_DOMAIN }
     const points = asset(ref, who[0]!, { name: 'points', decimals: 2, supply: 'fixed' })
@@ -27,6 +31,11 @@ export const over = ({ rules, contract, passkey }: { readonly rules: Uint8Array;
           ]
         : [{ owner: who[0]!, resourceId: points.resourceId, amount: 5000n }, { owner: who[1]!, resourceId: gold.resourceId, amount: 1000n }],
     })
+    const stamps = asset({ ...ref, domainId: SHOP }, who[0]!, { name: 'stamps', decimals: 2, supply: 'fixed' })
+    if (module === 'Wallet') {
+      const { issuerPrincipalId: issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } = stamps.definition
+      await LedgerSession.on(app, { domain: SHOP }).bind(rules, { programs: [], resources: [{ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }], accounts: [{ owner: who[0]!, resourceId: stamps.resourceId, amount: 900n }] })
+    }
     let poolAbout: PoolAbout | null = null
     if (isPool && contract) {
       const marketId = contentRef(contract), terms = await ledger.terms()
@@ -68,6 +77,12 @@ export const over = ({ rules, contract, passkey }: { readonly rules: Uint8Array;
       if (poolAbout) return ofPool(async () => poolAbout, theirs)(context, later)
       if (sharedAbout) return ofShared(async () => sharedAbout, theirs)(context, later)
       if (agentAbout) return ofAgent(async () => agentAbout, theirs)(context, later)
+      if (module === 'Wallet') {
+        const over = (currency: About['currency']) => ofAccount(async () => ({ ...await about(), currency, quoteCurrency: currency, everyday: 2000n }), theirs)
+        return several<WorkerContext>(async () => [
+          { name: 'Club', context, world: over({ name: 'points', asset: points.resourceId }) }, { name: 'Shop', context: { ...context, domain: SHOP }, world: over({ name: 'stamps', asset: stamps.resourceId }) },
+        ])(context, later)
+      }
       return module === 'Account' ? ofAccount(async () => ({ ...await about(), quoteCurrency: { name: 'gold', asset: gold.resourceId }, everyday: 2000n }), theirs)(context, later) : ofLedger(about, theirs)(context, later)
     }
   },

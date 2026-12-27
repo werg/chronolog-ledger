@@ -14,7 +14,7 @@
    "name": "ui",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
-   "dir": "../ui",
+   "dir": "../../packages/page/node_modules/@chronolog/ui/lean",
    "copy": false,
    "configFile": "lakefile.toml"}],
  "name": "pay",

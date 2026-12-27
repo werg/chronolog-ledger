@@ -44,18 +44,10 @@ export const laneRowId = (tx: Uint8Array, index: number, lane: number) =>
 export const laidPlace = (i: number, j: number) => 32 + 16 * i + j
 export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
   prefixedHash('chronolog-ledger/tx-sig/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx))
-/** What somebody signs who pays for the entry that another key writes of a transaction: at most `most`, once for each `number`. */
-export function feePayload(log: Uint8Array, domain: string, tx: Uint8Array, most: bigint, number: bigint): Uint8Array {
-  const at = new Uint8Array(8)
-  new DataView(at.buffer).setBigUint64(0, number)
-  return prefixedHash('chronolog-ledger/fee/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx), u256ToBytes(most), at)
-}
 /** Chronolog's content address of bytes that link nothing: how a program is named. */
 export const contentRef = (content: Uint8Array): Uint8Array =>
   prefixedHash('', encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), encodeLedgerCbor(array([bytes(content), array([])])))
 /** The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`. */
-/** What a ledger has of a member of its log lies under this, by the number of their seat there. */
-export const memberId = (seat: number): Uint8Array => prefixedHash('chronolog-ledger/member/v1', uint32be(seat))
 export const admittedId = (laws: Uint8Array, module: Uint8Array): Uint8Array =>
   prefixedHash('chronolog-ledger/admitted/v1', fixedBytes(laws), fixedBytes(module))
 /** Anti-copying commit hash for a checker's proof-check run (Spec 17 §6). */

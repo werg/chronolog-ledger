@@ -104,12 +104,12 @@ describe('checkpoints', () => {
     expect(alice.status(paid.factId)).toBe('final')
     // Bob is a writer, and signs no states
     await expect(installLedgerCheckpoint(alice, await world.open(identity(3)), [world.bob])).rejects.toThrow('CHECKPOINT_UNSIGNED')
-    // The state's parts come from whoever it is linked with, when they are asked for
     const carol = await world.open(identity(3)), net = new LedgerNetwork(new ManualClock(world.clock.t))
-    net.link(carol, alice)
     // Two votes of one key never have the same date
     world.clock.t++
     expect(await installLedgerCheckpoint(alice, carol)).toMatchObject({ installed: ['ledger'], refused: [] })
+    // The state's parts come from whoever it is linked with, when they are asked for. Linked before, it would have had the entries themselves
+    net.link(carol, alice)
     expect(carol.session.heldEntries('ledger')).toBeNull()
     expect(carol.session.checkpointBaseOf('ledger')?.throughMs).toBe(alice.session.finality('ledger').finalThroughMs)
     const asked = { kind: 'balance', owner: p.seller.principalId, resourceId: p.usd.resourceId } as const
@@ -136,9 +136,9 @@ describe('the ledger on a sovereign domain', () => {
 
   it('states finality and privacy in the genesis, and who may write only by invitation', async () => {
     const { genesis } = await openPurchase()
-    expect(genesis.domains).toMatchObject([
-      { domain: 'collab', topics: ['document'], isDefaultDomain: false },
-      { domain: 'ledger', isDefaultDomain: true, finality: { verifier: 'anchor-quorum', policy: ownersPolicy }, privacy: { content: 'public' } }])
+    const order = { verifier: 'anchor-quorum', policy: ownersPolicy }
+    expect(genesis.settings).toMatchObject({ '/': { order }, collab: { order }, ledger: { order } })
+    expect(Object.values(genesis.settings).every(s => s.readers === undefined || s.readers === 'public')).toBe(true)
     expect(genesis.grants).toEqual([])
   })
 
@@ -154,9 +154,9 @@ describe('the ledger on a sovereign domain', () => {
     const world = await openPurchase(), { alice, bob, clock } = world
     clock.t += 1
     expect(await bob.session.submitAuthority([await bob.change({ config: { maxFuel: 1n } })])).toMatchObject({ ok: false, code: 'AUTHORITY_UNAUTHORIZED' })
-    expect(await alice.session.submitAuthority([await alice.change({ config: { maxFuel: 5_000_000n } })])).toMatchObject({ ok: true })
+    expect(await alice.session.submitAuthority([await alice.change({ config: { maxFuel: 500_000n } })])).toMatchObject({ ok: true })
     await world.sync()
-    for (const r of world.replicas) expect((await r.terms()).maxFuel).toBe(5_000_000n)
+    for (const r of world.replicas) expect((await r.terms()).maxFuel).toBe(500_000n)
     const other = await openLedger({ genesis: world.genesis, identity: bobId, now: () => clock.t })
     await expect(other.bind(await loadLedgerProgram())).rejects.toMatchObject({ code: 'AUTHORITY_UNAUTHORIZED' })
   })

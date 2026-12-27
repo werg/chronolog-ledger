@@ -1,5 +1,5 @@
 //! Contracts that are WebAssembly programs (Spec 04): a pool of two assets, from its beginning to the last one who leaves; what a program can't do whatever
-//! it answers; and a second ledger that checks a step in which one was asked.
+//! it answers.
 mod common;
 use common::*;
 
@@ -100,7 +100,7 @@ fn what_a_program_cannot_do() {
         (swap(&|b| b.asks[0].input = encode(&Wish::Swap { side: 0, least: 494, payee: who(BOB), brings: 1_000 }).into()), "ask:no(4)"),
         // It wants more than comes
         (swap(&|b| b.asks[0].input = encode(&Wish::Swap { side: 0, least: 0, payee: who(BOB), brings: 1_001 }).into()), "row:underpaid"),
-        (swap(&|b| b.asks[0].units = 1), "ask:no_answer"),
+        (swap(&|b| b.asks[0].fuel = 0), "ask:no_answer"),
         (swap(&|b| b.asks[0].pays.clear()), "ask:beyond"),
         (swap(&|b| b.asks[0].program = [7; 32]), "ask:other_program"),
         (swap(&|b| b.asks.push(Ask { thing: Some(who(ALICE)), ..b.asks[0].clone() })), "ask:absent"),
@@ -115,79 +115,11 @@ fn what_a_program_cannot_do() {
         (swap(&|b| b.once.at = m.pool), "once:not_by_its_account"),
         (swap(&|_| ()), "accepted"),
     ];
-    let at = l.at;
+    let at = l.clone();
     for (i, (body, code)) in cases.into_iter().enumerate() {
-        l.at = at;
+        l = at.clone();
         assert_eq!(l.code(BOB, body), code, "case {i}");
     }
-}
-
-/// What a ledger is shown of one step of another, and what it finds.
-fn checks(s: &Step, l: &Ledger, change: impl FnOnce(&mut StepInput, &mut Rc<[u8]>)) -> bool {
-    let place = place();
-    let rules = encode(&LedgerRules { log_id: place.log, config: bytes(&place.config), module: MODULE, domain_id: DomainId::new(&place.domain).unwrap() });
-    let shown = s.ran.shown.as_ref().unwrap();
-    let (mut input, mut witness) = (StepInput { at_ms: s.at_ms, entry: s.entry.clone(), shown: vec![], transaction: s.transaction.clone() }, shown.witness.clone());
-    change(&mut input, &mut witness);
-    let input = encode(&input);
-    let (from, after) = (l.world.root(s.from), l.world.root(s.ran.state));
-    let leaf = StepLeaf { input: step_input_hash(&input), after, clock_ms: s.at_ms, keys: None };
-    let claim = Claim { to: after, from, to_ms: s.at_ms, count: 1, rules: rules_hash(&rules), steps: steps_root(&[leaf]), from_ms: 0, through_ms: s.at_ms };
-    let evidence = Evidence::Step {
-        path: vec![], above: shown.above.clone(), after, input: input.into(), rules: rules.into(), before: None, clock_ms: s.at_ms, witness, edit_keys: None, committed: None,
-    };
-    let (rows, here) = (Rows::new(), DomainId::new("home").unwrap());
-    let state = State { log_id: &[1; 32], domain_id: &here, tables: &rows };
-    finding_holds(&encode(&Finding::Step { claim, index: 0 }), &encode(&evidence), &state, &Double).unwrap()
-}
-/// A program that gives out one more than its code says.
-fn generous(module: &[u8], units: u32, message: &[u8]) -> Option<Vec<u8>> {
-    let mut answer = decode::<Answer>(&things::run(module, units, message)?).unwrap();
-    if let Answer::Yes { takes, .. } = &mut answer {
-        for t in takes.iter_mut() {
-            t.amount = t.amount.plus(Amount::of(1)).unwrap();
-        }
-    }
-    Some(encode(&answer))
-}
-
-#[test]
-fn another_ledger_checks_a_step_that_asked_a_program() {
-    let (mut l, m) = market();
-    let swap = m.swap(BOB, 3, 1_000, 400);
-    let before = l.at;
-    let step = l.step(BOB, swap.clone());
-    assert_eq!(step.ran.code, "accepted");
-    let shown = step.ran.shown.as_ref().unwrap();
-    println!("a swap shown to another ledger: {} bytes, of which the program has {}", shown.witness.len() + shown.above.witness.len() + step.transaction.len(), m.program.len());
-    // It has nothing but what it is shown: no state, no program
-    assert!(checks(&step, &l, |_, _| {}));
-
-    // Whoever runs that ledger says the program answered something else. The state after that isn't the one its code leads to
-    l.at = before;
-    l.world.host.runs = generous;
-    let forged = l.step(BOB, swap);
-    l.world.host.runs = things::run;
-    assert_eq!(forged.ran.code, "accepted");
-    assert!(l.world.root(forged.ran.state) != l.world.root(step.ran.state));
-    assert!(!checks(&forged, &l, |_, _| {}));
-
-    // Another program in its place, at every tenth of its length
-    let code = |w: &[u8]| w.windows(64).position(|part| *part == m.program[..64]).expect("the program is shown");
-    for tenth in 0..10 {
-        let changed = checks(&step, &l, |_, w| {
-            let mut other = w.to_vec();
-            other[code(w) + m.program.len() * tenth / 10] ^= 1;
-            *w = other.into();
-        });
-        assert!(!changed, "with another byte after {tenth} tenths");
-    }
-    // Another question than the one that was signed
-    assert!(!checks(&step, &l, |input, _| {
-        let mut t: Transaction = decode(&input.transaction).unwrap();
-        t.intent.body.asks[0].input = encode(&Wish::Swap { side: 0, least: 1, payee: who(BOB), brings: 1_000 }).into();
-        input.transaction = encode(&t).into();
-    }));
 }
 
 /// Terms by which a row may be taken by anybody from its owner, for nothing.
@@ -211,11 +143,11 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
     assert_eq!(l.code(ALICE, begin), "accepted");
     let fill = IntentBody { rows: vec![free(who(ALICE), gold())], takes: vec![take(who(ALICE), 0, 500, Goes::One { id: thing })], ..plan(ALICE, 2) };
     assert_eq!(l.code(ALICE, fill), "accepted");
-    let at = l.at;
+    let at = l.clone();
     let gives = |row: u32, n: u64, laid| Gives { to: Goes::One { id: who(BOB) }, row, laid, amount: Amount::of(n) };
     let rows = vec![free(thing, gold()), free(who(ALICE), gold()), Source::Supply { unit: None, resource_id: gold() }];
     let mut check = |rows: Vec<Source>, a: Answer, change: &dyn Fn(&mut IntentBody), code: &str| {
-        l.at = at;
+        l = at.clone();
         let mut body = IntentBody { rows, asks: asks(Some(thing), a, &[(gold(), Some(who(BOB)))]), ..plan(BOB, 3) };
         change(&mut body);
         // Whose balance is named has to sign
@@ -225,7 +157,7 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
         }
         let tx = body.tx_id();
         assert_eq!(l.step_by(&[BOB, ALICE], body), code);
-        (l.has(thing, gold()), l.has(who(ALICE), gold()), l.has(who(BOB), gold()), l.world.row(l.at, &(Topic::Row(row_id(&tx, 32)), Table::Rows, vec![])).is_some())
+        (l.has(thing, gold()), l.has(who(ALICE), gold()), l.has(who(BOB), gold()), l.row(Topic::Row(row_id(&tx, 32)), Table::Rows, &[]).is_some())
     };
     let nothing = |_: &mut IntentBody| {};
     let same = (500, 999_500, 1_000_000, false);

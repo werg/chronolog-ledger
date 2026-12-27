@@ -39,7 +39,7 @@ A proof about a contract doesn't help somebody whose page shows one thing and si
 
 ## 3. S1, and how such a sentence is made
 
-`Window.never_more_than_shown`: over any history, whoever wrote its transactions and whatever programs answered, a key's balance of an asset falls by at most the sum of what the window showed as leaving it, over all its person said yes to, *each once*, and by what was taken for the entries that this key itself wrote (Spec 20 §2.5), never more for one than it says there (`never_dearer`). Its conditions are all that has to be trusted for it (`OnlyWindow`):
+`Window.never_more_than_shown`: over any history, whoever wrote its transactions and whatever programs answered, a key's balance of an asset falls by at most the sum of what the window showed as leaving it, over all its person said yes to, *each once*. Its conditions are all that has to be trusted for it (`OnlyWindow`):
 
 | Condition | Who has to see to it |
 |---|---|

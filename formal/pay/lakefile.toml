@@ -4,7 +4,7 @@ defaultTargets = ["Finality", "Pay", "Account", "Pool", "AgentControl", "Shared"
 
 [[require]]
 name = "ui"
-path = "../ui"
+path = "../../packages/page/node_modules/@chronolog/ui/lean"
 
 [[require]]
 name = "chronolog-ledger"
@@ -15,6 +15,9 @@ name = "Finality"
 
 [[lean_lib]]
 name = "Pay"
+
+[[lean_lib]]
+name = "People"
 
 [[lean_lib]]
 name = "Begin"
@@ -39,6 +42,9 @@ name = "AgentControl"
 
 [[lean_lib]]
 name = "Shared"
+
+[[lean_lib]]
+name = "Wallet"
 
 # What a payment, account action, or pool command does once it is sent is said over the model of the ledger
 [[lean_lib]]

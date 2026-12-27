@@ -1,3 +1,4 @@
+import { decodeCanonicalCbor, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor } from '@chronolog/peer-session/canonical'
 import { amount, canonical, choice, domainId, flag, id, list, nullable, oneOf, raw, record, signature, str, u32, u64, where, type Of } from './codec.js'
 import { concatBytes, encodeUtf8LenPrefixed, fixedBytes, prefixedHash } from './ids.js'
 import type { Bytes32 } from './types.js'
@@ -134,8 +135,8 @@ export const Ask = record({
   pays: list(Pays),
   /** How many rows its answer may lay. */
   lays: u32,
-  /** The most work it may take, all of which is paid for. */
-  units: u32,
+  /** The most work its program may take. The entry counts all of it, used or not. */
+  fuel: u32,
   /** Optional per-asset spend ceiling (Spec 18 §6): when present, the ask's program may move at most `cap.max` of each listed asset and zero of any unlisted asset. */
   maxGives: nullable(list(GivesCap)),
   /** Optional signer scope (Spec 18 §6): when present, only these signers (strictly sorted subset of `body.signers`) are shown in `Question.signers` to this ask. */
@@ -252,15 +253,15 @@ export type Mark = Of<typeof Mark>
 export const Marked = record({ txId: id })
 export type Marked = Of<typeof Marked>
 
-/** What an account has free of one asset: 16 bytes, the lowest first. Always as many, so an amount has one form. An empty account has none. */
+/** What an account has free of one asset, as it stands in the state: a whole number, since Chronolog adds to it without asking the ledger. An empty account has none. */
 export function encodeBalance(amount: U256): Uint8Array {
   if (amount < 1n || amount >> 128n) throw new RangeError('balance')
-  return Uint8Array.from({ length: 16 }, (_, i) => Number(amount >> BigInt(8 * i) & 255n))
+  return encodeCanonicalCbor(amount)
 }
 export function decodeBalance(row: Uint8Array): U256 {
-  const n = row.reduceRight((n, b) => n << 8n | BigInt(b), 0n)
-  if (row.length !== 16 || !n) throw new TypeError('balance')
-  return n
+  const n = decodeCanonicalCbor(row, DEFAULT_DECODE_LIMITS)
+  if (typeof n !== 'bigint' && typeof n !== 'number' || n < 1 || BigInt(n) >> 128n) throw new TypeError('balance')
+  return BigInt(n)
 }
 
 /** Who an asset is where it gives and takes back what there is of it. It can never be a key's `principalId`. */

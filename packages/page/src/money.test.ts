@@ -10,14 +10,15 @@ import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { fromHex, IntentBody, mldsa65PublicKeyFromSeedSync, principalId, sha256, thingId, toHex, txId, utf8 } from '@chronolog-ledger/core'
 import { acting, byRight, decide, drawUp, group, newAccount, newOnce, pay, right, rules, type IntentPlan } from '@chronolog-ledger/kit'
-import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadContract, loadLedgerProgram } from '@chronolog-ledger/runtime'
-import { makeApp, type AppMade, type AppModule, type Event, type Node, type Sentence } from '@chronolog-ledger/ui/app'
-import { bindRules } from '@chronolog-ledger/ui/bind'
-import { buildBehindTab } from '@chronolog-ledger/ui/build'
-import { bundled, provedApp, type Asked, type Known, type Shown } from '@chronolog-ledger/ui/device'
-import { CommandGuard } from '@chronolog-ledger/ui/guard'
-import { serveApp } from '@chronolog-ledger/ui/serve'
-import { find, labelled, readOf, textsOf, type Which } from '@chronolog-ledger/ui/testing'
+import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerProgram } from '@chronolog-ledger/runtime'
+import { makeApp, type AppMade, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
+import { bindRules } from '@chronolog/ui/bind'
+import { buildBehindTab } from '@chronolog/ui/build'
+import { beside } from '../scripts/apps.js'
+import { bundled, provedApp, type Asked, type Known, type Shown } from '@chronolog/ui/device'
+import { CommandGuard } from '@chronolog/ui/guard'
+import { serveApp } from '@chronolog/ui/serve'
+import { find, labelled, readOf, textsOf, type Which } from '@chronolog/ui/testing'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
@@ -32,9 +33,9 @@ beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'money-'))
   try { await writeFile(join(dir, 'money.mjs'), made.device); lean = await import(/* @vite-ignore */ join(dir, 'money.mjs')) as AppModule } finally { await rm(dir, { recursive: true }) }
   // Chronolog isn't in the bundle, so it has to be found from there
-  const files = await buildBehindTab(), beside = await mkdtemp(fileURLToPath(new URL('../node_modules/.behind-tab-', import.meta.url)))
+  const files = await buildBehindTab(await beside()), folder = await mkdtemp(fileURLToPath(new URL('../node_modules/.behind-tab-', import.meta.url)))
   window = files['approve.js']!
-  try { await writeFile(join(beside, 'money.mjs'), files['money.js']!); ({ moneyWorld } = await import(/* @vite-ignore */ join(beside, 'money.mjs')) as typeof import('./tendriller/money.js')) } finally { await rm(beside, { recursive: true }) }
+  try { await writeFile(join(folder, 'money.mjs'), files['money.js']!); ({ moneyWorld } = await import(/* @vite-ignore */ join(folder, 'money.mjs')) as typeof import('./tendriller/money.js')) } finally { await rm(folder, { recursive: true }) }
 }, 60_000)
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
@@ -55,17 +56,18 @@ const membersOf = (app: LogApplicationSession): Members => ({
 })
 
 /** A page's log as its owner has it once the app is there: nobody has said anything yet, and there is no money. */
+/** The owner alone says what is final. */
+const ORDER = (owner: ReturnType<typeof createLogIdentity>) => committeePolicy([owner.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })
 async function page(called: readonly [string, string] = ['points', 'points']) {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
-  const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'),
-    domains: [{ domain: 'app', topics: ['money'], isDefaultDomain: true }, { domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), isDefaultDomain: false, factFuel: LEDGER_FACT_FUEL }] })
+  const genesis = await createLog(host, { creator: ada, finality: ORDER(ada), initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(ORDER(ada)) })
   const program = await loadLedgerProgram()
   const open = async (identity: typeof ada, n: 1 | 2) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
     if (n === 1) {
       await bindRules(app, 'money', made.reducer!)
-      for (const bytes of [program, account.bytes]) await putBlobDag(app.cas, bytes, app.content.visibilityFor(app.session.domainOfTopic('money')))
+      for (const bytes of [program, account.bytes]) await putBlobDag(app.cas, bytes, app.content.visibilityFor(app.session.domainOf('money')))
       await app.sync()
     }
     const key = mldsa65PublicKeyFromSeedSync(await testPasskey(n).derive(approvalPurpose(ada.id))), places = new Map<string, Node>(), asks: Asked[] = [], ledger = LedgerSession.on(app)
@@ -134,8 +136,7 @@ it('asks at the approval window about the accounts that the ledger has', () => {
 
 it('waits, and says nothing is wrong, on a device that has yet to get the page from its log', async () => {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
-  const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'),
-    domains: [{ domain: 'app', topics: ['money'], isDefaultDomain: true }, { domain: LEDGER_DOMAIN, topics: Object.keys(ledgerPageTopics()), isDefaultDomain: false, factFuel: LEDGER_FACT_FUEL }] })
+  const genesis = await createLog(host, { creator: ada, finality: ORDER(ada), initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(ORDER(ada)) })
   const [owner, friend] = await Promise.all([ada, bea].map(identity => LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })))
   closing.push(() => owner!.close(), () => friend!.close())
   const served = await provedApp(bundled(lean), ofMoney({ currency: 'points', topic: 'money', program: loadLedgerProgram, accounts, members: membersOf(friend!) }, { key: null }))({ app: friend!, identity: bea }), told: Shown[] = []

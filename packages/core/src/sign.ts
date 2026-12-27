@@ -15,8 +15,10 @@ export class Keys {
   private readonly keys = new Map<string, Uint8Array>()
   constructor(keys: Iterable<Uint8Array> = []) { for (const k of keys) this.add(k) }
   add(publicKey: Uint8Array): this { this.keys.set(toHex(principalId(publicKey)), publicKey); return this }
+  /** The key with this id, if it is here. */
+  of(id: Uint8Array): Uint8Array | null { return this.keys.get(toHex(id)) ?? null }
   readonly verify: SignatureVerifier = (by, message, signature) => {
-    const key = this.keys.get(toHex(by))
+    const key = this.of(by)
     return !!key && verifyMLDSA65Sync(key, message, signature)
   }
 }

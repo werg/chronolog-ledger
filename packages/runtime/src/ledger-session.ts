@@ -13,32 +13,31 @@
  * (`status`, `readFinal`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  BATCH_LIMITS, factFuelOf, proposalIdOf, putGenesis, sequenceBatchDigest,
+  BATCH_LIMITS, batchConfig, proposalIdOf, putGenesis, sequenceBatchDigest,
   type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type LogApplicationSession, type LogSession, type LogSessionSnapshot, type SignerChange,
 } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import { goesOnFrom, sourceValue, type SourceRule } from '@chronolog/peer-session/shown'
-import { ownSeat, showsOf } from './shows.js'
+import { showsOf } from './shows.js'
 import {
-  CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, feeFor, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, MAX_PART_BYTES, Payload, principalId, rulesHash, SignedStatement, toHex, topic,
-  topicsAsked, Transaction, TransitionIntent, txId,
-  type AgreedFee, type Answer, type Cost, type Definition, type EntryPays, type Fees, type GenesisForm, type IntentBody, type LaidRow, type LedgerLimits, type LedgerRules, type Question, type SignedFee, type SupplyRecord,
+  CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, MAX_PART_BYTES, Payload, principalId, modulesAsked, rulesHash, SignedStatement, toHex, topic,
+  topicIn, topicsAsked, Transaction, TransitionIntent, txId,
+  type Answer, type Definition, type GenesisForm, type IntentBody, type LaidRow, type LedgerLimits, type LedgerRules, type Question, type SupplyRecord,
 } from '@chronolog-ledger/core'
 import { LedgerTables, LEDGER_ROWS, type RowFilter, type ThingFilter } from './tables.js'
-import { LEDGER_DOMAIN, LEDGER_TOPICS } from './topics.js'
-import { rulesStand, type RulesStand } from './notice.js'
+import { LEDGER_DOMAIN, ledgerTopics } from './topics.js'
+import { foretell, TRANSITION, type Foretold } from './foretell.js'
+import { rulesStand, type RulesStand, type WaitingChange } from './notice.js'
 import { handToVoters } from './voters.js'
 
 /** How long a proposal waits for the voters unless it says otherwise. */
 const PROPOSAL_MS = 7 * 24 * 60 * 60 * 1000
-/** All of a ledger's topics have one program: any of them stands for it. */
-const ANY = LEDGER_TOPICS[0]
-export const TRANSITION = 'transition'
 
 export type { RowFilter, ThingFilter } from './tables.js'
+export { TRANSITION, type Foretold } from './foretell.js'
 export { NoticeWatch, type RulesStand, type ShortNotice, type WaitingChange } from './notice.js'
-export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS, ledgerPageTopics } from './topics.js'
+export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerSettings, ledgerTopics } from './topics.js'
 
 /** The ledger an intent is for, the most fuel it may count, and whose signature on the entry counts for what is in it (`LedgerSession.author`). */
 export interface LedgerTerms { readonly logId: Uint8Array; readonly domainId: string; readonly maxFuel: bigint; readonly author: Uint8Array }
@@ -52,11 +51,11 @@ export interface LedgerTransition {
   readonly evidence?: readonly Uint8Array[]
 }
 
-/** The bytes of the entry that a transition makes, before it says who pays (`LedgerSession.submit` adds that). A part larger than every replica takes is an error here, before anybody writes it. */
+/** The bytes of the entry that a transition makes. A part larger than every replica takes is an error here, before anybody writes it. */
 export function transitionPayload({ intent, statements = [], evidence = [] }: LedgerTransition): Uint8Array {
   const parts = [() => TransitionIntent.encode(intent), ...statements.map(x => () => SignedStatement.encode(x)), ...evidence.map(x => () => x)]
   for (const part of parts) if (sizeOf(part) > MAX_PART_BYTES) throw new RangeError(`LEDGER_PART_TOO_LARGE: more than ${MAX_PART_BYTES} bytes`)
-  return Payload.encode({ pays: null, transaction: Transaction.encode({ intent, statements }), evidence })
+  return Payload.encode({ transaction: Transaction.encode({ intent, statements }), evidence })
 }
 /** What a codec refuses for its size counts as larger than any. */
 function sizeOf(part: () => Uint8Array): number {
@@ -100,13 +99,6 @@ export interface Write {
   readonly shown?: ShownWithKeys
   /** The transaction (its id) that this device's person agreed to. One that names them as a signer needs it: to enter it is to sign it. A `Wallet` gives it after its review. */
   readonly approved?: Uint8Array
-  /**
-   * What this device's person agreed that it may cost (`LedgerSession.cost`), out of the account of this device's key. Without it, it goes in only as far as they have their share: then it
-   * costs nothing. What the ledger refuses once it looked at it costs just as much.
-   */
-  readonly most?: bigint
-  /** What somebody else signed that they pay for it, such as a passkey whose money it is about. This device's key pays nothing then. */
-  readonly fee?: SignedFee | null
 }
 /** The replica a ledger runs on, and the only thing its kinds do differently. */
 export interface LedgerHost {
@@ -114,14 +106,14 @@ export interface LedgerHost {
   readonly genesis: DomainLogGenesis
   readonly cas: ContentAddressedStore
   /** Author a transition in `topic` and return the entry's id once it is folded here, provisionally. The entry says that it was agreed to (`approved`): `submit` looked. For a `commandId` that this device wrote before it is that entry. */
-  write(topic: string, input: Uint8Array, write: Omit<Write, 'approved' | 'keys' | 'most' | 'fee'>): Promise<string>
+  write(topic: string, input: Uint8Array, write: Omit<Write, 'approved' | 'keys'>): Promise<string>
 }
 
 /** An app's session: its outbox keeps the write on the device and syncs it with the page's log service and peers. */
 const onPage = (app: LogApplicationSession): LedgerHost => ({
   session: app.session, genesis: app.genesis, cas: app.cas,
   async write(topic, input, { commandId, shown, ...at }) {
-    const operation = await app.submit({ updates: [{ topic, command: TRANSITION, input }], operationId: commandId, ...at, ...(shown ? { shown } : {}), approved: true })
+    const operation = await app.submit({ updates: [{ topic, command: TRANSITION, input }], operationId: commandId, content: modulesAsked(input), ...at, ...(shown ? { shown } : {}), approved: true })
     await operation.materialized()
     return operation.id
   },
@@ -134,12 +126,6 @@ export type SourceOfLedger = Omit<Partial<SourceRule>, 'of'> & { readonly logId:
 export interface Asset { readonly definition: Definition; readonly supply: SupplyRecord }
 export interface LedgerOptions { readonly domain?: string; readonly accountProgram?: Uint8Array }
 
-/** What an entry costs at most, its bytes once somebody agreed to some cost, and what it shows of its author. */
-interface Entering { readonly cost: Cost | null; readonly input: (most: bigint, agreed: AgreedFee | null) => Uint8Array; readonly seat: ShownWithKeys | null }
-/** How far ahead of the last one the ledger takes the number of a fee (`fees.rs`). */
-/** Among so many free numbers one is picked for a fee, so that two devices that ask the same person at once rarely pick the same. */
-const PICKS = 16, UNSIGNED = new Uint8Array(3309)
-
 export class LedgerSession {
   readonly session: LogSession
   readonly cas: ContentAddressedStore
@@ -147,30 +133,32 @@ export class LedgerSession {
   private readonly tables: LedgerTables<LogSessionSnapshot>
   /** The principal of this device's key. */
   private readonly me: Uint8Array
+  /** All of a ledger's topics have one program: this one stands for it. */
+  readonly #any: string
   private constructor(private readonly host: LedgerHost, readonly domain: string,
     /** The program of accounts about which several decide, as this app uses it (`Wallet`). Null: none, and a review can't read what such an account is asked. */
     readonly accountProgram: Uint8Array | null) {
     const { session } = host
     this.me = principalId(session.identity.publicKey)
+    this.#any = ledgerTopics(domain)[0]!
     this.session = session
     this.genesis = host.genesis
     this.cas = host.cas
     this.tables = new LedgerTables({
       now: () => session.captureSnapshot(),
-      changes: (from, to, take) => session.changes(domain, ANY, LEDGER_ROWS, from, to, take),
+      changes: (from, to, take) => session.changes(this.#any, LEDGER_ROWS, from, to, (topic, part) => { take(topic, part) }),
       same: (a, b) => a.stateRoot === b.stateRoot,
-      done: snapshot => { session.releaseSnapshot(snapshot.pinId) },
     })
   }
 
-  /** The ledger of an app's page. The page's log reserves a domain for it (`ledgerPageTopics`); an owner then binds the ledger once (`bind`). */
+  /** The ledger of an app's page, at the topic `options.domain`. The page's log has settings for it (`ledgerSettings`); an owner then binds the ledger once (`bind`). */
   static on(app: LogApplicationSession, options: LedgerOptions = {}): LedgerSession { return LedgerSession.over(onPage(app), options) }
   /** The ledger of any replica; `openLedger` makes the ones this process holds itself. */
   static over(host: LedgerHost, options: LedgerOptions = {}): LedgerSession { return new LedgerSession(host, options.domain ?? LEDGER_DOMAIN, options.accountProgram ?? null) }
 
   /** The binding in force, or null while nobody has made a ledger here (an authority act, which this replica may not hold yet). */
   get binding(): BindRegister | null {
-    const bound = this.session.authority?.latest().registers.bindings.get(ANY)
+    const bound = this.session.authority?.latest().registers.bindings.get(this.#any)
     return bound?.domain === this.domain && bound.interpreter === 'batch' ? bound : null
   }
   private get inForce(): BindRegister {
@@ -212,7 +200,7 @@ export class LedgerSession {
    * evidence itself counts, as far as the log allows it for this domain. The log refuses what counts more, so rules that say more are none.
    */
   private rulesFrom(c: Partial<LedgerConfig>): LedgerConfig {
-    const most = BigInt(factFuelOf(this.session.domains.find(d => d.domain === this.domain))), wanted = c.checkable ? CHECKABLE_FUEL : 10_000_000n
+    const most = BigInt(this.session.factFuel(this.domain)), wanted = c.checkable ? CHECKABLE_FUEL : 800_000n
     if (c.maxFuel !== undefined && c.maxFuel > most) throw new RangeError(`LEDGER_FUEL_ABOVE_DOMAIN:${c.maxFuel}>${most}`)
     return ledgerConfig({ maxFuel: wanted < most ? wanted : most, programs: 'open', checkable: null, ...c })
   }
@@ -226,8 +214,8 @@ export class LedgerSession {
   async bind(program: Uint8Array, genesis: GenesisForm | Uint8Array = {}, config: Partial<LedgerConfig> = {}, { noticeMs }: { readonly noticeMs?: number } = {}): Promise<void> {
     const module = await this.putContent(program), initialState = await this.putContent(genesis instanceof Uint8Array ? genesis : encodeGenesis(genesis))
     await this.act('ledger bind', [
-      { relation: 'bind', domain: this.domain, topics: LEDGER_TOPICS, interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, initialState,
-        config: { program: toHex(LedgerConfig.encode(this.rulesFrom(config))), limits: BATCH_LIMITS } },
+      { relation: 'bind', topics: ledgerTopics(this.domain), interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, initialState,
+        config: batchConfig(LedgerConfig.encode(this.rulesFrom(config)), BATCH_LIMITS, ...this.domain === '/' ? [] : [this.domain]) },
       ...handToVoters(this.session.authority!.latest().registers, noticeMs),
     ], [module, initialState])
   }
@@ -239,7 +227,7 @@ export class LedgerSession {
   async change(next: { readonly program?: Uint8Array; readonly config?: Partial<LedgerConfig> }): Promise<AuthorityAssertion> {
     const now = this.inForce, module = next.program ? await this.putContent(next.program) : now.module
     if (this.session.host && next.program) await this.session.publishContent([module.slice('cas:sha256-'.length)])
-    const config = next.config ? { program: toHex(LedgerConfig.encode(this.rulesFrom({ ...this.config, ...next.config }))), limits: (now.config as { limits: typeof BATCH_LIMITS }).limits } : now.config
+    const config = next.config ? { ...now.config as object, program: toHex(LedgerConfig.encode(this.rulesFrom({ ...this.config, ...next.config }))) } : now.config
     return { relation: 'rebind', topics: now.topics, interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, config, from: { programHash: now.programHash, revision: now.revision } }
   }
 
@@ -257,6 +245,15 @@ export class LedgerSession {
 
   /** Who can change the rules, how long everybody sees it before, and what is decided and waits. */
   get rulesStand(): RulesStand { return rulesStand(this.session.authority!.latest().registers) }
+  /**
+   * What a change that waits makes of transactions that are still open here, each tried under the rules of now and under those. They come as they would be entered: with the
+   * signatures of others, and null where this device's own key signs. `keys`: as for `submit`, those of signers whom the log may not know yet. It says what this device knows now, and is no promise: the state goes on until then.
+   */
+  async foretell(change: WaitingChange, open: readonly LedgerTransition[], keys: readonly Uint8Array[] = []): Promise<readonly Foretold[]> {
+    this.session.passKeys(keys.map(key => ['ml-dsa-65', key]))
+    const now = await this.change({}) as Extract<AuthorityAssertion, { relation: 'rebind' }>
+    return foretell({ session: this.session, domain: this.domain, any: this.#any }, now, change, open.map(it => ({ body: it.intent.body, payload: transitionPayload(it) })), act => rulesOf(this.session.logId, this.domain, act))
+  }
   /** Names the rules in force and who decides about them: another name, other rules (`NoticeWatch`). */
   get rulesName(): string {
     const { programHash, revision } = this.inForce
@@ -331,90 +328,41 @@ export class LedgerSession {
    * Write one transition. It applies provisionally at once. `commandId` makes the request retryable. The transition's
    * own `once` is what lets it happen a single time, however often and by whomever it is written.
    */
-  async submit(transition: LedgerTransition, { approved, keys = [], fee = null, most = fee?.most ?? 0n, ...options }: Write): Promise<SubmitResult> {
+  async submit(transition: LedgerTransition, { approved, keys = [], ...options }: Write): Promise<SubmitResult> {
     void this.inForce
     const { body } = transition.intent
     if (body.signers.some(who => equalBytes(who, this.me)) && !(approved && equalBytes(approved, txId(body))))
       throw Object.assign(new Error('LEDGER_NOT_APPROVED: to enter this is to sign it, and nobody on this device agreed to it'), { code: 'LEDGER_NOT_APPROVED' })
     const shows = options.shown ? showsOf(options.shown) : 0
     if (shows > body.shows) throw new RangeError(`LEDGER_SHOWS_MORE:${shows}>${body.shows}`)
-    // A request that is made again is the entry it made, which the host finds, whatever became of the share meanwhile
-    const payload = transitionPayload(transition), again = await this.session.ownEntryFor(options.commandId)
-    const { cost, input, seat } = again ? { cost: null, input: () => payload, seat: null } : await this.#entering(payload, fee?.by ?? this.me, options.authorTimeMs, fee?.number)
-    if (cost && cost.most > most) throw Object.assign(new Error(`LEDGER_COSTS_MORE: it costs up to ${cost.most} of ${toHex(cost.asset)}, and only ${most} was agreed to`), { code: 'LEDGER_COSTS_MORE', cost })
-    const shown = seat && { rows: [...options.shown?.rows ?? [], ...seat.rows], keys: [...options.shown?.keys ?? [], ...seat.keys] }
     this.session.passKeys(keys.map(key => ['ml-dsa-65', key]))
     // An entry stands in one of the topics it uses. The account with the mark of `once` always is one
-    const factId = await this.host.write(topic('account', body.once.at), input(most, fee && { by: fee.by, number: fee.number, signature: fee.signature }), { ...options, ...(shown && { shown }) })
+    const factId = await this.host.write(topicIn(this.domain, topic('account', body.once.at)), transitionPayload(transition), options)
     return { factId, outcome: this.outcome(factId) ?? 'pending' }
-  }
-
-  /**
-   * What it costs at most to enter a payload that says nothing yet of who pays, by what is known now: whatever of its work is beyond the share of this device's person. Null: nothing.
-   * `payer`: whose money that is. If it isn't this device's key, they sign for it (`Cost.number`, `Write.fee`).
-   */
-  async cost(payload: Uint8Array, payer: Uint8Array = this.me): Promise<Cost | null> { return (await this.#entering(payload, payer)).cost }
-  /** A payload with how it is paid for (Spec 20 §2.5): first from the share of a member of the log, and the rest from the account of `payer`. */
-  async #entering(payload: Uint8Array, payer: Uint8Array, atMs = this.session.nowMs(), under?: bigint): Promise<Entering> {
-    const { fees } = await this.limits()
-    if (!fees) return { cost: null, input: () => payload, seat: null }
-    const share = await this.#share(fees, BigInt(atMs)), bare = Payload.decode(payload), left = share?.left ?? 0n
-    const input: Entering['input'] = (most, agreed) => Payload.encode({ ...bare, pays: { by: this.me, most, seat: share?.seat ?? null, agreed } }), seat = share?.shown ?? null
-    const over = async (agreed: AgreedFee | null) => { return feeFor(await this.bound(input(0n, agreed)), left, fees.price) }
-    let most = await over(null), number: bigint | null = null
-    if (most > 0n && !equalBytes(payer, this.me)) {
-      number = under ?? await this.#pickNumber(payer)
-      most = await over({ by: payer, number, signature: UNSIGNED })
-    }
-    return { cost: most > 0n ? { asset: fees.asset, most, by: payer, number } : null, input, seat }
-  }
-  /** The numbers under which this device asked somebody to pay, of those that the state may not have as used yet. */
-  readonly #asked = new Map<string, Set<bigint>>()
-  /** A number for a fee that somebody is to sign. They may be entered in any order, and one that never is costs nothing (Spec 20 §2.5). */
-  async #pickNumber(owner: Uint8Array): Promise<bigint> {
-    const [next] = await this.read({ kind: 'agreed', owner }), who = toHex(owner), asked = new Set([...this.#asked.get(who) ?? []].filter(n => n >= next))
-    const all = Array.from({ length: PICKS }, (_, i) => next + BigInt(i)), free = all.filter(n => !asked.has(n))
-    // Whoever was asked so often and entered none of it won't enter all of it now
-    if (free.length === 0) { asked.clear(); free.push(...all) }
-    const number = free[crypto.getRandomValues(new Uint32Array(1))[0]! % free.length]!
-    this.#asked.set(who, asked.add(number))
-    return number
-  }
-  /** What this device's person still has for nothing, and what says so to the ledger. It is shown the log's word for that again in good time before it no longer goes by the last one. */
-  async #share({ share }: Fees, nowMs: bigint): Promise<{ readonly left: bigint; readonly seat: NonNullable<EntryPays['seat']>; readonly shown: ShownWithKeys | null } | null> {
-    const right = share && this.session.showRight({ asker: 'ledger', question: share.audience, action: null, account: null, channel: null, until: null })
-    if (!right) return null
-    const number = right.right.seat, stands = (await this.read({ kind: 'share', seat: number, nowMs, device: this.me }))[0]
-    if (!stands) return null
-    const { left, until } = stands
-    if (until !== null && until >= nowMs + share.lastsMs / 2n) return { left, seat: { number, opens: null }, shown: null }
-    // One that is no newer than what the ledger was shown, or too old itself, would only cost more
-    const own = await ownSeat(this.session, share.audience)
-    if (own && BigInt(own.throughMs) + share.lastsMs > (until ?? 0n) && BigInt(own.throughMs) + share.lastsMs > nowMs) return { left, seat: { number, opens: own.opens }, shown: own.shown }
-    return until !== null && until > nowMs ? { left, seat: { number, opens: null }, shown: null } : null
   }
 
   /** The most a payload can count, as the program tells from its bytes alone. It throws for one that no replica would run to its end. */
   async bound(payload: Uint8Array): Promise<bigint> {
     void this.inForce
-    const bound = await this.session.boundOf(this.domain, ANY, payload)
+    const bound = await this.session.boundOf(this.#any, payload)
     if (!bound) throw new RangeError('LEDGER_WORK_TOO_LARGE')
     return BigInt(bound.fuel)
   }
 
+  #ask(questions: readonly Question[]) { return { name: LEDGER_QUESTIONS, ask: encodeQuestions(questions), topics: topicsAsked(questions).map(own => topicIn(this.domain, own)) } }
   /**
    * What the program answers about the state as this replica has folded it (provisional). All answers are about one state.
    * Whatever part of it this replica lacks is loaded; it throws rather than answer wrongly.
    */
   async read<const Q extends readonly Question[]>(...questions: Q): Promise<Answers<Q>> {
     void this.inForce
-    return decodeAnswers(questions, await this.session.query(this.domain, ANY, ask(questions)) as Uint8Array)
+    return decodeAnswers(questions, await this.session.query(this.#any, this.#ask(questions)) as Uint8Array)
   }
   /** The same at the domain's final cut. Nothing is final while the history is disputed (`dispute`). */
   async readFinal<const Q extends readonly Question[]>(...questions: Q): Promise<FinalRead<Answers<Q>>> {
     void this.inForce
     if (this.dispute()) return { kind: 'pending', reason: 'disputed' }
-    const read = await this.session.queryFinal(this.domain, ANY, ask(questions))
+    const read = await this.session.queryFinal(this.#any, this.#ask(questions))
     return read.kind === 'final' ? { kind: 'final', cut: read.cut, answers: decodeAnswers(questions, read.value as Uint8Array) } : read
   }
 
@@ -515,7 +463,6 @@ export class LedgerSession {
   async exportCheckpoint() { return this.dispute() ? null : await this.session.exportCheckpoint(this.domain) }
 }
 
-const ask = (questions: readonly Question[]) => ({ name: LEDGER_QUESTIONS, ask: encodeQuestions(questions), topics: topicsAsked(questions) })
 type Bound = { readonly module: string; readonly config?: unknown }
 const configBytes = (b: Bound) => fromHex((b.config as { readonly program: string }).program)
 const configOf = (b: Bound) => LedgerConfig.decode(configBytes(b))

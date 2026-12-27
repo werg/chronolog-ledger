@@ -83,6 +83,6 @@ export function settleJob(at: Thing, job: SolverJob, solver: Party, parts?: read
 /** Hand everything out, once it was done or all turns went by: anybody may. The owner may also before anybody made an offer. */
 export function endJob(at: Thing, job: SolverJob, by: Party): IntentPlan {
   const { sell, want, bondOf } = job.terms, assets = [sell, want, bondOf].filter((a, i, all) => all.findIndex(b => equalBytes(a, b)) === i)
-  return { asks: [asked(at, { kind: 'end' }, { ...wordOf(by), rows: assets.map(resourceId => ({ owner: at.thing, resourceId })), units: 16_000,
+  return { asks: [asked(at, { kind: 'end' }, { ...wordOf(by), rows: assets.map(resourceId => ({ owner: at.thing, resourceId })), fuel: 800,
     pays: [...assets.map(of => ({ of, to: job.owner })), ...job.offers.filter(o => !equalBytes(o.solver, job.owner)).map(o => ({ of: bondOf, to: o.solver }))] })] }
 }

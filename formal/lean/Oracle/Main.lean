@@ -1,5 +1,6 @@
 import Oracle.Tree
 import ChronologLedger.Review
+import ChronologLedger.StateTreeRows
 
 /-!
 # The conformance oracle
@@ -54,14 +55,9 @@ def repeated (n : Nat) (x : UInt8) : ByteArray := ⟨Array.replicate n x⟩
 def fixed (x : UInt8) := repeated 32 x
 def key (x : UInt8) := repeated 1952 x
 
-/-- The conformance suites' signature double (`conformance/ledger-fixtures.ts` `fixtureSign`): the
-    kernel takes any verifier, and this one needs no ML-DSA-65 in Lean. -/
-def fixtureSignature (by_ msg : ByteArray) := sha256 (by_ ++ msg) ++ repeated (3309-32) 0
-def fixtureVerify : VerifySignature := fun by_ msg sig => fixtureSignature by_ msg == sig
-
 /-! ## Requests -/
 
-/-- A fact to run, with what its ledger's rules say, and what was found out for it: what programs answered, whether its findings hold, and the
+/-- A fact to run, with what its ledger's rules say, and what was found out for it: which signatures hold, what programs answered, whether its findings hold, and the
     things whose state its evidence rests on. The rules in Rust did that, and those here have to ask for exactly the same. -/
 structure Step where
   payload : ByteArray
@@ -71,8 +67,7 @@ structure Step where
   maxFuel : Nat
   shown : List ShownPart
   admission : Option AdmissionPolicy
-  fees : Option Fees
-  right : Option Right
+  signed : List (ByteArray × ByteArray × ByteArray)
   asked : List (Digest32 × Nat × ByteArray × Option ByteArray)
   held : List (ByteArray × ByteArray × Result Bool)
   looks : List PrincipalId
@@ -84,20 +79,22 @@ structure Request where
   state : LedgerState
   steps : List Step
 
+/-- The head of a row's number. -/
+def head (raw : ByteArray) (at_ : Nat) : Result (Nat × Nat × Nat) := recode "oracle:row" ((StateTree.cborHead raw at_).mapError fun _ => "")
 /-- A row into the state. What a ledger starts from holds only these. -/
 def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : Result LedgerState := do
   let id ← fromHex (match topic.splitOn "/" with | [_, id] => id | _ => "")
   match table with
   | "balances" =>
-    let amount := raw.data.toList.foldr (fun x n => x.toNat + 256 * n) 0
-    unless raw == balanceRow amount do throw "oracle:row"
+    let amount ← match ← head raw 0 with
+      | (0, n, _) => pure n
+      | (6, 2, size) => do
+        let (2, _, more) ← head raw size | throw "oracle:row"
+        pure (fromBigEndian (raw.extract (size + more) raw.size))
+      | _ => throw "oracle:row"
+    unless raw == numberBytes amount && amount != 0 do throw "oracle:row"
     return { s with accounts := ((id, k), amount) :: s.accounts }
   | "definitions" => return { s with definitions := (← decodeAs Read.descriptor raw) :: s.definitions }
-  | "seat" => return { s with seats := (id, fromLowest (raw.extract 0 4), fromLowest (raw.extract 4 12)) :: s.seats }
-  | "agreed" => return { s with agreed := (id, .said (fromLowest (raw.extract 0 8)) (fromLowest (raw.extract 8 16))) :: s.agreed }
-  | "work" =>
-    let some used := Allowance.decodeRow raw.toList | throw "oracle:row"
-    return { s with shares := (id, used) :: s.shares }
   | "supply" => return { s with supply := (← decodeAs (Read.supply id) raw) :: s.supply }
   | "marks" =>
     -- Only that of a unit
@@ -127,7 +124,7 @@ def readShownFrom (v : CborVal) : Result ShownFrom := do
     return .none
   | _ => throw Read.invalid
 
-def readPathStep (v : CborVal) : Result PathStep := do
+def readStepKey (v : CborVal) : Result StepKey := do
   match ← Read.kind v with
   | "text" =>
     let [_, s] ← Read.record ["kind", "value"] v | throw Read.invalid
@@ -139,6 +136,17 @@ def readPathStep (v : CborVal) : Result PathStep := do
     let [_, b] ← Read.record ["kind", "value"] v | throw Read.invalid
     return .bytes (← Read.bytes b)
   | _ => throw Read.invalid
+def readPathStep (v : CborVal) : Result PathStep := do
+  let of_ (kind : String) : Result StepKey := do
+    let [_, k] ← Read.record ["kind", "step"] v | throw Read.invalid
+    if (← Read.kind v) == kind then readStepKey k else throw Read.invalid
+  match ← Read.kind v with
+  | "amount" => return .amount (← of_ "amount")
+  | "amounts" => return .amounts (← of_ "amounts")
+  | _ => return match ← readStepKey v with
+    | .text s => .text s
+    | .index n => .index n
+    | .bytes b => .bytes b
 
 def readShownEntryRow (v : CborVal) : Result ShownEntryRow := do
   let [p, t, val] ← Read.record ["path", "taken", "value"] v | throw Read.invalid
@@ -148,33 +156,32 @@ def readShownPart (v : CborVal) : Result ShownPart := do
   let [of_, root, rows, through] ← Read.record ["of", "root", "rows", "throughMs"] v | throw Read.invalid
   return ⟨← readShownFrom of_, ← Read.digest root, ← Read.list readShownEntryRow rows, ← Read.opt Read.u64 through⟩
 
+def readSigned (v : CborVal) : Result (ByteArray × ByteArray × ByteArray) := do
+  let .array [by_, message, signature] := v | throw "oracle:signed"
+  return (← Read.bytes by_, ← Read.bytes message, ← Read.bytes signature)
 def readAsked (v : CborVal) : Result (Digest32 × Nat × ByteArray × Option ByteArray) := do
-  let .array [program, units, question, answer] := v | throw "oracle:asked"
-  return (← Read.digest program, ← Read.u32 units, ← Read.bytes question, ← Read.opt Read.bytes answer)
+  let .array [program, fuel, question, answer] := v | throw "oracle:asked"
+  return (← Read.digest program, ← Read.u32 fuel, ← Read.bytes question, ← Read.opt Read.bytes answer)
 def readHeld (v : CborVal) : Result (ByteArray × ByteArray × Result Bool) := do
   let .array [finding, evidence, holds] := v | throw "oracle:held"
   return (← Read.bytes finding, ← Read.bytes evidence, ← match holds with
     | .bool b => pure (.ok b)
     | .text code => pure (.error code)
     | _ => throw "oracle:held")
-def readRight (v : CborVal) : Result Right := do
-  let .array [through, rows] := v | throw "oracle:right"
-  return ⟨← Read.u64 through, ← Read.list readShownEntryRow rows⟩
 def readStep (x : CborVal × CborVal) : Result Step := do
   let .array (payload :: at_ :: _fact :: author :: programs :: fuel :: more) := x.1 | throw "oracle:step"
   -- What a suite does not speak of is not there
-  let [shownVal, admissionVal, feesVal, rightVal] := more ++ [CborVal.array [], .null, .null, .null].drop more.length | throw "oracle:step"
-  let .array [asked, held, looks, rules] := x.2 | throw "oracle:step"
+  let [shownVal, admissionVal] := more ++ [CborVal.array [], .null].drop more.length | throw "oracle:step"
+  let .array [signed, asked, held, looks, rules] := x.2 | throw "oracle:step"
   return {
     payload := ← Read.bytes payload, atMs := ← Read.u64 at_, author := ← Read.opt Read.digest author,
     openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel,
     shown := ← Read.list readShownPart shownVal,
     admission := ← Read.opt Read.admissionPolicy admissionVal,
-    fees := ← Read.opt Read.fees feesVal, right := ← Read.opt readRight rightVal,
-    asked := ← Read.list readAsked asked, held := ← Read.list readHeld held, looks := ← Read.list Read.digest looks, rules := ← Read.digest rules }
+    signed := ← Read.list readSigned signed, asked := ← Read.list readAsked asked, held := ← Read.list readHeld held, looks := ← Read.list Read.digest looks, rules := ← Read.digest rules }
 
 def readRequest (raw : ByteArray) : Result Request := do
-  let .array [logId, domainId, checkable, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
+  let .array [logId, domainId, _module, checkable, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
   let (.array rows, .array steps, .array found) := (rows, steps, found) | throw "oracle:request"
   unless steps.length == found.length do throw "oracle:request"
   let state ← rows.foldlM (fun s row => do
@@ -203,7 +210,6 @@ structure Brought where
   transaction : Transaction
   bytes : Nat
   evidence : List ByteArray
-  pays : Option PaysFee
 
 def readTransaction (v : CborVal) : Result Transaction := do
   let [intent, statements] ← Read.record ["intent", "statements"] v | throw Read.invalid
@@ -212,56 +218,50 @@ def readTransaction (v : CborVal) : Result Transaction := do
 /-- Opens the payload. What costs too much by its bytes alone is not read, and what cannot be read counts its bytes. -/
 def Step.open_ (x : Step) : Except (String × Nat) Brought :=
   let raw := decodeLedgerCbor x.payload >>= fun v => do
-    let [p, t, evidence] ← Read.record ["pays", "transaction", "evidence"] v | throw Read.invalid
-    return (← Read.opt Read.paysFee p, ← Read.bytes t, ← Read.list Read.bytes evidence)
+    let [t, evidence] ← Read.record ["transaction", "evidence"] v | throw Read.invalid
+    return (← Read.bytes t, ← Read.list Read.bytes evidence)
   let bytes := match raw with
-    | .ok (_, t, evidence) => bytesCost t.size evidence
+    | .ok (t, evidence) => bytesCost t.size evidence
     | .error _ => bytesCost x.payload.size []
   if x.maxFuel < bytes then .error ("bounds:exceeded", bytes)
-  else match raw >>= fun (pays, t, evidence) => do
+  else match raw >>= fun (t, evidence) => do
       unless evidence.length ≤ maxStatements && evidence.all (·.size ≤ maxPartBytes) do throw Read.invalid
-      return { transaction := ← decodePart readTransaction t, bytes := t.size, evidence, pays : Brought } with
+      return { transaction := ← decodePart readTransaction t, bytes := t.size, evidence : Brought } with
     | .ok b => .ok b
     | .error _ => .error (Read.invalid, bytes)
 
 /-- What a program said when it was asked just this. Whatever nobody asked it in Rust shows as an answer that no program of the suites gives. -/
-def Step.answers (x : Step) : Answers := fun program units question =>
-  match x.asked.find? fun (p, u, q, _) => p == program && u == units && q == question with
+def Step.answers (x : Step) : Answers := fun program fuel question =>
+  match x.asked.find? fun (p, f, q, _) => p == program && f == fuel && q == question with
   | some (_, _, _, answer) => answer
   | none => (encodeLedgerCbor (fields [("kind", .text "no"), ("number", .uint (2 ^ 32 - 1))])).toOption
 def Step.context (x : Step) (b : Brought) : BatchContext := {
   effectiveTimeMs := x.atMs, author := x.author, rules := x.rules
-  openPrograms := x.openPrograms, maxFuel := x.maxFuel, verify := fixtureVerify, answers := x.answers, commits := tree,
-  statements := b.transaction.statements, shown := x.shown, bytes := b.bytes, admission := x.admission, fees := x.fees, pays := b.pays, right := x.right, home := x.home
+  openPrograms := x.openPrograms, maxFuel := x.maxFuel, verify := fun by_ message signature => x.signed.contains (by_, message, signature), answers := x.answers, commits := tree,
+  statements := b.transaction.statements, shown := x.shown, bytes := b.bytes, admission := x.admission, home := x.home
   findings := some {
     evidence := b.evidence, looks := x.looks
     holds := fun _ finding evidence => match x.held.find? fun (f, e, _) => f == finding && e == evidence with
       | some (_, _, holds) => holds
       | none => .error "oracle:not_looked_at" } }
 
-/-- What the bytes alone say: the most it can count, and the most memory it can take. -/
-def Step.most (x : Step) : Nat × Nat := match x.open_ with
-  | .error (_, bytes) => (bytes, roomFor x.payload.size 0)
-  | .ok b => let body := b.transaction.intent.body
-    ((x.context b).count body, roomFor (body.brings x.payload.size) (body.mostRows x.looks.length + if b.pays.isSome then feeRows else 0))
-
 /-- What whoever puts entries in order is told of its topics. -/
 def Step.told (x : Step) : List TopicUse := match x.open_ with
   | .error _ => []
   | .ok b => let body := b.transaction.intent.body; match txId body with
-    | .ok id => toldUses ((x.context b).uses body id) body id x.looks
+    | .ok id => if body.fits then toldUses ((x.context b).uses body id) body id x.looks else []
     | .error _ => []
 
 /-- One step's outcome, and the state after it. -/
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
   let row (s : LedgerState) (code : String) (stage fuel : Nat) (lasts : Bool) : Result (LedgerState × String) := do
-    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("lasts", toString lasts), ("most", array [toString x.most.1, toString x.most.2]),
+    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("lasts", toString lasts),
       ("uses", array (x.told.map fun t => array [quote t.name, quote t.how, toString t.turn])), ("root", hx (← s.root tree))])
   match x.open_ with
   | .error (code, bytes) => row s code 0 bytes (lasts code 0)
   | .ok b =>
-    let e := enter (x.context b) s b.transaction.intent
-    row e.state e.outcome.code e.outcome.stage e.outcome.fuel e.lasts
+    let o := transition (x.context b) s b.transaction.intent
+    row (o.state s) o.code o.stage o.fuel (lasts o.code o.stage)
 
 def runRequest (r : Request) : Result String := do
   let (_, rows) ← r.steps.foldlM (fun (s, rows) x => do

@@ -10,7 +10,7 @@ The ledger is meant to be a topic of a log like any other, with rules that are c
 | 2 | 14 calls of its own for a page, no live updates, an index in memory | Live queries and SQL over what the program shows; paying is a command (§2) | Tendriller's SDK. Batch programs are there, and since Chronolog 0.7.0 joins across the domains of a page |
 | 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§3) | A release of Chronolog with its `browser-seat` module (written, not released), and a way for the committee's frames through a page's connection |
 | 6 | The members who order and the voters who govern are two lists | One vote an account ([10-MEMBER-CONSENSUS.md](specs/10-MEMBER-CONSENSUS.md) §2) | A row in Chronolog's authority |
-| 7 | Whoever ran the log could stop somebody's money by its roles and a list of revoked keys | Gone. The log's authority decides nothing in the ledger. Several devices, helpers and offices are an `account` ([Spec 04 §7](specs/04-PROGRAMS.md)); devices of one person as a row of the rules are [Spec 13](specs/13-people.md) | Nothing; for Spec 13, building it |
+| 7 | Whoever ran the log could stop somebody's money by its roles and a list of revoked keys | Gone. The log's authority decides nothing in the ledger. Several devices, helpers and offices are an `account` ([Spec 04 §7](specs/04-PROGRAMS.md)) | Nothing |
 | 8 | A payment is signed twice: the intent, and the fact around it | An entry that no carrier signs. The program says from its bytes which signatures make it valid | Batch programs |
 
 **What stays of its own, and why.** Rows and their terms, since the kernel has to look after them whatever programs say. The intent, since several people can sign one, and a vault elsewhere must be able to judge it without the log. The question period of checked vaults, which becomes one kind of evidence for everybody (`stood`).
@@ -30,7 +30,7 @@ export const topics = {
 };
 ```
 
-`register`, `setUp`, `bind` and `ledgerPageTopics` go. Lane, committee and privacy are said where a page says them for its other domains.
+`register`, `setUp` and `bind` go. Order and readers are what the topic `ledger` sets (`ledgerSettings`), as any topic of the page can.
 
 ## 2. Read and used like any topic
 

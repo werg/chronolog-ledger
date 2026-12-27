@@ -57,13 +57,12 @@ theorem things_named {said : Said} {admitted : AdmittedMap} {tx : Digest32} : �
 /-! ## What stays -/
 
 /-- What was done stays done until it is too late to try it, over a whole run. -/
-theorem past_run {o : Once} {n : Nat} (time : o.until_ = some n) {now : Nat} : ∀ {txs : List Step} {os : List Owed} {s t : LedgerState} {ms : Nat}, Run s txs os t → Timely s ms →
+theorem past_run {o : Once} {n : Nat} (time : o.until_ = some n) {now : Nat} : ∀ {txs : List Step} {s t : LedgerState} {ms : Nat}, Run s txs t → Timely s ms →
     Forward ms txs → ms ≤ now → (∀ x ∈ txs, x.context.effectiveTimeMs ≤ now) → (s.done o ∨ n * 60000 < ms) → t.done o ∨ n * 60000 < now
-  | [], _, _, _, _, .nil _, _, _, le, _, past => past.imp_right fun h => Nat.lt_of_lt_of_le h le
-  | _, _, _, _, _, .paid _ _ more, timely, forward, le, before, past => past_run (o := o) time more timely forward le before past
-  | ⟨_, _, _⟩ :: _, _, _, _, _, .step accepted _ more, timely, ⟨later, forward⟩, _, before, past =>
-    past_run time more (timely_next accepted timely later) forward (before _ List.mem_cons_self) (fun x hx => before x (List.mem_cons_of_mem _ hx))
-      (past_next time accepted timely later past)
+  | [], _, _, _, .nil _, _, _, le, _, past => past.imp_right fun h => Nat.lt_of_lt_of_le h le
+  | ⟨_, _, _⟩ :: _, _, _, _, .step accepted _ more, timely, ⟨later, forward⟩, _, before, past =>
+    past_run time more (timely_next (carried accepted) timely later) forward (before _ List.mem_cons_self) (fun x hx => before x (List.mem_cons_of_mem _ hx))
+      (past_next time (carried accepted) timely later past)
 
 /-! ## The stages -/
 
@@ -71,26 +70,25 @@ theorem past_run {o : Once} {n : Nat} (time : o.until_ = some n) {now : Nat} : �
 def BatchContext.at_ (c : BatchContext) (now : Nat) : BatchContext := { c with effectiveTimeMs := now }
 
 /-- A run in which time never runs back and which ends by `now`, from a state that was reached the same way. -/
-structure Later (c : BatchContext) (s : LedgerState) (txs : List Step) (os : List Owed) (t : LedgerState) (now : Nat) : Prop where
-  run : Run s txs os t
+structure Later (c : BatchContext) (s : LedgerState) (txs : List Step) (t : LedgerState) (now : Nat) : Prop where
+  run : Run s txs t
   timely : Timely s c.effectiveTimeMs
   forward : Forward c.effectiveTimeMs txs
   before : ∀ x ∈ txs, x.context.effectiveTimeMs ≤ now
   later : c.effectiveTimeMs ≤ now
 
-theorem home_stays {s t : LedgerState} {txs : List Step} (run : Run s txs os t) : t.logId = s.logId ∧ t.domainId = s.domainId := by
+theorem home_stays {s t : LedgerState} {txs : List Step} (run : Run s txs t) : t.logId = s.logId ∧ t.domainId = s.domainId := by
   induction run with
   | nil => exact ⟨rfl, rfl⟩
-  | paid _ _ _ ih => exact ih
   | step accepted _ _ ih =>
-    have := (transition_stays_home accepted).2
+    have := (transition_stays_home (carried accepted)).2
     exact ⟨ih.1.trans this.1, ih.2.trans this.2⟩
 
-theorem done_stays {c : BatchContext} {s t : LedgerState} {txs : List Step} {now : Nat} (goes : Later c s txs os t now) {o : Once} (h : s.done o) :
+theorem done_stays {c : BatchContext} {s t : LedgerState} {txs : List Step} {now : Nat} (goes : Later c s txs t now) {o : Once} (h : s.done o) :
     t.done o ∨ ∃ n, o.until_ = some n ∧ n * 60000 < now := by
   cases time : o.until_ with
   | none =>
-    refine .inl (marks_stay goes.run _ ?_ h)
+    refine .inl (marks_stay goes.run.book _ ?_ h)
     simpa [Once.mark, Mark.half, Once.until_] using time
   | some n =>
     rcases past_run time goes.run goes.timely goes.forward goes.later goes.before (.inl h) with h | h
@@ -101,10 +99,11 @@ section later
 variable {c : BatchContext} {s t : LedgerState} {tx : TransitionIntent} {txs : List Step} {now : Nat} {p : Prepared} {a : Accepted}
 
 /-- What takes it later finds nothing wrong with its form today, but that it is too early. -/
-theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ now) t tx = .ok p) : Passes (syntaxStage c s tx) := by
+theorem syntax_passes (goes : Later c s txs t now) (h : syntaxStage (c.at_ now) t tx = .ok p) : Passes (syntaxStage c s tx) := by
   have f := syntax_ok h
   have home := home_stays goes.run
   unfold syntaxStage
+  refine passes_bind (passes_of f.atHome) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.reads)) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.brings)) fun _ _ => ?_
   refine passes_bind (passes_of (recode_ok.mpr f.named)) fun id hid => ?_
@@ -122,7 +121,7 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
     | some n =>
       refine passes_bind (passes_require (.inl ?_)) fun _ _ => passes_require (.inr (by decide))
       simp only [syntaxStage, bind_ok, checkOnce, time, require_ok] at h
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, inside, _⟩, _⟩ := h
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, inside, _⟩, _⟩ := h
       exact inside
   refine passes_bind (passes_require (.inl f.bounds)) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.shows)) fun _ _ => ?_
@@ -136,19 +135,19 @@ theorem syntax_passes (goes : Later c s txs os t now) (h : syntaxStage (c.at_ no
   refine passes_bind (passes_require (.inl fun done_ => ?_)) fun _ _ => passes_ok
   rcases done_stays goes done_ with h | ⟨n, time, late⟩
   · exact f.first h
-  · exact absurd (f.inTime n time).1 (Nat.not_le_of_lt late)
+  · exact absurd (in_time f.window.2 f.tried n time).1 (Nat.not_le_of_lt late)
 
 /-- With what is defined and brought there, an asset is what it is today, if it is anything today. -/
-theorem known_here (goes : Later c s txs os t now) {b : IntentBody}
+theorem known_here (goes : Later c s txs t now) {b : IntentBody}
     {r : ResourceId} {d : ResourceDescriptor} (h : (s.ledgered b).definitions r = some d) : (t.ledgered b).definitions r = some d := by
   simp only [Ledgered.definitions, LedgerState.ledgered, List.find?_append] at h ⊢
   cases own : b.definitions.find? (·.resourceId = r) with
   | some x => rw [own] at h; simpa using h
   | none =>
     rw [own, Option.none_or] at h
-    rw [Option.none_or]; exact definition_in_run goes.run h
+    rw [Option.none_or]; exact definition_in_run goes.run.book h
 
-theorem supply_passes (goes : Later c s txs os t now) {b : IntentBody}
+theorem supply_passes (goes : Later c s txs t now) {b : IntentBody}
     {x : SupplyOf} {d : ResourceDescriptor} (h : checkSupply (t.ledgered b).definitions x = .ok d) : Passes (checkSupply (s.ledgered b).definitions x) := by
   unfold checkSupply at h ⊢
   cases e : (s.ledgered b).definitions x.resourceId with
@@ -158,7 +157,7 @@ theorem supply_passes (goes : Later c s txs os t now) {b : IntentBody}
     simp only [bind_ok, require_ok] at h
     exact passes_bind (passes_require (.inl h.choose_spec.1)) fun _ _ => passes_ok
 
-theorem mint_passes (goes : Later c s txs os t now) {b : IntentBody}
+theorem mint_passes (goes : Later c s txs t now) {b : IntentBody}
     {speaks : PrincipalId → Bool} {x : SupplyOf} {who : PrincipalId} (h : mayMint (t.ledgered b) speaks x who = .ok ()) : Passes (mayMint (s.ledgered b) speaks x who) := by
   unfold mayMint at h ⊢
   cases e : (s.ledgered b).definitions x.resourceId with
@@ -239,13 +238,12 @@ theorem admitted_stays_step {c : BatchContext} {s : LedgerState} {tx : Transitio
   | letIn target _ => intro e; subst e; dsimp only at this; rw [had] at this; cases this
   | convict => exact this
 
-theorem admitted_exact_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {id : Digest32} {rec : AdmittedRecord}
+theorem admitted_exact_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {id : Digest32} {rec : AdmittedRecord}
     (had : look s.admitted id = some rec) :
     ∃ rec', look t.admitted id = some rec' ∧ (rec.convicted.isSome = true → rec'.convicted.isSome = true) ∧
       (rec.convicted.isNone = true → rec'.proof = rec.proof ∨ rec'.convicted.isSome = true) := by
   induction run generalizing rec with
   | nil => exact ⟨rec, had, fun h => h, fun _ => .inl rfl⟩
-  | paid _ _ _ ih => exact ih had
   | step accepted _ _ ih =>
     obtain ⟨rec1, h1, hc1, hp1⟩ := admitted_stays_step accepted had
     obtain ⟨rec2, h2, hc2, hp2⟩ := ih h1
@@ -259,7 +257,7 @@ theorem admitted_exact_in_run {s t : LedgerState} {txs : List Step} (run : Run s
       | some _ => exact .inr (hc2 (by simp [hrc1]))
     · exact .inr (hc2 hcs)
 
-theorem admitted_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {id : Digest32} {rec : AdmittedRecord}
+theorem admitted_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {id : Digest32} {rec : AdmittedRecord}
     (had : look s.admitted id = some rec) :
     ∃ rec', look t.admitted id = some rec' ∧ (rec.convicted.isSome = true → rec'.convicted.isSome = true) := by
   obtain ⟨rec', h1, h2, _⟩ := admitted_exact_in_run run had
@@ -325,20 +323,19 @@ theorem admitCommit_stays_step {c : BatchContext} {s : LedgerState} {tx : Transi
   | letIn _ _ => trivial
   | convict _ _ => trivial
 
-theorem admitCommit_exact_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {k : Digest32 × PrincipalId} {cm : Digest32}
+theorem admitCommit_exact_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {k : Digest32 × PrincipalId} {cm : Digest32}
     (hc : look s.admitCommits k = some cm) : ∃ cm', look t.admitCommits k = some cm' ∧ cm' = cm := by
   induction run with
   | nil => exact ⟨cm, hc, rfl⟩
-  | paid _ _ _ ih => exact ih hc
   | step accepted _ _ ih => exact ih (admitCommit_stays_step accepted hc)
 
-theorem admitCommit_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {k : Digest32 × PrincipalId} {cm : Digest32}
+theorem admitCommit_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {k : Digest32 × PrincipalId} {cm : Digest32}
     (hc : look s.admitCommits k = some cm) : ∃ cm', look t.admitCommits k = some cm' := by
   obtain ⟨cm', h1, _⟩ := admitCommit_exact_in_run run hc
   exact ⟨cm', h1⟩
 
 /-- And what it reads is wrong today only in what may change. -/
-theorem read_passes (goes : Later c s txs os t now) {b : IntentBody} {statements : List (Digest32 × StatementCore)} {l : Loaded}
+theorem read_passes (goes : Later c s txs t now) {b : IntentBody} {statements : List (Digest32 × StatementCore)} {l : Loaded}
     (h : readStage (c.at_ now) t b p statements = .ok l) : Passes (readStage c s b p statements) := by
   have r := read_ok h
   have again := h
@@ -361,12 +358,10 @@ theorem read_passes (goes : Later c s txs os t now) {b : IntentBody} {statements
       · split
         · exact passes_error (by decide)
         · exact passes_bind (passes_require (.inr (by decide))) fun _ _ => passes_require (.inr (by decide))
-    · unfold checkThingLaws at hlaw ⊢
-      split
-      · exact passes_ok
-      · rename_i laws e
-        rw [e] at hlaw
-        dsimp only at hlaw
+    · cases e : x.1.laws with
+      | none => simp only [byRules, checkThingLaws, e]; exact passes_ok
+      | some laws =>
+        simp only [byRules, checkThingLaws, e] at hlaw ⊢
         split
         · rename_i ei
           rw [ei] at hlaw
@@ -494,7 +489,7 @@ theorem read_passes (goes : Later c s txs os t now) {b : IntentBody} {statements
     cases there : s.definitions.find? (·.resourceId = d.1.resourceId) with
     | none => exact absurd e (by simpa using List.find?_eq_none.mp there x hx)
     | some y =>
-      have stays := definition_in_run goes.run there
+      have stays := definition_in_run goes.run.book there
       have same := List.find?_some stays
       exact fresh y (List.mem_of_find?_eq_some stays) (by simpa using same)
   refine passes_bind ?_ fun rows _ => ?_
@@ -533,7 +528,7 @@ theorem read_passes (goes : Later c s txs os t now) {b : IntentBody} {statements
 
 /-- **What is refused for good stays refused.** If a ledger refuses a transition at one of the first three stages and names nothing of what may change
     (`lasts`), then no state it comes to and no later time makes the same transition good. -/
-theorem refused_for_good (goes : Later c s txs os t now) {e : String} {n fuel : Nat} (refused : transition c s tx = .rejected e n fuel) (good : lasts e n = true) :
+theorem refused_for_good (goes : Later c s txs t now) {e : String} {n fuel : Nat} (refused : transition c s tx = .rejected e n fuel) (good : lasts e n = true) :
     ∀ a, transition (c.at_ now) t tx ≠ .accepted a := by
   intro a h
   have st := accepted_stages h
@@ -576,7 +571,7 @@ theorem refused_for_good (goes : Later c s txs os t now) {e : String} {n fuel : 
   · cases refused
 
 /-- The same of the bytes as they came. -/
-theorem received_for_good (goes : Later c s txs os t now) {intent : ByteArray} {whole : Bool} {e : String} {n fuel : Nat}
+theorem received_for_good (goes : Later c s txs t now) {intent : ByteArray} {whole : Bool} {e : String} {n fuel : Nat}
     (refused : receive c s intent whole = .rejected e n fuel) (good : lasts e n = true) : ∀ a, receive (c.at_ now) t intent whole ≠ .accepted a := by
   intro a h
   unfold receive at refused h

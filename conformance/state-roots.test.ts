@@ -1,6 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { fees } from './fee-scenarios.js'
 import { rustRows } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
 import { rowVectors } from './row-scenarios.js'
@@ -12,7 +11,7 @@ import { rowVectors } from './row-scenarios.js'
 const file = new URL('./vectors/ledger-roots-v1.json', import.meta.url)
 
 it('comes to the recorded root after every step', () => {
-  const scenarios = [...vectors(), ...rowVectors(), ...fees()], rows = rustRows(scenarios)
+  const scenarios = [...vectors(), ...rowVectors()], rows = rustRows(scenarios)
   const roots: Record<string, string[]> = {}
   for (const [i, { name }] of scenarios.entries()) {
     expect(roots, 'two scenarios of one name').not.toHaveProperty([name])

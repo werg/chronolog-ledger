@@ -44,8 +44,8 @@ const open = async (first: boolean) => openLedger({ genesis, identity, store, co
   signing: await ProtocolStepJournal.open({ store: signed, logId: genesis.logId, signer: orders.publicKeyHex, owner: 'bench', ...(first && { create: true as const }) }) }) })
 let ledger = await open(true)
 await give(ledger, authority)
-const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
-const signers = payers.map(keySigner), coin = asset(ref, sha256(utf8('issuer')), { name: 'coin', supply: 'fixed' })
+const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
+const signers = payers.map(keySigner), keys = signers.map(s => s.publicKey), coin = asset(ref, sha256(utf8('issuer')), { name: 'coin', supply: 'fixed' })
 const sign = (plan: IntentPlan, by: Signer) => signTransition(ref, { ...plan, once: { id: newOnce(), ...plan.once } }, [by])
 const stranger = (i: number) => sha256(utf8('account ' + i))
 const problem = (error: unknown) => { parentPort!.postMessage({ problem: String((error as Error)?.stack ?? error) }) }
@@ -141,7 +141,7 @@ const commands = {
     for (let i = from; i < to; i += 32) {
       const by = signers[i / 32 % signers.length | 0]!
       const { factId, outcome } = await ledger.submit(sign(payAll(by.principalId, Array.from({ length: Math.min(32, to - i) }, (_, j) =>
-        ({ to: stranger(i + j), resourceId: coin.resourceId, amount: 1n }))), by), { commandId: 'fill-' + i })
+        ({ to: stranger(i + j), resourceId: coin.resourceId, amount: 1n }))), by), { commandId: 'fill-' + i, keys })
       if (outcome !== 'accepted') throw new Error('filling refused: ' + outcome)
       look([factId])
       if (waiting.size >= 64) await allFinal(); else await turn()
@@ -163,7 +163,7 @@ const commands = {
     for (const [i, transition] of ahead.entries()) {
       const due = everyMs ? start + i * everyMs : Math.max(start, now())
       if (due > now()) await new Promise(resolve => setTimeout(resolve, due - now()))
-      const { factId, outcome } = await ledger.submit(transition, { commandId: `pay-${written++}` })
+      const { factId, outcome } = await ledger.submit(transition, { commandId: `pay-${written++}`, keys })
       if (outcome !== 'accepted') throw new Error('payment refused: ' + outcome)
       paid.push({ factId, due, accepted: now() })
       look([factId])

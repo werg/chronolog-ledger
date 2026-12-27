@@ -1,4 +1,4 @@
-import { equalBytes, fixedBytes, prefixedHash, sha256, utf8 } from './ids.js'
+import { equalBytes, fixedBytes, prefixedHash, sha256, toHex, utf8 } from './ids.js'
 import { amount, choice, domainId, id, list, nullable, oneOf, raw, record, signature, str, u32, u64, type Of } from './codec.js'
 import { ShownPart } from './imports.js'
 import { AdmissionPolicy, SignedStatement, TransitionIntent } from './transition.js'
@@ -9,50 +9,8 @@ import type { Bytes32 } from './types.js'
  * from one state to another, or that a state refuses a transaction.
  */
 
-/** What every member of the log may cause for nothing in each window. It counts for the person, whichever of their devices writes, and what is not used is gone. */
-export const Share = record({
-  units: u64,
-  /** For how long the ledger goes by what the log said of a member. Whoever left the log has their share for no longer than that. */
-  lastsMs: u64,
-  /** Which of the log's audiences are its members (Chronolog's `docs/AUTHORITY_MODEL.md` §2.10). */
-  audience: str,
-  windowMs: u64,
-})
-export type Share = Of<typeof Share>
-/** What work costs: `price` for each unit that is not of somebody's share. Whoever writes an entry pays for it, or somebody who signed for that (`AgreedFee`), to the account `to`. */
-export const Fees = record({ to: id, asset: id, price: amount, share: nullable(Share) })
-export type Fees = Of<typeof Fees>
-/**
- * What it costs at most to enter something, beyond what is free. `by`: whose account pays it. `number`: where that isn't the one who writes the entry, under which number they
- * sign for it (`feePayload`). Null: the signature on the entry is for that too.
- */
-export interface Cost { readonly asset: Uint8Array; readonly most: bigint; readonly by: Uint8Array; readonly number: bigint | null }
-/** What somebody gave who pays for the entry that another key writes: their signature on just that transaction, that cost and that number. */
-export interface SignedFee { readonly by: Uint8Array; readonly most: bigint; readonly number: bigint; readonly signature: Uint8Array }
-
-/** Two slots of a seat, which the entry shows: that of the device, and that of the cohort which makes somebody a member. */
-export const SeatOpens = record({ slots: raw, until: u32, cohort: u32 })
-export type SeatOpens = Of<typeof SeatOpens>
-/** That somebody else than who writes the entry pays for it. Each number is good for one payment. */
-export const AgreedFee = record({ by: id, number: u64, signature: signature })
-export type AgreedFee = Of<typeof AgreedFee>
-/** How an entry pays. It lies beside the transaction, under the signature of the entry: nobody else who signs the transaction has to do with it, but for who agreed to pay. */
-export const EntryPays = record({
-  /** Who writes the entry. */
-  by: id,
-  /** More than this it never costs. */
-  most: amount,
-  /** Whose share it uses first, by the number of their seat in the log. `opens`: what shows that this device is theirs, not needed while the ledger still goes by what it was shown before. */
-  seat: nullable(record({ opens: nullable(SeatOpens), number: u32 })),
-  /** Who pays what is beyond the share. Null: whoever writes the entry. */
-  agreed: nullable(AgreedFee),
-})
-export type EntryPays = Of<typeof EntryPays>
-
 /** What a ledger's config says, as its binding has it. */
 export const LedgerConfig = record({
-  /** None: work costs nothing. Not for one whose steps others check. */
-  fees: nullable(Fees),
   format: oneOf('chronolog-ledger/config/1'),
   /** The most a transaction may count. */
   maxFuel: u64,
@@ -64,10 +22,10 @@ export const LedgerConfig = record({
 })
 export type LedgerConfig = Of<typeof LedgerConfig>
 export const ledgerConfig = (
-  c: Omit<LedgerConfig, 'format' | 'admission' | 'fees'> & Partial<Pick<LedgerConfig, 'admission' | 'fees'>>,
-): LedgerConfig => ({ format: 'chronolog-ledger/config/1', admission: null, fees: null, ...c })
+  c: Omit<LedgerConfig, 'format' | 'admission'> & Partial<Pick<LedgerConfig, 'admission'>>,
+): LedgerConfig => ({ format: 'chronolog-ledger/config/1', admission: null, ...c })
 /** The most fuel the rules of such a ledger may allow (`judge.rs`): home runs a step shown to it within one fact, next to what its own contracts take. */
-export const CHECKABLE_FUEL = 4_000_000n
+export const CHECKABLE_FUEL = 200_000n
 /** All that decides what a transaction does on a ledger, but for the transaction and the state. `config`: the bytes of its `LedgerConfig`. `module`: the content hash of its program. */
 export const LedgerRules = record({ logId: id, domainId, config: raw, module: id })
 export type LedgerRules = Of<typeof LedgerRules>
@@ -80,8 +38,8 @@ export const rulesHash = (r: LedgerRules): Bytes32 => prefixedHash('chronolog-le
  */
 export const Transaction = record({ intent: TransitionIntent, statements: list(SignedStatement) })
 export type Transaction = Of<typeof Transaction>
-/** What a fact brings: a transaction, whose bytes a step commits to, what shows the findings among its statements, and how it pays where work costs something. */
-export const Payload = record({ pays: nullable(EntryPays), evidence: list(raw), transaction: raw })
+/** What a fact brings: a transaction, whose bytes a step commits to, and what shows the findings among its statements. */
+export const Payload = record({ evidence: list(raw), transaction: raw })
 export type Payload = Of<typeof Payload>
 export const transactionHash = (encoded: Uint8Array): Bytes32 => prefixedHash('chronolog-ledger/transaction/v1', encoded)
 
@@ -181,3 +139,15 @@ export const Evidence = choice({
     editKeys: nullable(raw), committed: nullable(id) },
 }).part()
 export type Evidence = Of<typeof Evidence>
+/**
+ * The programs, by their content hash in hex, whose word an entry with this payload needs: those that made the steps it shows. The entry has to declare them as its `content`.
+ * Else there is no verdict, and it shows nothing. The log orders it once it has them.
+ */
+export function modulesAsked(payload: Uint8Array): string[] {
+  try {
+    return [...new Set(Payload.decode(payload).evidence.flatMap(e => {
+      const shown = Evidence.decode(e)
+      return shown.kind === 'step' || shown.kind === 'refused' ? [toHex(LedgerRules.decode(shown.rules).module)] : []
+    }))]
+  } catch { return [] } // It is refused for its form
+}

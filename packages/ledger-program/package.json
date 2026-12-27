@@ -8,6 +8,7 @@
     "./*": "./src/*.ts"
   },
   "dependencies": {
-    "@chronolog-ledger/core": "workspace:*"
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog/peer-session": "0.11.0"
   }
 }

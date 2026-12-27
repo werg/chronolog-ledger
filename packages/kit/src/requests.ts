@@ -1,4 +1,4 @@
-import { equalBytes, fromHex, Marked, markKey, topic, toHex, treeRowPath, txId } from '@chronolog-ledger/core'
+import { equalBytes, fromHex, Marked, markKey, topic, toHex, treeRowPath, txId, type Path } from '@chronolog-ledger/core'
 import { pay } from './accounts.js'
 import { buildIntent, type IntentPlan, type LedgerId } from './intent.js'
 
@@ -25,9 +25,9 @@ export function askedPayment({ body, once }: PaymentRequest, from: Uint8Array): 
   if (typeof amount !== 'string' || !/^[1-9][0-9]{0,38}$/u.test(amount) || BigInt(amount) >> 128n) throw new TypeError('request: not an amount')
   return pay({ from, to: idOf(to, 'to'), resourceId: idOf(asset, 'asset'), amount: BigInt(amount), once: { id: idOf(once, 'once'), at: from } })
 }
-/** Where the ledger says what was carried out under the request's id for `from`, as `LogApplicationSession.show` names it. */
-export const paidPath = ({ once }: Pick<PaymentRequest, 'once'>, from: Uint8Array): [string, string, ...Uint8Array[]] =>
-  treeRowPath(markKey(topic('account', from), { kind: 'once', onceId: idOf(once, 'once') }))
+/** Where the ledger at `domain` says what was carried out under the request's id for `from`, as `LogApplicationSession.show` names it. */
+export const paidPath = (domain: string, { once }: Pick<PaymentRequest, 'once'>, from: Uint8Array): Path =>
+  treeRowPath(domain, markKey(topic('account', from), { kind: 'once', onceId: idOf(once, 'once') }))
 /**
  * What the row there says. `open`: not paid so far. Once the request's time is over, nobody can pay it any more, and the ledger forgets later that it was paid.
  * `other`: `from` carried out something else under this id, so that this request is never paid. Whoever only looks whether a row is there takes that for a payment.

@@ -38,10 +38,7 @@ const tsFiles = execFileSync(
   ['ls-files', '--cached', '--others', '--exclude-standard', '--', '*.ts', '*.tsx', '*.mts', '*.cts'],
   { cwd: root, encoding: 'utf8' },
 ).split('\n').map(l => l.trim()).filter(l => l.length > 0 && existsSync(join(root, l)))
-const ALLOWED_ANY: ReadonlyMap<string, number> = new Map([
-  ['packages/ui/src/pack.ts', 1],
-  ['packages/ui/src/release.test.ts', 1],
-])
+const ALLOWED_ANY: ReadonlyMap<string, number> = new Map()
 const ANY_RE = new RegExp(`(?::\\s*a` + `ny\\b|\\bas\\s+a` + `ny\\b|<a` + `ny>|Array<\\s*a` + `ny\\s*>|Record<[^,>\\n]+,\\s*a` + `ny\\s*>|\\ba` + `ny\\s*\\[\\])`, 'g')
 const SUPPRESS_RE = /^\s*\/\/\s*(@ts-ignore|@ts-nocheck)\b/gm
 const stripCode = (s: string): string => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, ' ')

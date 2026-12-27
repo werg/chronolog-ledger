@@ -50,7 +50,7 @@ export interface Asking {
   readonly rows?: readonly RowFrom[]
   readonly pays?: readonly Pays[]
   readonly lays?: number
-  readonly units?: number
+  readonly fuel?: number
 }
 /** Whose word something is on: that of a key, which signs, or of a thing, which is asked. */
 export type Party = Uint8Array | Asking
@@ -103,7 +103,7 @@ export interface IntentPlan {
   readonly rules?: Uint8Array | null
 }
 /** As much as most programs need. */
-export const DEFAULT_ASK_UNITS = 4_000
+export const DEFAULT_ASK_FUEL = 200
 
 /** The statements of a plan: those people signed, then its findings, which nobody signs. */
 const allStatements = (ledger: LedgerId, plan: IntentPlan): readonly SignedStatement[] => [...plan.statements ?? [],
@@ -155,7 +155,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     const maxGives = a.maxGives == null ? null : [...a.maxGives].sort((x, y) => compareBytes(x.of, y.of))
     const forSigners = a.forSigners == null ? null : unique(a.forSigners, toHex).sort(compareBytes)
     return { thing: a.thing, program: a.program, laws: a.laws ?? null, nextLaws: a.nextLaws ?? null, instead: a.instead ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
-      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS, maxGives, forSigners }
+      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), fuel: a.fuel ?? DEFAULT_ASK_FUEL, maxGives, forSigners }
   })
   const at = plan.once?.at ?? asked.find(a => a.decides)?.thing ?? signers[0] ?? enters
   if (!plan.once?.id || !at) throw new TypeError('intent: nothing says what it carries out once')
@@ -202,7 +202,7 @@ export function signDrawn(ledger: Pick<LedgerTerms, 'author'>, { body, ...carrie
 /** The bytes of the entry that a plan makes, with room for everybody's signature: what is still missing then is as long as this. */
 export function unsignedPayload(ledger: Pick<LedgerTerms, 'author'>, { body, evidence, ...carried }: Drawn): Uint8Array {
   const intent = { body, signatures: body.signers.map(who => is(ledger.author, who) ? null : new Uint8Array(3309)) }
-  return Payload.encode({ pays: null, transaction: Transaction.encode({ intent, ...carried }), evidence })
+  return Payload.encode({ transaction: Transaction.encode({ intent, ...carried }), evidence })
 }
 /** `payload`: in the form that the type defines. */
 export function signStatement<T>(ledger: LedgerId, typeId: Uint8Array, form: codec.Codec<T>, payload: T, signers: readonly Signer[]): SignedStatement {

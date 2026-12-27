@@ -10,7 +10,7 @@ import {
   alice, answer, bob, carol, coin, encode, fixed, give, has, leanRows, LEDGER, named, obedient, oracle,
   Scenario, tell, times, type Plan,
 } from './ledger-fixtures.js'
-import { alike, inModule, Program } from './rust-oracle.js'
+import { inRunner } from './runner.js'
 
 const days = (n: number): RowTerms['until'] => ({ kind: 'days', number: BigInt(n) })
 const openTerms = (of: Uint8Array, more: Partial<RowTerms> = {}): RowTerms => ({
@@ -21,15 +21,11 @@ function checkParity(scenarios: readonly Scenario[]) {
   const lean = leanRows(scenarios)
   for (const [i, s] of scenarios.entries()) {
     expect(named(s, lean[i]!.map(({ code }) => ({ code })))).toEqual(named(s, s.steps.map(x => ({ code: x.expected }))))
-    const wasm = inModule('run', s.request()) as { code: string; stage: number; root: string }[]
-    expect(named(s, wasm.map(({ code, stage, root }) => ({ code: code === 'accepted' ? code : `${code}@${stage}`, root }))))
-      .toEqual(named(s, lean[i]!.map(({ code, root }) => ({ code, root }))))
-    const did = alike(s.request())
-    expect(did.messages).toBeGreaterThan(0)
+    inRunner(s)
   }
 }
 
-describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean parity)', () => {
+describe('next-generation kernel primitives (in the runner of a replica, on plain rows and in Lean)', () => {
   it('enforces Ask.maxGives spend ceilings and surfaces them in canonical review', () => {
     const usd = coin(alice, 'usd'), gold = coin(alice, 'gold')
     const CHEST = fixed(77)
@@ -131,7 +127,7 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
     expect(kitRev.asks[0]!.maxGives).toEqual(cap)
   }, 120_000)
 
-  it('splits multi-lane laid rows with exact conservation across Rust native, Wasm, and Lean', () => {
+  it('splits multi-lane laid rows with exact conservation in all of them', () => {
     const usd = coin(alice, 'usd')
     const s = new Scenario('multi-lane rows', {
       programs: [obedient.bytes],
@@ -317,42 +313,6 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
     checkParity([s])
   }, 120_000)
 
-  it('declares about.adopts and handles adopt migration messages cleanly in Wasm', () => {
-    const p = new Program()
-    const about = asRecord(decodeLedgerCbor(p.call(encode({ kind: 'about' }))))
-    expect(about.kind).toEqual({ tag: 'text', value: 'about' })
-    expect(about.adopts?.tag).toBe('array')
-    expect(about.adopts!.tag === 'array' ? about.adopts!.items : null).toEqual([])
-
-    const cfg = LedgerConfig.encode(ledgerConfig({ maxFuel: 4_000_000n, programs: 'open', checkable: null }))
-    const currentModule = fixed(9)
-    const topicRoot = fixed(42)
-    const place = { log: LEDGER.logId, domain: LEDGER.domainId, creator: alice.principalId, module: currentModule }
-    const topic = { name: `account/${toHex(alice.principalId)}`, root: topicRoot, keys: [] }
-
-    const adopt = (from: Uint8Array, config: Uint8Array = cfg) =>
-      asRecord(decodeLedgerCbor(p.call(encode({ kind: 'adopt', place, config, from, was: cfg, topic }))))
-    const refused = (resp: ReturnType<typeof adopt>) => {
-      expect(resp.kind).toEqual({ tag: 'text', value: 'refused' })
-      expect(resp.code).toEqual({ tag: 'text', value: 'PROGRAM_NOT_ADOPTED' })
-    }
-
-    // 1. A topic of this very module passes through with its root
-    const okResp = adopt(currentModule)
-    expect(okResp.kind).toEqual({ tag: 'text', value: 'done' })
-    const topicsOut = okResp.topics?.tag === 'array' ? okResp.topics.items.map(asRecord) : []
-    expect(topicsOut.length).toBe(1)
-    expect(topicsOut[0]!.root).toEqual({ tag: 'bytes', value: topicRoot })
-
-    // 2. An earlier module, whose rows this one does not read as they are, and an unknown one are refused
-    const earlier = Uint8Array.from(Buffer.from('233319a73dd49cef9669cf2cf863cc38778fb116bc3c24eee8d0dd63278cf481', 'hex'))
-    refused(adopt(earlier))
-    refused(adopt(fixed(99)))
-
-    // 3. A malformed target config is refused
-    refused(adopt(currentModule, encode({})))
-  })
-
   it('has the same start in Rust and Lean, whether a genesis names the creator and its things or says their ids', () => {
     const program = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), PROGRAM = contentRef(program)
     const place = { logId: fixed(55), domainId: 'native-genesis', creator: bob.principalId }
@@ -385,7 +345,7 @@ describe('next-generation kernel primitives (Rust native ↔ Rust Wasm ↔ Lean 
       resources: [{ ...baseResource, issuer: GenesisName.thing(7) }],
     }
 
-    const said = oracle(['genesis'], [named, concrete, unknown].map(g =>
+    const said = oracle('genesis', [named, concrete, unknown].map(g =>
       encode([place.logId, place.domainId, place.creator, encodeGenesis(g)]))) as { code: string; root?: string }[]
     expect(said[0]!.code).toBe('accepted')
     expect(said[0]!.root).toBe(said[1]!.root)

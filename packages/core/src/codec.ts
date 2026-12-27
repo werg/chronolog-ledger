@@ -39,8 +39,8 @@ export const publicKey = sized(1952)
 export const value = new Codec<CborVal>(v => v, v => v)
 /** Bytes that are themselves canonical ledger CBOR. */
 export const canonical = where(raw, b => { decodeLedgerCbor(b); return true }, 'not canonical')
-/** The id of a domain, as Chronolog allows one: 1 to 128 characters. */
-export const domainId = where(str, s => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(s), 'invalid domain id')
+/** Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log. At most 86 characters, so that `admitted/` and 64 of hex fit after it: a log makes no longer topic than 160. */
+export const domainId = where(str, s => s === '/' || s.length <= 86 && /^(?!\.\.?(?:\/|$))[A-Za-z0-9._-]{1,64}(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]{1,64})*$/u.test(s), 'invalid domain id')
 
 export function where<T>(of: Codec<T>, holds: (x: T) => boolean, why: string): Codec<T> {
   const check = (x: T) => { if (!holds(x)) throw new TypeError(why); return x }

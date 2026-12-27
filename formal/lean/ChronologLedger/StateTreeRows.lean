@@ -1,10 +1,10 @@
 import ChronologLedger.StateTreeSound
-import ChronologLedger.TopicTree
+import ChronologLedger.Tables
 
 /-!
 # Rows in a state tree
 
-What a path in the tree of a ledger's topics says of its rows (`RowIs`, `row_sound`), whoever shows it. With that the tree is a
+What a path in the tree of a ledger's rows says of them (`RowIs`, `row_sound`), whoever shows it. With that the tree is a
 commitment that can be believed (`sound`), which is all that the rules and the disputes ask of it.
 -/
 
@@ -175,78 +175,195 @@ theorem pieces_enough (n : Nat) : n ≤ piecesOf n * pieceBytes := by
   simp only [piecesOf, pieceBytes]
   omega
 
-theorem bytesVal_inj {a b : ByteArray} {t : Tree} (ha : treeOf hash (bytesVal a) none = .ok t) (hb : treeOf hash (bytesVal b) none = .ok t) : a = b := by
-  have long : ∀ {b : ByteArray} {t : Tree}, treeOf hash (.long .bytes b) none = .ok t →
-      t = .top .bytes b.size (listOf (depth (piecesOf b.size)) ((cutPieces (piecesOf b.size) b).map Tree.piece)) := by
-    intro b t h
-    simp only [treeOf] at h
-    obtain ⟨u, hu, h⟩ := bind_eq h
-    cases h
-    unfold longTree at hu
-    split at hu
-    · cases hu
-    unfold closeTop at hu
-    simp only [List.length_map, cutPieces_length] at hu
-    split at hu <;> cases hu
-    rfl
-  unfold bytesVal at ha hb
-  split at ha <;> split at hb
-  · simp only [treeOf, cover] at ha hb
-    cases ha
-    have := Tree.value.inj (Except.ok.inj hb)
-    exact (head_inj (m := 2) (m' := 2) (by omega) (by omega) (by simp only [pieceBytes] at *; omega) (by simp only [pieceBytes] at *; omega) this).2.2.symm
-  · have := long hb
-    simp only [treeOf, cover] at ha
-    cases ha; cases this
-  · have := long ha
-    simp only [treeOf, cover] at hb
-    cases hb; cases this
-  · have same := (long ha).symm.trans (long hb)
-    injection same with _ size root
-    rw [size] at root
-    have la : (cutPieces (piecesOf b.size) a).length = piecesOf b.size := cutPieces_length _ _
-    have lb : (cutPieces (piecesOf b.size) b).length = piecesOf b.size := cutPieces_length _ _
-    refine cut_back (piecesOf b.size) (by rw [size]; exact pieces_enough _) (pieces_enough _) (List.ext_getElem (by rw [la, lb]) fun i hx hy => ?_)
-    have enough := depth_enough (piecesOf b.size)
-    have ga := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) a).map Tree.piece) (i := i) (by simpa using hx) (by simpa [la] using enough)
-    have gb := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) b).map Tree.piece) (i := i) (by simpa using hy) (by simpa [lb] using enough)
-    rw [root, gb] at ga
-    simpa using (Except.ok.inj ga).symm
+theorem long_tree {kind : Kind} {b : ByteArray} {t : Tree} (h : treeOf hash (.long kind b) none = .ok t) :
+    t = .top kind b.size (listOf (depth (piecesOf b.size)) ((cutPieces (piecesOf b.size) b).map Tree.piece)) := by
+  simp only [treeOf] at h
+  obtain ⟨u, hu, h⟩ := bind_eq h
+  cases h
+  unfold longTree at hu
+  split at hu
+  · cases hu
+  unfold closeTop at hu
+  simp only [List.length_map, cutPieces_length] at hu
+  split at hu <;> cases hu
+  rfl
 
-theorem bytesStep_inj {a b : ByteArray} (h : bytesStep a = bytesStep b) : a = b := (split_bytes h rfl).2
-theorem textStep_inj {a b : String} (h : textStep a = textStep b) : a = b := String.toByteArray_inj.mp (split_bytes h rfl).2
+theorem long_inj {kind kind' : Kind} {a b : ByteArray} {t : Tree} (ha : treeOf hash (.long kind a) none = .ok t) (hb : treeOf hash (.long kind' b) none = .ok t) : kind = kind' ∧ a = b := by
+  have same := (long_tree ha).symm.trans (long_tree hb)
+  injection same with k size root
+  refine ⟨k, ?_⟩
+  rw [size] at root
+  have la : (cutPieces (piecesOf b.size) a).length = piecesOf b.size := cutPieces_length _ _
+  have lb : (cutPieces (piecesOf b.size) b).length = piecesOf b.size := cutPieces_length _ _
+  refine cut_back (piecesOf b.size) (by rw [size]; exact pieces_enough _) (pieces_enough _) (List.ext_getElem (by rw [la, lb]) fun i hx hy => ?_)
+  have enough := depth_enough (piecesOf b.size)
+  have ga := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) a).map Tree.piece) (i := i) (by simpa using hx) (by simpa [la] using enough)
+  have gb := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) b).map Tree.piece) (i := i) (by simpa using hy) (by simpa [lb] using enough)
+  rw [root, gb] at ga
+  simpa using (Except.ok.inj ga).symm
 
-/-- What is built of a map has at each entry's place what is built of its value. -/
-theorem member_there {kvs : List (ByteArray × Val)} {t : Tree} (h : treeOf blake (.map kvs) none = .ok t) {k : ByteArray} {v : Val} (m : (k, v) ∈ kvs) :
-    ∃ u, t.member blake k = .ok (some u) ∧ treeOf blake v none = .ok u := by
-  obtain ⟨x, hx, yes, no, once⟩ := member_built blake_size h k
-  cases x with
-  | none => exact absurd rfl (no rfl k v m)
-  | some u =>
-    obtain ⟨k', v', m', same, built⟩ := yes u rfl
-    cases once_same once m m' same.symm
-    exact ⟨u, hx, built⟩
+/-! ## A row can be told from its value -/
 
-/-! ## Maps of trees that stand already -/
+private theorem head_size (m n : Nat) : (headBytes m n).size = if n < 24 then 1 else if n < 256 then 2 else if n < 65536 then 3 else if n < 2^32 then 5 else 9 := by
+  have two : ∀ (x : UInt8) (w : Nat), (ByteArray.empty.push x ++ bigEndian w n).size = 1 + w := fun x w => by
+    rw [ByteArray.size_append, bigEndian_size]; rfl
+  unfold headBytes
+  by_cases h0 : n < 24
+  · simp only [h0, ↓reduceIte]; rfl
+  by_cases h1 : n < 256
+  · simp only [h0, h1, ↓reduceIte, two]
+  by_cases h2 : n < 65536
+  · simp only [h0, h1, h2, ↓reduceIte, two]
+  by_cases h3 : n < 2^32 <;> simp only [h0, h1, h2, h3, ↓reduceIte, two]
 
-theorem mapM_all {α β : Type} {f : α → Read β} : ∀ {xs : List α} {ys : List β}, xs.mapM f = .ok ys →
-    (∀ y ∈ ys, ∃ x ∈ xs, f x = .ok y) ∧ ∀ x ∈ xs, ∃ y ∈ ys, f x = .ok y
-  | [], ys, h => by simp only [List.mapM_nil, pure, Except.pure, Except.ok.injEq] at h; subst h; simp
-  | x :: xs, ys, h => by
-    rw [List.mapM_cons] at h
-    obtain ⟨y, hy, h⟩ := bind_eq h
-    obtain ⟨rest, hr, h⟩ := bind_eq h
-    cases h
-    obtain ⟨one, two⟩ := mapM_all hr
-    refine ⟨fun z hz => ?_, fun z hz => ?_⟩
-    · rcases List.mem_cons.mp hz with rfl | hz
-      · exact ⟨x, List.mem_cons_self, hy⟩
-      · obtain ⟨w, hw, e⟩ := one z hz; exact ⟨w, List.mem_cons_of_mem _ hw, e⟩
-    · rcases List.mem_cons.mp hz with rfl | hz
-      · exact ⟨y, List.mem_cons_self, hy⟩
-      · obtain ⟨w, hw, e⟩ := two z hz; exact ⟨w, List.mem_cons_of_mem _ hw, e⟩
+theorem numberBytes_inj {a b : Nat} (h : numberBytes a = numberBytes b) : a = b := by
+  have cons (m n : Nat) : headBytes m n = headBytes m n ++ ByteArray.empty := (ByteArray.append_empty).symm
+  unfold numberBytes at h
+  split at h <;> split at h
+  · rename_i ha hb
+    rw [cons 0 a, cons 0 b] at h
+    exact (head_inj (by decide) (by decide) ha hb h).2.1
+  · rename_i ha _
+    rw [cons 0 a] at h
+    exact absurd (head_inj (by decide) (by decide) ha (by decide) h).1 (by decide)
+  · rename_i _ hb
+    rw [cons 0 b] at h
+    exact absurd (head_inj (by decide) (by decide) (by decide) hb h).1 (by decide)
+  · have rest := (head_inj (by decide) (by decide) (by decide) (by decide) h).2.2
+    generalize wa : a.log2 / 8 + 1 = w at rest
+    generalize wb : b.log2 / 8 + 1 = w' at rest
+    have size := congrArg ByteArray.size rest
+    simp only [ByteArray.size_append, head_size, bigEndian_size] at size
+    have e : w = w' := by
+      repeat' split at size
+      all_goals omega
+    subst e
+    have digits := congrArg fromBigEndian (split_bytes rest rfl).2
+    have fits : ∀ n : Nat, n.log2 / 8 + 1 = w → n < 256 ^ w := fun n hn => by
+      have := Nat.lt_log2_self (n := n)
+      refine Nat.lt_of_lt_of_le this ?_
+      rw [show (256 : Nat) = 2 ^ 8 from rfl, ← Nat.pow_mul]
+      exact Nat.pow_le_pow_right (by decide) (by omega)
+    rwa [fromBigEndian_bigEndian, fromBigEndian_bigEndian, Nat.mod_eq_of_lt (fits a wa), Nat.mod_eq_of_lt (fits b wb)] at digits
 
-theorem lookup_member {α : Type} {p : Digest32} : ∀ {xs : List (Digest32 × α)} {x : α}, lookup p xs = some x → (p, x) ∈ xs
+private theorem number_no_bytes {n : Nat} {b : ByteArray} (small : b.size ≤ pieceBytes) : numberBytes n ≠ headBytes 2 b.size ++ b := by
+  intro h
+  have lt : b.size < 2 ^ 64 := by simp only [pieceBytes] at small; omega
+  unfold numberBytes at h
+  split at h
+  · rename_i hn
+    rw [← ByteArray.append_empty (b := headBytes 0 n)] at h
+    exact absurd (head_inj (by decide) (by decide) hn lt h).1 (by decide)
+  · exact absurd (head_inj (by decide) (by decide) (by decide) lt h).1 (by decide)
+
+theorem _root_.ChronologLedger.Cell.val_inj {a b : Cell} (h : a.val = b.val) : a = b := by
+  have plain : ∀ {x y : ByteArray}, x.size ≤ pieceBytes → y.size ≤ pieceBytes → headBytes 2 x.size ++ x = headBytes 2 y.size ++ y → x = y := fun hx hy h =>
+    (head_inj (m := 2) (m' := 2) (by decide) (by decide) (by simp only [pieceBytes] at hx; omega) (by simp only [pieceBytes] at hy; omega) h).2.2
+  cases a with
+  | bytes x => cases b with
+    | bytes y =>
+      unfold Cell.val at h
+      simp only at h
+      split at h <;> split at h
+      · rename_i hx hy; rw [plain hx hy (Val.plain.inj h)]
+      · cases h
+      · cases h
+      · rw [(Val.long.inj h).2]
+    | amount n =>
+      unfold Cell.val at h
+      simp only at h
+      split at h
+      · rename_i hx; exact absurd (Val.plain.inj h).symm (number_no_bytes hx)
+      · cases h
+  | amount m => cases b with
+    | bytes y =>
+      unfold Cell.val at h
+      simp only at h
+      split at h
+      · rename_i hy; exact absurd (Val.plain.inj h) (number_no_bytes hy)
+      · cases h
+    | amount n => rw [numberBytes_inj (Val.plain.inj h)]
+
+theorem _root_.ChronologLedger.Cell.val_leaf (c : Cell) : (∃ b, c.val = .plain b) ∨ ∃ b, c.val = .long .bytes b := by
+  cases c with
+  | bytes b =>
+    unfold Cell.val
+    simp only
+    split
+    · exact .inl ⟨_, rfl⟩
+    · exact .inr ⟨_, rfl⟩
+  | amount n => exact .inl ⟨_, rfl⟩
+
+/-- Whatever has the tree of a row is that row. -/
+theorem cell_told {c : Cell} {v : Val} {t : Tree} (hv : treeOf hash v none = .ok t) (hc : treeOf hash c.val none = .ok t) : v = c.val := by
+  have top : ∀ {kind : Kind} {n : Nat} {root t : Tree}, closeTop kind n root = .ok t → t = .top kind n root := fun h => by
+    unfold closeTop at h; split at h <;> cases h; rfl
+  have inside : ∀ {t : Tree}, (∃ xs, treeOf hash (.list xs) none = .ok t) ∨ (∃ kvs, treeOf hash (.map kvs) none = .ok t) →
+      ∃ kind n root, t = .top kind n root ∧ kind ≠ .bytes := by
+    rintro t (⟨xs, h⟩ | ⟨kvs, h⟩)
+    · simp only [treeOf] at h
+      obtain ⟨_, _, h⟩ := bind_eq h
+      obtain ⟨u, hu, h⟩ := bind_eq h
+      cases h; exact ⟨_, _, _, top hu, by decide⟩
+    · simp only [treeOf] at h
+      obtain ⟨_, _, h⟩ := bind_eq h
+      obtain ⟨_, _, h⟩ := bind_eq h
+      obtain ⟨u, hu, h⟩ := bind_eq h
+      cases h; exact ⟨_, _, _, top hu, by decide⟩
+  rcases c.val_leaf with ⟨b, e⟩ | ⟨b, e⟩ <;> rw [e] at hc ⊢
+  · simp only [treeOf, cover] at hc
+    cases hc
+    cases v with
+    | plain a => simp only [treeOf, cover] at hv; rw [Tree.value.inj (Except.ok.inj hv)]
+    | long k a => cases long_tree hv
+    | list xs => obtain ⟨_, _, _, e, _⟩ := inside (.inl ⟨xs, hv⟩); cases e
+    | map kvs => obtain ⟨_, _, _, e, _⟩ := inside (.inr ⟨kvs, hv⟩); cases e
+  · cases v with
+    | plain a => simp only [treeOf, cover] at hv; cases hv; cases long_tree hc
+    | long k a => obtain ⟨rfl, rfl⟩ := long_inj hv hc; rfl
+    | list xs => obtain ⟨_, _, _, e, no⟩ := inside (.inl ⟨xs, hv⟩); cases e.symm.trans (long_tree hc); exact absurd rfl no
+    | map kvs => obtain ⟨_, _, _, e, no⟩ := inside (.inr ⟨kvs, hv⟩); cases e.symm.trans (long_tree hc); exact absurd rfl no
+
+/-! ## What stands at a path of a value -/
+
+/-- What a value has one step on. -/
+def Val.member (step : ByteArray) : Val → Option Val
+  | .map kvs => lookup step kvs
+  | .list xs => (stepIndex step).bind (xs[·]?)
+  | _ => none
+def Val.at : Val → List ByteArray → Option Val
+  | v, [] => some v
+  | v, step :: rest => (v.member step).bind (·.at rest)
+
+mutual
+/-- The steps of all maps in a value. -/
+def Val.steps : Val → List ByteArray
+  | .plain _ | .long _ _ => []
+  | .list xs => itemSteps xs
+  | .map kvs => memberSteps kvs
+def itemSteps : List Val → List ByteArray
+  | [] => []
+  | v :: vs => v.steps ++ itemSteps vs
+def memberSteps : List (ByteArray × Val) → List ByteArray
+  | [] => []
+  | (k, v) :: kvs => k :: (v.steps ++ memberSteps kvs)
+end
+
+theorem memberSteps_in {k : ByteArray} {v : Val} : ∀ {kvs : List (ByteArray × Val)}, (k, v) ∈ kvs → k ∈ memberSteps kvs ∧ ∀ x ∈ v.steps, x ∈ memberSteps kvs
+  | (k', v') :: kvs, m => by
+    simp only [memberSteps, List.mem_cons, List.mem_append]
+    rcases List.mem_cons.mp m with e | m
+    · cases e; exact ⟨.inl rfl, fun x hx => .inr (.inl hx)⟩
+    · have := memberSteps_in m
+      exact ⟨.inr (.inr this.1), fun x hx => .inr (.inr (this.2 x hx))⟩
+theorem itemSteps_in {v : Val} : ∀ {xs : List Val}, v ∈ xs → ∀ x ∈ v.steps, x ∈ itemSteps xs
+  | v' :: xs, m, x, hx => by
+    simp only [itemSteps, List.mem_append]
+    rcases List.mem_cons.mp m with rfl | m
+    · exact .inl hx
+    · exact .inr (itemSteps_in m x hx)
+
+theorem lookup_member {α : Type} {p : ByteArray} : ∀ {xs : List (ByteArray × α)} {x : α}, lookup p xs = some x → (p, x) ∈ xs
   | [], _, h => by cases h
   | (q, y) :: xs, x, h => by
     simp only [lookup] at h
@@ -254,237 +371,249 @@ theorem lookup_member {α : Type} {p : Digest32} : ∀ {xs : List (Digest32 × �
     · rename_i e; cases h; cases e; exact List.mem_cons_self
     · exact List.mem_cons_of_mem _ (lookup_member h)
 
-/-- A map of whole trees is one, and at each of its places is what was put there, and nothing anywhere else. -/
-theorem mapTree_built {ms : List (ByteArray × Tree)} {t : Tree} (h : mapTree ms = .ok t) (all : ∀ m ∈ ms, Whole false m.2) :
-    Whole false t ∧ (∀ m ∈ ms, t.member blake m.1 = .ok (some m.2)) ∧
-    ∀ step, ∃ x, t.member blake step = .ok x ∧ ∀ u, x = some u → ∃ k, (k, u) ∈ ms ∧ blake (.key k) = blake (.key step) := by
-  unfold mapTree at h
-  obtain ⟨root, hr, h⟩ := bind_eq h
-  have entries : ∀ e ∈ ms.map (fun (step, t) => (blake (.key step), t)), Entry false [] e := by
-    intro e he
-    obtain ⟨m, hm, rfl⟩ := List.mem_map.mp he
-    exact ⟨blake_size _, agrees_nil _, all m hm⟩
-  obtain ⟨part, perm⟩ := mapOf_keeps 256 (turns := []) rfl entries hr
-  have whole := closeTop_map (hid := false) (root := root) (by
-    cases e : root.isEmpty with
-    | false => exact part.1 e
-    | true => rw [isEmpty_true e]; rfl) part.2 (by simp [countFits, part.places.2.2, perm.length_eq]) h
-  have get : ∀ step, t.member blake step = .ok (lookup (blake (.key step)) (ms.map fun (step, t) => (blake (.key step), t))) := by
-    intro step
-    unfold closeTop at h
-    split at h <;> cases h
-    exact mapOf_get 256 (turns := []) rfl entries hr (agrees_nil _)
-  have once := mapOf_once _ hr
-  refine ⟨whole, fun m hm => ?_, fun step => ⟨_, get step, fun u hu => ?_⟩⟩
-  · rw [get]
-    have mem := List.mem_map_of_mem (f := fun ((step, t) : ByteArray × Tree) => (blake (.key step), t)) hm
-    cases e : lookup (blake (.key m.1)) (ms.map fun (step, t) => (blake (.key step), t)) with
-    | none => exact absurd (List.mem_map_of_mem (f := Prod.fst) mem) (lookup_none.mp e)
-    | some u => rw [(Prod.mk.inj (once_same once (lookup_member e) mem rfl)).2]
-  · obtain ⟨m, hm, e⟩ := List.mem_map.mp (lookup_member hu)
-    obtain ⟨p, rfl⟩ := Prod.mk.inj e
-    exact ⟨m.1, hm, p⟩
-
-/-! ## Rows, topics and their trees -/
-
-theorem rowTree_whole {v : Row} {t : Tree} (h : rowTree v = .ok t) : Whole false t := by
+theorem Val.member_steps {v w : Val} {step : ByteArray} (h : v.member step = some w) : ∀ x ∈ w.steps, x ∈ v.steps := by
   cases v with
-  | bytes b => exact treeOf_keeps (s := none) blake_size _ h
-  | marks rows => exact treeOf_keeps (s := none) blake_size _ h
-  | record b =>
-    simp only [rowTree] at h
-    split at h <;> cases h
-    rename_i size
-    exact ⟨by simp [Tree.fits, size, Place.open_], rfl⟩
+  | map kvs => exact (memberSteps_in (lookup_member h)).2
+  | list xs =>
+    simp only [Val.member] at h
+    obtain ⟨i, _, h⟩ := Option.bind_eq_some_iff.mp h
+    exact itemSteps_in (List.mem_of_getElem? h)
+  | _ => cases h
 
-/-- The steps inside a row that is a map. -/
-def _root_.ChronologLedger.Row.steps : Row → List ByteArray
-  | .marks rows => rows.map fun (k, _) => bytesStep k
-  | _ => []
+theorem itemsOf_get {xs : List Val} : ∀ {i : Nat} {ts : List Tree}, itemsOf hash xs i none = .ok ts →
+    ts.length = xs.length ∧ ∀ (j : Nat) (hj : j < xs.length) (hj' : j < ts.length), treeOf hash xs[j] none = .ok ts[j] := by
+  induction xs with
+  | nil => intro i ts h; simp only [itemsOf] at h; cases h; exact ⟨rfl, fun j hj => absurd hj (by simp)⟩
+  | cons v vs ih =>
+    intro i ts h
+    simp only [itemsOf] at h
+    obtain ⟨t, ht, h⟩ := bind_eq h
+    obtain ⟨rest, hr, h⟩ := bind_eq h
+    cases h
+    obtain ⟨len, all⟩ := ih hr
+    refine ⟨by simp [len], fun j hj hj' => ?_⟩
+    cases j with
+    | zero => exact ht
+    | succ j => simpa using all j (by simpa using hj) (by simpa using hj')
 
-private theorem marks_in {xs ys : List (ByteArray × ByteArray)} {t : Tree} (hx : rowTree (.marks xs) = .ok t) (hy : rowTree (.marks ys) = .ok t)
-    (step : ∀ a ∈ Row.steps (.marks xs), ∀ b ∈ Row.steps (.marks ys), blake (.key b) = blake (.key a) → b = a) : ∀ x ∈ xs, x ∈ ys := by
-  rintro ⟨k, v⟩ m
-  have hx : treeOf blake (.map (xs.map fun (k, v) => (bytesStep k, bytesVal v))) none = .ok t := hx
-  have hy : treeOf blake (.map (ys.map fun (k, v) => (bytesStep k, bytesVal v))) none = .ok t := hy
-  obtain ⟨u, at_, built⟩ := member_there hx (List.mem_map_of_mem (f := fun (x : ByteArray × ByteArray) => (bytesStep x.1, bytesVal x.2)) m)
-  obtain ⟨x, hx, yes, _⟩ := member_built blake_size hy (bytesStep k)
-  cases at_.symm.trans hx
-  obtain ⟨_, _, entry, same, built'⟩ := yes u rfl
-  obtain ⟨⟨k', v'⟩, there, e⟩ := List.mem_map.mp entry
-  cases e
-  have k_ : k' = k := bytesStep_inj (step (bytesStep k) (List.mem_map.mpr ⟨(k, v), m, rfl⟩) (bytesStep k') (List.mem_map.mpr ⟨(k', v'), there, rfl⟩) same)
-  have v_ : v = v' := bytesVal_inj built built'
-  rw [v_, ← k_]
-  exact there
-
-/-- Rows with one tree say the same. -/
-theorem rowTree_same {a b : Row} {t : Tree} (ha : rowTree a = .ok t) (hb : rowTree b = .ok t)
-    (step : ∀ x ∈ a.steps, ∀ y ∈ b.steps, blake (.key x) = blake (.key y) → x = y) : a.Same b := by
-  have kind : ∀ {b : ByteArray} {t : Tree}, rowTree (.bytes b) = .ok t → (∃ c, t = .value c) ∨ ∃ n r, t = .top .bytes n r := by
-    intro b t h
-    simp only [rowTree, bytesVal] at h
-    split at h <;> simp only [treeOf] at h
-    · cases h; exact .inl ⟨_, rfl⟩
-    · obtain ⟨u, hu, h⟩ := bind_eq h
-      cases h
+/-- What is built of a value has at a step just what is built of what the value has there. -/
+theorem member_of_value (wide : ∀ b, (hash b).size = 32) {v : Val} {t : Tree} (h : treeOf hash v none = .ok t) (step : ByteArray)
+    (apart : ∀ k ∈ v.steps, hash (.key k) = hash (.key step) → k = step) :
+    (v.member step = none ∧ t.member hash step = .ok none) ∨
+    ∃ w u, v.member step = some w ∧ t.member hash step = .ok (some u) ∧ treeOf hash w none = .ok u := by
+  cases v with
+  | plain b => simp only [treeOf, cover] at h; cases h; exact .inl ⟨rfl, rfl⟩
+  | long k b =>
+    have := long_tree h
+    subst this
+    refine .inl ⟨rfl, ?_⟩
+    have : k = .text ∨ k = .bytes := by
+      simp only [treeOf] at h
+      obtain ⟨u, hu, _⟩ := bind_eq h
       unfold longTree at hu
       split at hu
       · cases hu
-      unfold closeTop at hu
-      split at hu <;> cases hu
-      exact .inr ⟨_, _, rfl⟩
-  have map : ∀ {xs : List (ByteArray × ByteArray)} {t : Tree}, rowTree (.marks xs) = .ok t → ∃ n r, t = .top .map n r := by
-    intro xs t h
-    simp only [rowTree, treeOf] at h
-    obtain ⟨_, _, h⟩ := bind_eq h
-    obtain ⟨_, _, h⟩ := bind_eq h
+      · rename_i no; exact Classical.not_not.mp fun k => no (.inl k)
+    rcases this with rfl | rfl <;> rfl
+  | list xs =>
+    simp only [treeOf] at h
+    obtain ⟨items, hi, h⟩ := bind_eq h
     obtain ⟨u, hu, h⟩ := bind_eq h
     cases h
     unfold closeTop at hu
     split at hu <;> cases hu
-    exact ⟨_, _, rfl⟩
-  have rec_ : ∀ {c : ByteArray} {t : Tree}, rowTree (.record c) = .ok t → t = .record c := by
-    intro c t h; simp only [rowTree] at h; split at h <;> cases h; rfl
-  cases a with
-  | bytes x =>
-    cases b with
-    | bytes y => exact congrArg Row.bytes (bytesVal_inj ha hb)
-    | record y => rcases kind ha with ⟨_, rfl⟩ | ⟨_, _, rfl⟩ <;> cases rec_ hb
-    | marks ys => obtain ⟨_, _, e⟩ := map hb; rcases kind ha with ⟨_, rfl⟩ | ⟨_, _, rfl⟩ <;> cases e
-  | record x =>
-    cases rec_ ha
-    cases b with
-    | bytes y => rcases kind hb with ⟨_, e⟩ | ⟨_, _, e⟩ <;> cases e
-    | record y => cases rec_ hb; rfl
-    | marks ys => obtain ⟨_, _, e⟩ := map hb; cases e
-  | marks xs =>
-    cases b with
-    | bytes y => obtain ⟨_, _, e⟩ := map ha; rcases kind hb with ⟨_, rfl⟩ | ⟨_, _, rfl⟩ <;> cases e
-    | record y => cases rec_ hb; obtain ⟨_, _, e⟩ := map ha; cases e
-    | marks ys => exact fun x => ⟨marks_in ha hb (fun a ma b mb e => (step a ma b mb e.symm).symm) x, marks_in hb ha (fun a ma b mb e => step b mb a ma e) x⟩
+    obtain ⟨len, all⟩ := itemsOf_get hi
+    simp only [Tree.member, Tree.bare, bareMember, Val.member]
+    cases stepIndex step with
+    | none => exact .inl ⟨rfl, rfl⟩
+    | some i =>
+      by_cases inside : i < items.length
+      · have inside' : i < xs.length := len ▸ inside
+        refine .inr ⟨xs[i], items[i], by simp [inside'], ?_, all i inside' inside⟩
+        simp only [inside, ↓reduceIte, listOf_get (depth items.length) inside (depth_enough _), Except.map]
+      · exact .inl ⟨by simp; omega, by simp only [inside, ↓reduceIte]⟩
+  | map kvs =>
+    obtain ⟨x, hx, yes, no, once⟩ := member_built wide h step
+    cases x with
+    | none =>
+      refine .inl ⟨lookup_none.mpr fun m => ?_, hx⟩
+      obtain ⟨⟨k, w⟩, there, rfl⟩ := List.mem_map.mp m
+      exact no rfl k w there rfl
+    | some u =>
+      obtain ⟨k, w, m, same, built⟩ := yes u rfl
+      have is := apart k (memberSteps_in m).1 same
+      subst is
+      refine .inr ⟨w, u, ?_, hx, built⟩
+      show lookup k kvs = some w
+      cases e : lookup k kvs with
+      | none => exact absurd (List.mem_map_of_mem (f := Prod.fst) m) (lookup_none.mp e)
+      | some w' =>
+        have := once_same once (lookup_member e) m rfl
+        cases this; rfl
 
-private theorem topic_built {rows : List (ByteArray × Row)} {t : Tree} (h : topicTree rows = .ok t) :
-    Whole false t ∧ (∀ k v, (k, v) ∈ rows → ∃ u, t.member blake (bytesStep k) = .ok (some u) ∧ rowTree v = .ok u) ∧
-    ∀ step, ∃ x, t.member blake step = .ok x ∧ ∀ u, x = some u → ∃ k v, (k, v) ∈ rows ∧ blake (.key (bytesStep k)) = blake (.key step) ∧ rowTree v = .ok u := by
-  unfold topicTree at h
-  obtain ⟨ms, hm, h⟩ := bind_eq h
-  obtain ⟨from_, into⟩ := mapM_all hm
-  have one : ∀ {x : ByteArray × Row} {y : ByteArray × Tree}, (do return (bytesStep x.1, ← rowTree x.2) : Read (ByteArray × Tree)) = .ok y → y.1 = bytesStep x.1 ∧ rowTree x.2 = .ok y.2 := by
-    intro x y h
-    obtain ⟨u, hu, h⟩ := bind_eq h
-    cases h; exact ⟨rfl, hu⟩
-  obtain ⟨whole, there, only_⟩ := mapTree_built h fun m hm => by
-    obtain ⟨x, _, e⟩ := from_ m hm; exact rowTree_whole (one e).2
-  refine ⟨whole, fun k v m => ?_, fun step => ?_⟩
-  · obtain ⟨y, hy, e⟩ := into _ m
-    have := one (x := (k, v)) e
-    exact ⟨y.2, this.1 ▸ there y hy, this.2⟩
-  · obtain ⟨x, hx, yes⟩ := only_ step
-    refine ⟨x, hx, fun u hu => ?_⟩
-    obtain ⟨k, m, same⟩ := yes u hu
-    obtain ⟨z, hz, e⟩ := from_ _ m
-    have := one e
-    exact ⟨z.1, z.2, hz, by rw [← this.1]; exact same, this.2⟩
+theorem whole_opened {t : Tree} (h : t.whole = true) : t.opened = .ok t := by
+  cases t <;> first | rfl | (simp [Tree.whole] at h)
 
-private theorem topics_built {tables : Tables} {t : Tree} (h : topicsTree tables = .ok t) :
-    Whole false t ∧ (∀ name rows, (name, rows) ∈ tables → rows ≠ [] → ∃ u, t.member blake (textStep name) = .ok (some u) ∧ topicTree rows = .ok u) ∧
-    ∀ step, ∃ x, t.member blake step = .ok x ∧ ∀ u, x = some u → ∃ name rows, (name, rows) ∈ tables ∧ blake (.key (textStep name)) = blake (.key step) ∧ topicTree rows = .ok u := by
-  unfold topicsTree at h
-  obtain ⟨ms, hm, h⟩ := bind_eq h
-  obtain ⟨from_, into⟩ := mapM_all hm
-  have one : ∀ {x : String × List (ByteArray × Row)} {y : ByteArray × Tree}, (do return (textStep x.1, ← topicTree x.2) : Read (ByteArray × Tree)) = .ok y → y.1 = textStep x.1 ∧ topicTree x.2 = .ok y.2 := by
-    intro x y h
-    obtain ⟨u, hu, h⟩ := bind_eq h
-    cases h; exact ⟨rfl, hu⟩
-  obtain ⟨whole, there, only_⟩ := mapTree_built h fun m hm => by
-    obtain ⟨x, _, e⟩ := from_ m hm; exact (topic_built (one e).2).1
-  refine ⟨whole, fun name rows m some_ => ?_, fun step => ?_⟩
-  · obtain ⟨y, hy, e⟩ := into (name, rows) (List.mem_filter.mpr ⟨m, by simpa using some_⟩)
-    have := one (x := (name, rows)) e
-    exact ⟨y.2, this.1 ▸ there y hy, this.2⟩
-  · obtain ⟨x, hx, yes⟩ := only_ step
-    refine ⟨x, hx, fun u hu => ?_⟩
-    obtain ⟨k, m, same⟩ := yes u hu
-    obtain ⟨z, hz, e⟩ := from_ _ m
-    have := one e
-    exact ⟨z.1, z.2, (List.mem_filter.mp hz).1, by rw [← this.1]; exact same, this.2⟩
+/-- **What is built of a value has at each path what is built of what the value has there**, and nothing where that has nothing. -/
+theorem at_built (wide : ∀ b, (hash b).size = 32) (path : List ByteArray) : ∀ {v : Val} {t : Tree}, treeOf hash v none = .ok t →
+    (∀ k ∈ v.steps, ∀ step ∈ path, hash (.key k) = hash (.key step) → k = step) →
+    (v.at path = none ∧ t.at hash path = .ok none) ∨ ∃ w u, v.at path = some w ∧ t.at hash path = .ok (some u) ∧ treeOf hash w none = .ok u := by
+  induction path with
+  | nil =>
+    intro v t h _
+    exact .inr ⟨v, t, rfl, by simp only [Tree.at, whole_opened (treeOf_keeps wide v h).2, Except.map], h⟩
+  | cons step rest ih =>
+    intro v t h apart
+    rcases member_of_value wide h step (fun k hk => apart k hk step List.mem_cons_self) with ⟨a, b⟩ | ⟨w, u, a, b, built⟩
+    · exact .inl ⟨by simp only [Val.at, a, Option.bind_none], by simp only [Tree.at, b, bind, Except.bind]⟩
+    · have := ih built fun k hk s hs => apart k (Val.member_steps a k hk) s (List.mem_cons_of_mem _ hs)
+      simpa only [Val.at, a, Option.bind_some, Tree.at, b, bind, Except.bind] using this
 
-/-- **The topics' tree is a state** as the theorems on trees ask for one. -/
-theorem topics_state {tables : Tables} {t : Tree} (h : topicsTree tables = .ok t) : t.good = true ∧ t.whole = true :=
-  have := (topics_built h).1
-  ⟨this.good, this.2⟩
+theorem at_blocks : ∀ {path : List ByteArray} {t u : Tree}, t.at hash path = .ok (some u) → ∀ x ∈ u.blocks hash, x ∈ t.blocks hash
+  | [], t, u, h => by
+    simp only [Tree.at] at h
+    obtain ⟨w, hw, e⟩ := map_eq h
+    cases e
+    have : t = u := by cases t <;> cases hw <;> rfl
+    exact this ▸ fun _ => id
+  | step :: rest, t, u, h => by
+    simp only [Tree.at] at h
+    obtain ⟨x, hx, h⟩ := bind_eq h
+    cases x with
+    | none => cases h
+    | some next => exact fun x hx' => member_blocks hx x (at_blocks h x hx')
+
+/-! ## Rows and the value they make -/
+
+theorem mem_below {rows : StateRows} {step : ByteArray} {rest : List ByteArray} {c : Cell} : (rest, c) ∈ rowsBelow step rows ↔ (step :: rest, c) ∈ rows := by
+  unfold rowsBelow
+  rw [List.mem_filterMap]
+  constructor
+  · rintro ⟨⟨path, cell⟩, m, h⟩
+    cases path with
+    | nil => cases h
+    | cons first more =>
+      simp only at h
+      split at h
+      · rename_i e; cases h; subst e; exact m
+      · cases h
+  · intro m; exact ⟨_, m, by simp⟩
+
+theorem lookup_each {α : Type} (g : ByteArray → α) (step : ByteArray) (xs : List ByteArray) : lookup step (xs.map fun x => (x, g x)) = if step ∈ xs then some (g step) else none := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, lookup, ih, List.mem_cons]
+    by_cases e : x = step
+    · simp [e]
+    · simp [e, Ne.symm e]
+
+/-- At the path of a row is that row and at any other none, however many steps the paths have. -/
+theorem nest_at (depth : Nat) : ∀ {rows : StateRows}, (∀ r ∈ rows, r.1 ≠ [] ∧ r.1.length ≤ depth) → (∀ r ∈ rows, ∀ q ∈ rows, r.1 <+: q.1 → r = q) →
+    ∀ {path : List ByteArray}, path ≠ [] → ∀ c : Cell, (nest depth rows).at path = some c.val ↔ (path, c) ∈ rows := by
+  have leaf : ∀ (c : Cell) (s : ByteArray), c.val.member s = none := fun c s => by
+    rcases c.val_leaf with ⟨b, e⟩ | ⟨b, e⟩ <;> rw [e] <;> rfl
+  have map : ∀ d rows, ∃ kvs, nest d rows = .map kvs := fun d rows => by cases d <;> exact ⟨_, rfl⟩
+  induction depth with
+  | zero =>
+    intro rows steps _ path some_ c
+    have : (path, c) ∉ rows := fun m => by
+      have := steps _ m
+      exact this.1 (List.length_eq_zero_iff.mp (Nat.le_zero.mp this.2))
+    cases path with
+    | nil => exact absurd rfl some_
+    | cons s rest => simp [nest, Val.at, Val.member, lookup, this]
+  | succ depth ih =>
+    intro rows steps apart path some_ c
+    cases path with
+    | nil => exact absurd rfl some_
+    | cons s rest =>
+    simp only [nest, Val.at, Val.member, lookup_each, List.mem_eraseDups]
+    rcases Decidable.em (s ∈ rows.filterMap (·.1.head?)) with there | there
+    rotate_left
+    · simp only [there, ↓reduceIte, Option.bind_none, reduceCtorEq, false_iff]
+      exact fun m => there (List.mem_filterMap.mpr ⟨_, m, rfl⟩)
+    simp only [there, ↓reduceIte, Option.bind_some]
+    cases e : ends (rowsBelow s rows) with
+    | some cell =>
+      obtain ⟨⟨p, cell'⟩, found, same⟩ := Option.map_eq_some_iff.mp e
+      cases same
+      have empty := List.find?_some found
+      have mem := List.mem_of_find?_eq_some found
+      cases p with
+      | cons => simp at empty
+      | nil =>
+      have mem := mem_below.mp mem
+      cases rest with
+      | nil =>
+        simp only [Val.at, Option.some.injEq]
+        constructor
+        · intro h; rw [← Cell.val_inj h]; exact mem
+        · intro m; cases apart _ mem _ m (List.prefix_refl _); rfl
+      | cons t rest =>
+        simp only [Val.at, leaf, Option.bind_none, reduceCtorEq, false_iff]
+        intro m
+        have := apart _ mem _ m (by simp)
+        cases this
+    | none =>
+      have none_ : ∀ c, ([], c) ∉ rowsBelow s rows := fun c m => by
+        have := List.find?_eq_none.mp (Option.map_eq_none_iff.mp e) _ m
+        simp at this
+      cases rest with
+      | nil =>
+        obtain ⟨kvs, e⟩ := map depth (rowsBelow s rows)
+        simp only [Val.at, e, Option.some.injEq]
+        constructor
+        · intro h; rcases c.val_leaf with ⟨b, e⟩ | ⟨b, e⟩ <;> rw [e] at h <;> cases h
+        · intro m; exact absurd (mem_below.mpr m) (none_ c)
+      | cons t rest =>
+        refine (ih (rows := rowsBelow s rows) (fun r m => ?_) (fun r m q n pre => ?_) (by simp) c).trans mem_below
+        · obtain ⟨p, d⟩ := r
+          have := (steps _ (mem_below.mp m)).2
+          refine ⟨fun e => ?_, by simpa using this⟩
+          simp only at e
+          subst e
+          exact none_ d m
+        · obtain ⟨p, d⟩ := r; obtain ⟨p', d'⟩ := q
+          have := apart _ (mem_below.mp m) _ (mem_below.mp n) (by simpa using pre)
+          cases this; rfl
+
+theorem row_at {rows : StateRows} (laid : Laid rows) {path : List ByteArray} (some_ : path ≠ []) {value : Option Cell} (h : (stateOf rows).at path = value.map Cell.val) : RowIs rows path value := by
+  cases value with
+  | some c => exact (nest_at 3 laid.steps laid.apart some_ c).mp h
+  | none =>
+    intro m
+    obtain ⟨⟨_, c⟩, there, rfl⟩ := List.mem_map.mp m
+    cases ((nest_at 3 laid.steps laid.apart some_ c).mpr there).symm.trans h
 
 /-! ## A row and its path -/
 
-/-- The steps of all rows, each hashed for its place in the tree. -/
-def stepInputs (tables : Tables) : List (Use × ByteArray) :=
-  (tables.flatMap fun (name, rows) => textStep name :: rows.flatMap fun (k, v) => bytesStep k :: v.steps).map (Use.key, ·)
-def pathInputs (topic : String) (key : ByteArray) : List (Use × ByteArray) := [(.key, textStep topic), (.key, bytesStep key)]
-def rowInputs : Option Row → List (Use × ByteArray)
-  | some v => v.steps.map (Use.key, ·) ++ match rowTree v with
+/-- What a witness must show for a row: at its path is the tree of `value`, or there is nothing. -/
+def showsRow (root : Digest32) (witness : ByteArray) (limits : WitnessLimits) (path : List ByteArray) (value : Option Cell) : Read Tree := do
+  let w ← openWitness root witness limits
+  match ← w.at blake path, value with
+  | none, none => return w
+  | some shown, some c =>
+    if shown.digest blake = (← treeOf blake c.val none).digest blake then return w else throw (.witness "another row")
+  | _, _ => throw (.witness "another row")
+
+/-- Steps, each hashed for its place in the tree. -/
+def stepInputs (steps : List ByteArray) : List (Use × ByteArray) := steps.map (Use.key, ·)
+def rowInputs : Option Cell → List (Use × ByteArray)
+  | some c => match treeOf blake c.val none with
     | .ok t => t.inputs
     | .error _ => []
   | none => []
 
-theorem NoCollision.step {xs : List (Use × ByteArray)} (apart : NoCollision xs) {a b : ByteArray} (ha : (Use.key, a) ∈ xs) (hb : (Use.key, b) ∈ xs)
-    (e : blake (.key a) = blake (.key b)) : a = b := (Prod.mk.inj (apart.apart _ ha _ hb e)).2
 theorem NoCollision.less {xs ys : List (Use × ByteArray)} (apart : NoCollision ys) (sub : ∀ x ∈ xs, x ∈ ys) : NoCollision xs :=
   ⟨fun x hx y hy => apart.apart x (sub x hx) y (sub y hy), fun x hx => apart.notEmpty x (sub x hx)⟩
+theorem NoCollision.step {steps : List ByteArray} (apart : NoCollision (stepInputs steps)) {a b : ByteArray} (ha : a ∈ steps) (hb : b ∈ steps)
+    (e : blake (.key a) = blake (.key b)) : a = b := (Prod.mk.inj (apart.apart _ (List.mem_map_of_mem ha) _ (List.mem_map_of_mem hb) e)).2
 
-private theorem steps_in {tables : Tables} {name : String} {rows : List (ByteArray × Row)} (m : (name, rows) ∈ tables) :
-    (Use.key, textStep name) ∈ stepInputs tables ∧ ∀ {k v}, (k, v) ∈ rows → (Use.key, bytesStep k) ∈ stepInputs tables ∧ ∀ x ∈ Row.steps v, (Use.key, x) ∈ stepInputs tables :=
-  ⟨List.mem_map_of_mem (List.mem_flatMap.mpr ⟨_, m, List.mem_cons_self⟩), fun r =>
-    ⟨List.mem_map_of_mem (List.mem_flatMap.mpr ⟨_, m, List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨_, r, List.mem_cons_self⟩)⟩), fun _ hx =>
-      List.mem_map_of_mem (List.mem_flatMap.mpr ⟨_, m, List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨_, r, List.mem_cons_of_mem _ hx⟩)⟩)⟩⟩
-
-/-- What the tree of topics has at a row's place is that row's tree, and there is nothing only where there is no row. -/
-private theorem at_row {tables : Tables} {t : Tree} (built : topicsTree tables = .ok t) {topic : String} {key : ByteArray}
-    (apart : NoCollision (stepInputs tables ++ pathInputs topic key)) :
-    (t.at blake [textStep topic, bytesStep key] = .ok none ∧ RowIs tables topic key none) ∨
-    ∃ rows v u inner, (topic, rows) ∈ tables ∧ (key, v) ∈ rows ∧ rowTree v = .ok u ∧ t.member blake (textStep topic) = .ok (some inner) ∧
-      inner.member blake (bytesStep key) = .ok (some u) ∧ t.at blake [textStep topic, bytesStep key] = .ok (some u) := by
-  have step : ∀ {a b : ByteArray}, (Use.key, a) ∈ stepInputs tables → (Use.key, b) ∈ pathInputs topic key → blake (.key a) = blake (.key b) → a = b :=
-    fun ha hb => apart.step (List.mem_append_left _ ha) (List.mem_append_right _ hb)
-  obtain ⟨_, there, found⟩ := topics_built built
-  -- A row that is there is on this way
-  have way : ∀ rows, (topic, rows) ∈ tables → ∀ v, (key, v) ∈ rows → ∃ inner u, t.member blake (textStep topic) = .ok (some inner) ∧ inner.member blake (bytesStep key) = .ok (some u) := by
-    intro rows m v r
-    obtain ⟨inner, at_, b⟩ := there topic rows m (List.ne_nil_of_mem r)
-    obtain ⟨u, hu, _⟩ := (topic_built b).2.1 key v r
-    exact ⟨inner, u, at_, hu⟩
-  obtain ⟨x, hx, yes⟩ := found (textStep topic)
-  cases x with
-  | none =>
-    refine .inl ⟨by simp only [Tree.at, hx]; rfl, fun rows m k => ?_⟩
-    obtain ⟨⟨_, v⟩, r, rfl⟩ := List.mem_map.mp k
-    obtain ⟨_, _, at_, _⟩ := way rows m v r
-    cases hx.symm.trans at_
-  | some inner =>
-    obtain ⟨name, rows, m, same, b⟩ := yes inner rfl
-    cases textStep_inj (step (steps_in m).1 (by simp [pathInputs]) same)
-    obtain ⟨y, hy, yes⟩ := (topic_built b).2.2 (bytesStep key)
-    cases y with
-    | none =>
-      refine .inl ⟨by simp only [Tree.at, hx, hy, bind, Except.bind], fun rows m k => ?_⟩
-      obtain ⟨⟨_, v⟩, r, rfl⟩ := List.mem_map.mp k
-      obtain ⟨_, _, at_, below⟩ := way rows m v r
-      cases hx.symm.trans at_
-      cases hy.symm.trans below
-    | some u =>
-      obtain ⟨k, v, r, same, hv⟩ := yes u rfl
-      cases bytesStep_inj (step ((steps_in m).2 r).1 (by simp [pathInputs]) same)
-      refine .inr ⟨rows, v, u, inner, m, r, hv, hx, hy, ?_⟩
-      have whole := rowTree_whole hv
-      have open_ : u.opened = .ok u := by
-        cases u <;> first | rfl | (have := whole.2; simp [Tree.whole] at this)
-      simp only [Tree.at, hx, hy, bind, Except.bind, open_, Except.map]
-
-/-- **A row a witness shows is a row of the state**, and one it shows to be missing is missing, in all topics whose
-    tree has this root. -/
-theorem row_sound {root : Digest32} {witness : ByteArray} {limits : WitnessLimits} {topic : String} {key : ByteArray} {value : Option Row} {w t : Tree} {tables : Tables}
-    (shown : showsRow root witness limits topic key value = .ok w) (built : topicsTree tables = .ok t) (rooted : t.digest blake = root)
-    (apart : NoCollision (w.inputs ++ t.inputs ++ rowInputs value ++ stepInputs tables ++ pathInputs topic key)) : RowIs tables topic key value := by
+/-- What a witness shows at a path is what every state with this root has there. -/
+theorem value_sound {root : Digest32} {witness : ByteArray} {limits : WitnessLimits} {path : List ByteArray} {value : Option Cell} {w t : Tree} {v : Val}
+    (shown : showsRow root witness limits path value = .ok w) (built : treeOf blake v none = .ok t) (rooted : t.digest blake = root)
+    (apart : NoCollision (w.inputs ++ t.inputs ++ rowInputs value ++ stepInputs (v.steps ++ path))) : v.at path = value.map Cell.val := by
   unfold showsRow at shown
   obtain ⟨w', opened, shown⟩ := bind_eq shown
   obtain ⟨x, read, shown⟩ := bind_eq shown
@@ -499,117 +628,125 @@ theorem row_sound {root : Digest32} {witness : ByteArray} {limits : WitnessLimit
       rfl
   subst is
   obtain ⟨gw, rw_⟩ := opened_ok opened
-  obtain ⟨gt, wt⟩ := topics_state built
-  obtain ⟨u, hw, ht⟩ := merge_good gw gt (rw_.trans rooted.symm) ((apart.less fun x hx => by simp only [List.mem_append] at hx ⊢; exact .inl (.inl (.inl hx))).nodes gw gt)
-  cases ht.of_whole wt
-  have there := at_shows [textStep topic, bytesStep key] hw
+  have whole := treeOf_keeps (s := none) blake_size v built
+  obtain ⟨u, hw, ht⟩ := merge_good gw whole.good (rw_.trans rooted.symm) ((apart.less fun x hx => by simp only [List.mem_append] at hx ⊢; exact .inl (.inl hx)).nodes gw whole.good)
+  cases ht.of_whole whole.2
+  have there := at_shows path hw
   rw [read] at there
-  obtain ⟨y, whole, found⟩ := there
-  rcases at_row built (apart.less fun x hx => by simp only [List.mem_append] at hx ⊢; rcases hx with h | h <;> simp [h]) (topic := topic) (key := key) with
-    ⟨no, none_⟩ | ⟨rows, v', u, inner, m, r, hv, m1, m2, at_⟩
-  · cases no.symm.trans whole
+  obtain ⟨y, have_, found⟩ := there
+  have steps : NoCollision (stepInputs (v.steps ++ path)) := apart.less fun x hx => List.mem_append_right _ hx
+  rcases at_built blake_size path built (fun k hk s hs => steps.step (List.mem_append_left _ hk) (List.mem_append_right _ hs)) with ⟨no, at_⟩ | ⟨v', u, is, at_, hv⟩
+  · cases at_.symm.trans have_
     obtain ⟨found, _⟩ := found
     cases found
     cases value with
     | some v => cases shown
-    | none => exact none_
-  · cases at_.symm.trans whole
+    | none => exact no
+  · cases at_.symm.trans have_
     obtain ⟨found, _⟩ := found
     cases found with
     | some part =>
     cases value with
     | none => cases shown
-    | some v =>
+    | some c =>
       obtain ⟨row, hrow, shown⟩ := bind_eq shown
       split at shown
       · rename_i same
-        have g1 := rowTree_whole hv
-        have g2 := rowTree_whole hrow
+        have g1 := treeOf_keeps (s := none) blake_size _ hv
+        have g2 := treeOf_keeps (s := none) blake_size _ hrow
         have equal : u = row := by
           refine one_root_one_state g1.good g2.good g1.2 g2.2 (part.digest.symm.trans same) (apart.less fun x hx => ?_)
           simp only [List.mem_append] at hx ⊢
           rcases hx with hx | hx
           · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
-            exact .inl (.inl (.inl (.inr (List.mem_map_of_mem (f := Block.bytes) (member_blocks m1 y (member_blocks m2 y hy))))))
-          · refine .inl (.inl (.inr ?_))
-            simp only [rowInputs, hrow, List.mem_append]; exact .inr hx
+            exact .inl (.inl (.inr (List.mem_map_of_mem (f := Block.bytes) (at_blocks at_ y hy))))
+          · refine .inl (.inr ?_)
+            simp only [rowInputs, hrow]; exact hx
         subst equal
-        refine ⟨rows, v', m, r, rowTree_same hv hrow fun x hx y hy => apart.step ?_ ?_⟩
-        · exact List.mem_append_left _ (List.mem_append_right _ (((steps_in m).2 r).2 x hx))
-        · refine List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ ?_))
-          simp only [rowInputs, List.mem_append]; exact .inl (List.mem_map_of_mem hy)
+        rw [is, cell_told hv hrow]; rfl
       · cases shown
+
+/-- **A row a witness shows is a row of the state**, and one it shows to be missing is missing, in all states of rows with this root. -/
+theorem row_sound {root : Digest32} {witness : ByteArray} {limits : WitnessLimits} {path : List ByteArray} {value : Option Cell} {w t : Tree} {rows : StateRows} (laid : Laid rows) (some_ : path ≠ [])
+    (shown : showsRow root witness limits path value = .ok w) (built : treeOf blake (stateOf rows) none = .ok t) (rooted : t.digest blake = root)
+    (apart : NoCollision (w.inputs ++ t.inputs ++ rowInputs value ++ stepInputs ((stateOf rows).steps ++ path))) : RowIs rows path value :=
+  row_at laid some_ (value_sound shown built rooted apart)
 
 /-! ## One root, one ledger -/
 
-private theorem row_moves {a b : Tables} {t : Tree} (ha : topicsTree a = .ok t) (hb : topicsTree b = .ok t) (apart : NoCollision (stepInputs a ++ stepInputs b))
-    {topic : String} {key : ByteArray} {v : Row} (h : RowIs a topic key (some v)) : RowIs b topic key (some v) := by
-  obtain ⟨rows, w, hr, hw, same⟩ := h
-  have path : ∀ x ∈ pathInputs topic key, x ∈ stepInputs a := by
-    intro x hx
-    simp only [pathInputs, List.mem_cons, List.not_mem_nil, or_false] at hx
-    rcases hx with rfl | rfl
-    · exact (steps_in hr).1
-    · exact ((steps_in hr).2 hw).1
-  obtain ⟨_, thereA, _⟩ := topics_built ha
-  obtain ⟨inner, m1, bi⟩ := thereA topic rows hr (List.ne_nil_of_mem hw)
-  obtain ⟨u, m2, hu⟩ := (topic_built bi).2.1 key w hw
-  rcases at_row hb (topic := topic) (key := key) (apart.less fun x hx => by
-    rcases List.mem_append.mp hx with h | h
-    · exact List.mem_append_right _ h
-    · exact List.mem_append_left _ (path x h)) with ⟨no, _⟩ | ⟨rows', w', u', inner', m, r, hv, m1', m2', _⟩
-  · have whole := rowTree_whole hu
-    have open_ : u.opened = .ok u := by cases u <;> first | rfl | (have := whole.2; simp [Tree.whole] at this)
-    simp only [Tree.at, m1, m2, bind, Except.bind, open_, Except.map] at no
-    cases no
-  · cases m1.symm.trans m1'
-    cases m2.symm.trans m2'
-    refine ⟨rows', w', m, r, (rowTree_same hv hu fun x hx y hy => apart.step ?_ ?_).trans same⟩
-    · exact List.mem_append_right _ (((steps_in m).2 r).2 x hx)
-    · exact List.mem_append_left _ (((steps_in hr).2 hw).2 y hy)
-
-/-- **Topics with one root have the same rows.** -/
-theorem one_root_one_ledger {a b : Tables} {t u : Tree} (ha : topicsTree a = .ok t) (hb : topicsTree b = .ok u) (same : t.digest blake = u.digest blake)
-    (apart : NoCollision (t.inputs ++ u.inputs ++ stepInputs a ++ stepInputs b)) (topic : String) (key : ByteArray) (value : Option Row) :
-    RowIs a topic key value ↔ RowIs b topic key value := by
-  obtain ⟨g, w⟩ := topics_state ha
-  obtain ⟨g', w'⟩ := topics_state hb
-  cases one_root_one_state g g' w w' same (apart.less fun x hx => List.mem_append_left _ (List.mem_append_left _ hx))
-  have ab := fun {v} => @row_moves a b t ha hb (apart.less fun x hx => by simp only [List.mem_append] at hx ⊢; rcases hx with h | h <;> simp [h]) topic key v
-  have ba := fun {v} => @row_moves b a t hb ha (apart.less fun x hx => by simp only [List.mem_append] at hx ⊢; rcases hx with h | h <;> simp [h]) topic key v
-  have gone : ∀ {a b : Tables}, (∀ {v}, RowIs b topic key (some v) → RowIs a topic key (some v)) → RowIs a topic key none → RowIs b topic key none := fun back no rows hr hk => by
-    obtain ⟨⟨_, v⟩, hv, rfl⟩ := List.mem_map.mp hk
-    obtain ⟨rows', w, hr', hw, _⟩ := back ⟨rows, v, hr, hv, .refl v⟩
-    exact no rows' hr' (List.mem_map.mpr ⟨_, hw, rfl⟩)
+/-- **States with one root have the same rows.** -/
+theorem one_root_one_ledger {a b : StateRows} (la : Laid a) (lb : Laid b) {t u : Tree} (ha : treeOf blake (stateOf a) none = .ok t) (hb : treeOf blake (stateOf b) none = .ok u)
+    (same : t.digest blake = u.digest blake) {path : List ByteArray} (some_ : path ≠ []) (apart : NoCollision (t.inputs ++ u.inputs ++ stepInputs ((stateOf a).steps ++ (stateOf b).steps ++ path)))
+    (value : Option Cell) : RowIs a path value ↔ RowIs b path value := by
+  have ga := treeOf_keeps (s := none) blake_size _ ha
+  have gb := treeOf_keeps (s := none) blake_size _ hb
+  cases one_root_one_state ga.good gb.good ga.2 gb.2 same (apart.less fun x hx => List.mem_append_left _ hx)
+  have steps : NoCollision (stepInputs ((stateOf a).steps ++ (stateOf b).steps ++ path)) := apart.less fun x hx => List.mem_append_right _ hx
+  have moves : ∀ {a b : StateRows}, Laid a → Laid b → treeOf blake (stateOf a) none = .ok t → treeOf blake (stateOf b) none = .ok t →
+      NoCollision (stepInputs ((stateOf a).steps ++ path)) → NoCollision (stepInputs ((stateOf b).steps ++ path)) → ∀ c, (path, c) ∈ a → (path, c) ∈ b := by
+    intro a b la lb ha hb na nb c m
+    have there := (nest_at 3 la.steps la.apart some_ c).mpr m
+    refine (nest_at 3 lb.steps lb.apart some_ c).mp ?_
+    rcases at_built blake_size path ha (fun k hk s hs => na.step (List.mem_append_left _ hk) (List.mem_append_right _ hs)) with ⟨no, _⟩ | ⟨v, u, is, at_, hv⟩
+    · cases there.symm.trans no
+    cases there.symm.trans is
+    rcases at_built blake_size path hb (fun k hk s hs => nb.step (List.mem_append_left _ hk) (List.mem_append_right _ hs)) with ⟨_, no⟩ | ⟨v, u', is', at', hv'⟩
+    · cases at_.symm.trans no
+    cases at_.symm.trans at'
+    exact is'.trans (congrArg some (cell_told hv' hv))
+  have na : NoCollision (stepInputs ((stateOf a).steps ++ path)) := steps.less fun x hx => by
+    simp only [stepInputs, List.map_append, List.mem_append] at hx ⊢; rcases hx with h | h <;> simp [h]
+  have nb : NoCollision (stepInputs ((stateOf b).steps ++ path)) := steps.less fun x hx => by
+    simp only [stepInputs, List.map_append, List.mem_append] at hx ⊢; rcases hx with h | h <;> simp [h]
+  have ab := moves la lb ha hb na nb
+  have ba := moves lb la hb ha nb na
   cases value with
-  | some v => exact ⟨ab, ba⟩
-  | none => exact ⟨gone ba, gone ab⟩
+  | some c => exact ⟨ab c, ba c⟩
+  | none =>
+    refine ⟨fun no m => ?_, fun no m => ?_⟩ <;> obtain ⟨⟨_, c⟩, there, rfl⟩ := List.mem_map.mp m
+    · exact no (List.mem_map_of_mem (f := Prod.fst) (ba c there))
+    · exact no (List.mem_map_of_mem (f := Prod.fst) (ab c there))
 
 /-! ## The commitment -/
 
-/-- All that is hashed when a witness is checked for a row, and for the tree of the topics. -/
-def rowHashed (limits : WitnessLimits) (tables : Tables) (root : Digest32) (topic : String) (key : ByteArray) (value : Option Row) (witness : ByteArray) : List (Use × ByteArray) :=
-  (match showsRow root witness limits topic key value with
+/-- What a reader's refusal is called where only that it refused matters. -/
+def Err.text : Err → String
+  | .missing _ => "tree:missing"
+  | .witness _ => "tree:witness"
+  | .edit _ => "tree:edit"
+  | .value _ => "tree:value"
+
+/-- The state tree of the rows, for witnesses within `limits`. -/
+def commitment (limits : WitnessLimits) : Commitment where
+  rootOf rows := if Laid rows then ((treeOf blake (stateOf rows) none).map (·.digest blake)).mapError Err.text else .error "state:places"
+  shows root path value witness := ((showsRow root witness limits path value).map fun _ => ()).mapError Err.text
+
+/-- All that is hashed when a witness is checked for a row, and for the tree of the rows. -/
+def rowHashed (limits : WitnessLimits) (rows : StateRows) (root : Digest32) (path : List ByteArray) (value : Option Cell) (witness : ByteArray) : List (Use × ByteArray) :=
+  (match showsRow root witness limits path value with
     | .ok w => w.inputs
     | .error _ => []) ++
-  (match topicsTree tables with
+  (match treeOf blake (stateOf rows) none with
     | .ok t => t.inputs
-    | .error _ => []) ++ rowInputs value ++ stepInputs tables ++ pathInputs topic key
+    | .error _ => []) ++ rowInputs value ++ stepInputs ((stateOf rows).steps ++ path)
 
 /-- **The state tree is a commitment that can be believed**: what its check accepts is so in every state with that root, unless two
     of the things hashed for them have one hash. -/
 def sound (limits : WitnessLimits) : (commitment limits).Sound where
-  Apart tables root topic key value witness := NoCollision (rowHashed limits tables root topic key value witness)
-  sound {tables root topic key value witness} h is apart := by
+  Apart rows root path value witness := NoCollision (rowHashed limits rows root path value witness)
+  sound {rows root path value witness} some_ h is apart := by
     simp only [commitment] at h is
-    cases shown : showsRow root witness limits topic key value with
+    by_cases laid : Laid rows
+    case neg => rw [ite_eq_right laid] at is; cases is
+    rw [ite_eq_left laid] at is
+    cases shown : showsRow root witness limits path value with
     | error => rw [shown] at h; cases h
     | ok w =>
-      cases built : topicsTree tables with
+      cases built : treeOf blake (stateOf rows) none with
       | error => rw [built] at is; cases is
       | ok t =>
         rw [built] at is
-        refine row_sound shown built (Except.ok.inj is) ?_
+        refine row_sound laid some_ shown built (Except.ok.inj is) ?_
         simpa only [rowHashed, shown, built] using apart
 
 end ChronologLedger.StateTree

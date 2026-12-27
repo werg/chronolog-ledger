@@ -2,7 +2,7 @@ import ChronologLedger.Review
 import ChronologLedger.SupplyHistory
 
 /-!
-# What freezing does, and what it can't do (Spec 13 §12)
+# What freezing does, and what it can't do (Spec 13 §6)
 
 What somebody frozen has of an asset doesn't get less (`frozen_keeps`) and stays free of terms (`frozen_stays`), so the freezer can't take it either. Only the
 asset's freezer freezes and releases (`frozen_by_freezer`), and an asset whose id says that there is none is never frozen for anybody (`frozen_is_marked`).
@@ -59,8 +59,8 @@ theorem frozen_stays {t : Go} (ht : t ∈ a.settled.takes) {x : RowSource} {r : 
 /-- **What a frozen account has doesn't get less.** -/
 theorem frozen_keeps (good : Good s) {k : AccountKey} (can : canFreeze k.2 = true) (is : (look s.frozen k).isSome = true) :
     balanceOf s.accounts k ≤ balanceOf a.next.accounts k := by
-  have moved := (accounts_exact h good k).1
-  have d := accepted_deals h
+  have moved := (accounts_exact (carried h) good k).1
+  have d := carried_deals (carried h)
   suffices back : takenOut tx.body.sources a.settled.takes k ≤ paidIn a.loaded.rows a.settled.takes k by omega
   have one : ∀ t ∈ a.settled.takes, paidInto (t.drawn tx.body.sources) k ≤ paidInto (t.credits a.loaded.rows) k := by
     intro t ht
@@ -69,7 +69,7 @@ theorem frozen_keeps (good : Good s) {k : AccountKey} (can : canFreeze k.2 = tru
     · rename_i j from_
       by_cases e : j = k
       · subst e
-        have sized := (accepted_sized h).sources _ (List.mem_of_getElem? from_)
+        have sized := (accepted_sized (carried h)).sources _ (List.mem_of_getElem? from_)
         obtain ⟨r, row, load⟩ := d.rests.row from_
         simp only [loadRow, Except.ok.injEq] at load
         have holder : holderOf r = j := by
@@ -108,7 +108,7 @@ private theorem frozen_changes {k : AccountKey} (new : look a.next.frozen k ≠ 
     simp only [bind_ok, require_ok, Except.ok.injEq] at ok
     obtain ⟨_, says, _, _, e⟩ := ok
     refine ⟨f, hf, by rw [← is, ← e], d, who, ?_, freezer, says⟩
-    rw [definition_next h]
+    rw [definition_next (carried h)]
     unfold checkSupply at supply
     split at supply
     · cases supply
@@ -124,13 +124,13 @@ theorem frozen_by_freezer {k : AccountKey} (new : look a.next.frozen k ≠ look 
   obtain ⟨f, hf, key, d, who, known, freezer, says⟩ := frozen_changes h new
   refine ⟨f, hf, key, d, who, known, freezer, ?_⟩
   rcases of_decide_eq_true says with signs | ⟨x, hx, is, once⟩
-  · exact .inl (signers_signed h _ signs)
-  · exact .inr ⟨x, hx, is, (answered_by_its_program h hx).1, once⟩
+  · exact .inl (signers_signed (carried h) _ signs)
+  · exact .inr ⟨x, hx, is, (answered_by_its_program (carried h) hx).1, once⟩
 
 /-- **What nobody can freeze, its id says**: whether somebody is frozen changes only for what has the mark. -/
 theorem frozen_is_marked {k : AccountKey} (new : look a.next.frozen k ≠ look s.frozen k) : canFreeze k.2 = true := by
   obtain ⟨f, hf, rfl, d, who, known, freezer, _⟩ := frozen_changes h new
-  have long := (accepted_sized h).freezes f hf
+  have long := (accepted_sized (carried h)).freezes f hf
   have is : d.resourceId = f.of_.resourceId := by
     rw [LedgerState.definition?] at known
     simpa using List.find?_some known

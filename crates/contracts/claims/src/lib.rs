@@ -1,6 +1,6 @@
 //! Lets claims go about here on what a vault keeps on another ledger. All claims there can ever be are made once, for this thing, as many as the vault may hold.
 //! It lets go what a deposit says, and whoever leaves gives theirs back. So more than was deposited is never about, and nobody can make any.
-use bridge::{row_of, said, shown, Deposit, Exit, Peer, IN, OUT};
+use bridge::{row_of, shown, Deposit, Exit, Peer, IN, OUT};
 use contract::{choice, decode, record, Amount, Goes, Id, Look, MintedBy, No, Question, Yes, MALFORMED};
 
 record! { Book {
@@ -38,7 +38,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             let (entered, None) = q.own::<u64>(&key)? else { return Err(MALFORMED) };
             let x = shown(q)?;
             b.peer.sees(q, x)?;
-            let d: Deposit = decode(said(x, &b.vault, &key)?).map_err(|_| MALFORMED)?;
+            let d: Deposit = decode(b.peer.said(x, &b.vault, &key)?).map_err(|_| MALFORMED)?;
             yes.give(q.mine(&b.asset)?, d.amount.low(), Goes::One { id: d.to });
             yes.put(entered, &1u64);
         }
@@ -55,7 +55,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             let (row, Some(_)) = q.own::<Exit>(&key)? else { return Err(MALFORMED) };
             let x = shown(q)?;
             b.peer.sees(q, x)?;
-            said(x, &b.vault, &key)?;
+            b.peer.said(x, &b.vault, &key)?;
             yes.drop(row);
         }
         _ => return Err(MALFORMED),

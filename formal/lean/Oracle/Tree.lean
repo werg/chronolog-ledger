@@ -1,5 +1,4 @@
 import ChronologLedger.GenesisForm
-import ChronologLedger.TopicTree
 import ChronologLedger.StateTreeJudge
 import Lean.Data.Json
 import Std.Data.HashMap
@@ -51,7 +50,7 @@ def rootLine (t : Tree) : String := "{\"root\":" ++ text (digits (t.digest blake
 
 /-- A path is refused as a whole if a step of it is none. -/
 def pathOf (steps : List ByteArray) : Read (List ByteArray) :=
-  if steps.all stepOk then .ok steps else .error (.edit "a step of a path is text, bytes or a whole number")
+  if pathOk steps then .ok steps else .error (.edit "a step of a path is text, bytes or a whole number, and an amount is the last one")
 def getAt (root : Digest32) (witness : ByteArray) (path : List ByteArray) : Read (Option Tree) := do
   let (tree, path) := (← openWitness root witness wide, ← pathOf path)
   if maxDepth < path.length then return none else tree.at blake path
@@ -61,14 +60,24 @@ inductive What where
   | value (bytes : ByteArray)
   | record (bytes : ByteArray)
   | gone
+/-- Whether a value may stand at such a path: in the place of an amount only a whole number that isn't below zero, and of a map of them only an empty one, as each is written by itself. -/
+def amountsFit (path : List ByteArray) (value : ByteArray) : Bool := match (path.getLast?.map stepKind).getD 0 with
+  | 4 => match cborHead value 0 with
+    | .ok (0, _, _) => isPlain value
+    | .ok (6, 2, _) => isPlain value
+    | _ => false
+  | 5 => value == ⟨#[0xa0]⟩
+  | _ => true
 def editOf (path : List ByteArray) : What → Read (List ByteArray × Edits)
   | .value b => do
     let path ← pathOf path
     if maxDepth < path.length then throw (.edit "a path is too long")
+    unless amountsFit path b do throw (.edit "something else than an amount in place of one")
     return (path, .set (← readVal b (maxDepth - path.length)))
   | .record b => do
     let path ← pathOf path
     if maxDepth < path.length then throw (.edit "a path is too long")
+    if 4 ≤ (path.getLast?.map stepKind).getD 0 then throw (.edit "something else than an amount in place of one")
     return (path, .record b)
   | .gone => do
     let path ← pathOf path

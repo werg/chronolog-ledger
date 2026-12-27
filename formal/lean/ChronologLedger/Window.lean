@@ -43,8 +43,8 @@ theorem OnlyWindow.rest {who : PrincipalId} {yes : List Yes} {x : Step} {txs : L
   ⟨h.right, fun y m => h.signs y (List.mem_cons_of_mem _ m), fun y m => h.apart y (List.mem_cons_of_mem _ m), fun y m => h.key y (List.mem_cons_of_mem _ m)⟩
 
 /-- What was carried out is marked. -/
-theorem done_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) : a.next.done tx.body.once := by
-  have st := accepted_stages h
+theorem done_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a) : a.next.done tx.body.once := by
+  have st := h
   have mem : (tx.body.once.mark.1, tx.body.once.mark.2, ({ txId := a.prepared.id } : Marked)) ∈ marksOf tx.body a.prepared.id a.settled := by
     simp only [marksOf, List.mem_append]; exact .inr (List.mem_singleton.mpr rfl)
   cases u : tx.body.once.until_ with
@@ -61,7 +61,7 @@ theorem done_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {
     simp only [LedgerState.mark, half, look_put, ↓reduceIte, Option.bind_some, Option.isSome_some]
 
 /-- No later step carries out the same. -/
-theorem once_ {c : BatchContext} {s t : LedgerState} {tx : TransitionIntent} {a : Accepted} {txs : List Step} {ms : Nat} (h : transition c s tx = .accepted a) (run : Run a.next txs os t)
+theorem once_ {c : BatchContext} {s t : LedgerState} {tx : TransitionIntent} {a : Accepted} {txs : List Step} {ms : Nat} (h : Carried c s tx a) (run : BookRun a.next txs t)
     (timely : Timely s ms) (later : ms ≤ c.effectiveTimeMs) (forward : Forward c.effectiveTimeMs txs) : ∀ x ∈ txs, x.tx.body.once ≠ tx.body.once := by
   have done_ := done_next h
   cases u : tx.body.once.until_ with
@@ -69,7 +69,7 @@ theorem once_ {c : BatchContext} {s t : LedgerState} {tx : TransitionIntent} {a 
   | none => intro x hx e; exact (carried_out_once run).2 x hx (e ▸ u) (e ▸ done_)
 
 /-- One step, where nobody has to know what lies in rows: no more leaves than the lines say. -/
-theorem step_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) (good : Good s) {who : PrincipalId}
+theorem step_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a) (good : Good s) {who : PrincipalId}
     (key : who ∉ a.loaded.things.map (·.id)) (r : ResourceId) :
     balanceOf s.accounts (who, r) ≤ balanceOf a.next.accounts (who, r) + takenOut tx.body.sources (tx.body.gos a.prepared.id) (who, r) := by
   have exact_ := (accounts_exact h good (who, r)).1
@@ -79,7 +79,7 @@ theorem step_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionIntent}
   omega
 
 /-- Without the key's word nothing leaves. -/
-theorem unsigned_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) {who : PrincipalId}
+theorem unsigned_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a) {who : PrincipalId}
     (no : who ∉ tx.body.signers) (r : ResourceId) : takenOut tx.body.sources (tx.body.gos a.prepared.id) (who, r) = 0 := by
   refine Rows.sum_zero fun p hp => ite_eq_right fun e => ?_
   obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
@@ -88,7 +88,7 @@ theorem unsigned_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionInt
   · rename_i j is
     rw [List.mem_singleton] at hp; subst hp
     simp only at e; subst e
-    have reads := read_ok (accepted_stages h).readOk
+    have reads := h.reads
     have mem : g ∈ a.settled.takes := by rw [takes_split h]; exact List.mem_append_left _ hg
     have mine := (account_by_owner h mem is).1
     have may := reads.leave g (reads.takes ▸ hg)
@@ -101,21 +101,12 @@ theorem unsigned_leaves {c : BatchContext} {s : LedgerState} {tx : TransitionInt
     rw [mine] at may; exact no may
   · cases hp
 
-/-- What was taken from an account for the entries that its owner wrote, or signed that they pay for. -/
-abbrev charged (k : AccountKey) (os : List Owed) : Nat := (os.map fun o => if (o.by_, o.asset) = k then o.due else 0).sum
-
 /-- **Never more than was shown.** Over any history, whoever wrote its transitions and whatever programs answered, a key's balance falls by at most the sum of what the
-    window showed as leaving it, over all that its person said yes to, each once, and by what was taken for the entries that they wrote or signed for, which is never
-    more than they said there (`never_dearer`), and once for each (`agreed_once`). -/
-theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : List Step} {os : List Owed} {s t : LedgerState} {ms : Nat} {yes : List Yes}, Run s txs os t → Good s → Timely s ms →
-    Forward ms txs → OnlyWindow who yes txs → balanceOf s.accounts (who, r) ≤ balanceOf t.accounts (who, r) + (yes.map fun v => leaves (who, r) v.lines).sum + charged (who, r) os
-  | [], _, _, _, _, _, .nil _, _, _, _, _ => Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)
-  | _, _, s, _, _, _, .paid o covered more, good, timely, forward, only => by
-    have ih := never_more_than_shown r more (good_paid o covered good) timely forward only
-    have one := paid_balance (s := s) o covered (who, r)
-    simp only [charged, List.map_cons, List.sum_cons] at ih ⊢
-    omega
-  | ⟨c, tx, a⟩ :: rest, _, s, t, ms, yes, .step accepted apart more, good, timely, ⟨later, forward⟩, only => by
+    window showed as leaving it, over all that its person said yes to, each once. -/
+theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : List Step} {s t : LedgerState} {ms : Nat} {yes : List Yes}, BookRun s txs t → Good s → Timely s ms →
+    Forward ms txs → OnlyWindow who yes txs → balanceOf s.accounts (who, r) ≤ balanceOf t.accounts (who, r) + (yes.map fun v => leaves (who, r) v.lines).sum
+  | [], _, _, _, _, .nil _, _, _, _, _ => Nat.le_add_right _ _
+  | ⟨c, tx, a⟩ :: rest, s, t, ms, yes, .step accepted apart more, good, timely, ⟨later, forward⟩, only => by
     have one := step_leaves accepted good (only.key _ List.mem_cons_self) r
     have next := good_next good accepted apart
     have timely' := timely_next accepted timely later
@@ -155,12 +146,11 @@ theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : 
 /-- **Ask spend ceilings hold across any history (Spec 18 §6):** in every step of a run, any heard ask
     that declared `maxGives = some caps` moved at most `capOf caps asset` of any asset `asset`,
     whatever its Wasm program returned. -/
-theorem ask_gives_bounded_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) :
+theorem ask_gives_bounded_run {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) :
     ∀ st ∈ txs, ∀ x ∈ st.did.heard, ∀ caps, x.thing.ask.maxGives = some caps →
       ∀ asset : Rows.Asset, askMoved st.did.loaded.rows x.takes asset ≤ capOf caps asset := by
   induction run with
   | nil => intro _ h; cases h
-  | paid _ _ _ ih => exact ih
   | step accepted _ _ ih =>
     intro st hst x hx caps hc asset
     rcases List.mem_cons.mp hst with rfl | hst

@@ -11,4 +11,5 @@ doctest = false
 crate-type = ["cdylib"]
 
 [dependencies]
+ledger = { path = ".." }
 ledger-oracle = { path = "../oracle" }

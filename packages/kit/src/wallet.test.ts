@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { feePayload, onceId, Payload, onceUntil, toHex, fromHex, Transaction, txId, type Cost, type IntentBody, type SignedFee } from '@chronolog-ledger/core'
-import { verifies } from '@chronolog-ledger/ledger-program/world'
+import { onceId, Payload, onceUntil, toHex, fromHex, Transaction, txId, type IntentBody } from '@chronolog-ledger/core'
 import { asset, buildIntent, defineAsset, drawUp, formatAmount, parseAmount, pay, swap, unsignedPayload, Wallet, type Approve, type IntentPlan, type IntentReview } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
@@ -10,7 +9,7 @@ function world() {
   l.apply(defineAsset(usd, a, [{ to: a, amount: 100n }]))
   l.now = BigInt(Date.now())
   const submitted: string[] = []
-  const reads = { accountProgram: null, cost: async (): Promise<Cost | null> => null, row: async (id: string) => l.state.lying(fromHex(id)) }, ledger = { terms: async () => l.ref, ...reads, bound: async (payload: Uint8Array) => l.bound(payload),
+  const reads = { accountProgram: null, row: async (id: string) => l.state.lying(fromHex(id)) }, ledger = { terms: async () => l.ref, ...reads, bound: async (payload: Uint8Array) => l.bound(payload),
     submit: async ({ evidence, ...transaction }: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
       submitted.push(commandId)
       const result = l.run(transaction, evidence)
@@ -72,30 +71,11 @@ describe('a wallet', () => {
     const { l, reads, submitted, send } = world(), plan = { ...send(30n), once: { id: onceId(Math.floor(Date.now() / 60_000) + 9, new Uint8Array(28)) } }, asked: IntentReview[] = []
     const work = l.bound(unsignedPayload(l.ref, drawUp(l.ref, plan)))
     // Signatures count by their size, which is known before
-    expect(l.bound(Payload.encode({ pays: null, transaction: Transaction.encode(l.transaction(plan)), evidence: [] }))).toBe(work)
+    expect(l.bound(Payload.encode({ transaction: Transaction.encode(l.transaction(plan)), evidence: [] }))).toBe(work)
     const wallet = (maxFuel: bigint) => new Wallet({ terms: async () => ({ ...l.ref, maxFuel }), ...reads, bound: async p => l.bound(p), submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
     await expect(wallet(work - 1n).send(plan)).rejects.toThrow(`LEDGER_WORK_TOO_LARGE:${work}>${work - 1n}`)
     expect([asked, submitted]).toEqual([[], []])
     expect(await wallet(work).send(plan)).toBe('sent')
-  })
-  it('says what it costs to enter it, and passes on that this was agreed to', async () => {
-    const { l, reads, send } = world(), cost: Cost = { asset: new Uint8Array(32), most: 7n, by: a, number: null }, seen: unknown[] = []
-    const wallet = new Wallet({ terms: async () => l.ref, ...reads, bound: async p => l.bound(p), cost: async () => cost, submit: async (_, { most }) => { seen.push(most); return 'sent' } }, alice, (_, __, c) => { seen.push(c); return true })
-    expect(await wallet.send(send(30n))).toBe('sent')
-    // Whoever only signs it pays nothing
-    await wallet.sign(drawUp(l.ref, { ...send(30n), once: { id: onceId(null, new Uint8Array(28)) } }).body)
-    expect(seen).toEqual([cost, 7n, null])
-  })
-  it('signs that this person pays, where another key enters it', async () => {
-    const { l, reads, send } = world(), cost: Cost = { asset: new Uint8Array(32), most: 7n, by: a, number: 3n }, sent: { most: bigint; fee: SignedFee | null }[] = []
-    let body: IntentBody | null = null
-    const to = (agrees: boolean) => new Wallet({ terms: async () => ({ ...l.ref, author: b }), ...reads, bound: async p => l.bound(p), cost: async (_, payer) => { expect(payer).toEqual(a); return cost }, submit: async (t, o) => { body = t.intent.body; sent.push(o); return 'sent' } }, alice, () => agrees)
-    expect(await to(false).send(send(30n))).toBeNull()
-    expect(sent).toEqual([])
-    expect(await to(true).send(send(30n))).toBe('sent')
-    const { by, most, number, signature } = sent[0]!.fee!
-    expect([by, most, number, sent[0]!.most]).toEqual([a, 7n, 3n, 7n])
-    expect(verifies(a, feePayload(l.ref.logId, l.ref.domainId, txId(body!), 7n, 3n), signature)).toBe(true)
   })
   it('collects the signatures of others, each on their own review', async () => {
     const { l, $, wallet } = world(), eur = asset(TEST_LEDGER, b, { name: 'eur' }), theirs = { resourceId: eur.resourceId, amount: 5n }

@@ -8,7 +8,7 @@
 //! - Somebody has to look here once every `wait_ms`, or an old state can win.
 //! - Claims that a contract over there holds can't be taken out like this.
 //! - It is for a ledger that stopped. A committee that goes on signing can keep the vault open while it leaves out somebody's exit.
-use bridge::{balance_of, row_of, said, shown, state_row, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
+use bridge::{row_of, shown, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
 use contract::account::says;
 use contract::{choice, decode, record, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
 use passage::{fits, is_closed, show, Clock};
@@ -112,7 +112,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 let s = v.peer.sees(q, x)?;
                 v.note(q, s)?;
             }
-            let e: Exit = decode(said(x, &c.thing, &key)?).map_err(|_| MALFORMED)?;
+            let e: Exit = decode(v.peer.said(x, &c.thing, &key)?).map_err(|_| MALFORMED)?;
             yes.give(q.mine(&v.asset)?, e.amount.low(), Goes::One { id: e.to });
             yes.put(paid, &1u64);
         }
@@ -123,7 +123,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             // It can't go back from now on. So the last state is none in which it hadn't arrived yet, and whoever has the claims is in it
             let s = v.peer.sees(q, x)?;
             v.note(q, s)?;
-            said(x, &c.thing, &key)?;
+            v.peer.said(x, &c.thing, &key)?;
             yes.drop(row);
         }
         (Wish::Show {}, Some(_)) => {
@@ -147,7 +147,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if !says(q, &principal) {
                 return Err(NOT_YOURS);
             }
-            let balance = balance_of(x, &principal, &c.asset)?;
+            let balance = v.peer.balance_of(x, &principal, &c.asset)?;
             yes.give(q.mine(&v.asset)?, balance.low(), Goes::One { id: payee });
             yes.put(left, &1u64);
         }
@@ -160,7 +160,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if let Some(last) = v.latest {
                 let x = shown(q)?;
                 v.peer.matches_root(x, &last.root)?;
-                if state_row(x, &c.thing, &key)?.is_some() {
+                if v.peer.state_row(x, &c.thing, &key)?.is_some() {
                     return Err(OTHER_ROW);
                 }
             }

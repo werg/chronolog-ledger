@@ -8,11 +8,11 @@ import { enter, genesisOf, give } from './testing.js'
 
 it('replays a ledger from its record alone, beside a domain that guests write in', async () => {
   const clock = { t: 1_000 }, now = () => clock.t, alice = createLogIdentity(), bob = keySigner(createLogIdentity())
-  const { genesis, entries } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...members({ one: alice.publicKeyHex }), domains: [{ domain: 'notes', topics: ['notes'] }],
+  const { genesis, entries } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...members({ one: alice.publicKeyHex }), settings: { notes: { order: members({ one: alice.publicKeyHex }).finality } },
     initialAuthority: [{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'topic:notes' }] })
   const ledger = await openLedger({ genesis, identity: alice, now }), other = await openLedger({ genesis, identity: createLogIdentity(), now })
   await give(ledger, entries)
-  const from = keySigner(alice), ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
+  const from = keySigner(alice), ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
   const coin = asset(ref, from.principalId, { name: 'coin', supply: 'fixed' }), account = { owner: from.principalId, resourceId: coin.resourceId }
   await ledger.bind(await loadLedgerProgram(), genesisOf({ assets: [coin], accounts: [{ ...account, amount: 100n }] }))
   clock.t += 10

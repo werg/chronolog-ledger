@@ -20,30 +20,30 @@ structure Governed (s : LedgerState) : Prop where
   within : ∀ r d, s.definition? r = some d → ∀ m ∈ d.maxSupply, (s.supplyRecord r).circulating ≤ m.val
 
 section step
-variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
+variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a)
 include h
 
 /-- What the ledger knows of an asset afterwards is what the transition's own rules went by. -/
 theorem definition_next (r : ResourceId) : a.next.definition? r = (s.ledgered tx.body).definitions r := by
-  rw [LedgerState.definition?, (accepted_deals h).definitions]; rfl
+  rw [LedgerState.definition?, (carried_deals h).definitions]; rfl
 
 /-- **A definition never changes.** -/
 theorem definition_stays {r : ResourceId} {d : ResourceDescriptor} (old : s.definition? r = some d) : a.next.definition? r = some d := by
   rw [definition_next h, Ledgered.definitions, List.find?_append]
   dsimp only [LedgerState.ledgered]
   have none : tx.body.definitions.find? (·.resourceId = r) = none := List.find?_eq_none.mpr fun x hx e => by
-    have new := ((read_ok (accepted_stages h).readOk).defined x hx).2.2 d (List.mem_of_find?_eq_some old)
+    have new := (h.reads.defines x hx).2.2 d (List.mem_of_find?_eq_some old)
     have : d.resourceId = r := by simpa using List.find?_some old
     exact new (this.trans (by simpa using e : x.resourceId = r).symm)
   simp only [none, Option.none_or]
   exact old
 
 theorem governed_next (governed : Governed s) : Governed a.next := by
-  have d := accepted_deals h
+  have d := carried_deals h
   refine ⟨fun x hx => ?_, fun r x known m hm => ?_⟩
   · rw [d.definitions] at hx
     rcases List.mem_append.mp hx with new | old
-    · exact ((read_ok (accepted_stages h).readOk).defined x new).1
+    · exact (h.reads.defines x new).1
     · exact governed.described x old
   · obtain ⟨keeps, moves⟩ := supply_next d r
     by_cases ch : r ∈ changedSupplies (s.ledgered tx.body) a.settled.takes
@@ -67,7 +67,7 @@ theorem governed_next (governed : Governed s) : Governed a.next := by
 theorem supply_moved (good : Good s) {r : ResourceId} (moved : a.next.supplyRecord r ≠ s.supplyRecord r) :
     ∃ t ∈ a.settled.takes, ∃ x, t.supply = some x ∧ x.resourceId = r := by
   refine Classical.byContradiction fun no => moved ?_
-  have d := accepted_deals h
+  have d := carried_deals h
   have away : ∀ t ∈ a.settled.takes, ∀ x, t.supply = some x → x.resourceId ≠ r := by
     intro t ht x hx e
     exact no ⟨t, ht, x, hx, e⟩
@@ -104,7 +104,7 @@ theorem supply_moved (good : Good s) {r : ResourceId} (moved : a.next.supplyReco
     signer or as a thing whose program answered so. -/
 theorem issuer_decides_supply {r : ResourceId} (more : (s.supplyRecord r).totalMinted < (a.next.supplyRecord r).totalMinted) :
     ∃ t ∈ a.settled.takes, ∃ y d, t.mints = some y ∧ y.resourceId = r ∧ a.next.definition? r = some d ∧ Leave c s tx a t d.issuerPrincipalId := by
-  have ds := accepted_deals h
+  have ds := carried_deals h
   refine Classical.byContradiction fun no => ?_
   have made : madeOf r a.settled.takes = 0 := sum_zero fun t ht => by
     cases hm : t.mints with
@@ -127,7 +127,7 @@ theorem issuer_decides_supply {r : ResourceId} (more : (s.supplyRecord r).totalM
 /-- **Of what nobody makes, nobody makes any more**: once it is defined, only less of it can be left. -/
 theorem fixed_supply {r : ResourceId} {d : ResourceDescriptor} (known : s.definition? r = some d) (fixed : d.mintedBy = .nobody) :
     (a.next.supplyRecord r).totalMinted = (s.supplyRecord r).totalMinted := by
-  have ds := accepted_deals h
+  have ds := carried_deals h
   have stays := definition_stays h known
   have made : madeOf r a.settled.takes = 0 := sum_zero fun t ht => by
     cases hm : t.mints with
@@ -140,7 +140,7 @@ theorem fixed_supply {r : ResourceId} {d : ResourceDescriptor} (known : s.defini
         rcases may with issuer | here
         · rw [fixed] at issuer; cases issuer
         · obtain ⟨y, hy, ey⟩ := List.mem_map.mp here
-          exact ((read_ok (accepted_stages h).readOk).defined y hy).2.2 d (List.mem_of_find?_eq_some known)
+          exact (h.reads.defines y hy).2.2 d (List.mem_of_find?_eq_some known)
             ((by simpa using List.find?_some known : d.resourceId = r).trans (ey.trans e).symm)
       · simp [e]
   obtain ⟨keeps, moves⟩ := supply_next ds r
@@ -155,25 +155,22 @@ end step
 
 /-! ## Over a history -/
 
-theorem governed_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) (governed : Governed s) : Governed t := by
+theorem governed_run {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) (governed : Governed s) : Governed t := by
   induction run with
   | nil => exact governed
-  | paid _ _ _ ih => exact ih ⟨governed.described, governed.within⟩
   | step accepted _ _ ih => exact ih (governed_next accepted governed)
 
-theorem definition_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {r : ResourceId} {d : ResourceDescriptor}
+theorem definition_in_run {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) {r : ResourceId} {d : ResourceDescriptor}
     (known : s.definition? r = some d) : t.definition? r = some d := by
   induction run with
   | nil => exact known
-  | paid _ _ _ ih => exact ih known
   | step accepted _ _ ih => exact ih (definition_stays accepted known)
 
 /-- **No run makes any of what nobody makes.** -/
-theorem fixed_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs os t) {r : ResourceId} {d : ResourceDescriptor}
+theorem fixed_in_run {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) {r : ResourceId} {d : ResourceDescriptor}
     (known : s.definition? r = some d) (fixed : d.mintedBy = .nobody) : (t.supplyRecord r).totalMinted = (s.supplyRecord r).totalMinted := by
   induction run with
   | nil => rfl
-  | paid _ _ _ ih => exact ih known
   | step accepted _ _ ih => exact (ih (definition_stays accepted known)).trans (fixed_supply accepted known fixed)
 
 /-! ## What a ledger starts from -/
@@ -234,7 +231,7 @@ theorem start_governed {p : Place} {raw : ByteArray} {s : LedgerState} (h : star
   exact genesis_governed h
 
 /-- **There is never more of an asset than its definition lets there be**, in whatever a ledger comes to. -/
-theorem never_too_much {p : Place} {raw : ByteArray} {s t : LedgerState} (start : startLedger p raw = .ok s) {txs : List Step} (run : Run s txs os t)
+theorem never_too_much {p : Place} {raw : ByteArray} {s t : LedgerState} (start : startLedger p raw = .ok s) {txs : List Step} (run : BookRun s txs t)
     {r : ResourceId} {d : ResourceDescriptor} (known : t.definition? r = some d) {m : U256} (most : d.maxSupply = some m) :
     (t.supplyRecord r).circulating ≤ m.val :=
   (governed_run run (start_governed start)).within r d known m most

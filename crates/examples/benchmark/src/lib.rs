@@ -1,7 +1,7 @@
 //! Curator-operated ZK-verified auto-research and private-task benchmark market (Spec 25).
 //!
 //! An application-layer example contract built on top of Chronolog's sealed private domains,
-//! salted `wasi-proc-v3` RISC Zero process proofs, and Chronolog Ledger's value-conserving kernel.
+//! proofs of hidden runs, and Chronolog Ledger's value-conserving kernel.
 //! Supports:
 //! - Paid anti-overfitting query budgets (`queryFee` + monotonic `maxQueries` per principal)
 //! - Mode A (public candidate artifact evaluated on private holdout tasks -> instant milestone payout)

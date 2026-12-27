@@ -12,7 +12,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 |---|---|---|
 | Something is signed | transaction, statement, approval, handover, validator's statement, committee's certificate | **an entry**, in the log or carried in another one |
 | Nothing happens twice | object versions, `consumed`, key numbers, `receipts` or `plan/<id>`, `requests`, charge rows, renewal numbers, imports | **three guards**: what is gone, an entry, an intention, and one mark for each message taken (section 2) |
-| Not more than so much | a card's limits, limits of a permission, free transactions, allowance by carrier | **one limit** with one counter (section 3) |
+| Not more than so much | a card's limits, limits of a permission | **one limit** with one counter (section 3) |
 | May somebody do it | capability objects, `grants`, roles, offices, a device's rights | **one permission** (section 3) |
 | It takes effect later, unless stopped | notice for the rules, a person's slow change | **one waiting act** (section 3) |
 | Several agree | voters' proposals, a treasury's approvals, helpers, a step of the log, renewal of presence | **an entry that carries the others' signatures** |
@@ -39,17 +39,15 @@ Three things can come twice, and each has one guard.
 | What must not come twice | Guard | Where |
 |---|---|---|
 | Something is used up | A row that was laid is gone once nothing is left in it. Its id comes from a transaction's hash and never comes back | its own topic |
-| A signature is used | **Its entry.** A log counts an entry once, and whoever wrote it pays for it. Who pays for somebody else's signs just that, with **a number of their own** (`Agreed`, `fees.rs`): each counts once, in any order within 64 of the highest one used | the log; the payer's account |
+| A signature is used | **Its entry.** A log counts an entry once | the log |
 | An intention is carried out | **`once: { at, id }`** in every transaction: an id, and the account where its mark lies. The id says how long it can be tried | the topic of `at` |
 
 What the second one replaces, and where each ability went:
 
-- **The key number, and one running number for each device over all its cards.** Both were planned for entries that somebody carries in another one, and for telling a refusal that was charged from the next one. Now no transaction costs its signer anything unless they wrote the entry or signed for its fee, so nobody else can enter a refused one again at their cost.
-- **Charge rows go.** What is refused before the fee costs nothing and leaves nothing. What is refused after it has cost its author once, and the same entry never counts again.
+- **The key number, and one running number for each device over all its cards.** Both were planned for entries that somebody carries in another one, and for telling a refusal that was charged from the next one. Now a refused transaction costs its signers nothing, whoever enters it and however often.
+- **Charge rows go.** What is refused leaves nothing in the state.
 - *To try the same payment again* is the same `once`, on any device. It happens at most once, whichever gets in. With a running number that worked on one device alone.
 - *A stolen phone:* no number of its own can get in the way of locking it out, since it has none.
-
-**A number is needed only where the guard isn't an entry of one's own:** the fee somebody agrees to for others. It isn't a last number that has to grow, or one that comes too late would be lost; the highest and the 64 before it stand in one row.
 
 What the third one replaces:
 
@@ -62,20 +60,19 @@ What the third one replaces:
 
 - *Turned down: an end after which the money comes back, by a proof that there is no mark.* The receiver drops marks after the end. So a message that was taken would look like one that wasn't, and the money would be there twice.
 - *What is lost by that:* the sender can't take back what nobody takes. Whoever it was meant for can send it back. If the other log stops for good, the way out of a vault has to help (Spec 06 §2.2).
-- *Hidden messages with value* need no rule of their own. The receiving log doesn't see which row was taken. The sending log's members can work out the mark of each of their rows, so one of them shows row and mark, and the row goes. That tells them nothing they couldn't work out before. **So such a message is hidden from the receiving log, and not from the sending one.** None are offered yet (Spec 13 §10).
+- *Hidden messages with value* need no rule of their own. The receiving log doesn't see which row was taken. The sending log's members can work out the mark of each of their rows, so one of them shows row and mark, and the row goes. That tells them nothing they couldn't work out before. **So such a message is hidden from the receiving log, and not from the sending one.** None are offered yet (Spec 13 §4).
 
 **A vault goes by a state of the other ledger:** each deposit has a random name, and its row stands until the other side is shown to have taken it ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ## 3. Permission, limit, waiting
 
-**A permission** says who may do what for whom: spend, mint, act. It has a time, a limit and perhaps a list of payees, and can be passed on. Roles and offices are treasuries with members (Spec 13 §11).
+**A permission** says who may do what for whom: spend, mint, act. It has a time, a limit and perhaps a list of payees, and can be passed on. Roles and offices are treasuries with members (Spec 13 §1).
 
 **A limit** says: at most this much of that, in all, at once, and in each period. It has one counter, `{ since, used }`, which lies with whoever gives. It is used for
 
-- a device's daily limit and a permission's limits;
-- the number of free transactions of an account: what is counted is then the work of a transaction and not an asset.
+- a device's daily limit and a permission's limits.
 
-**Work costs a price beyond what is free.** There is no third way for strangers. Whoever carries a stranger's transaction can be its payer, and then it comes out of their free ones. A host limits what comes over its links, and that is no rule of the ledger.
+**How much somebody may write** is no limit of the ledger's but one of the log, for every app ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)).
 
 **A waiting act** has `{ digest, from, who may stop it }`. A change of the rules and a person's slow change differ only in who may make and who may stop them. A step that names another orderer is the same thing: two of the owner's keys at once, or one and the wait (Spec 09 §4).
 
@@ -129,6 +126,6 @@ Settled by reasoning with those who build the rules and the proofs, none of it b
 - *A unique thing leaves a mark* where its supply lies, so that no seat 14 is issued twice. Who has it is a balance of 1.
 - *The ledger's id of a transaction is the entry's id.* A plain payment then takes about 10 steps of hashing in place of 4 (calculated).
 
-- *A balance is a plain value of 16 bytes*, the lowest first. It needs no fixed record of its own, also not for hidden proofs of "at least so much" (Spec 13 §2.3).
+- *A balance is a plain value of 16 bytes*, the lowest first. It needs no fixed record of its own, also not for hidden proofs of "at least so much" (Spec 14 §3).
 
 Open: whether the root a vault's post names can be that of a vote.

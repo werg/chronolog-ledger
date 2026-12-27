@@ -25,8 +25,8 @@ open Pay (Currency amount amount_inj amount_then after)
 
 /-- Fixed ledger key where `market.wasm` stores its `PoolBook` (`utf8("book")`). -/
 def BOOK_KEY : ByteArray := "book".toUTF8
-/-- Default ask fuel budget matching `@chronolog-ledger/kit`'s `DEFAULT_ASK_UNITS`. -/
-def ASK_UNITS : Nat := 4000
+/-- Default ask fuel budget matching `@chronolog-ledger/kit`'s `DEFAULT_ASK_FUEL`. -/
+def ASK_FUEL : Nat := 200
 
 structure PoolAsset where
   name : String
@@ -122,7 +122,7 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
           thing := some s.poolId,
           program := s.poolProgram,
           input := input,
-          units := ASK_UNITS,
+          fuel := ASK_FUEL,
           reads := [⟨none, BOOK_KEY⟩],
           pays := [⟨got, some s.meKey⟩],
           lays := 0,
@@ -147,7 +147,7 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
           thing := some s.poolId,
           program := s.poolProgram,
           input := input,
-          units := ASK_UNITS,
+          fuel := ASK_FUEL,
           reads := ⟨none, BOOK_KEY⟩ :: (ticket.map (⟨none, ticketKey ·⟩)).toList,
           pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
           lays := 0,
@@ -169,7 +169,7 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
         thing := some s.poolId,
         program := s.poolProgram,
         input := input,
-        units := ASK_UNITS,
+        fuel := ASK_FUEL,
         reads := [⟨none, BOOK_KEY⟩, ⟨none, ticketKey w.ticket⟩],
         pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
         lays := 0,
@@ -482,7 +482,7 @@ def app : App rules where
 -- ---- Whole-history laws: Zero Leaks + TruthfulFinality (S2) + LoudDispute (S3)
 
 /-- Whole-history law for `Pool`: zero leaks (links/fetches); finality, dispute, and `wayOut` liveness hold via `truthful_finality`, `loud_dispute`, `halted_on_dispute`, and `always_can_leave`. -/
-def promise : HistoryLaw rules := fun tr => ∀ e ∈ tr, e.links = [] ∧ e.fetches = []
+def promise : HistoryLaw rules := quiet rules
 
 private theorem provisionalShares_ne_allFinal (s : State) : provisionalShares s ≠ ALL_FINAL := by
   intro eq
@@ -509,7 +509,9 @@ private theorem waitingCard_no_modal (s : State) : (waitingCard s).hasModal = fa
 private theorem leaveButton_no_modal (s : State) : (leaveButton s).hasModal = false := by
   unfold leaveButton; split <;> rfl
 
-private theorem view_quiet (k : Known rules) (m : Model) : (view k m).links = [] ∧ (view k m).fetches = [] := by
+theorem silent : app.Quiet := by
+  intro k m
+  change (view k m).links = [] ∧ (view k m).fetches = []
   have hs := swapCard_quiet k.state m
   have hb := leaveButton_quiet k.state
   have hw := waitingCard_quiet k.state
@@ -559,7 +561,7 @@ theorem loud_change : LoudChange app (·.change) := by
   exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
 /-- **The Pool app keeps its whole-history law.** -/
-theorem keeps : app.KeepsHistory promise := keeps_quiet view_quiet
+theorem keeps : app.KeepsHistory promise := silent.keeps
 
 /-- **Liveness / Unconditional `wayOut` (`always_can_leave`):** from ANY reachable UI state where the user holds
     shares (`0 < myShares`, `0 < totalShares`, safe asset names) — EVEN under an equivocation dispute, strategy

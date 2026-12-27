@@ -128,6 +128,9 @@ def isPlain (b : ByteArray) : Bool := (match plainSize b 0 with | .ok n => n == 
 
 def textStep (s : String) : ByteArray := ByteArray.empty.push 1 ++ s.toUTF8
 def bytesStep (b : ByteArray) : ByteArray := ByteArray.empty.push 2 ++ b
+/-- The key of an amount, and that of a map of them. -/
+def amountStep (key : ByteArray) : ByteArray := ByteArray.empty.push 4 ++ key
+def amountsStep (key : ByteArray) : ByteArray := ByteArray.empty.push 5 ++ key
 def numberStep (n : Int) : ByteArray := ByteArray.empty.push 3 ++ littleEndian 8 (n % 2^64).toNat
 
 /-- The step of a map's key at `i`, and the key's size. -/

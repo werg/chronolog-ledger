@@ -325,25 +325,6 @@ export function meetsProviderPolicy(
 
 /* ---- What the arbitrator signs ---- */
 
-/** The receipt for a run whose proof the arbitrator has checked, naming the journal that the proof is about. */
-export function fromWasiProcessJournal(params: {
-  readonly jobId: Uint8Array
-  readonly modelDigest: Uint8Array
-  readonly promptCommitment: Uint8Array
-  readonly outputCommitment: Uint8Array
-  readonly tokensUsed: bigint
-  readonly journalJsonBytes: Uint8Array
-}): ZkComputeReceipt {
-  return {
-    jobId: params.jobId,
-    modelDigest: params.modelDigest,
-    promptCommitment: params.promptCommitment,
-    outputCommitment: params.outputCommitment,
-    tokensUsed: params.tokensUsed,
-    journalDigest: sha256(params.journalJsonBytes),
-  }
-}
-
 /**
  * Builds and evaluates a statistical fingerprint audit (`met`, `single-token`, `logprob-drift`, `agent-prov`)
  * using strictly integer parts-per-million divergence scores (`scorePpm <= thresholdPpm`).
@@ -388,7 +369,7 @@ export function verdictFromFingerprintAudit(jobId: Uint8Array, audit: Fingerprin
   }
 }
 
-/** Signs a Tier 1 ZK receipt statement using ML-DSA-65. */
+/** What the arbitrator signs once it has checked a proof of the job's run (`provedRun` of the runtime). `journalDigest` is the hash of the run's name. */
 export const signZkComputeReceipt = (ledger: LedgerId, receipt: ZkComputeReceipt, verifier: Signer): SignedStatement =>
   signStatement(ledger, ZK_RECEIPT_STATEMENT_TYPE, ZkComputeReceipt, receipt, [verifier])
 

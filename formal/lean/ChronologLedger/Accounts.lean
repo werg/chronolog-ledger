@@ -166,12 +166,4 @@ def touchedAccounts (sources : List RowSource) (rows : Rows.State) (ts : List Go
 def settleAccounts (a : Accounts) (sources : List RowSource) (rows : Rows.State) (ts : List Go) : Accounts :=
   (touchedAccounts sources rows ts).foldl (fun t k => setBalance t k (balanceOf a k - takenOut sources ts k + paidIn rows ts k)) a
 
-/-- How a balance lies in the state (Spec 13 §2.3): 16 bytes, the lowest first. Always as many, so an amount has one form. -/
-def balanceRow (n : Nat) : ByteArray :=
-  ⟨((List.range 16).map fun i => (n >>> (8 * i)).toUInt8).toArray⟩
-
-theorem balanceRow_size (n : Nat) : (balanceRow n).size = 16 := by
-  show ((List.range 16).map _).toArray.size = 16
-  simp
-
 end ChronologLedger

@@ -5,11 +5,12 @@
  * Nothing here is taken from the page's words. An asset is its definition, whose hash is its id; a row that was laid is shown under a root that the ledger's signers
  * signed. What this can't explain nobody is asked about.
  */
+import { stepBytes, type Path } from '@chronolog/peer-session/canonical'
 import { checkedRows, approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import {
-  assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Cost, type Goes, type Laying, type Named, type RowTerms,
+  assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Goes, type Laying, type Named, type RowTerms,
 } from '@chronolog-ledger/core'
-import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, signFee, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
+import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
 import { rowPath, TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
@@ -17,8 +18,6 @@ import type { Approved } from './worker.js'
 export interface Lookup {
   asset(id: string): AssetNamed
   row(id: string): LaidRow
-  /** What it costs at most to enter it, which is signed too. */
-  readonly cost?: Cost | null
 }
 const MAX_NAME = 200
 /** An issuer may name an asset what they like. A name with the marks that names stand in here, or with something nobody sees, is shown as words. */
@@ -46,21 +45,13 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   const facts: [string, string][] = [], warnings: string[] = [], words: { who: string; text: string }[] = [], fact = (name: string, value: string) => { facts.push([name, value]) }
   /** Last, since every amount gives its asset a number. */
   const ends = (person: (id: Uint8Array) => string) => {
-    if (look.cost) fact('Entering it costs you at most', `${some(look.cost.most, look.cost.asset)}, also if the ledger refuses it`)
     for (const [i, [id, a]] of [...seen].entries()) {
       fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}${a.definition.freezer === null ? '' : `. ${person(a.definition.freezer)} can freeze what others have of it`}`)
       if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
     }
     fact('Ledger', `${toHex(body.logId)}/${body.domainId}`)
   }
-  if (!body.signers.some(s => equalBytes(s, who))) {
-    if (!look.cost) throw new NotShown('This doesn\'t need your signature.')
-    // The page's own key signs what it does. Theirs is for the cost of just that transaction, and for nothing in it
-    fact('For a transaction that you don\'t sign', toHex(txId(body)))
-    const yes = `Pay up to ${some(look.cost.most, look.cost.asset)}`
-    ends(id => equalBytes(id, who) ? 'you' : toHex(id))
-    return { title: `${yes} for entering something?`, yes, facts, words, warnings }
-  }
+  if (!body.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
   const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, rules: _rules, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows, freezes: _freezes, holders: _holders,
     statements, programs, admissions, ...unknown } = body
@@ -68,8 +59,8 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
   for (const ask of body.asks) {
-    // The same for each part of an ask. What it may do at most (`units`, `reads`, `pays`, `lays`, `maxGives`) only holds its program back
-    const { thing: _thing, program, laws, nextLaws, instead, input: _input, units: _units, reads: _reads, pays: _pays, lays: _lays, maxGives: _maxGives, forSigners, ...more } = ask
+    // The same for each part of an ask. What it may do at most (`fuel`, `reads`, `pays`, `lays`, `maxGives`) only holds its program back
+    const { thing: _thing, program, laws, nextLaws, instead, input: _input, fuel: _fuel, reads: _reads, pays: _pays, lays: _lays, maxGives: _maxGives, forSigners, ...more } = ask
     more satisfies Record<string, never>
     const speaksHere = forSigners === null || forSigners.some(s => equalBytes(s, who))
     if (!speaksHere) continue
@@ -191,12 +182,10 @@ const unreadable = () => new NotShown('The page asks for something that can\'t b
 export const transactionKind = (accountPrograms: readonly Uint8Array[]): ApprovalKind => ({
   kind: TRANSACTION,
   async show({ of }) {
-    const { creator, who: asked, body: bytes, assets: given, rows, names = {}, cost = null } = (of ?? {}) as TransactionAsked
-    if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(bytes instanceof Uint8Array) || !Array.isArray(given)
-      || cost !== null && !(cost.asset instanceof Uint8Array && typeof cost.most === 'bigint' && cost.most >= 0n && typeof cost.number === 'bigint' && cost.number >= 0n && cost.number < 2n ** 64n)) throw unreadable()
+    const { creator, who: asked, body: bytes, assets: given, rows, names = {} } = (of ?? {}) as TransactionAsked
+    if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(bytes instanceof Uint8Array) || !Array.isArray(given)) throw unreadable()
     // Copies: what is shown is what is signed, whatever the page still holds
     const who = Uint8Array.from(asked)
-    const pays: Cost | null = cost && { asset: Uint8Array.from(cost.asset), most: cost.most, by: who, number: cost.number }
     let body: IntentBody, assets: Map<string, AssetNamed>
     try {
       body = IntentBody.decode(Uint8Array.from(bytes))
@@ -208,14 +197,13 @@ export const transactionKind = (accountPrograms: readonly Uint8Array[]): Approva
     const log = toHex(body.logId), laid = new Map<string, unknown>()
     if (rows !== null) for (const { path, found, value } of checkedRows(rows, log, body.domainId).rows) if (found !== false) laid.set(pathName(path), value)
     const shown = describe(body, who, accountPrograms, {
-      cost: pays,
       asset(id) {
         const a = assets.get(id)
         if (!a) throw new NotShown('The page doesn\'t say which asset this is about.')
         return a
       },
       row(id) {
-        const value = laid.get(pathName(rowPath(id)))
+        const value = laid.get(pathName(rowPath(body.domainId, id)))
         if (!(value instanceof Uint8Array)) throw new NotShown(WHY_NOT['unknown-row'])
         return LaidRow.decode(value)
       },
@@ -227,11 +215,11 @@ export const transactionKind = (accountPrograms: readonly Uint8Array[]): Approva
         const seed = await secret.derive(approvalPurpose(creator)), publicKey = mldsa65PublicKeyFromSeedSync(seed)
         try {
           if (!equalBytes(principalId(publicKey), who)) throw new NotShown('This is another passkey than the one the page asks for. Nothing was signed.')
-          const signer = keySigner({ publicKey, signingSeed: seed }), signs = body.signers.some(s => equalBytes(s, who))
-          return { answer: { publicKey, signature: signs ? signer.sign(sigPayload(body.logId, body.domainId, txId(body))) : null, fee: signFee(signer, body, pays) } satisfies Approved }
+          const signer = keySigner({ publicKey, signingSeed: seed })
+          return { answer: { publicKey, signature: signer.sign(sigPayload(body.logId, body.domainId, txId(body))) } satisfies Approved }
         } finally { seed.fill(0) }
       },
     }
   },
 })
-const pathName = (path: readonly unknown[]): string => path.map(p => (p instanceof Uint8Array ? toHex(p) : JSON.stringify(p))).join('/')
+const pathName = (path: Path): string => path.map(p => toHex(stepBytes(p))).join('/')

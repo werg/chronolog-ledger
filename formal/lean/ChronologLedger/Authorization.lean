@@ -22,9 +22,9 @@ def Agreed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Acc
 
 /-- **Every signer agreed to this transition**, for this ledger. -/
 theorem signers_signed {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
-    (h : transition c s tx = .accepted a) : ∀ p ∈ tx.body.signers, Agreed c s tx a p := by
-  have st := accepted_stages h
-  have formed := syntax_ok st.syntaxOk
+    (h : Carried c s tx a) : ∀ p ∈ tx.body.signers, Agreed c s tx a p := by
+  have st := h
+  have formed := st.opened
   have auth := st.authenticOk
   simp only [authenticate, bind_ok, each_ok] at auth
   obtain ⟨_, all, _⟩ := auth
@@ -42,13 +42,13 @@ theorem signers_signed {c : BatchContext} {s : LedgerState} {tx : TransitionInte
   · exact .inr (require_ok.mp one)
 
 /-- **Nobody's signature stands twice**, in the body and on the entry: a transition has one form for each way to sign it. -/
-theorem author_unsigned {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
+theorem author_unsigned {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a)
     {i : Nat} {p : PrincipalId} (hp : tx.body.signers[i]? = some p) : tx.signatures[i]? = some none ↔ c.author = some p := by
-  have st := accepted_stages h
+  have st := h
   have auth := st.authenticOk
   simp only [authenticate, bind_ok, each_ok] at auth
   obtain ⟨_, all, _⟩ := auth
-  have lt : i < tx.signatures.length := (syntax_ok st.syntaxOk).formed.2.1 ▸ (List.getElem?_eq_some_iff.mp hp).1
+  have lt : i < tx.signatures.length := st.opened.formed.2.1 ▸ (List.getElem?_eq_some_iff.mp hp).1
   have one := all (p, tx.signatures[i]) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hp, List.getElem?_eq_getElem lt⟩))
   rw [List.getElem?_eq_getElem lt]
   unfold checkSigner at one
@@ -62,10 +62,10 @@ theorem author_unsigned {c : BatchContext} {s : LedgerState} {tx : TransitionInt
     simp [is, require_ok.mp one]
 
 /-- **Every statement a transition relies on was signed by all its signers**, for this ledger. -/
-theorem statements_signed {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) :
+theorem statements_signed {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a) :
     ∀ x ∈ a.statements, statementDigest x.2 = .ok x.1 ∧ x.2.logId = tx.body.logId ∧ x.2.domainId = tx.body.domainId ∧
       ∀ p ∈ x.2.signers, ∃ sig, Signed c x.1 p sig := by
-  have auth := (accepted_stages h).authenticOk
+  have auth := h.authenticOk
   simp only [authenticate, bind_ok, each_ok] at auth
   obtain ⟨_, _, _, _, all⟩ := auth
   intro x hx
@@ -85,27 +85,25 @@ theorem statements_signed {c : BatchContext} {s : LedgerState} {tx : TransitionI
     the question tells it all that `told` says. -/
 def Says (c : BatchContext) (tx : TransitionIntent) (a : Accepted) (h : Heard) : Prop :=
   ∃ question raw, encodeLedgerCbor ((told c tx.body a.prepared a.statements a.loaded).question h.thing) = .ok question ∧
-    c.answers h.thing.ask.program h.thing.ask.units question = some raw ∧ decodeAs Read.answer raw = .ok (.yes h.said)
+    c.answers h.thing.ask.program h.thing.ask.fuel question = some raw ∧ decodeAs Read.answer raw = .ok (.yes h.said)
 /-- `p` gave leave for this take: they agreed to the whole transition, or are a thing whose program answered with the take. -/
 def Leave (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (g : Go) (p : PrincipalId) : Prop :=
   (Agreed c s tx a p ∧ g ∈ tx.body.gos a.prepared.id) ∨ ∃ h ∈ a.heard, h.thing.id = p ∧ Says c tx a h ∧ ∃ x ∈ h.said.takes, x.gives g
 
-/-- What stands under a thing (`raw`: its program, then its laws) lets `exit` answer for it: its own program is convicted under its laws, and these
-    laws name `exit`. -/
-def WayOut (s : LedgerState) (raw : ByteArray) (exit : Digest32) : Prop :=
-  ∃ rest, raw.extract 32 64 = lawsId exit rest ∧ ∃ rec, look s.admitted (admittedId (lawsId exit rest) (raw.extract 0 32)) = some rec ∧ rec.convicted.isSome = true
+/-- What stands under a thing (`raw`: its program, then its laws) names `exit` as the way out: its laws have done so since it is under them. -/
+def WayOut (raw : ByteArray) (exit : Digest32) : Prop := ∃ rest, raw.extract 32 64 = lawsId exit rest
 
 section leave
-variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
+variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a)
 include h
 
 /-- **A thing is what its program says**: every answer that counted came from the program that the thing has here, or begins with, and which the
-    ledger or the transition has. There is one exception (`WayOut`): once the thing's own program is convicted, the way out may answer that the
-    thing's laws have named since it began. -/
+    ledger or the transition has. There is one exception (`WayOut`): the way out may answer that the thing's own laws name. When it may is for the rules to say: in this
+    ledger once the thing's own program is convicted (`way_out_of_the_convicted`). -/
 theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) : Says c tx a x ∧ hasProgram s a.prepared x.thing.ask.program = true ∧
     ∃ i, tx.body.asks[i]? = some x.thing.ask ∧ x.thing.id = x.thing.ask.id a.prepared.id i ∧
-      ∀ id ∈ x.thing.ask.thing, ∃ raw, look s.said (id, .empty) = some raw ∧ (raw.extract 0 32 = x.thing.ask.program ∨ WayOut s raw x.thing.ask.program) := by
-  have st := accepted_stages h
+      ∀ id ∈ x.thing.ask.thing, ∃ raw, look s.said (id, .empty) = some raw ∧ (raw.extract 0 32 = x.thing.ask.program ∨ WayOut raw x.thing.ask.program) := by
+  have st := h
   obtain ⟨known, _, each_⟩ := ask_ok st
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
   obtain ⟨t, answer, ht, put_, hears⟩ := each_ i x hi
@@ -122,13 +120,13 @@ theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) : Says c tx a x
       simp only [bind_ok, recode_ok] at put_
       obtain ⟨_, _, read⟩ := put_
       exact ⟨question, raw, hq, hr, hears.said ▸ read⟩
-  · obtain ⟨⟨q, j⟩, hj, ok⟩ := collect_mem (read_ok st.readOk).things there
+  · obtain ⟨⟨q, j⟩, hj, ok⟩ := collect_mem st.reads.things there
     simp only [readThing, bind_ok, Except.ok.injEq] at ok
     obtain ⟨_, checked, e⟩ := ok
     rw [← e]
     refine ⟨j, List.mk_mem_zipIdx_iff_getElem?.mp hj, rfl, fun id hid => ?_⟩
     simp only [checkThing, bind_ok] at checked
-    obtain ⟨_, hthing, hlaw⟩ := checked
+    obtain ⟨_, hthing, _⟩ := checked
     rw [checkThingMeta, show q.thing = some id from hid] at hthing
     simp only at hthing
     split at hthing
@@ -137,27 +135,19 @@ theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) : Says c tx a x
       simp only [bind_ok, require_ok] at hthing
       obtain ⟨_, prog, laws⟩ := hthing
       refine ⟨raw, found, ?_⟩
-      have formed := (syntax_ok st.syntaxOk).asks
+      have formed := st.opened.asks
       simp only [checkAskShapes, require_ok] at formed
-      have shape := (formed.2.1 q (List.mem_of_getElem? (List.mk_mem_zipIdx_iff_getElem?.mp hj))).2.2.2.2.2.2
+      have shape := (formed.1 q (List.mem_of_getElem? (List.mk_mem_zipIdx_iff_getElem?.mp hj))).2.2.2.2.2.2
       unfold Ask.own at prog
       cases hi : q.instead with
       | none => rw [hi] at prog; exact .inl prog
       | some own =>
         obtain ⟨_, named⟩ := shape.2.1 own hi
-        rw [hi] at prog
-        rw [checkThingLaws, named] at hlaw
-        simp only [hi, requireConvicted] at hlaw
         rw [named] at laws
-        refine .inr ⟨own.rest, ?_, ?_⟩
-        · split at laws
-          · exact Option.some.inj laws
-          · cases laws
-        · rw [prog]
-          split at hlaw
-          · cases hlaw
-          · rename_i rec there
-            exact ⟨rec, there, require_ok.mp hlaw⟩
+        refine .inr ⟨own.rest, ?_⟩
+        split at laws
+        · exact Option.some.inj laws
+        · cases laws
 
 /-- Whoever has a say in the transition agreed to it: as a signer, or as a thing that answered yes. -/
 def Spoke (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (p : PrincipalId) : Prop :=
@@ -166,7 +156,7 @@ theorem speaks_spoke {p : PrincipalId} (speaks : Speaks tx.body a.loaded p) : Sp
   rcases speaks with signs | asked
   · exact .inl (signers_signed h p signs)
   · obtain ⟨t, ht, rfl⟩ := List.mem_map.mp asked
-    obtain ⟨_, len, each_⟩ := ask_ok (accepted_stages h)
+    obtain ⟨_, len, each_⟩ := ask_ok h
     obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp ht
     have at_ : i < a.heard.length := len ▸ (List.getElem?_eq_some_iff.mp hi).1
     have there := List.getElem?_eq_getElem at_
@@ -178,22 +168,19 @@ theorem speaks_spoke {p : PrincipalId} (speaks : Speaks tx.body a.loaded p) : Sp
 /-- **Nobody uses up what somebody else may want to carry out**: whoever's account the mark lies at signed, or is a thing whose program answered
     that it takes the mark. That somebody may do something with the thing is not enough. -/
 theorem once_by_leave : Agreed c s tx a tx.body.once.at_ ∨ ∃ x ∈ a.heard, x.thing.id = tx.body.once.at_ ∧ Says c tx a x ∧ x.said.once = true := by
-  rcases ask_once (accepted_stages h) with signs | ⟨x, hx, is, once⟩
+  rcases h.once with signs | ⟨x, hx, is, once⟩
   · exact .inl (signers_signed h _ signs)
   · exact .inr ⟨x, hx, is, (answered_by_its_program h hx).1, once⟩
 /-- **Nobody issues in another's name**: an asset is defined by the leave of its issuer. -/
 theorem defined_by_leave {d : ResourceDescriptor} (hd : d ∈ tx.body.definitions) : Spoke c s tx a d.issuerPrincipalId :=
-  speaks_spoke h ((read_ok (accepted_stages h).readOk).defined d hd).2.1
+  speaks_spoke h (h.reads.defines d hd).2.1
 
 private theorem takes_are {g : Go} (hg : g ∈ a.settled.takes) : g ∈ a.loaded.takes ∨ g ∈ a.heard.flatMap (·.takes) := by
-  have settled := (accepted_stages h).settleOk
-  simp only [settleStage, bind_ok, Except.ok.injEq] at settled
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, e⟩ := settled
-  rw [← e] at hg
+  rw [h.takes] at hg
   exact List.mem_append.mp hg
 private theorem heard_leave {g : Go} (hg : g ∈ a.heard.flatMap (·.takes)) : ∃ x ∈ a.heard, Leave c s tx a g x.thing.id ∧
     match g.mints with | none => g.by_ = x.thing.id | some y => mayMint (s.ledgered tx.body) (· == x.thing.id) y g.by_ = .ok () := by
-  obtain ⟨i, x, y, hi, _, hy, _, al⟩ := heard_take (accepted_stages h) hg
+  obtain ⟨i, x, y, hi, _, hy, _, al⟩ := heard_take h hg
   have mem := List.mem_of_getElem? hi
   exact ⟨x, mem, .inr ⟨x, mem, rfl, (answered_by_its_program h mem).1, y.1, hy, al.gives⟩, al.by_⟩
 
@@ -201,7 +188,7 @@ private theorem heard_leave {g : Go} (hg : g ∈ a.heard.flatMap (·.takes)) : �
     it (`made_by_leave`). -/
 theorem takes_by_leave {g : Go} (hg : g ∈ a.settled.takes) (own : g.mints = none) : Leave c s tx a g g.by_ := by
   rcases takes_are h hg with hg | hg
-  · have reads := read_ok (accepted_stages h).readOk
+  · have reads := h.reads
     have signs := reads.leave g hg
     simp only [checkTake, own, require_ok] at signs
     exact .inl ⟨signers_signed h _ signs, reads.takes ▸ hg⟩
@@ -225,9 +212,9 @@ theorem made_by_leave {g : Go} (hg : g ∈ a.settled.takes) {y : SupplyOf} (made
     g.by_ = assetPrincipal y.resourceId ∧ ∃ d, a.next.definition? y.resourceId = some d ∧
       (d.mintedBy = .issuer ∨ y.resourceId ∈ tx.body.definitions.map (·.resourceId)) ∧ Leave c s tx a g d.issuerPrincipalId := by
   have known : ∀ d, (s.ledgered tx.body).definitions y.resourceId = some d → a.next.definition? y.resourceId = some d := fun d e => by
-    rw [LedgerState.definition?, (accepted_deals h).definitions]; exact e
+    rw [LedgerState.definition?, (carried_deals h).definitions]; exact e
   rcases takes_are h hg with hg | hg
-  · have reads := read_ok (accepted_stages h).readOk
+  · have reads := h.reads
     have ok := reads.leave g hg
     simp only [checkTake, made] at ok
     obtain ⟨own, d, hd, may, issuer⟩ := mint_ok ok
@@ -293,7 +280,7 @@ private theorem write_other {x : Heard} {said : Said} {id : PrincipalId} {key : 
 theorem state_by_its_word {id : PrincipalId} {key : ByteArray} (new : look a.next.said (id, key) ≠ look s.said (id, key)) :
     ∃ x ∈ a.heard, x.thing.id = id ∧ Says c tx a x ∧ x.writes key := by
   refine Classical.byContradiction fun no => new ?_
-  have st := accepted_stages h
+  have st := h
   have is : a.next.said = a.heard.foldl (fun said h => h.write said) s.said := by rw [st.nextIs]; rfl
   have own : ∀ x ∈ a.heard, ∀ p ∈ x.said.state, (x.thing.ask.reads[p.at_]?).any (·.at_.isNone) = true := by
     intro x hx
@@ -310,31 +297,6 @@ theorem state_by_its_word {id : PrincipalId} {key : ByteArray} (new : look a.nex
       rw [List.foldl_cons, ih _ fun y hy => mem y (List.mem_cons_of_mem _ hy), write_other (own x hx) fun ⟨e, w⟩ => no ⟨x, hx, e, (answered_by_its_program h hx).1, w⟩]
   rw [is, all _ _ fun _ h => h]
 
-/-- **A thing goes over only to what was let in**: if its answer gives it another program or other laws, then the program it has from now on was let in
-    under the laws it is under from now on, and is not convicted under them. The laws are those that the entry names. So no thing gets rid of its laws, and
-    the way out can't bring in what nobody has checked either. -/
-theorem goes_over_to_what_was_let_in {x : Heard} (hx : x ∈ a.heard) {program laws : Digest32}
-    (changes : x.said.becomes.isSome ∨ x.said.laws.isSome) (is : afterAnswer x.thing.ask x.said = some (program, some laws)) :
-    (∃ rec, look s.admitted (admittedId laws program) = some rec ∧ rec.convicted = none) ∧ (x.thing.ask.laws = some laws ∨ x.thing.ask.nextLaws = some laws) := by
-  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
-  obtain ⟨_, _, _, _, hears⟩ := (ask_ok (accepted_stages h)).2.2 i x hi
-  have letIn := hears.letIn
-  rw [← hears.thing] at letIn
-  unfold afterAnswer at is
-  split at is
-  · obtain ⟨rfl, after⟩ := Prod.mk.inj (Option.some.inj is)
-    simp only [checkBecomes, after, ite_eq_left changes, requireAdmitted] at letIn
-    refine ⟨?_, ?_⟩
-    · split at letIn
-      · cases letIn
-      · rename_i rec there
-        exact ⟨rec, there, Option.isNone_iff_eq_none.mp (require_ok.mp letIn)⟩
-    · cases l : x.said.laws with
-      | none => rw [l, Option.none_or] at after; exact .inl after
-      | some n =>
-        rw [l, Option.some_or] at after
-        exact .inr (hears.thing ▸ hears.laws laws (by rw [l]; exact after))
-  · cases is
 omit h in
 /-- No thing gets rid of its laws: whatever it answers, it is gone or is under some afterwards. -/
 theorem laws_stay {x : Heard} (had : x.thing.ask.laws.isSome) {program : Digest32} {laws : Option Digest32}
@@ -346,6 +308,62 @@ theorem laws_stay {x : Heard} (had : x.thing.ask.laws.isSome) {program : Digest3
   · cases is
 
 end leave
+
+/-! ## What the rules add -/
+
+theorem heard_by_the_rules {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) {x : Heard} (hx : x ∈ a.heard) :
+    ∃ y : (Thing × Answer) × Nat, Hears { a.allowed s tx.body with admitted := some s.admitted } y.1.1 y.1.2 y.2 x := by
+  have ok := (accepted_stages h).askOk
+  simp only [askStage, bind_ok, require_ok, Except.ok.injEq] at ok
+  obtain ⟨_, _, _, _, _, heard, _, _, rfl⟩ := ok
+  obtain ⟨y, _, ok⟩ := collect_mem heard hx
+  exact ⟨y, hearThing_ok ok⟩
+
+/-- **The way out answers only for what was convicted** under the laws that name it. -/
+theorem way_out_of_the_convicted {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) {i : Nat} {q : Ask}
+    (hq : tx.body.asks[i]? = some q) {own : Instead} (instead : q.instead = some own) :
+    ∃ l, q.laws = some l ∧ ∃ rec, look s.admitted (admittedId l own.program) = some rec ∧ rec.convicted.isSome = true := by
+  have st := accepted_stages h
+  have reads := st.readOk
+  simp only [readStage, bind_ok] at reads
+  obtain ⟨_, things, _⟩ := reads
+  obtain ⟨t, _, ok⟩ := collect_get things (show tx.body.asks.zipIdx[i]? = some (q, i) by simp [List.getElem?_zipIdx, hq])
+  simp only [readThing, checkThing, bind_ok] at ok
+  obtain ⟨_, ⟨_, _, law⟩, _⟩ := ok
+  have formed := (syntax_ok st.syntaxOk).asks
+  simp only [checkAskShapes, require_ok] at formed
+  obtain ⟨_, named⟩ := (formed.1 q (List.mem_of_getElem? hq)).2.2.2.2.2.2.2.1 own instead
+  refine ⟨_, named, ?_⟩
+  simp only [byRules, checkThingLaws, named, instead, requireConvicted] at law
+  split at law
+  · cases law
+  · rename_i rec there
+    exact ⟨rec, there, require_ok.mp law⟩
+
+/-- **A thing goes over only to what was let in**: if its answer gives it another program or other laws, then the program it has from now on was let in
+    under the laws it is under from now on, and is not convicted under them. The laws are those that the entry names. So no thing gets rid of its laws, and
+    the way out can't bring in what nobody has checked either. -/
+theorem goes_over_to_what_was_let_in {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) {x : Heard} (hx : x ∈ a.heard) {program laws : Digest32}
+    (changes : x.said.becomes.isSome ∨ x.said.laws.isSome) (is : afterAnswer x.thing.ask x.said = some (program, some laws)) :
+    (∃ rec, look s.admitted (admittedId laws program) = some rec ∧ rec.convicted = none) ∧ (x.thing.ask.laws = some laws ∨ x.thing.ask.nextLaws = some laws) := by
+  obtain ⟨⟨⟨t, answer⟩, i⟩, hears⟩ := heard_by_the_rules h hx
+  have letIn := hears.letIn
+  rw [← hears.thing] at letIn
+  unfold afterAnswer at is
+  split at is
+  · obtain ⟨rfl, after⟩ := Prod.mk.inj (Option.some.inj is)
+    simp only [byRules, checkBecomes, after, ite_eq_left changes, requireAdmitted] at letIn
+    refine ⟨?_, ?_⟩
+    · split at letIn
+      · cases letIn
+      · rename_i rec there
+        exact ⟨rec, there, Option.isNone_iff_eq_none.mp (require_ok.mp letIn)⟩
+    · cases l : x.said.laws with
+      | none => rw [l, Option.none_or] at after; exact .inl after
+      | some n =>
+        rw [l, Option.some_or] at after
+        exact .inr (hears.thing ▸ hears.laws laws (by rw [l]; exact after))
+  · cases is
 
 /-! ## Balances -/
 
@@ -496,12 +514,12 @@ private theorem drawn_from {srcs : List RowSource} {ts : List Go} {k : AccountKe
     · cases hp
 
 section balances
-variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
+variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a)
 include h
 
 /-- What a transition names people by was read from bytes. -/
 theorem accepted_sized : Sized tx.body := by
-  have back := (syntax_ok (accepted_stages h).syntaxOk).reads
+  have back := h.opened.reads
   unfold readsBack at back
   split at back
   · split at back
@@ -519,7 +537,7 @@ theorem accepted_sized : Sized tx.body := by
 theorem account_by_owner {t : Go} (ht : t ∈ a.settled.takes) {k : AccountKey} (from_ : tx.body.sources[t.row]? = some (.balance k)) :
     t.by_ = k.1 ∧ Leave c s tx a t k.1 := by
   have sized := accepted_sized h
-  have d := accepted_deals h
+  have d := carried_deals h
   obtain ⟨_, dealt⟩ := d.dealt
   obtain ⟨_, ok⟩ := deal_is_ok dealt
   obtain ⟨_, r, hr, may⟩ := ok.allowed _ (List.mem_map_of_mem ht)
@@ -534,7 +552,7 @@ theorem account_by_owner {t : Go} (ht : t ∈ a.settled.takes) {k : AccountKey} 
   have none : t.mints = none := by rw [d.rests.mints t ht, mintsOf, from_]; rfl
   have long : t.by_.size = 32 := by
     rcases takes_are h ht with m | m
-    · rw [(read_ok (accepted_stages h).readOk).takes] at m
+    · rw [h.reads.takes] at m
       obtain ⟨u, hu, rfl⟩ := List.mem_map.mp m
       exact sized.takes u.1 (List.mem_of_getElem? (List.mk_mem_zipIdx_iff_getElem?.mp hu))
     · obtain ⟨x, hx, _, by_⟩ := heard_leave h m
@@ -552,7 +570,7 @@ theorem account_by_owner {t : Go} (ht : t ∈ a.settled.takes) {k : AccountKey} 
 theorem accounts_exact (good : Good s) (k : AccountKey) :
     balanceOf a.next.accounts k + takenOut tx.body.sources a.settled.takes k = balanceOf s.accounts k + paidIn a.loaded.rows a.settled.takes k ∧
     takenOut tx.body.sources a.settled.takes k ≤ balanceOf s.accounts k := by
-  obtain ⟨_, each_, most⟩ := accounts_step good (accepted_deals h)
+  obtain ⟨_, each_, most⟩ := accounts_step good (carried_deals h)
   exact ⟨each_ k, most k⟩
 
 /-- **A balance falls only by its owner's leave**: through a take from that very account, which its owner agreed to, or which the

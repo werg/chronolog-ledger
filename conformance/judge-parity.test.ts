@@ -1,19 +1,12 @@
 import { expect, it } from 'vitest'
 import {
-  array, balanceKey, bytes, decodeLedgerCbor, encodeLedgerCbor, Evidence, Finding, FINDING, stateKey, Transaction, transactionHash, utf8, type CborVal, type SignedStatement,
+  array, balanceKey, bytes, decodeLedgerCbor, encodeLedgerCbor, Evidence, Finding, FINDING, MAX_CBOR_BYTES, stateKey, Transaction, transactionHash, utf8, type CborVal, type SignedStatement,
 } from '@chronolog-ledger/core'
-import type { Shown } from '@chronolog-ledger/kit'
-import { suite, TEST_LEDGER, type TestLedger } from '@chronolog-ledger/kit/testing'
-import { enter, History, verifyBy } from '@chronolog-ledger/ledger-program/world'
-import { fixtureSigner, fixtureVerify } from './ledger-fixtures.js'
+import { leaveClaims, type Shown } from '@chronolog-ledger/kit'
+import { TEST_LEDGER, type TestLedger } from '@chronolog-ledger/kit/testing'
+import { enter, History } from '@chronolog-ledger/ledger-program/world'
+import { A, B, name, World } from '../packages/kit/src/watch.fixture.js'
 import { turn } from './turn.js'
-
-// Signatures are not what is tried here, and there are thousands
-let people = 20
-suite.signer = () => fixtureSigner(people++)
-verifyBy(fixtureVerify)
-const { A, B, name, World } = await import('../packages/kit/src/watch.fixture.js')
-const { leaveClaims } = await import('@chronolog-ledger/kit')
 
 /**
  * What a ledger finds itself about another (Spec 07 §3), by the program a replica runs: every kind of finding holds as an honest member shows it, and not
@@ -47,17 +40,12 @@ function* changed(value: CborVal, at = ''): Generator<readonly [at: string, Cbor
     }
   }
 }
-/** One member of a map in CBOR, if it has it, and the entries with another in its place or, for null, without it. */
-function field(map: CborVal | Uint8Array, name: string) {
-  const { entries } = (map instanceof Uint8Array ? decodeLedgerCbor(map) : map) as Extract<CborVal, { tag: 'map' }>, is = ([k]: readonly [CborVal, CborVal]) => k.tag === 'text' && k.value === name
-  return { value: entries.find(is)?.[1], put: (x: CborVal | null) => entries.flatMap((e): [CborVal, CborVal][] => is(e) ? x ? [[e[0], x]] : [] : [e]) }
-}
-
+const items = (v: CborVal): readonly CborVal[] => v.tag === 'array' ? v.items : []
 /** Whether home, as it is, finds that. */
 function holds(home: TestLedger, finding: Uint8Array, evidence: Uint8Array): boolean {
   const says: SignedStatement = { core: { ...TEST_LEDGER, typeId: FINDING, signers: [], payload: finding }, signatures: [] }
   const { transaction } = home.sign({ signers: [A], statements: [says] }), r = home.run(transaction, [evidence])
-  if (r.ok) r.state.drop(); else expect(r.code).toMatch(/^(finding:not_found|codec:invalid_cbor)$/)
+  if (!r.ok) expect(r.code).toMatch(/^(finding:not_found|codec:invalid_cbor)$/)
   return r.ok
 }
 
@@ -103,7 +91,6 @@ it('finds what an honest member shows, and nothing else that is one value away f
   expect(dishonest.add(shows, { atMs: w.away.now, entry: badEntry, shown: [fabricated] }).ok).toBe(true)
   const badShown = dishonest.showStep(dishonest.claim(0, 1, w.away.now), 0)
   expect(holds(w.home, Finding.encode(badShown.finding), Evidence.encode(badShown.evidence))).toBe(false)
-  fakeHome.drop()
 }, 240_000)
 
 it('takes no valid transaction for a refused one, whatever is left out of the evidence or comes from elsewhere', async () => {
@@ -117,17 +104,18 @@ it('takes no valid transaction for a refused one, whatever is left out of the ev
   // The ledger takes it now, and did not before the deposit came. So what shows it of another state is a refusal, of that state
   expect(refuses(finding, evidence)).toBe(false)
   expect(refuses(start.finding, start.evidence)).toBe(true)
-  const { above, witness } = evidence, { value: parts } = field(witness, 'topics'), rows = parts?.tag === 'array' ? parts.items : [], without = <T>(xs: readonly T[], i: number): T[] => xs.filter((_, j) => j !== i)
+  const { above, witness } = evidence, rows = items(decodeLedgerCbor(witness, MAX_CBOR_BYTES)), without = <T>(xs: readonly T[], i: number): T[] => xs.filter((_, j) => j !== i)
   expect(rows.length).toBe(above.topics.length)
-  const given = (items: CborVal[]) => encodeLedgerCbor({ tag: 'map', entries: field(witness, 'topics').put(array(items)) }), put = (item: CborVal, name: string, x: CborVal | null): CborVal => ({ tag: 'map', entries: field(item, name).put(x) })
+  // Of each topic its witness, or null where nothing was, and the long rows that were read
+  const given = (all: CborVal[]) => encodeLedgerCbor(array(all), MAX_CBOR_BYTES), put = (row: CborVal, x: CborVal): CborVal => array([x, ...items(row).slice(1)])
   const kinds: Record<string, Refusal[]> = {
     // As if the transaction did not name it, or as if it were empty
     'a topic is left out': above.topics.flatMap((topic, i) => [
       { ...evidence, above: { ...above, topics: without(above.topics, i) }, witness: given(without(rows, i)) }, { ...evidence, above: { ...above, topics: without(above.topics, i) } }, { ...evidence, witness: given(without(rows, i)) },
-      { ...evidence, above: { ...above, topics: above.topics.map((x, j) => i === j ? { ...topic, root: null } : x) }, witness: given(rows.map((x, j) => i === j ? put(x, 'witness', null) : x)) }]),
+      { ...evidence, above: { ...above, topics: above.topics.map((x, j) => i === j ? { ...topic, root: null } : x) }, witness: given(rows.map((x, j) => i === j ? put(x, { tag: 'null' }) : x)) }]),
     'rows are left out': [...rows.flatMap((x, i) => {
-      const w = field(x, 'witness').value
-      return w?.tag !== 'bytes' ? [] : [null, bytes(new Uint8Array()), ...Array.from({ length: Math.min(w.value.length, 60) }, (_, n) => bytes(w.value.subarray(0, Math.floor(n * w.value.length / 60))))].map(less => ({ ...evidence, witness: given(rows.map((y, j) => i === j ? put(y, 'witness', less) : y)) }))
+      const [w] = items(x)
+      return w?.tag !== 'bytes' ? [] : [null, bytes(new Uint8Array()), ...Array.from({ length: Math.min(w.value.length, 60) }, (_, n) => bytes(w.value.subarray(0, Math.floor(n * w.value.length / 60))))].map(less => ({ ...evidence, witness: given(rows.map((y, j) => i === j ? put(y, less ?? { tag: 'null' }) : y)) }))
     }), ...Array.from({ length: 40 }, (_, n) => ({ ...evidence, above: { ...above, witness: above.witness.subarray(0, Math.floor(n * above.witness.length / 40)) } }))],
     'it is of an earlier state': [start.evidence, { ...evidence, above: start.evidence.above }, { ...evidence, witness: start.evidence.witness }, { ...evidence, above: { ...above, topics: start.evidence.above.topics }, witness: start.evidence.witness }],
     'it is of another ledger': [elsewhere, { ...evidence, above: elsewhere.above }, { ...evidence, witness: elsewhere.witness }, { ...evidence, rules: elsewhere.rules.map((b, i) => i === elsewhere.rules.length - 1 ? b ^ 1 : b) }],

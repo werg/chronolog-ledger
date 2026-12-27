@@ -136,34 +136,35 @@ theorem everywhere {es es' : List (Digest32 × Tree)} {cs : List Change} (h : �
 applies map_rebuilt by fun a b c d e f g h => map_rebuilt (hid := false) (es := was) (es' := is) (cs := turned) (root := mapped was) (changed := get (mapWith 0 (mapped was) turned)) (made := mapped is)
   a b c d e f g (everywhere h)
 
--- Rows of every kind in a topic: each is shown as it is and not as another, and what is not there as nothing
-def rows : List (ByteArray × Row) := [("one".toUTF8, .bytes "row one".toUTF8), ("two".toUTF8, .bytes ⟨Array.replicate 4100 7⟩), ("three".toUTF8, .record ⟨Array.replicate 64 5⟩),
-  ("four".toUTF8, .marks [("a".toUTF8, "b".toUTF8)])]
-def tables : Tables := [("account/1", rows), ("supply/1", []), ("supply/2", [("one".toUTF8, .bytes "unit".toUTF8)])]
-def tablesHeld : Tree := get (topicsTree tables)
-def rowShown (topic key : String) (value : Option Row) : Bool :=
-  (showsRow (tablesHeld.digest blake) (shows tablesHeld [textStep topic, bytesStep key.toUTF8]) limits topic key.toUTF8 value).toBool
-#guard rows.all fun (k, v) => rowShown "account/1" (String.fromUTF8! k) (some v) && !rowShown "account/1" (String.fromUTF8! k) none &&
-  !rowShown "account/1" (String.fromUTF8! k) (some (.bytes "another".toUTF8))
-#guard rowShown "account/1" "five" none && rowShown "supply/1" "one" none && !rowShown "supply/2" "one" none
+-- Rows of every kind in a ledger's state: each is shown as it is and not as another, and what is not there as nothing
+def account : ByteArray := text "account/1"
+def written (key : String) : List ByteArray := account :: Table.state.path key.toUTF8
+def money (asset : String) : List ByteArray := account :: Table.balances.path asset.toUTF8
+def rows : StateRows := [(written "one", .bytes "row one".toUTF8), (written "two", .bytes ⟨Array.replicate 4100 7⟩), (money "coin", .amount 7), (money "most", .amount (2 ^ 128 - 1)),
+  (text "supply/2" :: Table.supply.path .empty, .bytes "unit".toUTF8)]
+def rowsHeld : Tree := get (treeOf blake (stateOf rows) none)
+def rowShown (path : List ByteArray) (value : Option Cell) : Bool := (showsRow (rowsHeld.digest blake) (shows rowsHeld path) limits path value).toBool
+#guard rows.all fun (path, cell) => rowShown path (some cell) && !rowShown path none && !rowShown path (some (.bytes "another".toUTF8)) && !rowShown path (some (.amount 8))
+#guard [written "five", money "five", text "supply/1" :: Table.supply.path .empty].all (rowShown · none)
+-- A table is no row, and nothing lies below one
+#guard !rowShown (account :: [textStep "state"]) none && rowShown (written "one" ++ [text "below"]) none
+-- Two rows in one place, or one below another, are no state
+#guard !((commitment limits).rootOf (rows ++ [(written "one", .amount 1)])).toBool && !((commitment limits).rootOf (rows ++ [(written "one" ++ [text "below"], .amount 1)])).toBool
+#guard ((commitment limits).rootOf rows).toOption == some (rowsHeld.digest blake)
 
-/-- What there is of a row can be looked at. -/
-instance (a b : Row) : Decidable (a.Same b) := match a, b with
-  | .marks xs, .marks ys => decidable_of_decidable_of_iff (p := (∀ x ∈ xs, x ∈ ys) ∧ ∀ x ∈ ys, x ∈ xs) ⟨fun h x => ⟨h.1 x, h.2 x⟩, fun h => ⟨fun x => (h x).mp, fun x => (h x).mpr⟩⟩
-  | .bytes _, .bytes _ | .record _, .record _ => inferInstanceAs (Decidable (_ = _))
-  | .bytes _, .record _ | .bytes _, .marks _ | .record _, .bytes _ | .record _, .marks _ | .marks _, .bytes _ | .marks _, .record _ => isFalse fun h => by cases h
-def rowProof (key : String) : ByteArray := shows tablesHeld [textStep "account/1", bytesStep key.toUTF8]
-def rowOpened (key : String) (value : Option Row) : Tree := get (showsRow (tablesHeld.digest blake) (rowProof key) limits "account/1" key.toUTF8 value)
-applies topics_state by topics_state (tables := tables) (t := tablesHeld)
-applies row_sound by row_sound (witness := rowProof "two") (limits := limits) (value := some (.bytes ⟨Array.replicate 4100 7⟩)) (w := rowOpened "two" (some (.bytes ⟨Array.replicate 4100 7⟩))) (t := tablesHeld) (tables := tables)
-  (root := tablesHeld.digest blake) (topic := "account/1") (key := "two".toUTF8)
-applies row_sound by row_sound (witness := rowProof "four") (limits := limits) (value := some (.marks [("a".toUTF8, "b".toUTF8)])) (w := rowOpened "four" (some (.marks [("a".toUTF8, "b".toUTF8)]))) (t := tablesHeld) (tables := tables)
-  (root := tablesHeld.digest blake) (topic := "account/1") (key := "four".toUTF8)
-applies row_sound by row_sound (witness := rowProof "five") (limits := limits) (value := none) (w := rowOpened "five" none) (t := tablesHeld) (tables := tables)
-  (root := tablesHeld.digest blake) (topic := "account/1") (key := "five".toUTF8)
+def rowProof (path : List ByteArray) : ByteArray := shows rowsHeld path
+def rowOpened (path : List ByteArray) (value : Option Cell) : Tree := get (showsRow (rowsHeld.digest blake) (rowProof path) limits path value)
+applies at_built by at_built (hash := blake) blake_size (money "most") (v := stateOf rows) (t := rowsHeld)
+applies at_built by at_built (hash := blake) blake_size (written "five") (v := stateOf rows) (t := rowsHeld)
+applies row_sound by row_sound (witness := rowProof (written "two")) (limits := limits) (path := written "two") (value := some (.bytes ⟨Array.replicate 4100 7⟩))
+  (w := rowOpened (written "two") (some (.bytes ⟨Array.replicate 4100 7⟩))) (t := rowsHeld) (rows := rows) (root := rowsHeld.digest blake)
+applies row_sound by row_sound (witness := rowProof (money "most")) (limits := limits) (path := money "most") (value := some (.amount (2 ^ 128 - 1)))
+  (w := rowOpened (money "most") (some (.amount (2 ^ 128 - 1)))) (t := rowsHeld) (rows := rows) (root := rowsHeld.digest blake)
+applies row_sound by row_sound (witness := rowProof (written "five")) (limits := limits) (path := written "five") (value := none) (w := rowOpened (written "five") none) (t := rowsHeld) (rows := rows)
+  (root := rowsHeld.digest blake)
 /-- The same in another order. -/
-def turnedTables : Tables := (tables.map fun (name, rows) => (name, rows.reverse)).reverse
-applies one_root_one_ledger by fun a b c d => one_root_one_ledger (a := tables) (b := turnedTables) (t := tablesHeld) (u := get (topicsTree turnedTables)) a b c d "account/1" "one".toUTF8 none
+def turnedRows : StateRows := rows.reverse
+applies one_root_one_ledger by one_root_one_ledger (a := rows) (b := turnedRows) (t := rowsHeld) (u := get (treeOf blake (stateOf turnedRows) none)) (path := written "one") (value := none)
 
 -- Private states
 applies treeOf_veiled by treeOf_veiled (hash := blake) state allSecrets

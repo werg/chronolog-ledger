@@ -44,20 +44,20 @@ pub fn row_of(kind: &[u8], name: &Id) -> Vec<u8> {
 pub fn shown(q: &Question) -> Result<&ShownPart, No> {
     if q.shown.len() == 1 { Ok(&q.shown[0]) } else { Err(NOT_NAMED) }
 }
-/// What stands in `thing`'s state row under `key` in `x`, or `None` when the proof shows nothing stands there.
-pub fn state_row<'a>(x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Option<Rc<[u8]>>, No> {
-    x.rows.iter().find(|r| is_state_row(&r.path, thing, key)).map(|r| &r.value).ok_or(OTHER_ROW)
-}
-/// The bytes standing in `thing`'s state row under `key` in `x`.
-pub fn said<'a>(x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Rc<[u8]>, No> {
-    state_row(x, thing, key)?.as_ref().ok_or(OTHER_ROW)
-}
-/// What `principal` holds of `asset` in `x`.
-pub fn balance_of(x: &ShownPart, principal: &Id, asset: &Id) -> Result<Amount, No> {
-    x.rows.iter().find_map(|r| parse_balance_row(r, principal, asset)).ok_or(OTHER_ROW)
-}
 
 impl Peer {
+    /// What stands in `thing`'s state row under `key` there, by what `x` shows, or `None` when it shows that nothing does.
+    pub fn state_row<'a>(&self, x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Option<Rc<[u8]>>, No> {
+        x.rows.iter().find(|r| is_state_row(&self.domain, &r.path, thing, key)).map(|r| &r.value).ok_or(OTHER_ROW)
+    }
+    /// The bytes standing in `thing`'s state row under `key` there.
+    pub fn said<'a>(&self, x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Rc<[u8]>, No> {
+        self.state_row(x, thing, key)?.as_ref().ok_or(OTHER_ROW)
+    }
+    /// What `principal` holds of `asset` there.
+    pub fn balance_of(&self, x: &ShownPart, principal: &Id, asset: &Id) -> Result<Amount, No> {
+        x.rows.iter().find_map(|r| parse_balance_row(&self.domain, r, principal, asset)).ok_or(OTHER_ROW)
+    }
     /// The state `x` shows, if Chronolog's source (or the thing `Word::Thing` names) vouches for it.
     pub fn sees(&self, q: &Question, x: &ShownPart) -> Result<Shown, No> {
         match &self.by {

@@ -14,6 +14,7 @@ import { parseArgs } from 'node:util'
 import { fromHex, sha256, utf8 } from '@chronolog-ledger/core'
 import { asset, keySigner, newOnce, pay, signTransition, type IntentPlan, type LedgerTerms, type Signer } from '@chronolog-ledger/kit'
 import { TestLedger } from '@chronolog-ledger/kit/testing'
+import { known } from '@chronolog-ledger/ledger-program/world'
 import { createLedgerLog, LEDGER_DOMAIN, loadLedgerProgram, openLedger, members } from '@chronolog-ledger/runtime'
 import { genesisOf, give, purchase } from '@chronolog-ledger/runtime/testing'
 import { createLogIdentity } from '@chronolog/peer-session'
@@ -39,22 +40,25 @@ row(['', '', 'accounts', 'fastest', 'p10', 'median', 'load'])
 for (const accounts of args.accounts.split(',').map(Number)) {
   const payers = Array.from({ length: Math.min(64, accounts) }, () => keySigner(createLogIdentity())), stranger = (i: number) => sha256(utf8('stranger ' + i))
   const creator = createLogIdentity(), { genesis, entries } = createLedgerLog({ creator, createdAtMs: Date.now() - 10_000, ...members({ one: creator.publicKeyHex }) })
-  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
+  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
   const coin = asset(ref, payers[0]!.principalId, { name: 'bench', supply: 'fixed' }), { resourceId } = coin
   const [buyer, seller] = payers as [Signer, Signer], p = purchase(ref, buyer, seller, { purchases: 2 * (count + WARM), deadlineMs: BigInt(Date.now() + 86_400_000) })
   const start = { programs: p.start.programs, assets: [coin, p.usd], accounts: [...p.start.accounts, ...[...payers.map(s => s.principalId), ...Array.from({ length: accounts - payers.length }, (_, i) => stranger(i))]
     .map(owner => ({ owner, resourceId, amount: 1_000_000n }))] }
   const paid = (i: number): [IntentPlan, Signer[]] => { const by = payers[i % payers.length]!; return [pay({ from: by.principalId, to: stranger(i), resourceId, amount: BigInt(i + 1) }), [by]] }
   const locked = (i: number): [IntentPlan, Signer[]] => [p.lock(sha256(utf8('deal ' + i))), [buyer]]
+  // In a log everybody's key comes with them
+  for (const { publicKey } of payers) known.add(publicKey)
   const rules = new TestLedger(payers, start, ref), replica = await openLedger({ genesis, identity: creator, content: [program] })
   rules.now = BigInt(Date.now())
   await give(replica, entries)
   await replica.bind(program, genesisOf(start))
+  const keys = payers.map(p => p.publicKey)
   let written = 0
   for (const [what, next] of [['pay', paid], ['lock', locked]] as const) {
     await measure(what, 'rules', accounts, i => rules.sign(next(i)[0]), ({ transaction, evidence }) => rules.run(transaction, evidence).code)
     await measure(what, 'replica', accounts, i => { const [plan, by] = next(i); return signTransition(ref, { ...plan, once: { id: newOnce(), ...plan.once } }, by) },
-      async t => (await replica.submit(t, { commandId: `t-${written++}` })).outcome)
+      async t => (await replica.submit(t, { commandId: `t-${written++}`, keys })).outcome)
   }
   await replica.session.close()
 }

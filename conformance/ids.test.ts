@@ -15,8 +15,8 @@ it('names somebody by the hash of their public key', () => {
 })
 it('reckons the bytes and ids of a transition, and those of what is signed beside it', () => {
   const s = generated(3, 40), bodies = s.steps.map(x => TransitionIntent.decode(x.intent).body)
-  const said = oracle(['tx'], bodies.map(b => IntentBody.encode(b)))
+  const said = oracle('tx', bodies.map(b => IntentBody.encode(b)))
   expect(said).toEqual(bodies.map(b => { const id = txId(b); return { cbor: toHex(IntentBody.encode(b)), txId: toHex(id), planId: toHex(planId(b)), sigPayload: toHex(sigPayload(b.logId, b.domainId, id)) } }))
   const statement: SignedStatement = { core: { logId: sha256(utf8('log')), domainId: 'market', typeId: sha256(utf8('type')), signers: [alice.principalId], payload: encode(['yes', 7n]) }, signatures: [alice.sign(utf8('x'))] }
-  expect(oracle(['statement'], [SignedStatement.encode(statement)])).toEqual([{ digest: toHex(statementDigest(statement.core)) }])
+  expect(oracle('statement', [SignedStatement.encode(statement)])).toEqual([{ digest: toHex(statementDigest(statement.core)) }])
 })

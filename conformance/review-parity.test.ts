@@ -68,7 +68,7 @@ describe('what somebody is shown before they sign', () => {
     expect(counts.accepted).toBeGreaterThan(20)
     expect(Math.min(counts.hiddenBefore, counts.lent)).toBeGreaterThan(2)
     const keys = [alice, bob, mallory].flatMap(p => assets.map(a => [p, a.resourceId] as const))
-    const said = oracle(['review'], seen.map(({ body, rows, review }) => encodeLedgerCbor(array([bytes(IntentBody.encode(body)), toCbor([...rows].map(([id, row]) => [fromHex(id), [row.owner, row.resourceId]])),
+    const said = oracle('review', seen.map(({ body, rows, review }) => encodeLedgerCbor(array([bytes(IntentBody.encode(body)), toCbor([...rows].map(([id, row]) => [fromHex(id), [row.owner, row.resourceId]])),
       array(review.asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : []).map(Gives.write)), toCbor(keys)]))))
     expect(said).toEqual(seen.map(({ review: { lines } }) => ({
       code: 'shown',
@@ -81,6 +81,6 @@ describe('what somebody is shown before they sign', () => {
     const row = { owner: bob, resourceId: assets[0]!.resourceId, amount: 3n, laid: { terms: { by: null, of: assets[1]!.resourceId, least: 0n, per: 1n, only: null, from: 0n, until: { kind: 'day', number: 9n }, bound: false }, form: null, lanes: null, standing: null } } as LaidRow
     const { transaction: { intent: { body } } } = l.sign(takeFrom({ rowId: txId(l.sign({ signers: [alice] }).transaction.intent.body), row }, 1n, alice)), review = reviewIntent(body, alice, { row: () => null, isAccount: () => false })
     expect([review.lines, review.concerns.map(c => c.kind), sheet(review.lines, [alice])]).toEqual([[], ['unknown-row'], { gives: [], receives: [] }])
-    expect(oracle(['review'], [encode([IntentBody.encode(body), [], [], []])])).toEqual([{ code: 'unexplained' }])
+    expect(oracle('review', [encode([IntentBody.encode(body), [], [], []])])).toEqual([{ code: 'unexplained' }])
   })
 })

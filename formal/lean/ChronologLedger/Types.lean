@@ -4,7 +4,7 @@ import ChronologLedger.Rows
 /-!
 # Spec 03's types and their canonical encodings
 
-Assets, rows, things that are asked, signed statements and the intent a transition's signers sign, as `crates/ledger/src/types.rs`,
+Assets, rows, things that are asked, signed statements and the intent a transition's signers sign, as `crates/book/src/types.rs`,
 `rows.rs` and `ask.rs` define them.
 -/
 
@@ -226,8 +226,8 @@ structure Ask where
   instead : Option Instead := none
   /-- What is wanted of it, in its program's own words. -/
   input : ByteArray
-  /-- The most work it may take, all of which is paid for. -/
-  units : Nat
+  /-- The most work its program may take. The entry counts all of it, used or not. -/
+  fuel : Nat
   /-- The rows of state that it is shown, and of which it may write its own. -/
   reads : List StateKey := []
   pays : List Pays := []
@@ -244,7 +244,7 @@ def Ask.named (a : Ask) : List Digest32 := a.laws.toList ++ a.nextLaws.toList
 def Ask.own (a : Ask) : Digest32 := match a.instead with | none => a.program | some i => i.program
 def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program),
   ("laws", nullable .bytes a.laws), ("nextLaws", nullable .bytes a.nextLaws), ("instead", nullable Instead.encode a.instead), ("input", .bytes a.input),
-  ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
+  ("fuel", .uint a.fuel), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
   ("lays", .uint a.lays), ("maxGives", nullable (fun cs => .array (cs.map (·.encode))) a.maxGives),
   ("forSigners", nullable byteStrings a.forSigners)]
 
@@ -320,7 +320,7 @@ def admitClaimType : Digest32 := statementType "chronolog-ledger/admit-claim/v1"
 def admitRefuteType : Digest32 := statementType "chronolog-ledger/admit-refute/v1"
 def admitCommitKey (checker : PrincipalId) : ByteArray := ByteArray.empty.push 1 ++ checker
 
-/-! ## Freezing (Spec 13 §12) -/
+/-! ## Freezing (Spec 13 §6) -/
 
 /-- Freezes an account in an asset, or in one unit of a collection, or releases it. `reason`: the hash of a text that says why. -/
 structure Freeze where
@@ -445,12 +445,11 @@ def digest (v : CborVal) : Result Digest32 := do
 def text : CborVal → Result String
   | .text s => .ok s
   | _ => .error invalid
-/-- The id of a domain, as Chronolog allows one: 1 to 128 characters. -/
+/-- Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log. At most 86 characters, so that
+`admitted/` and 64 of hex fit after it: a log makes no longer topic than 160. -/
 def isDomainId (s : String) : Bool :=
-  let plain (c : Char) := c.isAlphanum
-  match s.toList with
-  | [] => false
-  | c :: cs => plain c && cs.length < 128 && cs.all fun c => plain c || c ∈ ['.', '_', ':', '-']
+  let part (p : List Char) := !p.isEmpty && p.length ≤ 64 && p != ['.'] && p != ['.', '.'] && p.all fun c => c.isAlphanum || c ∈ ['.', '_', '-']
+  s == "/" || s.length ≤ 86 && (s.toList.splitOn '/').all part
 def domainId (v : CborVal) : Result String := do
   let s ← text v
   if isDomainId s then return s else throw invalid
@@ -574,9 +573,9 @@ def instead (v : CborVal) : Result Instead := do
   let [p, r] ← record ["program", "rest"] v | throw invalid
   return ⟨← digest p, ← digest r⟩
 def ask (v : CborVal) : Result Ask := do
-  let [t, p, lw, nl, n, i, u, rs, ps, l, mg, fs] ← record ["thing", "program", "laws", "nextLaws", "instead", "input", "units", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
+  let [t, p, lw, nl, n, i, u, rs, ps, l, mg, fs] ← record ["thing", "program", "laws", "nextLaws", "instead", "input", "fuel", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
   return {
-    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, nextLaws := ← opt digest nl, instead := ← opt instead n, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
+    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, nextLaws := ← opt digest nl, instead := ← opt instead n, input := ← bytes i, fuel := ← u32 u, reads := ← list stateKey rs,
     pays := ← list pays ps, lays := ← u32 l, maxGives := ← opt (list givesCap) mg, forSigners := ← opt (list digest) fs }
 def checkerClaim (v : CborVal) : Result CheckerClaim := do
   let [c, m, s] ← record ["checker", "marks", "statement"] v | throw invalid

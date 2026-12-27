@@ -6,9 +6,12 @@
 //! claims (`Admit`) that permanently write `admitted/<hash(laws, module)>`. If a claim is later shown
 //! false, `L + 1` enrolled checkers sign a refutation (`Convict`) that permanently stops the module
 //! while leaving rows and exits open.
+use crate::ask::Ask;
 use crate::cbor::decode;
 use crate::ids::{admit_commit, admitted_id, statement_type, Id};
-use crate::kernel::MAX_SIGNERS;
+use crate::intent::IntentBody;
+use crate::signed::MAX_SIGNERS;
+use crate::topics::{How, Uses};
 use crate::state::{require, OrRefuse, Rule, State, Table, Topic, Writes};
 use crate::supply::strictly_sorted;
 use crate::types::StatementCore;
@@ -153,7 +156,6 @@ record! {
 
 /// Stage 1: shape checks from the intent bytes alone.
 pub fn check_shapes(acts: &[AdmissionAct]) -> Rule<()> {
-    require(acts.len() <= MAX_ADMISSIONS, "bounds:exceeded")?;
     for (i, act) in acts.iter().enumerate() {
         let target = act.target();
         require(!acts[..i].iter().any(|prev| prev.target() == target), "admit:malformed")?;
@@ -205,8 +207,8 @@ pub fn check(
             AdmissionAct::Commit { laws: _, module: _, checker, commitment } => {
                 require(policy.is_checker(checker), "admit:not_checker")?;
                 require(signers.contains(checker), "admit:not_signed")?;
-                require(state.admitted(&target)?.is_none(), "admit:already_done")?;
-                require(state.admit_commitment(&target, checker)?.is_none(), "admit:already_done")?;
+                require(admitted(state, &target)?.is_none(), "admit:already_done")?;
+                require(admit_commitment(state, &target, checker)?.is_none(), "admit:already_done")?;
                 planned.push(Planned::Commit { target, checker: *checker, commitment: *commitment });
             }
             AdmissionAct::Admit { laws, proof, claims, module } => {
@@ -214,7 +216,7 @@ pub fn check(
                 for c in claims {
                     require(policy.is_checker(&c.checker), "admit:not_checker")?;
                 }
-                require(state.admitted(&target)?.is_none(), "admit:already_done")?;
+                require(admitted(state, &target)?.is_none(), "admit:already_done")?;
                 // Every run of the same check leaves the same marks. So whoever made some up is found out by those who did run it, and lets nothing in with them
                 require(claims.windows(2).all(|c| c[0].marks == c[1].marks), "admit:other_marks")?;
                 let mut checkers = Vec::with_capacity(claims.len());
@@ -228,7 +230,7 @@ pub fn check(
                         "admit:invalid_claim",
                     )?;
                     let expected = admit_commit(laws, module, proof, &c.checker, &c.marks);
-                    let committed = state.admit_commitment(&target, &c.checker)?.or_refuse("admit:uncommitted")?;
+                    let committed = admit_commitment(state, &target, &c.checker)?.or_refuse("admit:uncommitted")?;
                     require(committed == expected, "admit:invalid_claim")?;
                     checkers.push(c.checker);
                     marks.push(c.marks);
@@ -247,7 +249,7 @@ pub fn check(
                 require(core.type_id == refute_type && core.signers == *refuters, "admit:invalid_claim")?;
                 let payload: AdmitRefutePayload = decode(&core.payload).or_refuse("admit:invalid_claim")?;
                 require(payload.laws == *laws && payload.module == *module && payload.reason.len() <= MAX_REASON_BYTES, "admit:invalid_claim")?;
-                let current = state.admitted(&target)?.or_refuse("admit:not_admitted")?;
+                let current = admitted(state, &target)?.or_refuse("admit:not_admitted")?;
                 require(current.convicted.is_none(), "admit:already_done")?;
                 require(current.proof == payload.proof, "admit:invalid_claim")?;
                 let record = AdmittedRecord {
@@ -275,14 +277,40 @@ pub fn write(writes: &mut Writes, planned: &[Planned]) {
     }
 }
 
+/// Admission record for `admitted/<id>`.
+pub fn admitted(state: &State, id: &Id) -> Rule<Option<AdmittedRecord>> {
+    state.read(Topic::Admitted(*id), Table::Admitted, &[])
+}
+/// Phase-1 anti-copying commitment of `checker` for `admitted/<id>`.
+fn admit_commitment(state: &State, id: &Id, checker: &Id) -> Rule<Option<Id>> {
+    state.read(Topic::Admitted(*id), Table::Admitted, &commit_key(checker))
+}
+/// The topics that say whether what is asked was let in, and those of what is let in here.
+pub fn name(b: &IntentBody, brought: &[Id], uses: &mut Uses) {
+    for x in &b.asks {
+        for laws in x.laws.iter().chain(&x.next_laws) {
+            uses.note(Topic::Admitted(admitted_id(laws, &x.own_program())), How::Read);
+            brought.iter().for_each(|id| uses.note(Topic::Admitted(admitted_id(laws, id)), How::Read));
+        }
+    }
+    b.admissions.iter().for_each(|act| uses.note(Topic::Admitted(act.target()), How::Write));
+}
+/// Whether the program that this ask names may answer: it was let in under the thing's laws, or the thing's own was convicted and this is the way out.
+pub fn may_answer(state: &State, ask: &Ask) -> Rule<()> {
+    match (&ask.laws, &ask.instead) {
+        (None, _) => Ok(()),
+        (Some(laws), None) => require_admitted(state, laws, &ask.program),
+        (Some(laws), Some(own)) => require_convicted(state, laws, &own.program),
+    }
+}
 /// Ensures an admitted record exists and has not been convicted for `(laws, module)`.
 pub fn require_admitted(state: &State, laws: &Id, module: &Id) -> Rule<()> {
-    let record = state.admitted(&admitted_id(laws, module))?.or_refuse("program:not_admitted")?;
+    let record = admitted(state, &admitted_id(laws, module))?.or_refuse("program:not_admitted")?;
     require(record.convicted.is_none(), "program:convicted")
 }
 
 /// That this program was let in under these laws once and is convicted, so the way out may answer in its place.
 pub fn require_convicted(state: &State, laws: &Id, module: &Id) -> Rule<()> {
-    let record = state.admitted(&admitted_id(laws, module))?.or_refuse("program:not_admitted")?;
+    let record = admitted(state, &admitted_id(laws, module))?.or_refuse("program:not_admitted")?;
     require(record.convicted.is_some(), "program:not_convicted")
 }

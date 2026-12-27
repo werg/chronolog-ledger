@@ -1,0 +1,11 @@
+[package]
+name = "evaluator"
+version = "0.1.0"
+edition = "2021"
+description = "Example evaluator of a private benchmark (Spec 25): scores a candidate on tasks that only its run sees"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+contract = { path = "../../contract" }

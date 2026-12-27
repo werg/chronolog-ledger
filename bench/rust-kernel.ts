@@ -69,7 +69,7 @@ function measureWorkload(
     const plan = nextPlan(i)
     const { transaction, evidence, shown } = ledger.sign(plan)
     const encodedTx = Transaction.encode(transaction)
-    const payload = Payload.encode({ pays: null, transaction: encodedTx, evidence })
+    const payload = Payload.encode({ transaction: encodedTx, evidence })
     const b = boundOf(ledger.rules, payload)
 
     const t0 = process.cpuUsage()

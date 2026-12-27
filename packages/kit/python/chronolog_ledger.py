@@ -3,7 +3,7 @@ payment, and whether that payment was made. A program has no key. It asks; the p
 own review of the payment and signs it, or doesn't.
 
     import chronolog_ledger as ledger
-    bank = ledger.Ledger(log_id)                          # the log's id as hex; the domain is 'ledger'
+    bank = ledger.Ledger(log_id)                          # the log's id as hex; the ledger stands at 'ledger'
     asked = bank.ask(to=shop, asset=euro, amount=250)     # in the asset's smallest unit
     ...                                                   # in a later run, once somebody answered
     if bank.paid(request_id) == 'paid': ...
@@ -18,6 +18,8 @@ import chronolog
 
 KIND = 'ledger.pay'
 _PERIOD_MINUTES = 32 * 24 * 60
+# How a path says that an amount stands there, and a table of amounts (docs/BATCH_PROGRAMS.md of Chronolog)
+_AMOUNT, _AMOUNTS = 4, 5
 
 
 def _id(value, what):
@@ -70,18 +72,23 @@ def payment_id(log_id, domain, payer, body, once):
     return hashlib.sha256(b'chronolog-ledger/tx/v2' + _cbor(transaction)).hexdigest()
 
 
-def balance_path(account, asset):
-    """Where the ledger says what an account has free of an asset."""
-    return ['tree', 'account/' + _id(account, 'account').hex(), b'\x01' + _id(asset, 'asset')]
+def _tree(domain, account):
+    """The topic of an account in the state of the log whose ledger stands at `domain`."""
+    return ['tree', ('' if domain == '/' else domain + '/') + 'account/' + account.hex()]
 
 
-def paid_path(payer, once):
-    """Where the ledger says which transaction was carried out under `once` for `payer`."""
+def balance_path(domain, account, asset):
+    """Where the ledger at `domain` says what an account has free of an asset."""
+    return _tree(domain, _id(account, 'account')) + [[_AMOUNTS, 'balances'], [_AMOUNT, _id(asset, 'asset')]]
+
+
+def paid_path(domain, payer, once):
+    """Where the ledger at `domain` says which transaction was carried out under `once` for `payer`."""
     once = _id(once, 'once')
     until = int.from_bytes(once[:4], 'big')
-    account = ['tree', 'account/' + _id(payer, 'payer').hex()]
-    # Those with a time are a map of their own, which the ledger empties once it is long over
-    return account + ([b'\x04\0' + once] if until == 0xffffffff else [bytes([5 + until // _PERIOD_MINUTES % 2]), b'\0' + once])
+    account = _tree(domain, _id(payer, 'payer'))
+    # Those with a time have tables of their own, which the ledger empties once they are long over
+    return account + ['marks' if until == 0xffffffff else 'marks/odd' if until // _PERIOD_MINUTES % 2 else 'marks/even', b'\0' + once]
 
 
 def _bytes(value):
@@ -94,8 +101,7 @@ class Ledger:
 
     def balance(self, account, asset):
         """What the account had free of the asset, in its smallest unit, when the ledger's signers last signed."""
-        row = _bytes(chronolog.shown(self.domain, *balance_path(account, asset)))
-        return 0 if row is None else int.from_bytes(row, 'little')
+        return chronolog.shown(self.domain, *balance_path(self.domain, account, asset)) or 0
 
     def ask(self, to, asset, amount):
         """Leave a request for a payment, for a person to answer. It applies when the program ends well. `request` finds it."""
@@ -114,7 +120,7 @@ class Ledger:
             if request['status'] != 'sent':
                 return request['status']
             payer = (request['answer']['note'] or {}).get('from')
-        row = _bytes(chronolog.shown(self.domain, *paid_path(payer, request['once'])))
+        row = _bytes(chronolog.shown(self.domain, *paid_path(self.domain, payer, request['once'])))
         if row is None:
             return 'open'
         return 'paid' if row == _cbor({'txId': bytes.fromhex(payment_id(self.log_id, self.domain, payer, request['body'], request['once']))}) else 'other'

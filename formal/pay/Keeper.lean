@@ -2,7 +2,7 @@ import Begin
 import Owner
 open Ui
 
-/-! # What the owner of a page with money does to the page itself: gives it its money, once, and all that an owner of any page does (Spec 19 §4) -/
+/-! # What the owner of a page with money does to the page itself: gives it its money, once, and all that an owner of any page does (Spec 19 §3) -/
 
 namespace Keeper
 

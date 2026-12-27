@@ -1,5 +1,4 @@
 import ChronologLedger.Asks
-import ChronologLedger.Fees
 import ChronologLedger.Freezing
 import ChronologLedger.Size
 
@@ -11,7 +10,7 @@ escrow, votes and every other feature are programs of things, asked about what t
 before have checked. The stages, their order and their refusal codes are those of the module every replica
 runs (`crates/ledger`); `conformance/transition-parity.test.ts` runs both on the same inputs.
 
-Every row lies in one topic (`LedgerState.tables`). A transition names its topics by its bytes alone (`topicsOf`).
+Every row lies in one topic (`LedgerState.rows`). A transition names its topics by its bytes alone (`topicsOf`).
 -/
 
 namespace ChronologLedger
@@ -39,12 +38,6 @@ structure LedgerState where
   admitCommits : List ((Digest32 × PrincipalId) × Digest32) := []
   /-- Who is frozen in which asset. -/
   frozen : FrozenRows := []
-  /-- Which seat of the log the key of an account has, and until when the ledger goes by that. -/
-  seats : List (PrincipalId × (Nat × Nat)) := []
-  /-- What each member used of their share. -/
-  shares : List (Digest32 × Allowance.Row) := []
-  /-- The numbers of the fees that somebody signed for entries of others. -/
-  agreed : List (PrincipalId × Numbers) := []
 
 /-- What this ledger can find out itself: whether a finding holds by its evidence, in its state. -/
 structure Findings where
@@ -77,24 +70,15 @@ structure BatchContext where
   rules : Digest32 := ByteArray.empty
   /-- Optional enrolled proof-checker policy for law-governed program admission (Spec 17 §5–§6). -/
   admission : Option AdmissionPolicy := none
-  /-- What the ledger takes for work, how the entry pays, and what the log says of its author (`Enter.lean`). -/
-  fees : Option Fees := none
-  pays : Option PaysFee := none
-  right : Option Right := none
   /-- The ledger where others check this one's steps (Spec 07 §7), if any. -/
   home : Option Home := none
 
 def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map (·.evidence)).getD []
 def BatchContext.looks (c : BatchContext) : List PrincipalId := (c.findings.map (·.looks)).getD []
-/-- What it costs to check how the entry pays. -/
-def BatchContext.payWork (c : BatchContext) : Nat := (c.pays.map (·.work)).getD 0
-/-- All that the entry does with topics, with what it pays. -/
-def BatchContext.uses (c : BatchContext) (b : IntentBody) (id : Digest32) : Uses :=
-  (match c.fees, c.pays with
-    | some f, some p => feeUses f p
-    | _, _ => []).foldl Uses.use (topicsOf b id c.looks)
+/-- All that the entry does with topics. -/
+def BatchContext.uses (c : BatchContext) (b : IntentBody) (id : Digest32) : Uses := topicsOf b id c.looks
 /-- What the transition counts (`Work.lean`). -/
-def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence + c.payWork
+def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence
 
 /-- How many bytes the fact shows: as many as each thing that is asked is given of it. -/
 def BatchContext.shownSize (c : BatchContext) : Nat :=
@@ -121,16 +105,17 @@ def checkAdmissionShape (a : AdmissionAct) : Result Unit := match a with
     require (rs ≠ [] ∧ rs.length ≤ maxSigners ∧ sortedIds rs) "admit:malformed"
 
 def checkAdmissionShapes (acts : List AdmissionAct) : Result Unit := do
-  require (acts.length ≤ maxAdmissions) "bounds:exceeded"
   require (acts.map (·.target)).Nodup "admit:malformed"
   each checkAdmissionShape acts
 
-def withinBounds (c : BatchContext) (b : IntentBody) (uses : Uses) : Prop :=
+/-- Whether none of its lists is longer than it may be. What it does is looked at only then. -/
+def IntentBody.fits (b : IntentBody) : Prop :=
   b.signers.length ≤ maxSigners ∧ b.statements.length ≤ maxStatements ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧
   b.sources.length ≤ maxRows ∧ b.takes.length ≤ maxTakes ∧ b.wants.length ≤ maxWants ∧
-  b.freezes.length ≤ maxFreezes ∧ b.holders.length ≤ maxRows ∧
-  uses.length ≤ maxNamed ∧ c.count b ≤ c.maxFuel
+  b.freezes.length ≤ maxFreezes ∧ b.holders.length ≤ maxRows ∧ b.asks.length ≤ maxAsks ∧ b.admissions.length ≤ maxAdmissions
+instance (b : IntentBody) : Decidable b.fits := by unfold IntentBody.fits; infer_instance
+def withinBounds (c : BatchContext) (b : IntentBody) (uses : Uses) : Prop := b.fits ∧ uses.length ≤ maxNamed ∧ c.count b ≤ c.maxFuel
 instance (c : BatchContext) (b : IntentBody) (uses : Uses) : Decidable (withinBounds c b uses) := by unfold withinBounds; infer_instance
 
 /-- Every list that is a set is strictly sorted or free of repetition. That a transition is never anyone's follows from
@@ -201,8 +186,17 @@ def readsBack (b : IntentBody) : Bool := match encodeLedgerCbor (encodeIntentBod
     | .error _ => false
   | .error _ => false
 
+/-- What a ledger whose steps others check takes at all: nothing that rests on a finding, since that couldn't be judged elsewhere without its evidence, and of its home
+    only what the home can look up. -/
+def forHome (c : BatchContext) : Result Unit := match c.home with
+  | none => .ok ()
+  | some h => do
+    require (c.evidence = []) "finding:mismatch"
+    require (homeCanLook h c.shown) "import:not_checkable"
+
 def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Result Prepared := do
   let b := tx.body
+  forHome c
   require (readsBack b = true) Read.invalid
   -- What no state changes is refused for good
   require (c.home = none ∨ b.brings c.bytes ≤ maxStepBytes) "bounds:exceeded"
@@ -337,7 +331,7 @@ def LedgerState.ledgered (s : LedgerState) (b : IntentBody) : Ledgered :=
   ⟨b.definitions, s.definitions, s.supply, fun r u => (s.marked (.supply r) (.unit u)).isSome⟩
 
 def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore)) : Result Loaded := do
-  let things ← collect (readThing s.said s.admitted p.id) b.asks.zipIdx
+  let things ← collect (readThing s.said (some s.admitted) p.id) b.asks.zipIdx
   let admitted ← checkAdmissions s c.admission b.admissions b.signers statements c.effectiveTimeMs
   let speaks (who : PrincipalId) : Bool := who ∈ b.signers ∨ who ∈ things.map (·.id)
   each (checkProgram c) b.programs
@@ -359,7 +353,7 @@ def askStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared
     Result (List Heard) := do
   require (∀ t ∈ a.things, hasProgram s p t.ask.program = true) "ask:unknown_program"
   let answers ← collect (putQuestion c.answers (told c b p statements a)) a.things
-  let heard ← collect (hearThing ⟨s.ledgered b, p.uses, b.sources, a.rows, p.brought.map Prod.fst, s.admitted⟩) (a.things.zip answers).zipIdx
+  let heard ← collect (hearThing ⟨s.ledgered b, p.uses, b.sources, a.rows, p.brought.map Prod.fst, some s.admitted⟩) (a.things.zip answers).zipIdx
   -- Nobody can use up what somebody else may want to carry out
   require (b.once.at_ ∈ b.signers ∨ ∃ h ∈ heard, h.thing.id = b.once.at_ ∧ h.said.once = true) "once:not_by_its_account"
   .ok heard
@@ -485,42 +479,35 @@ def Outcome.fuel : Outcome → Nat
 
 /-- What a later state or a later time may still make good, of all that is refused before the programs are asked. -/
 def changes : List String :=
-  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "fee:above_most", "fee:not_a_member", "fee:not_covered", "fee:other_number", "once:too_far", "program:not_admitted", "program:not_convicted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
+  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "program:not_admitted", "program:not_convicted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
 /-- Whether a refusal is for good (`refused_for_good`). -/
 def lasts (code : String) (stage : Nat) : Bool := stage ≤ 3 ∧ code ∉ changes
 
 /-! ## The state commitment -/
 
-/-- All rows of a ledger, each with its topic and its place there (Spec 14 §2). -/
-def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row)) := do
-  let row (topic : Topic) (slot : Slot) (key : ByteArray) (v : CborVal) : Result (Topic × ByteArray × Row) := do
-    return (topic, slot.key key, .bytes (← encodeLedgerCbor v))
+/-- All rows of a ledger, each by its path in the state of its log: the whole name of its topic, its table there, and its key (Spec 14 §2). -/
+def LedgerState.rows (s : LedgerState) : Result StateRows := do
+  let at_ (topic : Topic) (table : Table) (key : ByteArray) : List ByteArray := StateTree.textStep (String.ofList (namesUnder s.domainId) ++ topic.name) :: table.path key
+  let row (topic : Topic) (table : Table) (key : ByteArray) (v : CborVal) : Result (List ByteArray × Cell) := do
+    return (at_ topic table key, .bytes (← encodeLedgerCbor v))
+  let half (odd : Bool) : Table := if odd then .marksOdd else .marksEven
   return List.flatten [
-    s.accounts.map fun ((p, r), n) => (.account p, Slot.balances.key r, .bytes (balanceRow n)),
+    s.accounts.map fun ((p, r), n) => (at_ (.account p) .balances r, .amount n),
     ← s.definitions.mapM fun d => row (.asset d.resourceId) .definitions .empty d.encode,
     ← s.marks.mapM fun ((t, m), by_) => row t .marks m.key by_.encode,
     -- The period under the empty key, and each mark under its own
-    ← s.timed.mapM fun ((t, odd), x) => do
-      let done ← x.done.mapM fun (m, by_) => do return (m.key, ← encodeLedgerCbor by_.encode)
-      return (t, (if odd then Slot.marksOdd else .marksEven).key .empty, .marks ((.empty, ← encodeLedgerCbor (.uint x.period)) :: done)),
+    ← s.timed.mapM fun ((t, odd), x) => row t (half odd) .empty (.uint x.period),
+    (← s.timed.mapM fun ((t, odd), x) => x.done.mapM fun (m, by_) => row t (half odd) m.key by_.encode).flatten,
     -- A program's bytes are its row as they are, and so is what a thing has written
-    s.programs.map fun (r, p) => (.program r, Slot.programs.key .empty, .bytes p),
-    s.said.map fun ((id, key), v) => (.account id, Slot.state.key key, .bytes v),
+    s.programs.map fun (r, p) => (at_ (.program r) .programs .empty, .bytes p),
+    s.said.map fun ((id, key), v) => (at_ (.account id) .state key, .bytes v),
     ← s.laid.mapM fun (id, r) => row (.row id) .rows .empty (encodeRow r),
     ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
     ← s.admitted.mapM fun (id, r) => row (.admitted id) .admitted .empty r.encode,
     ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm),
-    ← s.frozen.mapM fun (k, f) => row (frozenTopic k) .frozen .empty (f.encode k),
-    s.seats.map fun (who, seat, until_) => (.account who, Slot.seat.key .empty, .bytes (lowestFirst 4 seat ++ lowestFirst 8 until_)),
-    s.agreed.map fun (who, x) => (.account who, Slot.agreed.key .empty, .bytes (lowestFirst 8 x.next ++ lowestFirst 8 x.marks)),
-    s.shares.map fun (id, r) => (.member id, Slot.work.key .empty, .bytes ⟨(Allowance.encodeRow r).toArray⟩)]
+    ← s.frozen.mapM fun (k, f) => row (frozenTopic k) .frozen .empty (f.encode k)]
 
-/-- The rows by topic, each topic once. -/
-def LedgerState.tables (s : LedgerState) : Result Tables := do
-  let rows ← s.rows
-  return (rows.map (·.1)).eraseDups.map fun t => (t.name, (rows.filter (·.1 = t)).map (·.2))
-
-/-- A ledger's state commitment: the root of its topics. -/
-def LedgerState.root (commits : Commitment) (s : LedgerState) : Result Digest32 := do commits.rootOf (← s.tables)
+/-- A ledger's state commitment: the root of its rows. -/
+def LedgerState.root (commits : Commitment) (s : LedgerState) : Result Digest32 := do commits.rootOf (← s.rows)
 
 end ChronologLedger

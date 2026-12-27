@@ -71,8 +71,8 @@ export function syntax(): Scenario[] {
   bad('9 definitions', over, b => { b.definitions = times(9, i => coin(alice, 'd' + i).definition) })
   bad('5 programs', over, b => { b.programs = times(5, i => Uint8Array.from([...EMPTY_MODULE, i])) })
   s.run('17 signers', good, over, { tamper: i => ({ body: { ...i.body, signers: some(17) }, signatures: times(17, () => i.signatures[0]!) }) })
-  bad('more work than the ledger lets one ask for', over, b => { b.asks[0]!.units = Number(s.binding.maxFuel) }, asking)
-  bad('as much as there are numbers for, twice', over, b => { for (const x of b.asks) x.units = 0xffff_ffff }, { ...asking, asks: [tell(CHEST), tell(SHELF)] })
+  bad('more work than the ledger lets one ask for', over, b => { b.asks[0]!.fuel = Number(s.binding.maxFuel) }, asking)
+  bad('as much as there are numbers for, twice', over, b => { for (const x of b.asks) x.fuel = 0xffff_ffff }, { ...asking, asks: [tell(CHEST), tell(SHELF)] })
 
   // What it shows of another log it names, as many bytes as the program is given of it
   const row = shownRows(1, 100), size = shownSize([row])
@@ -294,7 +294,7 @@ export function things(): Scenario[] {
   const bad = (name: string, code: string, edit: (b: Draft) => void, a: Asking = chest) => s.run(name, { asks: [a] }, code, { edit })
   const state = (at: number, value: Uint8Array | null) => ({ at, value }), reads = [NAME, OTHER]
   bad('asked twice', shape, b => { b.asks.push(b.asks[0]!) })
-  bad('17 of them', shape, b => { for (let i = 0; i < 16; i++) b.asks.push({ ...b.asks[0]!, thing: fixed(60 + i) }) })
+  bad('17 of them', 'bounds:exceeded@1', b => { for (let i = 0; i < 16; i++) b.asks.push({ ...b.asks[0]!, thing: fixed(60 + i) }) })
   bad('told 16 KiB and a byte', shape, b => { b.asks[0]!.input = new Uint8Array((16 << 10) + 1) })
   bad('a row under no key', shape, b => { b.asks[0]!.reads = [{ at: null, key: new Uint8Array() }] })
   bad('a key of 65 bytes', shape, b => { b.asks[0]!.reads = [{ at: null, key: new Uint8Array(65) }] })
@@ -310,7 +310,7 @@ export function things(): Scenario[] {
   s.run('it says no, with its number', { asks: [tell(CHEST, {}, { input: answer({ no: 1505 }) })] }, 'ask:no(1505)@4')
   s.run('two of them, and the second says no', { asks: [chest, tell(SHELF, {}, { input: answer({ no: 2 }) })] }, 'ask:no(2)@4')
   s.run('it says nothing that is an answer', { asks: [tell(CHEST, {}, { input: encode('yes') })] }, none)
-  s.run('it has no time to answer', { asks: [tell(CHEST, {}, { units: 1 })] }, none)
+  s.run('it has no time to answer', { asks: [tell(CHEST, {}, { fuel: 1 })] }, none)
   s.run('it says yes to nothing', { asks: [chest] })
 
   // What it lets go
@@ -408,31 +408,33 @@ export function encodings(): Scenario {
  */
 export function counted(): Scenario[] {
   const w = world(), s = new Scenario('work', w.genesis), out: Scenario[] = [], over = 'bounds:exceeded@1'
+  /** In instructions, of which a unit of fuel is 10,000. */
+  const FUEL = 10_000n, ENTRY = 5_000_000n, BYTE = 1_000n, EVIDENCE = 2_000n, ROW = 1_000_000n, ASK = 150_000_000n, fuel = (n: bigint) => (n + FUEL - 1n) / FUEL
   const at = (name: string, plan: Plan, o: StepOptions, least: (bytes: bigint) => bigint, [under, enough]: readonly [string, string] = [over, 'accepted']) => {
     const b = s.branch(name), probe = s.branch(name)
     probe.run(name, plan, null, o)
-    const most = least(BigInt(bytesOf(probe.steps.at(-1)!)))
+    const most = fuel(ENTRY + least(BigInt(bytesOf(probe.steps.at(-1)!))))
     b.run('one less than it counts', plan, under, { ...o, binding: { ...o.binding, maxFuel: most - 1n } })
     b.run('exactly what it counts', plan, enough, { ...o, binding: { ...o.binding, maxFuel: most } })
     out.push(b)
   }
-  at('two payments out of one account', pay(w, 60n, 40n), {}, bytes => 5_000n + bytes + 1_000n * (1n + 2n))
+  at('two payments out of one account', pay(w, 60n, 40n), {}, bytes => BYTE * bytes + ROW * (1n + 2n))
   at('two wants and a definition', { ...nothing, takes: [give(bob, w.gold, 5n, alice)], wants: [1n, 2n].map(amount => ({ by: alice.principalId, of: w.gold.resourceId, amount })), definitions: [coin(alice, 'more').definition] }, {},
-    bytes => 5_000n + bytes + 1_000n * (1n + 1n + 2n + 1n))
-  at('a program', { ...nothing, programs: [EMPTY_MODULE] }, { binding: { programs: 'open' } }, bytes => 5_000n + bytes + 40_000n)
-  at('a thing that pays two and lays a row', { takes: [give(tell(CHEST, {}, { units: 7_000, reads: [NAME, OTHER] }), w.usd, 1n, bob), give(tell(CHEST), w.usd, 1n, carol), give(tell(CHEST), w.usd, 1n, CHEST, { laid: { terms: free(w.gold), form: null } })] }, {},
-    bytes => 5_000n + 2n * bytes + 1_000n * 1n + 40_000n + 7_000n + 1_000n * (2n + 2n + 1n))
+    bytes => BYTE * bytes + ROW * (1n + 1n + 2n + 1n))
+  at('a program', { ...nothing, programs: [EMPTY_MODULE] }, { binding: { programs: 'open' } }, bytes => BYTE * bytes + ASK)
+  at('a thing that pays two and lays a row', { takes: [give(tell(CHEST, {}, { fuel: 350, reads: [NAME, OTHER] }), w.usd, 1n, bob), give(tell(CHEST), w.usd, 1n, carol), give(tell(CHEST), w.usd, 1n, CHEST, { laid: { terms: free(w.gold), form: null } })] }, {},
+    bytes => 2n * BYTE * bytes + ROW * 1n + ASK + 350n * FUEL + ROW * (2n + 2n + 1n))
   const told = [shownRows(3, 200), shownRows(0, 0)], shown = BigInt(shownSize(told))
-  at('rows of another log that nobody is told', { ...nothing, shown: told }, {}, bytes => 5_000n + bytes + shown)
-  at('rows of another log for two things', { ...nothing, asks: [tell(CHEST), tell(SHELF)], shown: told }, {}, bytes => 5_000n + 3n * (bytes + shown) + 2n * 44_000n)
-  at('room for rows that never came', { ...nothing, asks: [tell(CHEST)], shows: 70_000 }, {}, bytes => 5_000n + 2n * (bytes + 70_000n) + 44_000n)
-  at('no more than its bytes', nothing, {}, bytes => 5_000n + bytes, ['bounds:exceeded@0', 'accepted'])
+  at('rows of another log that nobody is told', { ...nothing, shown: told }, {}, bytes => BYTE * (bytes + shown))
+  at('rows of another log for two things', { ...nothing, asks: [tell(CHEST), tell(SHELF)], shown: told }, {}, bytes => 3n * BYTE * (bytes + shown) + 2n * (ASK + 200n * FUEL))
+  at('room for rows that never came', { ...nothing, asks: [tell(CHEST)], shows: 70_000 }, {}, bytes => 2n * BYTE * (bytes + 70_000n) + ASK + 200n * FUEL)
+  at('no more than its bytes', nothing, {}, bytes => BYTE * bytes, ['bounds:exceeded@0', 'accepted'])
   const finding: SignedStatement = { core: { ...LEDGER, typeId: FINDING, signers: [], payload: Finding.encode({ kind: 'carried', input: fixed(1) }) }, signatures: [] }
   // What costs too much by its bytes alone is not even read
   const shows = (name: string, evidence: Uint8Array, shown: bigint) => at(name, { ...nothing, statements: [finding] }, { evidence: [evidence] },
-    bytes => 5_000n + bytes + 3n * BigInt(evidence.length) + shown, [shown ? over : 'bounds:exceeded@0', 'finding:not_found@5'])
+    bytes => BYTE * bytes + EVIDENCE * BigInt(evidence.length) + shown, [shown ? over : 'bounds:exceeded@0', 'finding:not_found@5'])
   // Whatever a step says of itself: reading that would be work before anything is counted
-  const worth = 4_000_000n, small = Transaction.encode({ intent: s.signed(nothing), statements: [] })
+  const worth = 200_000n * FUEL, small = Transaction.encode({ intent: s.signed(nothing), statements: [] })
   shows('evidence that is nothing', encode(new Uint8Array(1000)), 0n)
   shows('a step shown', encode({ kind: 'step', input: encode({ transaction: small }) }), worth)
   shows('a refusal shown', encode({ kind: 'refused', transaction: small }), worth)
@@ -441,7 +443,7 @@ export function counted(): Scenario[] {
   // What cannot be read counts as an entry of its bytes, and nothing of what they may say
   const broken = s.branch('unreadable'), intent = TransitionIntent.encode(s.signed(nothing)).slice(0, -1)
   broken.add('a byte short', intent, 'codec:invalid_cbor@0')
-  const size = 5_000n + BigInt(bytesOf(broken.steps[0]!))
+  const size = fuel(ENTRY + BYTE * BigInt(bytesOf(broken.steps[0]!)))
   broken.add('at the limit', intent, 'codec:invalid_cbor@0', { binding: { maxFuel: size } })
   broken.add('over the limit', intent, 'bounds:exceeded@0', { binding: { maxFuel: size - 1n } })
   return [...out, broken]
@@ -568,7 +570,7 @@ export function admissions(): Scenario[] {
   return [disabled, s, t, g]
 }
 
-/** Who can be frozen in what, by whom, and what still goes on then (Spec 13 §12). */
+/** Who can be frozen in what, by whom, and what still goes on then (Spec 13 §6). */
 export function freezes(): Scenario[] {
   const w = world(), note = coin(alice, 'note', { freezer: dave.principalId }), stamp = coin(alice, 'stamp', { kind: 'non-fungible', freezer: CHEST }), why = fixed(77)
   const genesis = { ...w.genesis, assets: [...w.genesis.assets, note, stamp], accounts: [...w.genesis.accounts, has(bob, note, 50n), has(carol, note, 50n), has(CHEST, note, 50n), { ...has(bob, stamp, 1n), unit: unitId(1) }] } satisfies Start
@@ -657,7 +659,7 @@ function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof 
     const known = asked.get(toHex(id))
     if (known) return known
     const says = !r.chance(0.3) ? {} : { state: [{ at: 0, value: r.chance(0.7) ? encode(r.below(5)) : null }], ...(r.chance(0.1) ? { over: true } : {}) }, no = r.chance(0.04)
-    const a = tell(id, says, { reads: [NAME], units: r.chance(0.03) ? 1 : 4_000, ...(no ? { input: () => answer({ no: 7 }) } : {}) })
+    const a = tell(id, says, { reads: [NAME], fuel: r.chance(0.03) ? 1 : 200, ...(no ? { input: () => answer({ no: 7 }) } : {}) })
     asked.set(toHex(id), a)
     return a
   }
@@ -704,7 +706,7 @@ const change = (r: Random): ((b: Draft) => void) => r.pick<(b: Draft) => void>([
   b => { for (const a of b.asks) a.reads = [] },
   b => { for (const a of b.asks) a.program = fixed(9) },
   b => { for (const a of b.asks) a.thing = r.pick([null, CHEST, r.pick(SIGNERS).principalId]) },
-  b => { for (const a of b.asks) a.units = r.below(50) },
+  b => { for (const a of b.asks) a.fuel = r.below(50) },
   b => { b.wants.push({ to: r.pick(SIGNERS).principalId, of: fixed(9), amount: 1n, form: null }) },
   b => { b.once.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },
   b => { b.definitions = [] },

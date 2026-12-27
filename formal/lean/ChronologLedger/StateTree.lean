@@ -234,7 +234,7 @@ def listGet : Nat → Tree → Nat → Read Tree
 
 /-- A step of a path: its kind (1 text, 2 bytes, 3 whole number), then UTF-8, the bytes, or eight bytes
     little-endian. So `1` and `"1"` are two keys, and nothing ever splits a text into steps. -/
-def stepOk (step : ByteArray) : Bool := match (step[0]? : Option UInt8) with
+def keyOk (step : ByteArray) : Bool := match (step[0]? : Option UInt8) with
   | some 1 => (String.fromUTF8? (step.extract 1 step.size)).isSome
   | some 2 => true
   | some 3 => step.size == 9
@@ -244,6 +244,12 @@ def fromLittleEndian (b : ByteArray) : Nat := b.data.toList.foldr (fun x n => x.
 def stepIndex (step : ByteArray) : Option Nat :=
   let n := fromLittleEndian (step.extract 1 step.size)
   if (step[0]? : Option UInt8) = some 3 ∧ n < 2^63 then some n else none
+def stepKind (step : ByteArray) : UInt8 := (step[0]? : Option UInt8).getD 0
+/-- Such a key makes another with 4 before it, that of an amount, or with 5, that of a map with nothing but amounts and more such maps. -/
+def stepOk (step : ByteArray) : Bool := keyOk step || ((stepKind step == 4 || stepKind step == 5) && keyOk (step.extract 1 step.size))
+/-- Whether these are the steps of a path. An amount is its last step, and from the first map of amounts on there are no others on the way. -/
+def pathOk (path : List ByteArray) : Bool :=
+  path.all stepOk && (path.zip (path.drop 1)).all (fun (a, b) => stepKind a != 4 && (if stepKind a = 5 then 4 ≤ stepKind b else stepKind b != 4)) && (path.map stepKind).head? != some 4
 
 /-- What stands at a place, without the blind over it. -/
 def Tree.bare : Tree → Tree

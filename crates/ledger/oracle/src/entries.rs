@@ -1,8 +1,9 @@
 //! Entries as Chronolog makes them (`docs/ENTRY_FORMAT.md`), for whoever tests what a step shows of one.
 use chronolog_tree::hash::{node, pair};
-use ledger::cbor::encode;
+use ledger::cbor::{decode, encode, Cbor, Malformed};
 use ledger::entry::{approval_part, command_part, entry_id, leaf, plain, signed, used_for, ShownCommand, ShownEntry, ShownSeal, Way};
 use ledger::ids::Id;
+use ledger::maps::{Fields, Map};
 
 /// An entry with one command and what else its author put into it, each part as its CBOR in the order of the entry.
 pub struct Made {
@@ -63,4 +64,27 @@ pub fn entry(log: &Id, domain: &str, by: &Id, at: u64, topic: &str, payload: &[u
     };
     let id = entry_id(log, domain, by, at, &made.root);
     (id, signed(1, &id), shown)
+}
+
+/// Asked with the entry's log and domain, who signs it, its time, its topic and its payload: the entry with nothing yet where its signature goes, and what is to be signed.
+pub fn made(raw: &[u8]) -> Option<Vec<u8>> {
+    let answer = || {
+        let mut f = Fields::open(raw)?;
+        let (log, domain, by) = (f.get("log")?, f.text("domain")?, f.get("by")?);
+        let (id, message, entry) = entry(&log, domain, &by, f.get("atMs")?, f.text("topic")?, f.bytes("payload")?);
+        f.end()?;
+        Ok::<_, Malformed>(Map::new().bytes("id", &id).bytes("message", &message).value("entry", &entry).encode())
+    };
+    answer().ok()
+}
+/// Asked with a log and domain, an entry shown and its input: the entry's id and what its author signed; nothing in it if there is no such entry.
+pub fn entered(raw: &[u8]) -> Option<Vec<u8>> {
+    let answer = || {
+        let mut f = Fields::open(raw)?;
+        let (log, domain, entry) = (f.get("log")?, f.text("domain")?, decode::<ShownEntry>(f.bytes("entry")?)?);
+        let is = entry.among(&log, domain, f.bytes("input")?, &f.list("others", Cbor::read)?);
+        f.end()?;
+        Ok::<_, Malformed>(Map::new().maybe("id", is.as_ref().map(|(id, _)| &id[..])).maybe("message", is.as_ref().map(|(_, message)| &message[..])).encode())
+    };
+    answer().ok()
 }

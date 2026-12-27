@@ -1,7 +1,7 @@
 import Pay
 open Ui
 
-/-! # The owner gives a page its money: one currency, all of it theirs at first (Spec 19 §4) -/
+/-! # The owner gives a page its money: one currency, all of it theirs at first (Spec 19 §3) -/
 
 namespace Begin
 

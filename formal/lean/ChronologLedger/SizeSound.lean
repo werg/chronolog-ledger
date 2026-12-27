@@ -67,7 +67,7 @@ theorem size_stays {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} 
     obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp old
     obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp new
     have same : y.what = x.what := by
-      rcases ((laid_next good (accepted_deals h) apart).2 _ (lookup_mem hy)).2 with ⟨q, hq, e, w, _⟩ | ⟨_, _, _, _, _, _, not⟩
+      rcases ((laid_next good (carried_deals (carried h)) apart).2 _ (lookup_mem hy)).2 with ⟨q, hq, e, w, _⟩ | ⟨_, _, _, _, _, _, not⟩
       · have : s.laid.lookup r = some q.2 := lookup_of_mem good.laid.1 (by rw [show r = q.1 from e]; exact hq)
         rw [hx] at this
         rw [show y.what = q.2.what from w, Option.some.inj this]
