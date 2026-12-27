@@ -1,6 +1,7 @@
 import { joinCommittee, type CommitteeMember as Seat, type CommitteeMemberOptions } from '@chronolog/peer-session/committee'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
 import type { LedgerSession } from './ledger-session.js'
+import { restAfter, wakeAt } from './wake.js'
 
 export type SeatOptions = Omit<CommitteeMemberOptions, 'domain' | 'engine'>
 export type { Seat }
@@ -19,32 +20,32 @@ export const takeSeat = (ledger: LedgerSession, options: SeatOptions = {}): Prom
  */
 export function runMember(ledger: LedgerSession, options: { readonly now?: () => number; readonly onError?: (error: unknown) => void } = {}): () => Promise<void> {
   const { session } = ledger, now = options.now ?? Date.now
-  let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, running: Promise<void> | null = null, again = false, rightsAt = now()
-  const run = async () => {
-    try {
-      await session.publishVotes()
-      await session.publishBatches()
-      // Where a ledger gives members a share, they show it by the log's list of them, which its signers sign
-      rightsAt = now() + (await session.signRights() ?? RIGHTS_MS)
-    } catch (error) {
-      rightsAt = now() + RIGHTS_MS
+  let timer: ReturnType<typeof setTimeout> | undefined, wakesAt: number | null = null, stopped = false, looking: Promise<void> | null = null, rightsAt = now(), vain = 0, restsUntil = 0
+  const due = () => Math.min(session.nextVoteDueAt() ?? rightsAt, rightsAt)
+  /** Each of its duties by itself: one that can't be done holds up none of the others. */
+  const trying = async <T>(duty: () => Promise<T>): Promise<T | null> => {
+    try { return await duty() } catch (error) {
       if (!stopped) options.onError?.(error)
+      return null
     }
   }
-  const work = () => {
-    clearTimeout(timer)
-    if (stopped) return
-    if (running) { again = true; return }
-    running = run().finally(() => {
-      running = null
-      if (again) { again = false; work() } else plan()
-    })
+  const look = async () => {
+    const votes = await trying(() => session.publishVotes()), batches = await trying(() => session.publishBatches())
+    // Where a ledger gives members a share, they show it by the log's list of them, which its signers sign
+    rightsAt = now() + (await trying(() => session.signRights()) ?? RIGHTS_MS)
+    vain = votes?.length || batches?.length || due() > now() ? 0 : vain + 1
+    restsUntil = restAfter(vain, now(), MIN_WAIT_MS, MOST_REST_MS)
   }
   const plan = () => {
+    if (stopped || looking) return
+    const at = wakeAt(due(), now(), wakesAt, restsUntil, MIN_WAIT_MS)
+    if (at === wakesAt) return
     clearTimeout(timer)
-    if (stopped || running) return
-    const due = Math.min(session.nextVoteDueAt() ?? rightsAt, rightsAt)
-    timer = setTimeout(work, Math.min(Math.max(due - now(), MIN_WAIT_MS), 2 ** 31 - 1))
+    wakesAt = at
+    timer = setTimeout(() => {
+      wakesAt = null
+      looking = look().finally(() => { looking = null; plan() })
+    }, Math.min(at - now(), 2 ** 31 - 1))
   }
   const off = [session.onChange(plan), session.onSequence(plan)]
   plan()
@@ -52,10 +53,12 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
     stopped = true
     clearTimeout(timer)
     for (const f of off) f()
-    await running
+    await looking
   }
 }
 /** A log that nobody writes to is looked after too, so that its members can show their seats. The signers sign once a day. */
 const RIGHTS_MS = 3_600_000
 /** What is due now waits this long, so that entries that come together are signed together. */
 const MIN_WAIT_MS = 5
+/** What was due and couldn't be done, as with a full disk, is tried again after 10 ms, 20 ms and so on, and in the end this often. */
+const MOST_REST_MS = 5_000
