@@ -1,0 +1,13 @@
+[package]
+name = "terms"
+version = "0.1.0"
+edition = "2021"
+description = "Something set aside: who may take it, where it may go, for what price, how much in each period and until when"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+conditions = { path = "../conditions" }
+rights = { path = "../rights" }

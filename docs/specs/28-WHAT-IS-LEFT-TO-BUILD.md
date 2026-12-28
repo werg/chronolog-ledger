@@ -546,7 +546,7 @@ A program can't hear what another one answers, and must not. So it says **"I say
 
 #### `terms`: something set aside
 
-The base `rights` counts, a new base `terms` decides, both proved. One account for each thing set aside.
+*Built* (`crates/contracts/terms`, words in `terms.ts` of the kit, tried in `terms.test.ts`). The base `rights` counts a period, the base `conditions` decides, both proved. One account for each thing set aside.
 
 ```ts
 interface Terms {                             // First.input
@@ -561,24 +561,27 @@ interface Terms {                             // First.input
   bound: boolean                              // whether the owner has to wait for `until`. Then there is one
   reference: Id | null                        // what it is for: an order, a booking, the offer that it pays for
 }
-type Form = Pick<Terms, 'takers' | 'to' | 'price' | 'period' | 'fromMs' | 'until' | 'bound'> & { payer: boolean }     // payer: takers and to are whoever pays, one account
-type TermsAsk = { kind: 'take'; by: Id | null; amount: U256; to: Id } | { kind: 'back'; by: Id; amount: U256 }
+type Form = Pick<Terms, 'takers' | 'to' | 'price' | 'period' | 'fromMs' | 'until' | 'bound'> & { payer: boolean }     // payer: takers and to are whoever pays, and are not said
+type TermsAsk = { kind: 'take'; taker: Id | null; parts: { to: Id; amount: U256 }[] }     // 1 to 16 parts, one take
+              | { kind: 'back'; taker: Id; amount: U256 }
 state "terms": { terms: Terms; untilMs: U64 | null; used: { all; period; latest } }        // `left` is amount − used.all
 ```
 
-*Begins:* sane (`amount`, `per`, period above 0; `bound` has `until`; no price of nothing), writes the state, wants `amount` of `of` for itself. It takes no ask in the same entry. Then, with `n ≤ left`:
+*Begins:* sane (`amount`, `per`, period above 0; `bound` has `until`; no price of nothing; the owner isn't among `takers`, else they would hand back to themselves what is bound), writes the state, wants `amount` of `of` for itself. It takes no ask in the same entry. Then, with `n` the sum of the parts and `n ≤ left`:
 
 | Ask | Goes through if | Word |
 |---|---|---|
-| `take`, by the owner | the owner speaks, and it isn't bound or `until` has come | gives `n` to `to`; owed if that is the owner |
-| `take`, by others | `fromMs ≤ now`, before `until`, a taker speaks or there is no list, `to` fits, and so does the period | gives `n` to `to`, owed if the terms fix `to`; wants the price of `n` for the owner |
-| `back` | before `until`, `by` is in `takers` and speaks | gives `n` to the owner, owed |
+| `take`, `taker` is the owner | the owner speaks, and it isn't bound or `until` has come | gives the parts |
+| `take`, anybody else | `fromMs ≤ now`, before `until`, `taker` is on the list and speaks (without a list, whoever is named speaks), every part fits `to`, and `n` fits the period | gives the parts, owed where the terms fix `to`; wants the price of `n` for the owner |
+| `back` | before `until`, `taker` is on the list and speaks | gives `amount` to the owner |
 
-*The price in a form.* With `as` the owner takes no loose money. Then the deal has to begin another account of this very program, whose `First` says: this owner, `price.of`, exactly the price, `reference` = this account, and the form word for word, with the payer in the blanks. So a lender can be asleep: "100 for whoever brings a watch that only they may have back for 110 within 90 days". The reference makes each of these pay for one offer alone, and that it is really filled is its own want.
+A part that goes to the owner is owed in any case. *Why parts:* an account is asked once in an entry, and whoever fits two offers together keeps what is over, so one take goes to several.
 
-*Laws, over the Rust as in [04 §7](04-PROGRAMS.md):* `owner_is_paid` (each take by others wants at least the price of begun pieces); `owner_can_leave` (unbound at any moment, bound from `until` on, whatever others did, as long as something is left); `bound_holds` (before that the owner gets nothing but what is handed back); `only_as_named` (whose word, to whom, from when until when); `never_more` (in all, and in each period); `pieces_cost_the_whole`; `back_is_owed`; `form_pays_once`.
+*The price in a form.* With `as` the owner takes no loose money. Then the deal has to begin another account of this very program, whose `First` says: this owner, `price.of`, exactly the price, `reference` = this account, and the form word for word, with the taker in the blanks. So a lender can be asleep: "100 for whoever brings a watch that only they may have back for 110 within 90 days". The reference makes each of these pay for one offer alone, Chronolog begins no account where one stands, and that it is really filled is its own want. *What leaves such an offer goes to no account of the same owner that the same deal begins.* Else one offer would fill what another wants with the owner's own money, and two of them could each pay the other.
 
-When nothing is left the program drops its state. Its topic then goes altogether (§13.10, C11).
+*Laws, over the Rust as in [04 §7](04-PROGRAMS.md):* `owner_is_paid` (each take by others wants at least the price of begun pieces); `owner_can_leave` (unbound at any moment, bound from `until` on, whatever others did, as long as something is left); `bound_holds` (before that the owner takes nothing); `only_as_named` (on whose word, where to, from when until when); `never_more` (than is left; in each period by `rights`); `pieces_cost_the_whole`; `back_is_owed`; `form_pays_once` (what is begun pays for one offer and just its price). *Tried, not proved:* what stands around them, such as that the begun account says the rest of the form.
+
+When nothing is left the program drops its state. Money that somebody simply pays to it beside what it began with stays there.
 
 #### `account`
 
@@ -667,7 +670,20 @@ An entry stands first with its signers, then in the asked accounts in turn, then
 | buying from an offer, by a key | some 2,500 | some 3,500 |
 | the same out of an `account` | some 4,600 | some 5,000 |
 
-**The bar for step 3:** a payment by a key is no larger and no slower than before; one by an `account` with one member counts at most 3,200 and takes at most a quarter longer than by a key; buying from an offer takes at most half as long again as from a row; and an `account` buying from an offer fits a step that home can be shown (512 KiB: some 455 KB by the estimate).
+**The bar for step 3:** a payment by a key is no larger and no slower than before; one by an `account` with one member counts at most 3,200 and takes at most a quarter longer than by a key; buying from an offer takes at most half as long again as from a row; and an `account` buying from an offer fits a step that home can be shown (512 KiB).
+
+*Measured when `terms` was built* (in the suites' ledger on one machine, the median of 1,500 runs of each in turns; counts are what the entry counts):
+
+| | Counts | Median |
+|---|---:|---:|
+| a payment by a key | 2,093 | 0.45 ms |
+| setting something aside, by a key | 3,152 | 0.62 ms |
+| buying from an offer, by a key | 3,655 | 0.68 ms |
+| laying a row offer / buying from it | 2,138 / 2,859 | 0.46 / 0.49 ms |
+| a payment out of an `account` with one member | 3,294 | 0.62 ms |
+| the same account buying from an offer | 4,929 | 0.82 ms |
+
+Buying from an offer takes 1.4 times as long as from a row, and an `account` buying from one is accepted on a ledger that others check. **The `account` with one member misses:** 3,294 for 3,200, and 1.4 times as long as a key where 1.25 was asked. Its program is as it was; any program costs some 0.2 ms here, half a payment by a key. It bears on step 5, where people's accounts would be `account` (§13.12.3), not on rows going.
 
 **Home.** The book gets smaller, so what a vault rests on does. A step more often has a contract in it, and home runs that as it does now.
 
@@ -745,7 +761,7 @@ Each step lands whole, in Rust, Lean, the kit, the runtime, the page and the spe
 |---|---|---|---|
 | **1, built** | **Words.** `owed`, wants for anybody, `keeps`, no amounts told, `agrees`, `relies`. Rows still stand: what a row pays back is owed, and its price is a want for its owner. Closes the hole | `Said.once`, `agrees(input)`, `says`, amounts of balances in the question. `vesting`, `vault`, `agent`, `solvers` and the example `fund` count for themselves | Eve's entry is a scenario that fails in all three evaluators, and so is each program that pays out; `everybody_is_paid`, `more_never_stops`, `no_circle` |
 | **2, built** | **Ids.** `First`, `accountId`, `state/<id>`, `begin` and `run` | `thingId`, `ask.thing: null`, `Goes.ask`, `Named.ask`, contracts in the genesis, `agreed` | an account is paid, issues an asset and is named in a deal before it begins |
-| **3** | **`terms`** with its base and proofs, and the kit's words over it, beside rows for this step alone | – | the eight laws; every use in [17 §2](17-LAWS.md)'s table as a test; measured against the bar of §13.11 |
+| **3, built** | **`terms`** with its base and proofs, and the kit's words over it, beside rows for this step alone | – | the eight laws; every use in [17 §2](17-LAWS.md)'s table as a test; measured against the bar of §13.11 |
 | **4** | **Rows go** | all of §13.8's table that is left: `rows.rs` but for gives and wants, `row/`, `Own.holders`, the lanes' and standing orders' tests, two thirds of `Rows.lean`, `lawful` checks of them in `Checks` | none of the names in the table is in the code, the tests or the specs; the module of the book is smaller; principles 3 and 5 of `AGENTS.md` say it as it is now |
 | **5** | **Rights with `buys` and `holds`, programs as holders; people's accounts are `account`** in the wallet, the page, the proved apps and the review | the kit's two ways to give an allowance | a script as a holder, in a test, that says no and can't say more; an allowance from an empty account; an agent that reserves |
 | **6** | *Only with the owner's yes:* `becomes` (§13.12.2) | `changes` in rules and book | an account goes over to another program after its notice and keeps its id; a pool can't |

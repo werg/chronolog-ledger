@@ -1,0 +1,5 @@
+[package]
+name = "conditions"
+version = "0.1.0"
+edition = "2021"
+description = "The base of everything set aside: whether so much of it may be taken or handed back, whether that is owed, and what its owner has to get for it"
