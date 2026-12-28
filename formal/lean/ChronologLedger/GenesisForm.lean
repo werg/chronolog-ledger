@@ -3,10 +3,7 @@ import ChronologLedger.Genesis
 /-!
 # A genesis as it is written (Spec 05 §4)
 
-The same genesis is right in every log. Where the log, its creator or something of the genesis itself would
-stand, it has a *name*: tag 1,279,607,879 around a list. `startLedger` fills the names in, puts the ledger's own
-lists in order and adds what follows from the rest. Then `genesisState` checks the result like any other, so
-`genesis_sound` holds for what comes out (`start_sound`).
+Three fields: `things`, `accounts`, `resources` (no `programs` — programs are declared content in Chronolog).
 -/
 
 namespace ChronologLedger
@@ -17,6 +14,8 @@ structure Place where
   domainId : String
   /-- The principal whose key made the log. -/
   creator : Digest32
+  /-- How long the book lets a change of a thing's program be announced at least. -/
+  noticeMs : Nat := 0
 
 /-- What the genesis is called, as if it were a transaction. -/
 def Place.genesis (p : Place) : Digest32 := genesisId p.logId p.domainId
@@ -38,7 +37,7 @@ def readHead (bs : ByteArray) (i : Nat) : Result (Nat × Nat × Nat) := do
   require (headBytes major n = bs.extract i stop) Read.invalid
   return (major, n, stop)
 
-/-- Where the list ends that says a name: texts and numbers, and nothing in them. So a name is as deep as what it stands for. -/
+/-- Where the list ends that says a name: texts and numbers, and nothing in them. -/
 def nameEnd (bs : ByteArray) (i : Nat) : Result Nat := do
   let (major, n, start) ← readHead bs i
   require (major = 4) Read.invalid
@@ -68,7 +67,6 @@ def fill (name : ByteArray → Result ByteArray) (bs : ByteArray) : Nat → Nat 
       return (out, pos)
     | 5 =>
       for _ in [:n] do
-        -- A name never stands for a key
         require ((← readHead bs pos).1 = 3) Read.invalid
         let (k, j) ← fill name bs d pos
         let (x, stop) ← fill name bs d j
@@ -93,11 +91,10 @@ def named (p : Place) (things resources : List Digest32) (raw : ByteArray) : Res
     | .array [.text "resource", .uint i] => pure <| CborVal.bytes (← which resources i)
     | _ => throw Read.invalid
 
-/-- The parts of a genesis as they are written, names and all. -/
+/-- The three parts of a genesis as they are written, names and all (`things`, `accounts`, `resources`). -/
 structure Written where
   things : List ByteArray
   accounts : List ByteArray
-  programs : List ByteArray
   resources : List ByteArray
 
 def written (bs : ByteArray) : Result Written := do
@@ -111,19 +108,17 @@ def written (bs : ByteArray) : Result Written := do
     let mut parts := []
     let mut pos := start
     for _ in [:n] do
-      -- What a name says is looked at when it is filled in
       let (_, stop) ← fill (fun _ => .ok .empty) bs 40 pos
       parts := bs.extract pos stop :: parts
       pos := stop
     return (parts.reverse, pos)
   let (major, n, i) ← readHead bs 0
-  require (major = 5 ∧ n = 4) Read.invalid
+  require (major = 5 ∧ n = 3) Read.invalid
   let (things, i) ← field "things" i
   let (accounts, i) ← field "accounts" i
-  let (programs, i) ← field "programs" i
   let (resources, i) ← field "resources" i
   require (i = bs.size) Read.invalid
-  return { things, accounts, programs, resources }
+  return { things, accounts, resources }
 
 /-- One part with its names filled in. What comes out has to be one record in its one spelling. -/
 def part {α : Type} (name : ByteArray → Result ByteArray) (read : CborVal → Result α) (bs : ByteArray) : Result α := do
@@ -145,22 +140,21 @@ def resource (p : Place) (v : CborVal) : Result ResourceDescriptor := do
 
 /-- A thing. What stands in its state is any value, so that names can stand in it, and the state holds its bytes. -/
 def thing (id : PrincipalId) (v : CborVal) : Result StartThing := do
-  let [s, p] ← Read.record ["state", "program"] v | throw Read.invalid
+  let [s, c, n, p] ← Read.record ["state", "config", "notice", "program"] v | throw Read.invalid
   let row (v : CborVal) : Result (ByteArray × ByteArray) := do
     let [k, x] ← Read.record ["key", "value"] v | throw Read.invalid
     return (← Read.bytes k, ← encodeLedgerCbor x)
-  return ⟨id, ← Read.digest p, ← Read.list row s⟩
+  return ⟨id, ← Read.digest p, ← Read.list row s, ← Read.opt Read.bytes c, ← Read.opt Read.u64 n⟩
 
 /-- What `raw` says for a ledger at `p`. -/
 def readGenesis (p : Place) (raw : ByteArray) : Result Genesis := do
   let w ← written raw
-  let programs ← w.programs.mapM fun x => do Read.bytes (← decodeLedgerCbor x)
   let ids := (List.range w.things.length).map (thingId p.genesis)
   let resources ← w.resources.mapM (part (named p ids []) (resource p))
   let name := named p ids (resources.map (·.resourceId))
   let accounts ← w.accounts.mapM (part name account)
   let things ← (w.things.zip ids).mapM fun (x, id) => part name (thing id) x
-  return { logId := p.logId, domainId := p.domainId, programs, things, resources, accounts }
+  return { logId := p.logId, domainId := p.domainId, noticeMs := p.noticeMs, things, resources, accounts }
 
 end GenesisForm
 

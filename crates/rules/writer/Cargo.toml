@@ -1,0 +1,13 @@
+[package]
+name = "rules-writer"
+version = "0.1.0"
+edition = "2021"
+description = "Stands where a ledger's rules stand and does what it is told: for suites, and to run a history again"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+book = { path = "../../book" }
+door = { path = "../../door" }
+rules = { path = ".." }

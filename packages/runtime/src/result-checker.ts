@@ -1,6 +1,6 @@
-import { equalBytes, planId, statementDigest, toHex, txId, type SignedStatement } from '@chronolog-ledger/core'
+import { equalBytes, ownHash, planId, statementDigest, toHex, type SignedStatement } from '@chronolog-ledger/core'
 import {
-  approve, buildIntent, keySigner, recordResult, resultAt, signTransition,
+  approve, draw, idOf, keySigner, recordResult, resultAt, signDrawn,
   type IntentPlan, type Signer, type Speaking, type Thing,
 } from '@chronolog-ledger/kit'
 import type { LedgerSession } from './ledger-session.js'
@@ -18,18 +18,18 @@ export interface CheckProcessResultOptions {
   readonly evaluate: ProcessResultEvaluator
   /** How this checker speaks for `checkers`. Defaults to `{ signers: [signer.principalId] }`. */
   readonly by?: Speaking
-  /** Local checker signer used for off-chain approvals or intent signatures. Defaults to `keySigner(ledger.session.identity)`. */
+  /** Local checker signer used for off-chain approvals or signatures on the deal. Defaults to `keySigner(ledger.session.identity)`. */
   readonly signer?: Signer
   /** Additional local signers when `by` names multiple keys. */
   readonly signers?: readonly Signer[]
   /**
    * Optional peer-proposed output to verify before signing or recording.
    * If local evaluation disagrees with `proposed`, returns `{ status: 'diverged', expected, proposed }`
-   * without signing any statement or submitting any transition.
+   * without signing any statement or submitting anything.
    */
   readonly proposed?: Uint8Array
   /**
-   * - `'record'` (default): build the deterministic `recordResult` transition (attaching any peer `approvals`) and submit it to `ledger`.
+   * - `'record'` (default): build the deterministic `recordResult` deal (attaching any peer `approvals`) and submit it to `ledger`.
    * - `'approve'`: return a signed off-chain `SignedStatement` (`approve`) for the deterministic plan without submitting.
    */
   readonly mode?: 'record' | 'approve'
@@ -153,22 +153,21 @@ export async function checkProcessResult(options: CheckProcessResultOptions): Pr
     ...(statements.length ? { statements } : {}),
   }
   const terms = await ledger.terms()
-  const body = buildIntent(terms, plan)
-  const planHash = planId(body)
+  const drawn = await draw(terms, plan, below => ledger.needs(below))
+  const planHash = planId(drawn.deal, ownHash(drawn.own))
 
   if (options.mode === 'approve') {
-    const statement = approve(terms, body, ...allSigners)
+    const statement = approve(terms, drawn, ...allSigners)
     const publicKeys = allSigners.map(s => s.publicKey)
     return { status: 'approved', output, plan, planHash, statement, publicKey: publicKeys[0]!, publicKeys }
   }
 
-  const transition = signTransition(terms, plan, allSigners, body)
   const keys = dedupeBytes([...allSigners.map(s => s.publicKey), ...(options.keys ?? [])])
-  const commandId = options.commandId ?? 'result:' + toHex(body.once.id)
-  const { factId, outcome } = await ledger.submit(transition, {
+  const commandId = options.commandId ?? 'result:' + toHex(drawn.deal.once.id)
+  const { factId, outcome } = await ledger.submit(signDrawn(terms, drawn, allSigners), {
     commandId,
     keys,
-    approved: txId(body),
+    approved: idOf(drawn),
     ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}),
   })
   if (outcome === 'accepted') return { status: 'recorded', output, plan, planHash, factId, outcome }
@@ -210,7 +209,7 @@ export class ResultChecker {
     return this.check(run, { mode: 'approve', ...(proposed !== undefined ? { proposed } : {}) })
   }
 
-  /** Evaluate `run` (verifying `proposed` if supplied) and submit the deterministic `recordResult` transition. */
+  /** Evaluate `run` (verifying `proposed` if supplied) and submit the deterministic `recordResult` deal. */
   record(
     run: Uint8Array,
     options: Pick<CheckProcessResultOptions, 'proposed' | 'approvals' | 'keys' | 'commandId' | 'authorTimeMs'> = {},

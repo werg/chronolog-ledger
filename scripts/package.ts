@@ -69,7 +69,7 @@ for (const name of names.filter(n => !NODE.includes(n))) {
 }
 
 // --- what a log takes as it is ----------------------------------------------------------------------------
-const modules = ['ledger-module', 'ledger-worlds']
+const modules = ['rules-module', 'book-module', 'rules-worlds', 'rules-writer']
 for (const name of modules) await cp(buildModule('rules', name), join(out, `content/${name}.wasm`))
 await mkdir(join(out, 'content/contracts'))
 for (const name of await readdir(join(root, 'crates/contracts'))) {
@@ -102,8 +102,8 @@ await writeFile(join(out, 'package.json'), JSON.stringify({ name, version, descr
   publishConfig: { access: 'public' },
   repository: { type: 'git', url: 'git+https://github.com/werg/chronolog-ledger.git' }, engines: { node: '>=24.5' },
   exports: { ...Object.fromEntries(names.map(n => [n, { types: `./types/ledger/src/${entry(n)}.d.ts`, default: `./${entry(n)}.mjs` }])),
-    // What a new ledger's log names as its program, and the contracts of the kit; a page's own files take them from here
-    './ledger.wasm': './content/ledger-module.wasm', './contracts/*.wasm': './content/contracts/*.wasm', './package.json': './package.json' },
+    // What a new ledger's log names as its rules and its money book, and the contracts of the kit; a page's own files take them from here
+    './rules.wasm': './content/rules-module.wasm', './book.wasm': './content/book-module.wasm', './contracts/*.wasm': './content/contracts/*.wasm', './package.json': './package.json' },
   dependencies: Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1)) }, null, 2) + '\n')
 const [packed] = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', '--pack-destination', output], { cwd: out, encoding: 'utf8' })) as [{ filename: string; size: number; unpackedSize: number; entryCount: number }]
 const archive = join(output, packed.filename)

@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest'
 import { bftPolicy, deviceSubjectOf, inviteIdOf, signInviteRedeem, type AuthorityAssertion } from '@chronolog/peer-session'
-import { rulesHash, type LedgerConfig } from '@chronolog-ledger/core'
-import { asset, keySigner, pay, signTransition, type IntentPlan } from '@chronolog-ledger/kit'
+import { BookConfig, rulesHash } from '@chronolog-ledger/core'
+import { asset, keySigner, pay, type IntentPlan } from '@chronolog-ledger/kit'
 import { changeVoters, createLedgerLog, createLogIdentity, GATED, governedBy, handToVoters, LEDGER_DOMAIN, NOTICE_MS, NoticeWatch, openLedger, members, runMember, type LedgerSession } from './index.js'
 import { compare } from './foretell.js'
 import { BFT, onceNo, openLog, setup, type Member } from './ordered.fixture.js'
-import { enter, genesisOf } from './testing.js'
+import { enter, genesisOf, signed } from './testing.js'
 
 const committee = (who: readonly Member[]) => ({ [LEDGER_DOMAIN]: bftPolicy(who.map(k => k.orders.publicKeyHex), { intervalMs: 0 }) })
 const ids = (who: readonly { readonly id: string }[]) => who.map(k => k.id)
@@ -105,7 +105,7 @@ it('takes in a newcomer by an invitation the voters agreed to, and the newcomer 
   await send(a, 10n, key.principalId)
   for (let i = 0; i < 2; i++) await net.settle()
   clock.t += 10
-  const paid = await enter(c, signTransition({ ...ref, author: c.author }, { ...pay({ from: key.principalId, to, resourceId: coin.resourceId, amount: 4n }), once: { id: onceNo(900) } }, [key]), { commandId: 'carol-1', authorTimeMs: ++clock.t })
+  const paid = await enter(c, await signed(c, { ...pay({ from: key.principalId, to, resourceId: coin.resourceId, amount: 4n }), once: { id: onceNo(900) } }, [key]), { commandId: 'carol-1', authorTimeMs: ++clock.t })
   for (let i = 0; i < 3; i++) await net.settle()
   expect([a, b, c, ...m].map(r => [r.status(paid.factId), r.outcome(paid.factId)])).toEqual(Array(7).fill(['final', 'accepted']))
   expect(await balance(b, to)).toBe(4n)
@@ -149,22 +149,23 @@ it('gives the ledger other voters and their committee in one step when three of 
 /** The ledger's rules changed in this. */
 const rebound = (l: LedgerSession, config: Parameters<LedgerSession['change']>[0]['config']) => l.change({ config: config! })
 const maxFuel = (l: LedgerSession) => l.config.maxFuel
-const checkable = { home: { logId: new Uint8Array(32).fill(0xab), domainId: 'ledger', source: null } }
+const home = { logId: new Uint8Array(32).fill(0xab), domainId: 'ledger', source: null }
 
 it('lets no voter change unawares the rules by which vaults know the ledger, whatever else is in the proposal', async () => {
   const { a, m, start, net, clock } = await openLog(BFT, 4), same: AuthorityAssertion = { relation: 'default_role', role: 'reader' }
-  await start({}, m, { checkable })
+  await start({}, m, { home })
   await net.settle()
   clock.t += 10
-  const other = [same, await rebound(a, { maxFuel: 5n })]
-  expect([a.strandsVault(other), a.strandsVault([same, await rebound(a, {})])]).toEqual([checkable.home, null])
+  const other = [same, await rebound(a, { bookMaxFuel: 5n })]
+  // The rules above the money book are no concern of a vault
+  expect([a.strandsVault(other), a.strandsVault([same, await rebound(a, { maxFuel: 5n })])]).toEqual([home, null])
   await expect(m[0]!.propose(other)).rejects.toThrow('VAULT_WOULD_CLOSE')
   const id = await m[0]!.propose(other, { closesVault: true })
   await net.settle()
   // Whoever is asked to agree is told as well
   await expect(m[1]!.endorse(id)).rejects.toThrow('VAULT_WOULD_CLOSE')
   for (const i of [1, 2]) { await m[i]!.endorse(id, { closesVault: true }); await net.settle(); clock.t += 10 }
-  expect(maxFuel(a)).toBe(5n)
+  expect(BookConfig.decode(a.config.bookConfig).maxFuel).toBe(5n)
 })
 
 it('does not carry out a change of rules proposed before vaults could know the ledger', async () => {
@@ -172,7 +173,7 @@ it('does not carry out a change of rules proposed before vaults could know the l
   await start({})
   await net.settle()
   clock.t += 10
-  const before = await m[0]!.propose([await rebound(a, { maxFuel: 5n })]), opens = await m[0]!.propose([await rebound(a, { checkable, maxFuel: 200_000n })])
+  const before = await m[0]!.propose([await rebound(a, { maxFuel: 5n })]), opens = await m[0]!.propose([await rebound(a, { home, maxFuel: 200_000n })])
   await net.settle()
   for (const i of [1, 2]) { await m[i]!.endorse(opens); await net.settle(); clock.t += 10 }
   await expect(m[1]!.endorse(before)).rejects.toThrow('VAULT_WOULD_CLOSE')
@@ -239,12 +240,12 @@ it('tells what a change that waits makes of what is still open here, by trying i
   let n = 0
   /** Signed by Alice, and entered by Bob whenever he likes. */
   const open = (more: Partial<IntentPlan> = {}, amount = 7n) =>
-    signTransition({ ...ref, author: b.author }, { ...pay({ from: from.principalId, to: to.principalId, resourceId: coin.resourceId, amount }), once: { id: onceNo(++n) }, ...more }, [from])
-  const decided = async (config: Partial<LedgerConfig>) => { const id = await decide(m, net, [await rebound(a, config)]); clock.t += 10; return b.rulesStand.waiting.find(c => c.id === id)! }
-  const closed = await decided({ programs: 'genesis' }), tight = await decided({ maxFuel: 5n }), named = rulesHash(b.rules)
-  const all = [open(), open({ validUntilMs: BigInt(clock.t) + 60_000n }), open({ rules: named }), open({}, 101n)]
+    signed(b, { ...pay({ from: from.principalId, to: to.principalId, resourceId: coin.resourceId, amount }), once: { id: onceNo(++n) }, ...more }, [from])
+  const decided = async (config: NonNullable<Parameters<LedgerSession['change']>[0]['config']>) => { const id = await decide(m, net, [await rebound(a, config)]); clock.t += 10; return b.rulesStand.waiting.find(c => c.id === id)! }
+  const closed = await decided({ maxFuel: 700_000n }), tight = await decided({ maxFuel: 5n }), named = rulesHash(b.rules)
+  const all = [await open(), await open({ validUntilMs: BigInt(clock.t) + 60_000n }), await open({ rules: named }), await open({}, 101n)]
   const [plain, short, bound, much] = [{ kind: 'same' }, { kind: 'over' }, { kind: 'refused', code: 'intent:other_rules' }, { kind: 'untried', code: 'row:too_little' }]
-  // No more programs than there are: nothing changes for a payment, unless it named the rules it is good under
+  // Room for less work, but enough: nothing changes for a payment, unless it named the rules it is good under
   expect(await b.foretell(closed, all, [from.publicKey])).toEqual([plain, short, bound, much])
   // No room for the work of any transaction
   expect(await b.foretell(tight, all, [from.publicKey])).toEqual([{ kind: 'refused', code: expect.stringMatching(/^[a-z]+:[a-z_]+$/u) }, short, bound, much])
@@ -260,7 +261,7 @@ it('tells what a change that waits makes of what is still open here, by trying i
 
 it('says that rules make something else of it when somebody would end up with something else', async () => {
   const was = { code: 'accepted', found: ['7n', 'null'] }, then = (code: string, ...found: string[]) => compare(was, async () => ({ code, found }))
-  expect([await then('accepted', '7n', 'null'), await then('accepted', '6n', 'null'), await then('accepted', '7n'), await then('ask:no(4)')]).toEqual([{ kind: 'same' }, { kind: 'other' }, { kind: 'other' }, { kind: 'refused', code: 'ask:no(4)' }])
+  expect([await then('accepted', '7n', 'null'), await then('accepted', '6n', 'null'), await then('accepted', '7n'), await then('no:4')]).toEqual([{ kind: 'same' }, { kind: 'other' }, { kind: 'other' }, { kind: 'refused', code: 'no:4' }])
 })
 
 it('tells by its own clock when rules hold that it saw wait for less than was promised', () => {

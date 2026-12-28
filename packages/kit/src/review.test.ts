@@ -1,19 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { rowId, toHex, txId, type LaidRow } from '@chronolog-ledger/core'
+import { rowId, toHex, type LaidRow } from '@chronolog-ledger/core'
 import {
-  acting, asset, decide, defineAsset, forDays, group, newAccount, pay, payAll, reviewIntent, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan,
+  acting, asset, decide, defineAsset, drawUp, forDays, group, idOf, newAccount, pay, payAll, reviewIntent, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan,
 } from './index.js'
-import { draft, program, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
+import { program, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), [a, b, c] = [alice, bob, carol].map(s => s.principalId) as [Uint8Array, Uint8Array, Uint8Array]
 const account = program('account')
 function world() {
-  const l = new TestLedger([alice, bob, carol], { programs: [account.bytes] }), usd = asset(TEST_LEDGER, a, { name: 'usd' }), art = asset(TEST_LEDGER, b, { name: 'art', kind: 'non-fungible' })
+  const l = new TestLedger([alice, bob, carol]), usd = asset(TEST_LEDGER, a, { name: 'usd' }), art = asset(TEST_LEDGER, b, { name: 'art', kind: 'non-fungible' })
   l.apply(defineAsset(usd, a, [{ to: a, amount: 100n }]))
   l.apply(defineAsset(art, b, [1, 2].map(n => ({ to: b, unit: new Uint8Array(32).fill(n) }))))
   const rows = new Map<string, LaidRow>()
-  const review = (plan: IntentPlan, who: Uint8Array | Uint8Array[] = a) => reviewIntent(draft(TEST_LEDGER, plan), who, { row: id => rows.get(toHex(id)), isAccount: id => toHex(id) === toHex(account.id) })
-  const lay = (plan: IntentPlan) => { const t = l.transaction(plan), id = rowId(txId(t.intent.body), 0); l.submit(t); const row = l.state.lying(id)!; rows.set(toHex(id), row); return { rowId: id, row } }
+  const review = (plan: IntentPlan, who: Uint8Array | Uint8Array[] = a) => reviewIntent(drawUp(l.ref, { once: { id: new Uint8Array(32) }, ...plan }, () => ({ fuel: 1, uses: [], signers: [] }), a), who, { row: id => rows.get(toHex(id)), isAccount: id => toHex(id) === toHex(account.id) })
+  const lay = (plan: IntentPlan) => { const t = l.sign(plan), id = rowId(idOf(t), 0); l.submit(t); const row = l.state.lying(id)!; rows.set(toHex(id), row); return { rowId: id, row } }
   return { l, usd, rows, review, lay, $: (amount: bigint) => ({ resourceId: usd.resourceId, amount }), work: (n: number) => unitOf(art.resourceId, new Uint8Array(32).fill(n)) }
 }
 const nothing = { gives: [], receives: [], pays: [], lays: [], asks: [], concerns: [] }

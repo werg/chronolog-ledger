@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { keySigner } from '@chronolog-ledger/kit'
 import {
   bftPolicy, bftVoteMessage, encodeQuorumProof, sequenceBatchDigest, sequenceCommitteeId, signMLDSA65Sync,
@@ -177,7 +177,9 @@ describe('a committee whose members do not weigh alike', () => {
     const { net, genesis, members, m, a, send } = await setup(byzantine(3, 3, 3, 1, 1, 1), () => [])
     const paid = await send(a, 1n)
     await net.settle()
-    const side = await a.session.sequenceHost(LEDGER_DOMAIN), batch = side.propose(side.chain()) as SequenceBatch, { policy, epoch, step } = (await m[0]!.session.sequenceHost(LEDGER_DOMAIN)).seat()!
+    const side = await a.session.sequenceHost(LEDGER_DOMAIN)
+    // It proposes once it has looked whether the programs that the entry names are here
+    const batch = await vi.waitFor(() => { const made = side.propose(side.chain()); expect(made).not.toBeNull(); return made as SequenceBatch }), { policy, epoch, step } = (await m[0]!.session.sequenceHost(LEDGER_DOMAIN)).seat()!
     const digest = sequenceBatchDigest(genesis.logId, LEDGER_DOMAIN, batch), vote = bftVoteMessage(sequenceCommitteeId(genesis.logId, LEDGER_DOMAIN, policy, step, epoch), { type: 'precommit', height: 1, round: 0, digest })
     const by = (...signers: number[]): SequenceCertificate => ({ v: 1, logId: genesis.logId, domain: LEDGER_DOMAIN, batch,
       proof: encodeQuorumProof('bft-qc', signers.map(member => ({ member, signature: signMLDSA65Sync(members[member]!.orders.signingSeed, vote) }))) })

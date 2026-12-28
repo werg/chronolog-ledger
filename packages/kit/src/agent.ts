@@ -90,18 +90,18 @@ export const SUBTASK_VERDICT_TYPE = statementType('chronolog-ledger/agent/subtas
 
 /** Refusal codes returned by `agent.wasm`. */
 export const AGENT_REFUSAL = {
-  notNamed: 'ask:no(1)',
-  malformed: 'ask:no(2)',
-  notAllowed: 'ask:no(3)',
-  frozen: 'ask:no(4)',
-  overLimit: 'ask:no(5)',
-  unknownProvider: 'ask:no(6)',
-  taskExists: 'ask:no(7)',
-  noTask: 'ask:no(8)',
-  notExpired: 'ask:no(9)',
-  thereAlready: 'ask:no(10)',
-  unknownVerifier: 'ask:no(11)',
-  outOfTurn: 'ask:no(12)',
+  notNamed: 'no:1',
+  malformed: 'no:2',
+  notAllowed: 'no:3',
+  frozen: 'no:4',
+  overLimit: 'no:5',
+  unknownProvider: 'no:6',
+  taskExists: 'no:7',
+  noTask: 'no:8',
+  notExpired: 'no:9',
+  thereAlready: 'no:10',
+  unknownVerifier: 'no:11',
+  outOfTurn: 'no:12',
 } as const
 
 type Authority = Uint8Array | Speaking
@@ -148,7 +148,7 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
     verifiers: params.verifiers,
     longestTaskMs: params.longestTaskMs,
   })
-  const at: Asking = { thing: null, program, input, reads: [AGENT_KEY], ...speakingOf(params.by ?? params.owner) }
+  const at: Asking = { thing: null, program, input, ...speakingOf(params.by ?? params.owner) }
   if (!params.initialFunding) return { asks: [at] }
   const { from, amount: initialAmount } = params.initialFunding
   return {
@@ -160,7 +160,7 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
 /** Deposit `asset` into an existing agent treasury from any party. */
 export function fundAgent(at: Thing, asset: Uint8Array, from: Party, deposit: bigint): IntentPlan {
   return {
-    asks: [{ ...at, input: AgentWish.encode({ kind: 'fund', amount: deposit }), reads: [AGENT_KEY] }],
+    asks: [{ ...at, input: AgentWish.encode({ kind: 'fund', amount: deposit }) }],
     takes: [{ from: { owner: accountOf(from), resourceId: asset }, amount: deposit, to: at.thing, by: from }],
   }
 }
@@ -171,7 +171,6 @@ export function agentSpend(at: Thing, asset: Uint8Array, by: Authority, to: Uint
     asks: [{
       ...at,
       input: AgentWish.encode({ kind: 'spend', payee: to, amount: spend }),
-      reads: [AGENT_KEY],
       rows: [{ owner: at.thing, resourceId: asset }],
       pays: [payTo(at, asset, to)],
       ...speakingOf(by),
@@ -185,7 +184,6 @@ export function refillCompute(at: Thing, asset: Uint8Array, by: Authority, provi
     asks: [{
       ...at,
       input: AgentWish.encode({ kind: 'refillCompute', provider, amount: spend }),
-      reads: [AGENT_KEY],
       rows: [{ owner: at.thing, resourceId: asset }],
       pays: [payTo(at, asset, provider)],
       ...speakingOf(by),
@@ -215,7 +213,6 @@ export function postSubtask(at: Thing, asset: Uint8Array, by: Authority, task: S
         budget: task.budget,
         deadlineMs: task.deadlineMs,
       }),
-      reads: [AGENT_KEY, taskKey(task.number)],
       rows: [{ owner: at.thing, resourceId: asset }],
       ...speakingOf(by),
     }],
@@ -253,7 +250,6 @@ export function settleSubtask(
     asks: [{
       ...at,
       input: AgentWish.encode({ kind: 'settleSubtask', subtask: task.number, artifactHash: task.artifactHash }),
-      reads: [AGENT_KEY, taskKey(task.number)],
       rows: [{ owner: at.thing, resourceId: asset }],
       pays: [payTo(at, asset, task.worker)],
       ...speakingOf(auth.by),
@@ -269,7 +265,6 @@ export function reclaimSubtask(at: Thing, by: Authority, number: bigint): Intent
     asks: [{
       ...at,
       input: AgentWish.encode({ kind: 'reclaimSubtask', subtask: number }),
-      reads: [AGENT_KEY, taskKey(number)],
       ...speakingOf(by),
     }],
   }
@@ -281,7 +276,6 @@ export function setAgentFrozen(at: Thing, by: Authority, frozen: boolean): Inten
     asks: [{
       ...at,
       input: AgentWish.encode({ kind: 'setFrozen', frozen }),
-      reads: [AGENT_KEY],
       decides: true,
       ...speakingOf(by),
     }],
@@ -290,7 +284,7 @@ export function setAgentFrozen(at: Thing, by: Authority, frozen: boolean): Inten
 
 /** Other limits for the agent from now on, by `owner`. What was spent in this epoch still counts, and what is promised for tasks stays so. */
 export function amendAgent(at: Thing, by: Authority, constitution: AgentConstitution): IntentPlan {
-  return { asks: [{ ...at, input: AgentWish.encode({ kind: 'amend', constitution }), reads: [AGENT_KEY], decides: true, ...speakingOf(by) }] }
+  return { asks: [{ ...at, input: AgentWish.encode({ kind: 'amend', constitution }), decides: true, ...speakingOf(by) }] }
 }
 
 /** Stops the agent and pays all that isn't promised for a task to `to`, whatever the reserve. An empty purse is stopped with `setAgentFrozen`. */
@@ -299,7 +293,6 @@ export function killAgent(at: Thing, asset: Uint8Array, by: Authority, to: Uint8
     asks: [{
       ...at,
       input: AgentWish.encode({ kind: 'killSwitch', payee: to }),
-      reads: [AGENT_KEY],
       rows: [{ owner: at.thing, resourceId: asset }],
       pays: [payTo(at, asset, to)],
       decides: true,

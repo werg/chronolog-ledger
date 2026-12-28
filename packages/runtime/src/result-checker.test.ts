@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { encodeGenesis, onceId, sha256, utf8 } from '@chronolog-ledger/core'
-import { group, keySigner, newAccount, resultAt, rules, signTransition, type Signer, type Thing } from '@chronolog-ledger/kit'
-import { loadContract, loadLedgerProgram } from './content.js'
+import { group, keySigner, newAccount, resultAt, rules, type Signer, type Thing } from '@chronolog-ledger/kit'
+import { loadContract, loadLedgerPrograms } from './content.js'
 import { LEDGER_DOMAIN, type LedgerSession } from './ledger-session.js'
 import { admitAs, createLedgerLog, createLogIdentity, openLedger, reconcilePeerSessions } from './replica.js'
 import { checkProcessResult, ResultChecker } from './result-checker.js'
-import { beginning, enter, give } from './testing.js'
+import { beginning, enter, give, signed } from './testing.js'
 
 async function setupReplicas() {
   const clock = { t: 100_000 }, now = () => clock.t
@@ -22,13 +22,9 @@ async function setupReplicas() {
     openLedger({ genesis, identity: peerC, now }),
   ])
   await give(a, entries)
-  const program = await loadLedgerProgram(), account = loadContract('account')
-  const genesisForm = { programs: [account.bytes] }, genesisBytes = encodeGenesis(genesisForm)
-  for (const peer of [b, c]) {
-    await peer.putContent(program)
-    await peer.putContent(genesisBytes)
-  }
-  await a.bind(program, genesisForm)
+  const { rules: rulesProgram, book } = await loadLedgerPrograms(), account = loadContract('account')
+  for (const peer of [b, c]) for (const content of [rulesProgram, book, encodeGenesis({}), account.bytes]) await peer.putContent(content)
+  await a.bind({ rules: rulesProgram, book, contracts: [account.bytes] })
   const sync = async () => {
     await reconcilePeerSessions(a.session, b.session)
     await reconcilePeerSessions(a.session, c.session)
@@ -39,21 +35,20 @@ async function setupReplicas() {
   const alice = keySigner(owner), bob = keySigner(peerB), carol = keySigner(peerC)
   let seq = 0
   const createCheckers = async (threshold: number, ...members: readonly Signer[]): Promise<Thing> => {
-    const terms = await a.terms()
     const plan = {
       asks: [newAccount(account.id, rules(group(threshold, ...members.map(m => m.principalId))))],
       signers: [alice.principalId],
       once: { id: onceId(null, sha256(utf8('checkers-' + ++seq)).slice(4)) },
     }
-    const transition = signTransition(terms, plan, [alice])
-    const res = await enter(a, transition, {
+    const entry = await signed(a, plan, [alice])
+    const res = await enter(a, entry, {
       commandId: 'create-checkers-' + seq,
       authorTimeMs: ++clock.t,
       keys: [alice.publicKey],
     })
     expect(res.outcome).toBe('accepted')
     await sync()
-    return beginning(transition)
+    return beginning(entry)
   }
 
   return { clock, a, b, c, alice, bob, carol, sync, createCheckers }
@@ -160,7 +155,7 @@ describe('process-result checker runner', () => {
 
     // One checker alone cannot meet the 2-of-3 threshold
     const solo = await checkerA.record(run, { commandId: 'solo-attempt', authorTimeMs: ++clock.t })
-    expect(solo).toMatchObject({ status: 'refused', outcome: 'ask:no(3)' })
+    expect(solo).toMatchObject({ status: 'refused', outcome: 'no:3' })
     expect(await checkerA.read(run)).toBeNull()
 
     // Alice produces an off-chain approval statement for the deterministic plan

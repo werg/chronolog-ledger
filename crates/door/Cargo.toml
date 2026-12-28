@@ -1,0 +1,5 @@
+[package]
+name = "door"
+version = "0.1.0"
+edition = "2021"
+description = "What the module of a batch program has beside its own code: its memory, and the two functions that Chronolog calls"

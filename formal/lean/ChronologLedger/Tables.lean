@@ -42,16 +42,19 @@ def nest : Nat → StateRows → Val
   | depth + 1, rows => .map ((rows.filterMap (·.1.head?)).eraseDups.map fun step => (step, match ends (rowsBelow step rows) with
     | some cell => cell.val
     | none => nest depth (rowsBelow step rows)))
-/-- The state of a ledger with these rows. -/
-def stateOf (rows : StateRows) : Val := nest 3 rows
+/-- Maximum number of path steps in a state tree (domain segments + topic segments + `""` + table + key). -/
+def maxRowDepth : Nat := 16
 
-/-- Every row has a place of its own, with at most three steps, and none stands on the way to another. -/
+/-- The state of a ledger with these rows. -/
+def stateOf (rows : StateRows) : Val := nest maxRowDepth rows
+
+/-- Every row has a place of its own, with at most `maxRowDepth` steps, and none stands on the way to another. -/
 structure Laid (rows : StateRows) : Prop where
-  steps : ∀ r ∈ rows, r.1 ≠ [] ∧ r.1.length ≤ 3
+  steps : ∀ r ∈ rows, r.1 ≠ [] ∧ r.1.length ≤ maxRowDepth
   apart : ∀ r ∈ rows, ∀ q ∈ rows, r.1 <+: q.1 → r = q
 
 instance (rows : StateRows) : Decidable (Laid rows) :=
-  decidable_of_iff ((∀ r ∈ rows, r.1 ≠ [] ∧ r.1.length ≤ 3) ∧ ∀ r ∈ rows, ∀ q ∈ rows, r.1 <+: q.1 → r = q) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
+  decidable_of_iff ((∀ r ∈ rows, r.1 ≠ [] ∧ r.1.length ≤ maxRowDepth) ∧ ∀ r ∈ rows, ∀ q ∈ rows, r.1 <+: q.1 → r = q) ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
 /-- The row is there, or, if there is none, nothing is at its path. -/
 def RowIs (rows : StateRows) (path : List ByteArray) : Option Cell → Prop

@@ -1,8 +1,8 @@
 import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { equalBytes, principalId, rulesHash, toHex, txId, type GenesisForm, type IntentBody, type LaidRow, type LedgerConfig } from '@chronolog-ledger/core'
-import { keySigner, Wallet, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Principal } from '@chronolog-ledger/kit'
-import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type RowFilter, type RulesStand, type SubmitResult, type ThingFilter } from '@chronolog-ledger/runtime/page'
+import { contentRef, equalBytes, principalId, rulesHash, toHex, type GenesisForm, type LaidRow } from '@chronolog-ledger/core'
+import { idOf, keySigner, Wallet, type AskBelow, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Needs, type Principal, type Signable } from '@chronolog-ledger/kit'
+import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type LedgerPrograms, type RowFilter, type RulesForm, type RulesStand, type SubmitResult, type ThingFilter } from '@chronolog-ledger/runtime/page'
 
 import type { TransactionAsked } from './asked.js'
 
@@ -25,22 +25,22 @@ export interface LedgerStatus {
   /** What this device stopped at (`LedgerSession.stopped`): what came after it isn't counted here yet. Null: nothing. */
   readonly stopped: LedgerSession['stopped']
 }
-/** An intent waiting for its person. `id` is its transition id (hex), so a proposal names exactly what will be signed. */
-export interface Proposal { readonly id: string; readonly body: IntentBody; readonly review: IntentReview }
-/** Someone else's signature on the same intent, from their own `sign`. */
+/** A deal waiting for its person. `id` is the name that is signed (hex), so a proposal names exactly what will be. */
+export interface Proposal { readonly id: string; readonly what: Signable; readonly review: IntentReview }
+/** Someone else's signature on the same deal, from their own `sign`. */
 export interface Signature { readonly publicKey: Uint8Array; readonly signature: Uint8Array }
-/** What somebody gave for an intent in the approval window: their signature on it. */
+/** What somebody gave for a deal in the approval window: their signature on it. */
 export interface Approved { readonly publicKey: Uint8Array; readonly signature: Uint8Array }
 
 /**
  * The calls the Worker answers, by name. Values cross by structured clone, so amounts are bigints
  * and ids bytes as everywhere else. The page never holds the key: `propose` answers with the review
- * of the intent, and only `approve` with that proposal's id signs that same intent, once.
+ * of the deal, and only `approve` with that proposal's id signs that same deal, once.
  */
 export interface LedgerCalls {
   status(): Promise<LedgerStatus>
-  /** The page's owner makes the ledger, once: its rules (`@chronolog/ledger/ledger.wasm`, or a program of their own), what there is from the start with the contracts, such as `account.wasm`, and what its config says. */
-  setUp(program: Uint8Array, genesis?: GenesisForm, config?: Partial<LedgerConfig>): Promise<LedgerStatus>
+  /** The page's owner makes the ledger, once: its rules and its money book (`@chronolog/ledger/rules.wasm` and `book.wasm`, or programs of their own) with the contracts it starts with, such as `account.wasm`, what there is from the start, and what its config says. */
+  setUp(programs: LedgerPrograms, genesis?: GenesisForm, config?: RulesForm): Promise<LedgerStatus>
   assets(): Promise<Asset[]>
   /** What a principal's accounts hold, by resource id (hex). */
   balances(who: Uint8Array): Promise<Map<string, bigint>>
@@ -51,12 +51,16 @@ export interface LedgerCalls {
   /** What people set aside, hold for somebody or offer, by id (hex): whose it is, whom it names, and of which asset. */
   rows(filter?: RowFilter): Promise<Map<string, LaidRow>>
   row(id: string): Promise<LaidRow | null>
-  /** Review what the page drew up (`drawUp`, which `LedgerClient.propose` does). `accounts` are other principals that are this person, such as the account their devices share. */
+  /** What a contract needs that is asked this, as it says itself: `LedgerClient.propose` draws a plan up with it. */
+  needs(below: AskBelow): Promise<Needs>
+  /** Keep a contract's program here, for a plan that is the first to ask it. The log gets it with the entry. Its name is what plans ask it by. */
+  bring(program: Uint8Array): Promise<Uint8Array>
+  /** Review what the page drew up (`draw`, which `LedgerClient.propose` does). `accounts` are other principals that are this person, such as the account their devices share. */
   propose(drawn: Drawn, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Sign a proposal and submit it. One that others sign too needs their signatures. */
   approve(id: string, others?: readonly Approved[]): Promise<SubmitResult>
-  /** Review an intent someone else drew up, to sign it for them. */
-  consider(body: IntentBody, accounts?: readonly Uint8Array[]): Promise<Proposal>
+  /** Review a deal someone else drew up, to sign it for them. */
+  consider(what: Signable, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Sign a proposal without submitting it. */
   sign(id: string): Promise<Signature>
   /**
@@ -65,7 +69,7 @@ export interface LedgerCalls {
    */
   asking(id: string, who: Uint8Array, more?: AskingMore): Promise<TransactionAsked>
   decline(id: string): Promise<void>
-  /** Whether a written transition still stands and is final. */
+  /** Whether an entry still stands and is final. */
   fact(factId: string): Promise<{ readonly status: string; readonly outcome: string | null; /** Whether what it did stays: say "paid" from then on. */ readonly lasts: boolean }>
   /** What was shown as final here and is not, because the ledger's committee certified two histories; null when it did not. */
   dispute(): Promise<Dispute | null>
@@ -76,7 +80,7 @@ export type { AskingMore } from './asking.js'
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
 const ACCESS = { status: 'read', assets: 'read', balances: 'read', things: 'read', state: 'read', rows: 'read', row: 'read', fact: 'read', dispute: 'read', rules: 'read',
-  propose: 'write', approve: 'write', consider: 'write', sign: 'write', asking: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
+  needs: 'read', bring: 'write', propose: 'write', approve: 'write', consider: 'write', sign: 'write', asking: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
 /** Proposals nobody answered; the oldest go first. */
 const WAITING = 32
 
@@ -86,15 +90,15 @@ const refused = (code: string, message: string) => Object.assign(new Error(messa
 export function ledgerExtension(options: LedgerOptions = {}) {
   return async ({ app, identity }: WorkerContext) => {
     const ledger = LedgerSession.on(app, options), signer = keySigner(identity)
-    const waiting = new Map<string, { readonly body: IntentBody; readonly drawn: Drawn | null }>()
+    const waiting = new Map<string, { readonly what: Signable; readonly drawn: Drawn | null }>()
     const me: Principal = { principalId: signer.principalId, publicKey: signer.publicKey }
-    // The key signs only the intent that was reviewed
-    const wallet = (id: string, accounts?: readonly Uint8Array[]) => new Wallet(ledger, signer, (_, body) => toHex(txId(body)) === id, accounts)
-    const wait = async (body: IntentBody, drawn: Drawn | null, accounts?: readonly Uint8Array[]): Promise<Proposal> => {
-      const id = toHex(txId(body)), review = await wallet(id, accounts).review(body)
-      waiting.set(id, { body, drawn })
+    // The key signs only the deal that was reviewed
+    const wallet = (id: string, accounts?: readonly Uint8Array[]) => new Wallet(ledger, signer, (_, what) => toHex(idOf(what)) === id, accounts)
+    const wait = async (what: Signable, drawn: Drawn | null, accounts?: readonly Uint8Array[]): Promise<Proposal> => {
+      const id = toHex(idOf(what)), review = await wallet(id, accounts).review(what)
+      waiting.set(id, { what, drawn })
       for (const old of [...waiting.keys()].slice(0, -WAITING)) waiting.delete(old)
-      return { id, body, review }
+      return { id, what, review }
     }
     const take = (id: string) => {
       const p = waiting.get(id)
@@ -107,9 +111,9 @@ export function ledgerExtension(options: LedgerOptions = {}) {
         const refusal = await ledger.refusal()
         return { refusal, ref: refusal === null ? await ledger.terms() : null, me, accountProgram: ledger.accountProgram, stopped: ledger.stopped }
       },
-      async setUp(program, genesis = {}, config = {}) {
+      async setUp(programs, genesis = {}, config = {}) {
         if (ledger.binding) throw refused('LEDGER_EXISTS', 'This page has a ledger already')
-        await ledger.bind(program, genesis, config)
+        await ledger.bind(programs, genesis, config)
         return calls.status()
       },
       assets: () => ledger.assets(),
@@ -118,29 +122,31 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       state: (thing, key) => ledger.state(thing, key),
       rows: filter => ledger.rows(filter),
       row: id => ledger.row(id),
-      propose: async (drawn, accounts) => { const own = structuredClone(drawn); return wait(own.body, own, accounts) },
-      consider: async (body, accounts) => wait(structuredClone(body), null, accounts),
+      needs: below => ledger.needs(below),
+      async bring(program) { await ledger.putContent(program); return contentRef(program) },
+      propose: async (drawn, accounts) => { const mine = structuredClone(drawn); return wait({ deal: mine.deal, own: mine.own }, mine, accounts) },
+      consider: async ({ deal, own }, accounts) => wait(structuredClone({ deal, own }), null, accounts),
       async approve(id, others = []) {
-        const { drawn, body } = take(id)
-        if (!drawn) throw refused('LEDGER_PROPOSAL_FOREIGN', 'Whoever drew this intent up submits it')
+        const { drawn, what } = take(id)
+        if (!drawn) throw refused('LEDGER_PROPOSAL_FOREIGN', 'Whoever drew this deal up submits it')
         const cosigners: Cosigner[] = others.map(({ publicKey, signature }) => ({ principalId: principalId(publicKey), publicKey, sign: async () => signature }))
         try {
           // It says what it carries out once: approving it again after a failure is the same request
           return (await wallet(id).send(drawn, { cosigners }))!
         } catch (error) {
-          waiting.set(id, { drawn, body })
+          waiting.set(id, { drawn, what })
           throw error
         }
       },
       async sign(id) {
-        const { body } = take(id)
-        if (!body.signers.some(x => equalBytes(x, me.principalId))) throw refused('LEDGER_NOT_A_SIGNER', 'This intent does not need your signature')
-        return { publicKey: me.publicKey, signature: (await wallet(id).sign(body))! }
+        const { what } = take(id)
+        if (!what.deal.signers.some(x => equalBytes(x, me.principalId))) throw refused('LEDGER_NOT_A_SIGNER', 'This deal does not need your signature')
+        return { publicKey: me.publicKey, signature: (await wallet(id).sign(what))! }
       },
       async asking(id, who, more) {
         const waits = waiting.get(id)
         if (!waits) throw refused('LEDGER_PROPOSAL_UNKNOWN', 'This proposal was answered already or is too old')
-        return await askingFor(app, ledger, waits.body, who, more)
+        return await askingFor(app, ledger, waits.what, who, more)
       },
       async decline(id) { waiting.delete(id) },
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null, lasts: ledger.lasts(factId) } },

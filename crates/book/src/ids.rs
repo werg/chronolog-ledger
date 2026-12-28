@@ -1,7 +1,7 @@
 //! Ids and hash domains, over SHA-256, and amounts.
-use crate::cbor::{ensure, head, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
-use alloc::{rc::Rc, vec::Vec};
+use crate::cbor::{ensure, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use crate::{sha256::hash, u256};
+use alloc::{rc::Rc, vec::Vec};
 
 pub type Id = [u8; 32];
 pub const SIGNATURE_BYTES: usize = 3309;
@@ -32,6 +32,19 @@ pub fn sha256(data: &[u8]) -> Id {
 pub fn prefixed(name: &str, payload: &[u8]) -> Id {
     Preimage::new(name).raw(payload).hash()
 }
+/// The hash of a rules' part with nothing in it, which no entry writes out (`BookInput::told`).
+pub const NOTHING_TOLD: Id = [
+    0xe4, 0x55, 0xf6, 0x75, 0x87, 0x5a, 0xde, 0x9b, 0x72, 0xad, 0x31, 0x4e, 0x64, 0xb8, 0x19, 0xb6,
+    0x74, 0x1e, 0x92, 0xf0, 0x4e, 0x87, 0x9f, 0x52, 0xe8, 0xb1, 0xcd, 0x97, 0x28, 0xa8, 0x6e, 0x37,
+];
+/// Transaction id (Spec 03 §2.1): `SHA-256("chronolog-ledger/tx/v3" || SHA-256(CBOR(deal)) || own_hash)`.
+pub fn tx_id(deal_cbor: &[u8], own_hash: &Id) -> Id {
+    Preimage::new("chronolog-ledger/tx/v3").raw(&sha256(deal_cbor)).raw(own_hash).hash()
+}
+/// Plan id (Spec 03 §2.1): `SHA-256("chronolog-ledger/plan/v2" || SHA-256(CBOR(deal without signers, statements, shows)) || own_hash)`.
+pub fn plan_id(plan_cbor: &[u8], own_hash: &Id) -> Id {
+    Preimage::new("chronolog-ledger/plan/v2").raw(&sha256(plan_cbor)).raw(own_hash).hash()
+}
 /// What a ledger's genesis is called, as if it were a transaction.
 pub fn genesis_id(log: &Id, domain: &str) -> Id {
     Preimage::new("chronolog-ledger/genesis/v1").raw(log).framed(domain).hash()
@@ -52,7 +65,7 @@ pub fn lane_row_id(tx: &Id, index: u32, lane: u32) -> Id {
 pub fn unit_id(collection: &Id, unit: &Id) -> Id {
     marked(prefixed("chronolog-ledger/unit/v1", &[*collection, *unit].concat()), can_freeze(collection))
 }
-/// An asset's id with its last bit set if somebody can freeze what others have of it, and clear if nobody ever can. So whoever has the id knows, wherever they are.
+/// An asset's id with its last bit set if somebody can freeze what others have of it, and clear if nobody ever can.
 pub fn marked(mut id: Id, freezable: bool) -> Id {
     id[31] = id[31] & !1 | u8::from(freezable);
     id
@@ -61,7 +74,7 @@ pub fn marked(mut id: Id, freezable: bool) -> Id {
 pub fn can_freeze(what: &Id) -> bool {
     what[31] & 1 == 1
 }
-/// Whether `owner` is frozen in this asset has a topic of its own, which only the asset's freezer ever writes. So nobody waits there for anybody else.
+/// Whether `owner` is frozen in this asset has a topic of its own (`frozen/<id>`), written by rules alone.
 pub fn frozen_id(owner: &Id, what: &Id) -> Id {
     prefixed("chronolog-ledger/frozen/v1", &[*owner, *what].concat())
 }
@@ -73,29 +86,9 @@ pub fn asset_principal(asset: &Id) -> Id {
 pub fn statement_type(name: &str) -> Id {
     Preimage::new("chronolog-ledger/statement-type/v1").framed(name).hash()
 }
-/// The name of laws: the way out that they name, and the hash of all the rest.
-pub fn laws_id(exit: &Id, rest: &Id) -> Id {
-    prefixed("chronolog-ledger/laws/v1", &[*exit, *rest].concat())
-}
-/// The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`.
-pub fn admitted_id(laws: &Id, module: &Id) -> Id {
-    prefixed("chronolog-ledger/admitted/v1", &[*laws, *module].concat())
-}
-/// Anti-copying commit hash for a checker's proof-check run (`Spec 17 §6`).
-pub fn admit_commit(laws: &Id, module: &Id, proof: &Id, checker: &Id, marks: &Id) -> Id {
-    Preimage::new("chronolog-ledger/admit-commit/v1").raw(laws).raw(module).raw(proof).raw(checker).raw(marks).hash()
-}
 /// What a required signer signs.
 pub fn signed_payload(log: &Id, domain: &str, tx: &Id) -> Id {
     Preimage::new("chronolog-ledger/tx-sig/v1").raw(log).framed(domain).raw(tx).hash()
-}
-/// Chronolog's content address of bytes that link nothing: how a program is named.
-pub fn content_ref(bytes: &[u8]) -> Id {
-    let mut node = Vec::with_capacity(bytes.len() + 8);
-    head(&mut node, 4, 2);
-    write_bytes(&mut node, bytes);
-    head(&mut node, 4, 0);
-    Preimage::new("").framed("chronolog/cas/v1").raw(&[0]).raw(&node).hash()
 }
 pub fn hex(b: &[u8]) -> alloc::string::String {
     b.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| char::from_digit(n as u32, 16).unwrap_or('0')).collect()
@@ -110,14 +103,14 @@ pub fn unhex(s: &str) -> Option<Id> {
     bytes?.try_into().ok()
 }
 
-/// Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log. At most 86 characters, so that
-/// `admitted/` and 64 of hex fit after it: a log makes no longer topic than 160.
+/// Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log.
+/// At most 256 bytes: Chronolog makes no longer name than 512, and the ledger's own topics below it add some 150.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomainId(Rc<str>);
 impl DomainId {
     pub fn new(id: &str) -> Read<Self> {
         let part = |p: &str| (1..=64).contains(&p.len()) && p != "." && p != ".." && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-        ensure(id == "/" || id.len() <= 86 && id.split('/').all(part))?;
+        ensure(id == "/" || id.len() <= 256 && id.split('/').all(part))?;
         Ok(Self(id.into()))
     }
 }

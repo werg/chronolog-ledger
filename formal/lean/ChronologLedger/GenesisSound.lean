@@ -18,12 +18,6 @@ private structure Starts (s : LedgerState) : Prop where
 private theorem apart_before {s t : LedgerState} (grows : ∀ y, s.known y → t.known y) (apart : Apart t) : Apart s :=
   fun x y hx hy => apart x y (grows x hx) (grows y hy)
 
-private theorem startProgram_ok {s t : LedgerState} {p : ByteArray} (h : startProgram s p = .ok t) :
-    (∀ y, s.known y → t.known y) ∧ (Starts s → Starts t) := by
-  simp only [startProgram, bind_ok, Except.ok.injEq] at h
-  obtain ⟨_, _, rfl⟩ := h
-  exact ⟨fun _ h => h, fun ⟨g, u⟩ => ⟨⟨g.accounts, g.laid, g.lies, g.units, g.supply⟩, u⟩⟩
-
 private theorem startResource_ok {s t : LedgerState} {d : ResourceDescriptor} (h : startResource s d = .ok t) :
     (∀ y, s.known y → t.known y) ∧ (Apart t → Starts s → Starts t) := by
   simp only [startResource, bind_ok, require_ok, Except.ok.injEq] at h
@@ -209,7 +203,7 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
     · rfl
     · exact unburned q
 
-private theorem startThing_ok {s t : LedgerState} {x : StartThing} (h : startThing s x = .ok t) :
+private theorem startThing_ok {least : Nat} {s t : LedgerState} {x : StartThing} (h : startThing least s x = .ok t) :
     (∀ y, s.known y → t.known y) ∧ (Starts s → Starts t) := by
   simp only [startThing, bind_ok, Except.ok.injEq] at h
   obtain ⟨_, _, _, _, rfl⟩ := h
@@ -231,17 +225,15 @@ private theorem steps_starts {α : Type} {f : LedgerState → α → Result Ledg
     exact ⟨fun y h => g2 y (g1 y h), fun apart start => k2 apart (k1 (apart_before g2 apart) start)⟩
 
 /-- **Every genesis `genesisState` accepts satisfies every hypothesis** of the theorems over runs:
-    whatever programs, things, definitions and balances the ledger starts with. -/
+    whatever things, definitions and balances the ledger starts with. -/
 theorem genesis_sound {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) (apart : Apart s) : Good s := by
   simp only [genesisState, bind_ok] at h
-  obtain ⟨s1, h1, s2, h2, s3, h3, h4⟩ := h
-  obtain ⟨_, k1⟩ := steps_starts (fun h => ⟨(startProgram_ok h).1, fun _ => (startProgram_ok h).2⟩) h1
-  obtain ⟨g2, k2⟩ := steps_starts (fun h => ⟨(startThing_ok h).1, fun _ => (startThing_ok h).2⟩) h2
-  obtain ⟨g3, k3⟩ := steps_starts startResource_ok h3
-  obtain ⟨g4, k4⟩ := steps_starts startAccount_ok h4
-  have a3 := apart_before g4 apart
-  have a2 := apart_before g3 a3
-  exact (k4 apart (k3 a3 (k2 a2 (k1 (apart_before g2 a2) ⟨empty_good g.logId g.domainId, fun _ => rfl⟩)))).good
+  obtain ⟨s1, h1, s2, h2, h3⟩ := h
+  obtain ⟨_, k1⟩ := steps_starts (fun h => ⟨(startThing_ok h).1, fun _ => (startThing_ok h).2⟩) h1
+  obtain ⟨g2, k2⟩ := steps_starts startResource_ok h2
+  obtain ⟨g3, k3⟩ := steps_starts startAccount_ok h3
+  have a2 := apart_before g3 apart
+  exact (k3 apart (k2 a2 (k1 (apart_before g2 a2) ⟨empty_good g.logId g.domainId, fun _ => rfl⟩))).good
 
 /-- Whatever a genesis says, a ledger that starts satisfies every hypothesis of the theorems over runs. -/
 theorem start_sound {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) (apart : Apart s) : Good s := by

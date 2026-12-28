@@ -1,12 +1,10 @@
 import ChronologLedger.Topics
 
 /-!
-# What a transition costs whoever runs it (`crates/ledger/src/work.rs`; Spec 03 §2.2)
+# What a transition costs whoever runs it (`crates/book/src/work.rs`, `crates/rules/src/work.rs`; Spec 03 §2.2, Spec 07 §7.2)
 
-Counted from the transition and what comes with it alone, before anything is looked up. Chronolog's runner counts what an entry really takes and lets it take
-no more than this says, so every part whose size the sender chooses has a price here that covers its dearest kind. The prices are in instructions of the
-runner, and what they come to is in fuel. That they are enough is measured (`conformance/work.test.ts`); what is proved is that nothing goes past the ledger's limit (`fuel_bounded`), nor
-past what whoever orders was told before anything was checked (`bound_holds`).
+Counted from the entry's bytes alone, before anything is looked up. Chronolog bills evidence directly at 125 instructions/byte
+(1 fuel = 80 bytes), so the step's witness size follows directly from `topics` and `fuel`: `9,300 * topics + 80 * fuel`.
 -/
 
 namespace ChronologLedger
@@ -15,76 +13,90 @@ namespace ChronologLedger
 def unitWork : Nat := 10000
 /-- So many instructions in fuel, a part of a unit for a whole one. -/
 def inFuel (instructions : Nat) : Nat := (instructions + (unitWork - 1)) / unitWork
-/-- An entry by itself, also one that cannot be read: its message, what the ledger goes by, and its mark. -/
-def entryWork : Nat := 5000000
-/-- Reading and hashing a byte. It covers the signatures too: each needs 3,309 bytes of its own. -/
+/-- An entry by itself, also one that cannot be read: its message, and the mark of what it carries out once. -/
+def entryWork : Nat := 450 * unitWork
+/-- Reading and hashing a byte. -/
 def byteWork : Nat := 1000
-/-- A byte of evidence, which may be a great many small steps. -/
-def evidenceWork : Nat := 2000
-/-- A row of a few hundred bytes read and written, and the definition of what it holds. -/
-def rowWork : Nat := 1000000
-/-- Making an instance of a program, or taking in a new one. Each thing that is asked is shown all that the transition brings, so its bytes
-    count once more for each. -/
-def askWork : Nat := 150000000
-/-- The most fuel a transition may take on a ledger whose steps others check. -/
-def maxCheckable : Nat := 200000
+/-- A row that something is taken from, with the definition and the supply of what lies there. -/
+def rowWork : Nat := 420 * unitWork
+/-- A take: the balance it goes to, or the row it is laid in. -/
+def takeWork : Nat := 300 * unitWork
+/-- One more row that a contract or a take lays, and one of another contract that is read. -/
+def laidWork : Nat := 160 * unitWork
+/-- A want, a statement, a contract that is asked. -/
+def partWork : Nat := 130 * unitWork
+/-- An asset that is new. -/
+def definitionWork : Nat := 260 * unitWork
+/-- Somebody a contract may pay. -/
+def payWork : Nat := 300 * unitWork
+/-- A signature that is looked at, with the key of whoever gave it. -/
+def signerWork : Nat := 230 * unitWork
+/-- The rules' own part: an entry by itself, and each row that they look at. -/
+def rulesEntryWork : Nat := 150 * unitWork
+def rulesRowWork : Nat := 130 * unitWork
+/-- Per-byte evidence cost charged by Chronolog's runner: 125 instructions/byte = 80 bytes/fuel. -/
+def evidenceInstPerByte : Nat := 125
+/-- Maximum evidence bytes per topic (name, roots, 256-level path in `StateTree`). -/
+def evidencePerTopic : Nat := 9300
+/-- Maximum evidence bytes per unit of fuel (`unitWork / evidenceInstPerByte = 80`). -/
+def evidencePerFuel : Nat := 80
+/-- Maximum step evidence size for checkable vaults (512 KiB). -/
+def maxStepBytes : Nat := 512 * 1024
 
-/-- How many rows an admission action touches. -/
-def AdmissionAct.rows : AdmissionAct → Nat
-  | .commit .. => 2
-  | .letIn _ _ _ cs => 1 + cs.length
-  | .convict .. => 1
-/-- How many rows an ask names. -/
-def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
-/-- How many rows a take lands in: `min k maxLanes` when splitting into `k` lanes, otherwise `1`. -/
-def RowTake.laidRows (t : RowTake) : Nat := match t.laid with
-  | some l => match l.lanes with | some k => min k maxLanes | none => 1
-  | none => 1
-/-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions, admissions, and freezes. -/
-def IntentBody.rows (b : IntentBody) : Nat :=
-  b.sources.length + (b.takes.map (·.laidRows)).sum + b.wants.length + b.definitions.length + (b.admissions.map (·.rows)).sum +
-  b.looksFrozen.length + b.freezes.length
-/-- All that a transition brings beside evidence: its bytes, and what it says that it shows of other logs. -/
-def IntentBody.brings (b : IntentBody) (bytes : Nat) : Nat := bytes + b.shows
-/-- The instructions of a transition that brings `bytes`, beside what they cost anyway. What counts is the work that an entry names, so that no count rests on
-    how a program was run. -/
-def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
-  byteWork * b.shows + byteWork * b.brings bytes * b.asks.length + rowWork * b.rows + askWork * b.programs.length +
-  (b.asks.map fun a => askWork + unitWork * a.fuel + rowWork * (a.rows + a.named.length)).sum
+/-- How many rows a take lays beside the first (`lanes`). -/
+def RowTake.moreLanes (t : RowTake) : Nat := match t.laid.bind (·.lanes) with
+  | some k => min k maxLanes - 1
+  | none => 0
+/-- What it takes the book to ask a contract, beside telling it the deal. -/
+def Ask.work (a : Ask) : Nat := partWork + laidWork * (a.lays + a.reads.length) + payWork * a.pays.length
 
-/-- Whether evidence shows a step or a refusal: whoever is shown it runs it. -/
-def showsStep (evidence : ByteArray) : Bool := match decodeLedgerCbor evidence with
-  | .ok v => match v.field? "kind" with
-    | some (.text kind) => kind == "step" || kind == "refused"
-    | _ => false
-  | .error _ => false
-/-- What a piece of evidence costs beside its bytes: the most that the step it shows may take. That is always the same:
-    this ledger cannot count a transaction whose form it need not know, and must not believe another program's count. -/
-def shownCost (evidence : ByteArray) : Nat := if showsStep evidence then unitWork * maxCheckable else 0
+/-- What the bytes of an entry say beside its deal, for what it counts: how large the book's part is, who signed statements, and whom the contracts want to see among the signers. -/
+structure Brings where
+  bytes : Nat := 0
+  statements : List (List PrincipalId) := []
+  things : List (List PrincipalId) := []
 
-/-- The instructions that go for the bytes of an entry, all that it brings. -/
-def bytesWork (bytes : Nat) (evidence : List ByteArray) : Nat :=
-  entryWork + byteWork * bytes + evidenceWork * (evidence.map (·.size)).sum
-/-- What an entry costs by its bytes alone: over the ledger's limit with it, it is not even decoded. -/
-def bytesCost (bytes : Nat) (evidence : List ByteArray) : Nat := inFuel (bytesWork bytes evidence)
-/-- The whole count. -/
-def IntentBody.count (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : Nat :=
-  inFuel (bytesWork bytes evidence + b.work bytes + (evidence.map shownCost).sum)
+/-- All whose signature is looked at, each once. -/
+def Deal.lookedAt (d : Deal) (b : Brings) : List PrincipalId := (d.signers ++ b.statements.flatten ++ b.things.flatten).eraseDups
 
-/-- The most a transition can count, told from its bytes alone, before anything is checked and whatever they
-    are. Who puts transitions in order keeps the sum of these in bounds. -/
-def workBound (limit : Nat) (intent : ByteArray) (bytes : Nat) (evidence : List ByteArray) : Nat :=
-  let least := bytesCost bytes evidence
-  if limit < least then least
-  else match decodePart Read.transitionIntent intent with
-    | .error _ => least
-    | .ok x => x.body.count bytes evidence
+/-- The most keys that Chronolog has ready for an entry. -/
+def maxLookedAt : Nat := 64
+
+/-- Instructions of the book itself, beside what those it asks take. -/
+def Deal.bookInstructions (d : Deal) (b : Brings) : Nat :=
+  entryWork + byteWork * (b.bytes + d.shows) + rowWork * d.sources.length + takeWork * d.takes.length +
+  laidWork * (d.takes.map (·.moreLanes)).sum + partWork * (d.wants.length + b.statements.length) +
+  definitionWork * d.definitions.length + (d.asks.map (·.work)).sum + signerWork * (d.lookedAt b).length
+def Deal.bookFuel (d : Deal) (b : Brings) : Nat := inFuel (d.bookInstructions b)
+
+/-- The most that the book tells the contracts, with room for the rows, takes and ids of the largest deal: Chronolog's runner hands down 1 MiB for all of them. -/
+def maxToldBytes : Nat := 960 * 1024
+/-- A row of another contract that is read, at its largest. -/
+def readBytes : Nat := 4300
+/-- Whether that is enough for all that a deal of `bytes` has them told: what it says and brings itself, the rows of other logs, and those of other contracts. -/
+def Deal.canBeTold (d : Deal) (bytes : Nat) : Prop := bytes + d.shows + readBytes * (d.asks.map (·.reads.length)).sum ≤ maxToldBytes
+instance (d : Deal) (bytes : Nat) : Decidable (d.canBeTold bytes) := by unfold Deal.canBeTold; infer_instance
+
+/-- What a contract may take in all: what it named, and what it takes to be told of a deal of `bytes` and of `shows` bytes of other logs. -/
+def Ask.may (a : Ask) (bytes shows : Nat) : Nat := a.fuel + inFuel (byteWork * (bytes + shows))
+/-- What the whole deal may take, with all that it asks (`total_book_fuel`). -/
+def Deal.totalBookFuel (d : Deal) (b : Brings) : Nat := d.bookFuel b + (d.asks.map (·.may b.bytes d.shows)).sum
+
+/-- What the rules take themselves, for an entry of `bytes` that may be shown `shows` bytes of other logs, and in which they look at `rows` (`rules_fuel`). -/
+def rulesFuel (bytes shows rows : Nat) : Nat := inFuel (rulesEntryWork + byteWork * (bytes + shows) + rulesRowWork * rows)
+
+/-- What an entry counts that nobody can read. -/
+def bytesCost (bytes : Nat) : Nat := inFuel (rulesEntryWork + byteWork * bytes)
+
+/-- Step evidence bound from topic count and book fuel (Spec 07 §7.2, Spec 03 §6): `9,300 * topics + 80 * fuel`. -/
+def stepEvidenceBound (topics fuel : Nat) : Nat :=
+  evidencePerTopic * topics + evidencePerFuel * fuel
 
 /-- Fuel stands for at least the instructions it was made of. -/
 theorem inFuel_covers (n : Nat) : n ≤ unitWork * inFuel n := by unfold inFuel unitWork; omega
 theorem inFuel_mono {m n : Nat} (h : m ≤ n) : inFuel m ≤ inFuel n := Nat.div_le_div_right (Nat.add_le_add_right h _)
 
-theorem bytes_counted (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : bytesCost bytes evidence ≤ b.count bytes evidence :=
-  inFuel_mono (Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _))
+theorem bytes_counted (bytes shows rows : Nat) : bytesCost bytes ≤ rulesFuel bytes shows rows :=
+  inFuel_mono (by simp only [Nat.mul_add]; omega)
 
 end ChronologLedger

@@ -1,5 +1,6 @@
 import { AMOUNT, AMOUNTS, type Path, type Step } from '@chronolog/peer-session/canonical'
 import { choice, domainId, id, list, nullable, raw, record, str, u64, type Of } from './codec.js'
+import { fromHex } from './ids.js'
 import { balanceKey, stateKey, statePath, type RowKey } from './places.js'
 import type { Bytes32 } from './types.js'
 
@@ -51,7 +52,7 @@ export const ShownPart = record({
 })
 export type ShownPart = Of<typeof ShownPart>
 
-/** How many bytes a transaction shows: as many as each thing that is asked is given of it. It names at least so many (`IntentBody.shows`). */
+/** How many bytes a transaction shows: as many as each thing that is asked is given of it. It names at least so many (`Deal.shows`). */
 export const shownSize = (parts: readonly ShownPart[]): number => parts.length === 0 ? 0 : list(ShownPart).encode([...parts]).length
 
 const toStepKey = (step: Step): Of<typeof StepKey> => {
@@ -69,9 +70,23 @@ export const fromPathSteps = (path: readonly PathStep[]): Path => {
   return path.map((step): Step => step.kind === 'amount' ? [AMOUNT, plain(step.step)] : step.kind === 'amounts' ? [AMOUNTS, plain(step.step)] : plain(step))
 }
 
-/** Where a row of the ledger at `domain` stands in the state of its log: `['tree', <whole name of the topic>, <table>]`, and then its key where its table can have several. */
+/** Where a row of the ledger at `domain` stands in the state of its log: `['tree', ...domain, 'book', ...topic, '', ...tableAndKey]`. */
 export const treeRowPath = (domain: string, key: RowKey): Path => ['tree', ...statePath(domain, key)]
+/** Where a book row stands directly under the `book` branch root: `[...topic, '', ...tableAndKey]`. */
+export const branchRowPath = ([own, table, key]: RowKey): Path => {
+  const bare = own.startsWith('book/') ? own.slice('book/'.length) : own
+  const segs = bare.split('/').filter(s => s.length > 0)
+  const prefix: Path = [...segs, '']
+  if (table === 'balances') return [...prefix, [AMOUNTS, table], [AMOUNT, key]]
+  if (table === 'state') return [...prefix, key]
+  return ['definitions', 'rows', 'supply'].includes(table) ? [...prefix, table] : [...prefix, table, key]
+}
 /** The same of a row of a thing's state. */
 export const stateRowPath = (domain: string, thing: Bytes32, rowKey: Uint8Array): Path => treeRowPath(domain, stateKey(thing, rowKey))
+/** Which row of a thing's state a path like that names, whatever ledger it is of. */
+export function stateRowOf(path: Path): { readonly at: Bytes32; readonly key: Uint8Array } | null {
+  const [book, kind, id, end, key] = path.slice(-5)
+  return book === 'book' && kind === 'thing' && typeof id === 'string' && end === '' && key instanceof Uint8Array ? { at: fromHex(id), key } : null
+}
 /** The same of what an account has of an asset. */
 export const balanceRowPath = (domain: string, principal: Bytes32, resourceId: Bytes32): Path => treeRowPath(domain, balanceKey(principal, resourceId))

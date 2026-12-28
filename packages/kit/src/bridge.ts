@@ -57,8 +57,7 @@ export const leftKey = (principal: Uint8Array) => concatBytes(utf8('left/'), pri
 export const BRIDGE_ERRORS: Readonly<Record<number, string>> = { 1: 'bridge:not_named', 2: 'bridge:malformed', 3: 'bridge:not_known', 4: 'bridge:not_open', 5: 'bridge:not_closed', 6: 'bridge:too_much', 7: 'bridge:not_yours', 8: 'bridge:other_row' }
 
 /**
- * 32 random bytes naming one deposit or exit.
- * In a private domain, Chronolog's shown-row marks are plain hashes of `(taker, source, path, leaf)`, so random 32-byte names prevent guessing which deposit or exit was taken.
+ * 32 random bytes naming one deposit or exit. A name counts once, and both ends keep it: nobody can guess one and use it up first.
  */
 export const randomBridgeName = (): Uint8Array => crypto.getRandomValues(new Uint8Array(32))
 
@@ -109,33 +108,33 @@ const withShown = (to: Asking, shown?: ShownPart | null): IntentPlan => ({ asks:
 
 /** `waitMs`: how long the other ledger may be silent once somebody starts to close it. */
 export const newVault = (program: Uint8Array, t: { readonly peer: Peer; readonly asset: Uint8Array; readonly limit: bigint; readonly waitMs: bigint; readonly founder: Uint8Array }): Asking =>
-  ({ thing: null, program, input: VaultWish.encode({ kind: 'begin', ...t }), reads: [VAULT_KEY] })
+  ({ thing: null, program, input: VaultWish.encode({ kind: 'begin', ...t }) })
 const vaultAsk = (at: Thing, v: VaultBook, wish: Of<typeof VaultWish>, more: Partial<Asking> = {}): Asking =>
-  ({ ...at, input: VaultWish.encode(wish), ...more, reads: [VAULT_KEY, ...seeing(v.peer), ...more.reads ?? []] })
+  ({ ...at, input: VaultWish.encode(wish), reads: seeing(v.peer), ...more })
 const paying = (at: Thing, v: VaultBook, to: Uint8Array): Partial<Asking> => ({ rows: [{ owner: at.thing, resourceId: v.asset }], pays: [{ of: v.asset, to }] })
 /** Once, on the word of its founder: the claims it answers for. */
 export const answerFor = (at: Thing, v: VaultBook, claims: Claims, by: Speaking): IntentPlan => ({ asks: [vaultAsk(at, v, { kind: 'answer', claims }, { signers: by.signers ?? [], after: by.accounts ?? [] })] })
 /** Pay into it, for `to` over there. `name`: 32 random bytes not used before (`randomBridgeName`). Should it never arrive, `back` has it again, by default whoever paid. */
 export function deposit(at: Thing, v: VaultBook, d: { readonly name?: Uint8Array; readonly from: Party; readonly to: Uint8Array; readonly amount: bigint; readonly back?: Uint8Array }): IntentPlan {
   const name = d.name ?? randomBridgeName()
-  const ask = vaultAsk(at, v, { kind: 'deposit', name, payee: d.to, amount: d.amount, refund: d.back ?? accountOf(d.from) }, { reads: [inKey(name)], rows: [{ owner: at.thing, resourceId: v.asset }] })
+  const ask = vaultAsk(at, v, { kind: 'deposit', name, payee: d.to, amount: d.amount, refund: d.back ?? accountOf(d.from) }, { rows: [{ owner: at.thing, resourceId: v.asset }] })
   return { asks: [ask], takes: [{ from: { owner: accountOf(d.from), resourceId: v.asset }, amount: d.amount, to: at.thing, by: d.from }] }
 }
 /** Pay what somebody left with over there (`exitRowPath`), to whom it names. */
 export const payExit = (at: Thing, v: VaultBook, name: Uint8Array, to: Uint8Array, shown?: ShownPart): IntentPlan =>
-  withShown(vaultAsk(at, v, { kind: 'pay', name }, { ...paying(at, v, to), reads: [outKey(name)] }), shown)
+  withShown(vaultAsk(at, v, { kind: 'pay', name }, { ...paying(at, v, to) }), shown)
 /** A deposit arrived over there (`enteredRowPath`), so its row goes. Anybody can do that. What stays for good is the mark over there, so its name is used up. */
-export const arrived = (at: Thing, v: VaultBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(vaultAsk(at, v, { kind: 'arrived', name }, { reads: [inKey(name)] }), shown)
+export const arrived = (at: Thing, v: VaultBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(vaultAsk(at, v, { kind: 'arrived', name }), shown)
 /** Start closing it. Anybody can, and anybody can show that the other ledger is alive. */
 export const closeVault = (at: Thing, v: VaultBook): IntentPlan => ({ asks: [vaultAsk(at, v, { kind: 'close' })] })
 /** Show it a later state, by any shown part from its peer (even with an empty row list). */
 export const showState = (at: Thing, v: VaultBook, shown?: ShownPart): IntentPlan => withShown(vaultAsk(at, v, { kind: 'show' }), shown)
 /** Once it is closed: what `principal` has of the claim in its last state (`claimBalancePath`), on their word. */
 export const takeClaim = (at: Thing, v: VaultBook, principal: Uint8Array, to: Uint8Array, by: Speaking, shown?: ShownPart): IntentPlan =>
-  withShown(vaultAsk(at, v, { kind: 'leave', payee: to, principal }, { ...paying(at, v, to), reads: [leftKey(principal)], signers: by.signers ?? [], after: by.accounts ?? [] }), shown)
+  withShown(vaultAsk(at, v, { kind: 'leave', payee: to, principal }, { ...paying(at, v, to), signers: by.signers ?? [], after: by.accounts ?? [] }), shown)
 /** Once it is closed: a deposit that never arrived, as its last state shows (`enteredRowPath` absent), goes back. Without one that it was shown, nothing has to be. */
 export function returnDeposit(at: Thing, v: VaultBook, name: Uint8Array, d: Deposit, shown: ShownPart | null = null): IntentPlan {
-  const ask = vaultAsk(at, v, { kind: 'return', name }, { ...paying(at, v, d.back), reads: [inKey(name)] })
+  const ask = vaultAsk(at, v, { kind: 'return', name }, { ...paying(at, v, d.back) })
   return withShown(ask, shown)
 }
 
@@ -146,21 +145,21 @@ export const claimAsset = (ledger: LedgerId, issuer: Uint8Array, t: { readonly n
   assetOf({ ...asset(ledger, issuer, { name: t.name, supply: 'fixed', ...t.decimals === undefined ? {} : { decimals: t.decimals } }).definition, maxSupply: t.limit })
 /** Begin with a claim that `by` defines in the same plan and has no more power over. */
 export function beginClaims(program: Uint8Array, claim: Asset, t: { readonly peer: Peer; readonly vault: Uint8Array }, by: Party): IntentPlan {
-  const limit = claim.definition.maxSupply!, at: Asking = { thing: null, program, input: ClaimsWish.encode({ kind: 'begin', ...t, asset: claim.resourceId, limit }), reads: [CLAIMS_KEY] }
+  const limit = claim.definition.maxSupply!, at: Asking = { thing: null, program, input: ClaimsWish.encode({ kind: 'begin', ...t, asset: claim.resourceId, limit }) }
   return { asks: [at], definitions: [claim.definition], takes: [{ from: { supply: claim.resourceId }, amount: limit, to: at, by }] }
 }
-const claimsAsk = (at: Thing, b: ClaimsBook, wish: Of<typeof ClaimsWish>, more: Partial<Asking> = {}): Asking => ({ ...at, input: ClaimsWish.encode(wish), ...more, reads: [CLAIMS_KEY, ...seeing(b.peer), ...more.reads ?? []] })
+const claimsAsk = (at: Thing, b: ClaimsBook, wish: Of<typeof ClaimsWish>, more: Partial<Asking> = {}): Asking => ({ ...at, input: ClaimsWish.encode(wish), reads: seeing(b.peer), ...more })
 /** Let deposit `name` in (`depositRowPath`), for whom it names. */
 export const enterClaims = (at: Thing, b: ClaimsBook, name: Uint8Array, to: Uint8Array, shown?: ShownPart): IntentPlan =>
-  withShown(claimsAsk(at, b, { kind: 'enter', name }, { reads: [inKey(name)], rows: [{ owner: at.thing, resourceId: b.asset }], pays: [{ of: b.asset, to }] }), shown)
+  withShown(claimsAsk(at, b, { kind: 'enter', name }, { rows: [{ owner: at.thing, resourceId: b.asset }], pays: [{ of: b.asset, to }] }), shown)
 /** Give claims back, for `to` to be paid at home: somebody there, or an account that was opened there for this and can be sold meanwhile. */
 export function leaveClaims(at: Thing, b: ClaimsBook, e: { readonly name?: Uint8Array; readonly from: Party; readonly to: Uint8Array; readonly amount: bigint }): IntentPlan {
   const name = e.name ?? randomBridgeName()
-  return { asks: [claimsAsk(at, b, { kind: 'leave', name, payee: e.to, amount: e.amount }, { reads: [outKey(name)] })], takes: [{ from: { owner: accountOf(e.from), resourceId: b.asset }, amount: e.amount, to: at.thing, by: e.from }] }
+  return { asks: [claimsAsk(at, b, { kind: 'leave', name, payee: e.to, amount: e.amount })], takes: [{ from: { owner: accountOf(e.from), resourceId: b.asset }, amount: e.amount, to: at.thing, by: e.from }] }
 }
 
 /** The vault has paid what somebody left with (`paidRowPath`), so its row goes. Anybody can do that. The mark at home stays, so its name is used up. */
-export const exitPaid = (at: Thing, b: ClaimsBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(claimsAsk(at, b, { kind: 'paid', name }, { reads: [outKey(name)] }), shown)
+export const exitPaid = (at: Thing, b: ClaimsBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(claimsAsk(at, b, { kind: 'paid', name }), shown)
 
 /** Whether these two are the ends of one bridge. Whose word each takes is for whoever asks to look at. */
 export const isBridge = (home: LedgerId & { readonly vault: Uint8Array; readonly book: VaultBook }, away: LedgerId & { readonly claims: Uint8Array; readonly book: ClaimsBook }): boolean => {

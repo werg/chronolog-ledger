@@ -20,18 +20,18 @@ structure Governed (s : LedgerState) : Prop where
   within : ∀ r d, s.definition? r = some d → ∀ m ∈ d.maxSupply, (s.supplyRecord r).circulating ≤ m.val
 
 section step
-variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a)
+variable {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
 include h
 
 /-- What the ledger knows of an asset afterwards is what the transition's own rules went by. -/
-theorem definition_next (r : ResourceId) : a.next.definition? r = (s.ledgered tx.body).definitions r := by
+theorem definition_next (r : ResourceId) : a.next.definition? r = (s.ledgered tx.deal).definitions r := by
   rw [LedgerState.definition?, (carried_deals h).definitions]; rfl
 
 /-- **A definition never changes.** -/
 theorem definition_stays {r : ResourceId} {d : ResourceDescriptor} (old : s.definition? r = some d) : a.next.definition? r = some d := by
   rw [definition_next h, Ledgered.definitions, List.find?_append]
   dsimp only [LedgerState.ledgered]
-  have none : tx.body.definitions.find? (·.resourceId = r) = none := List.find?_eq_none.mpr fun x hx e => by
+  have none : tx.deal.definitions.find? (·.resourceId = r) = none := List.find?_eq_none.mpr fun x hx e => by
     have new := (h.reads.defines x hx).2.2 d (List.mem_of_find?_eq_some old)
     have : d.resourceId = r := by simpa using List.find?_some old
     exact new (this.trans (by simpa using e : x.resourceId = r).symm)
@@ -46,7 +46,7 @@ theorem governed_next (governed : Governed s) : Governed a.next := by
     · exact (h.reads.defines x new).1
     · exact governed.described x old
   · obtain ⟨keeps, moves⟩ := supply_next d r
-    by_cases ch : r ∈ changedSupplies (s.ledgered tx.body) a.settled.takes
+    by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
     · have := moves ch
       simp only [settleSupply, bind_ok, require_ok, Except.ok.injEq] at this
       obtain ⟨_, ⟨_, _, _, most⟩, e⟩ := this
@@ -56,7 +56,7 @@ theorem governed_next (governed : Governed s) : Governed a.next := by
       refine governed.within r x ?_ m hm
       rw [definition_next h, Ledgered.definitions, List.find?_append] at known
       dsimp only [LedgerState.ledgered] at known
-      have none : tx.body.definitions.find? (·.resourceId = r) = none := List.find?_eq_none.mpr fun y hy e => ch (by
+      have none : tx.deal.definitions.find? (·.resourceId = r) = none := List.find?_eq_none.mpr fun y hy e => ch (by
         rw [changedSupplies, List.mem_eraseDups, List.mem_append]
         exact .inl (List.mem_map.mpr ⟨y, hy, by simpa using e⟩))
       simp only [none, Option.none_or] at known
@@ -72,7 +72,7 @@ theorem supply_moved (good : Good s) {r : ResourceId} (moved : a.next.supplyReco
     intro t ht x hx e
     exact no ⟨t, ht, x, hx, e⟩
   obtain ⟨keeps, moves⟩ := supply_next d r
-  by_cases ch : r ∈ changedSupplies (s.ledgered tx.body) a.settled.takes
+  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
   · -- It was only defined: nothing was made of it before, and nothing is now
     have made : madeOf r a.settled.takes = 0 := sum_zero fun t ht => by
       cases hm : t.mints with
@@ -92,7 +92,7 @@ theorem supply_moved (good : Good s) {r : ResourceId} (moved : a.next.supplyReco
       cases hs : supplyOf s.supply r with
       | none => rfl
       | some y => simpa using List.find?_some hs
-    have same : (s.ledgered tx.body).current r = s.supplyRecord r := rfl
+    have same : (s.ledgered tx.deal).current r = s.supplyRecord r := rfl
     rw [same]
     generalize s.supplyRecord r = y at books named ⊢
     cases y
@@ -115,7 +115,7 @@ theorem issuer_decides_supply {r : ResourceId} (more : (s.supplyRecord r).totalM
         exact absurd ⟨t, ht, y, d, hm, e, e ▸ hd, leave⟩ no
       · simp [e]
   obtain ⟨keeps, moves⟩ := supply_next ds r
-  by_cases ch : r ∈ changedSupplies (s.ledgered tx.body) a.settled.takes
+  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
   · have now := moves ch
     simp only [settleSupply, bind_ok, Except.ok.injEq, made, Nat.add_zero] at now
     obtain ⟨_, _, e⟩ := now
@@ -144,7 +144,7 @@ theorem fixed_supply {r : ResourceId} {d : ResourceDescriptor} (known : s.defini
             ((by simpa using List.find?_some known : d.resourceId = r).trans (ey.trans e).symm)
       · simp [e]
   obtain ⟨keeps, moves⟩ := supply_next ds r
-  by_cases ch : r ∈ changedSupplies (s.ledgered tx.body) a.settled.takes
+  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
   · have now := moves ch
     simp only [settleSupply, bind_ok, require_ok, Except.ok.injEq, made, Nat.add_zero] at now
     obtain ⟨_, _, e⟩ := now
@@ -186,16 +186,12 @@ private theorem defined_as {s : LedgerState} {x : SupplyOf} {d : ResourceDescrip
 
 theorem genesis_governed {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) : Governed s := by
   simp only [genesisState, bind_ok] at h
-  obtain ⟨s1, h1, s2, h2, s3, h3, h4⟩ := h
-  have k1 : Governed s1 := steps_invariant Governed (fun s p t _ k e => by
-    simp only [startProgram, bind_ok, Except.ok.injEq] at e
-    obtain ⟨_, _, rfl⟩ := e
-    exact ⟨k.described, k.within⟩) ⟨fun _ h => (by cases h), fun _ _ h => (by cases h)⟩ h1
-  have kt : Governed s2 := steps_invariant Governed (fun s x t _ k e => by
+  obtain ⟨s1, h1, s2, h2, h3⟩ := h
+  have kt : Governed s1 := steps_invariant Governed (fun s x t _ k e => by
     simp only [startThing, bind_ok, Except.ok.injEq] at e
     obtain ⟨_, _, _, _, rfl⟩ := e
-    exact ⟨k.described, k.within⟩) k1 h2
-  have k2 : Governed s3 := steps_invariant Governed (fun s d t _ k e => by
+    exact ⟨k.described, k.within⟩) ⟨fun _ h => (by cases h), fun _ _ h => (by cases h)⟩ h1
+  have k2 : Governed s2 := steps_invariant Governed (fun s d t _ k e => by
     simp only [startResource, bind_ok, Except.ok.injEq] at e
     obtain ⟨_, checked, _, _, rfl⟩ := e
     refine ⟨fun x hx => ?_, fun r x hx m hm => ?_⟩
@@ -205,7 +201,7 @@ theorem genesis_governed {g : Genesis} {s : LedgerState} (h : genesisState g = .
     · by_cases same : d.resourceId = r
       · simp [LedgerState.supplyRecord, supplyOf, same]
       · have := k.within r x (by simpa [LedgerState.definition?, same] using hx) m hm
-        simpa [LedgerState.supplyRecord, supplyOf, same] using this) kt h3
+        simpa [LedgerState.supplyRecord, supplyOf, same] using this) kt h2
   exact steps_invariant Governed (fun s w t _ k e => by
     simp only [startAccount, bind_ok, require_ok, Except.ok.injEq] at e
     obtain ⟨d, defined, _, _, _, ⟨_, most⟩, rfl⟩ := e
@@ -223,7 +219,7 @@ theorem genesis_governed {g : Genesis} {s : LedgerState} (h : genesisState g = .
         · simp [e]
       show ((supplyOf (_ :: _) r).getD _).circulating ≤ _
       rw [other _ rfl]
-      exact k.within r x hx m hm) k2 h4
+      exact k.within r x hx m hm) k2 h3
 
 theorem start_governed {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) : Governed s := by
   simp only [startLedger, bind_ok] at h

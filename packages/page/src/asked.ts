@@ -13,8 +13,9 @@ export interface TransactionAsked {
   readonly creator: string
   /** Whose signature it is to be: the key that the window gave the page (`ApprovalWindow.key`). */
   readonly who: Uint8Array
-  /** The transaction (`IntentBody`). */
-  readonly body: Uint8Array
+  /** What is to be signed, in the bytes that are: the `Deal`, and the `Own` that the ledger's rules are told beside it. */
+  readonly deal: Uint8Array
+  readonly own: Uint8Array
   readonly assets: readonly AssetNamed[]
   /** The rows that it takes from, where some were laid (`LogApplicationSession.show`). */
   readonly rows: ShownWithKeys | null

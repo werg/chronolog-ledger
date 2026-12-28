@@ -1,11 +1,12 @@
-import { equalBytes, fromHex, suppliedAsset, thingId, toHex, txId, type GivesCap, type Goes, type IntentBody, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
+import { equalBytes, fromHex, suppliedAsset, thingId, toHex, type Freeze, type GivesCap, type Goes, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
 import { AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
+import { idOf, type Signable } from './intent.js'
 import { assetsOf, net, type Move } from './sums.js'
 
 /**
- * What an intent does, to show before somebody's key signs it. An app must call this on the intent it is about to sign, not on the plan it built it from. It reads the
- * intent and the rows it names; whether the ledger accepts it is the kernel's to say.
+ * What a deal does, to show before somebody's key signs it. An app must call this on the very deal that is about to be signed, not on the plan it built it from. It reads the
+ * deal and the rows it names; whether the ledger accepts it is the kernel's to say.
  *
  * All of it rests on `lines`: so much, from there to there, each with both its ends. They are what `formal/lean/ChronologLedger/Review.lean` calls so, and there it is
  * proved that no more leaves a person than their lines say, whatever programs answer (`no_more_leaves`), and that they are just what happens where the accounts
@@ -54,7 +55,7 @@ export interface AskedPart {
   readonly speaksToMe: boolean
 }
 export interface IntentReview {
-  /** All that moves, as far as the intent and the words of accounts say. */
+  /** All that moves, as far as the deal and the words of accounts say. */
   readonly lines: readonly Line[]
   /**
    * What leaves this person, net of what returns to them free. A unit of a collection is an asset by itself (`unitAsset`). What they lay under terms is still theirs,
@@ -73,11 +74,17 @@ export interface IntentReview {
   /** What is made of assets here, and what is destroyed. */
   readonly makes: readonly Sum[]
   readonly destroys: readonly Sum[]
-  /** Digests (hex) of statements it relies on, and ids (hex) of what it uses of other ledgers. */
+  /** Digests (hex) of statements it relies on. */
   readonly statements: readonly string[]
+  /** Whom it freezes in what, or releases, on the word of those who signed for the asset's freezer. */
+  readonly freezes: readonly Freeze[]
+  /** It announces the money book that the ledger's rules name, which takes the place of the one that stands now. */
+  readonly book: boolean
+  /** The hash of the only rules that it is good under. Null: a change of the rules leaves it good. */
+  readonly rules: Uint8Array | null
   readonly concerns: readonly Concern[]
 }
-/** What a device knows of the ledger that an intent names. */
+/** What a device knows of the ledger that a deal names. */
 export interface Known {
   row(rowId: Uint8Array): LaidRow | null | undefined
   /** Whether a program is that of accounts about which several decide (`account.ts`), whose words can be read. */
@@ -102,18 +109,18 @@ export function sheet(lines: readonly Line[], self: readonly Uint8Array[]): { re
 }
 
 /** `who` is the person: their key, and any other account that is known to be theirs alone, such as the one their devices share. */
-export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8Array[], find: Known): IntentReview {
-  const concerns: Concern[] = [], self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p)), tx = txId(body)
-  const rows = body.rows.map((r): { from: Origin; resourceId: Uint8Array } | null => {
+export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly Uint8Array[], find: Known): IntentReview {
+  const concerns: Concern[] = [], self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p)), tx = idOf({ deal, own })
+  const rows = deal.rows.map((r): { from: Origin; resourceId: Uint8Array } | null => {
     if (r.kind === 'supply') return { from: { kind: 'made' }, resourceId: suppliedAsset(r) }
     if (r.kind === 'balance') return { from: { kind: 'free', owner: r.owner }, resourceId: r.resourceId }
     const row = find.row(r.rowId)
     if (!row) concerns.push({ kind: 'unknown-row', rowId: toHex(r.rowId) })
     return row ? { from: { kind: 'laid', owner: row.owner }, resourceId: row.resourceId } : null
   })
-  const asks = body.asks.map((a, i): AskedPart => {
+  const asks = deal.asks.map((a, i): AskedPart => {
     const thing = a.thing ?? thingId(tx, i)
-    const speaksToMe = a.forSigners === null ? body.signers.some(s => me(s)) : a.forSigners.some(s => me(s))
+    const speaksToMe = a.forSigners === null ? deal.signers.some(s => me(s)) : a.forSigners.some(s => me(s))
     let wish: AccountWish | null = null
     if (find.isAccount(a.program)) try { wish = AccountWish.decode(a.input) } catch { /* Nothing its program would do */ }
     if (!wish && me(thing) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
@@ -125,19 +132,19 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
     const row = rows[t.row]
     return row ? [{ ...row, amount: t.amount, to: t.to.kind === 'one' ? t.to.principalId : t.to.kind === 'ask' ? asks[t.to.index]!.thing : null, laid: t.laid }] : []
   }
-  body.takes.forEach(({ row, laid }, take) => {
+  deal.takes.forEach(({ row, laid }, take) => {
     const from = rows[row]?.from
     if (laid && from && from.kind !== 'made' && me(from.owner) && !laid.terms.by && !laid.terms.only && !laid.terms.least) concerns.push({ kind: 'for-anybody', take })
   })
   // The signers' first, and then what each account is told to let go, as the kernel has them
-  const lines = [...body.takes, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].flatMap(lineOf)
+  const lines = [...deal.takes, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].flatMap(lineOf)
   const sum = ({ resourceId, amount }: Sum): Sum => ({ resourceId, amount })
-  const wants = [...body.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' && me(a.thing) ? a.wish.wants.map(w => ({ to: a.thing, ...w })) : [])]
+  const wants = [...deal.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' && me(a.thing) ? a.wish.wants.map(w => ({ to: a.thing, ...w })) : [])]
     .map(w => ({ to: w.to, resourceId: w.of, amount: w.amount, form: w.form }))
   return {
     lines, ...sheet(lines, self), wants,
     pays: lines.flatMap(l => l.to && !same(ownerOf(l), l.to) && (!me(l.to) || me(ownerOf(l))) ? [{ from: ownerOf(l), to: l.to, ...sum(l) }] : []),
     lays: lines.flatMap(l => l.to && l.laid ? [{ ...sum(l), owner: l.to, from: ownerOf(l), laid: l.laid }] : []),
-    asks, makes: lines.filter(l => l.from.kind === 'made').map(sum), destroys: lines.filter(l => !l.to).map(sum), statements: body.statements.map(toHex), concerns,
+    asks, makes: lines.filter(l => l.from.kind === 'made').map(sum), destroys: lines.filter(l => !l.to).map(sum), statements: deal.statements.map(toHex), freezes: own.freezes, book: own.book, rules: own.rules, concerns,
   }
 }

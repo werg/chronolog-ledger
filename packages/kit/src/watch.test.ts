@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { balanceKey, toHex, Transaction, transactionHash } from '@chronolog-ledger/core'
+import { balanceKey, Carried, carriedHash, toHex } from '@chronolog-ledger/core'
 import { closeVault, deposit, leaveClaims, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
-import { askAbout, closeQuestion, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
+import { askAbout, carried, closeQuestion, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
+import { acting, group, newAccount, rules } from './account.js'
+import { pay } from './accounts.js'
+import type { IntentPlan } from './intent.js'
+import { sell, untilDay } from './rows.js'
 import { TestLedger } from './testing.js'
-import { A, B, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
+import { A, account, B, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
 
-const LATE = 'ask:no(10)', EARLY = 'ask:no(11)', NOT_FOUND = 'ask:no(12)', BAD = 'ask:no(9)', NOT_THERE = 'ask:no(4)', NOT_KNOWN = 'ask:no(3)'
+const LATE = 'no:10', EARLY = 'no:11', NOT_FOUND = 'no:12', BAD = 'no:9', NOT_THERE = 'no:4', NOT_KNOWN = 'no:3'
 
 describe('a ledger that is checked', () => {
   it('takes no stake that somebody can freeze, who could then keep others from asking', () => {
     const { resourceId: asset } = new TestLedger(everybody).asset(carol, 'usd', { freezer: C })
-    expect(() => new World({ asset })).toThrow('ask:no(13)')
+    expect(() => new World({ asset })).toThrow('no:13')
   })
   it('has its state stand once nobody asked for long enough, and a vault pays from it and not before', () => {
     const w = new World()
@@ -26,14 +30,14 @@ describe('a ledger that is checked', () => {
     expect([w.has(P), w.stands.throughMs]).toEqual([1_000n, through])
     w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
     expect([w.has(B), w.has(w.vault.thing), w.has(w.watch.thing)]).toEqual([1_100n, 200n, 0n])
-    expect(w.code(payExit(w.vault, w.v, name(1), B, exit))).toBe('ask:no(2)')
+    expect(w.code(payExit(w.vault, w.v, name(1), B, exit))).toBe('no:2')
   })
   it('answers for any step, and gets half of what whoever asked put up', () => {
     const w = new World()
     w.home.apply(w.post(1))
     const count = w.posted(1).claim.count
     for (let i = 0n; i < count; i++) w.home.apply(w.ask(1, Number(i) + 1, { kind: 'step', index: i }))
-    expect(w.code(w.ask(1, 50, { kind: 'step', index: count }))).toBe('ask:no(2)')
+    expect(w.code(w.ask(1, 50, { kind: 'step', index: count }))).toBe('no:2')
     w.wait(DAY - 1n)
     expect(w.code(w.strike(1, 1))).toBe(EARLY)
     expect(w.code(w.answer(1, 1, w.step(1, 1n)))).toBe(NOT_FOUND)
@@ -44,20 +48,33 @@ describe('a ledger that is checked', () => {
     w.home.apply(w.stand(1))
     expect(w.has(w.watch.thing)).toBe(0n)
   })
+  it('can be shown steps that begin what was not there: an account, a row, a contract', () => {
+    const w = new World(), some = (amount: bigint) => ({ resourceId: w.claim.resourceId, amount }), nobody = name(77)
+    w.away.apply(pay({ from: B, to: nobody, ...some(1n) }))
+    w.away.apply(sell({ from: B, sum: some(2n), price: some(3n), until: untilDay(200n * DAY) }))
+    const [at] = w.away.apply(pay({ from: B, to: newAccount(account.id, rules(group(1, A, B))), ...some(4n) }))
+    w.away.apply(pay({ from: acting({ thing: at!, program: account.id }, { signers: [A] }), to: nobody, ...some(1n) }))
+    w.home.apply(w.post(1))
+    const { count } = w.posted(1).claim
+    for (let i = count - 4n; i < count; i++) {
+      w.home.apply(w.ask(1, Number(i) + 1, { kind: 'step', index: i }))
+      w.home.apply(w.answer(1, Number(i) + 1, w.step(1, i)))
+    }
+    expect(w.posted(1).open).toBe(0n)
+  })
   it('loses what it put up for a false state, by the step nobody can show', () => {
     const w = new World(), { claim, steps, state } = w.lie(), last = claim.count - 1n
     w.home.apply(w.post(1, claim))
     w.home.apply(w.ask(1, 1, { kind: 'step', index: last }))
-    const true_ = w.history.showStep(w.claimed(), Number(last)), { evidence } = true_
-    if (evidence.kind !== 'step') throw new Error()
+    const right = w.history.showStep(w.claimed(), Number(last))
+    if (right.kind !== 'step') throw new Error()
     // Neither the true step, nor one that says it leads to the false state
-    expect(w.code(w.answer(1, 1, true_))).toBe(NOT_FOUND)
-    expect(w.code(w.answer(1, 1, { finding: { kind: 'step', claim, index: last }, evidence }))).toBe('finding:not_found')
-    expect(w.code(w.answer(1, 1, { finding: { kind: 'step', claim, index: last }, evidence: { ...evidence, after: state.root } }))).toBe('finding:not_found')
+    expect(w.code(w.answer(1, 1, right))).toBe(NOT_FOUND)
+    expect(w.code(w.answer(1, 1, { ...right, after: state.bookRoot }))).toBe(NOT_FOUND)
     // Showing all steps shows what they say, not that they are right: everybody has another round to ask
     w.home.apply(w.ask(1, 2, { kind: 'data' }))
     w.wait(DAY - 1n)
-    w.home.apply(w.answer(1, 2, { finding: { kind: 'data', claim }, evidence: { kind: 'data', steps } }))
+    w.home.apply(w.answer(1, 2, { kind: 'data', steps }))
     w.wait(1n)
     expect(w.code(w.answer(1, 1, null))).toBe(NOT_FOUND)
     w.wait(9n * DAY)
@@ -79,7 +96,7 @@ describe('a ledger that is checked', () => {
     expect(w.code(w.stand(1))).toBe(EARLY)
     w.home.apply(w.answer(1, 1, w.history.showData(w.posted(1).claim)))
     w.home.apply(w.answer(1, 2, null))
-    expect(w.code(w.ask(1, 3, { kind: 'data' }))).toBe('ask:no(2)')
+    expect(w.code(w.ask(1, 3, { kind: 'data' }))).toBe('no:2')
     w.wait(3n * DAY - 1n)
     w.home.apply(w.ask(1, 3, { kind: 'step', index: 0n }))
     w.home.apply(w.answer(1, 3, w.step(1, 0n)))
@@ -94,7 +111,7 @@ describe('a ledger that is checked', () => {
     const lost = closeQuestion(w.watch, w.w, name(2), w.asked(2)), shown = w.step(1, 0n), answers = w.answer(1, 2, shown)
     expect(w.code({ ...lost, signers: [B] })).toBe(EARLY)
     // Another post's name doesn't make it over
-    expect(w.code({ ...closeQuestion(w.watch, w.w, name(2), { ...w.asked(2), name: name(9) }), signers: [B] })).toBe('ask:no(8)')
+    expect(w.code({ ...closeQuestion(w.watch, w.w, name(2), { ...w.asked(2), name: name(9) }), signers: [B] })).toBe('no:8')
     w.wait(DAY)
     expect(w.code(answers)).toBe(LATE)
     w.home.apply(w.strike(1, 1))
@@ -107,27 +124,37 @@ describe('a ledger that is checked', () => {
     expect(w.has(B)).toBe(1_000n)
   })
   it('has to say what became of what was asked for here', () => {
-    const w = new World(), wish = w.away.request(leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount: 50n })), input = transactionHash(Transaction.encode(wish)), wants: Asks = { kind: 'omitted', input }
+    const w = new World(), wish = w.away.sign(leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount: 50n })), what = carried(wish), wants: Asks = { kind: 'omitted', input: carriedHash(what) }
     // Home's log needs the keys of all who signed it, so that whoever has to can show why it was refused
-    expect(w.home.signersOf({ ...request(w.watch, wish), signers: [B] })).toEqual([...new Set([B, ...wish.intent.body.signers].map(toHex))].sort())
-    w.home.apply({ ...request(w.watch, wish), signers: [B] })
-    expect(w.code({ ...request(w.watch, wish), signers: [B] })).toBe('ask:no(2)')
+    expect(w.home.signersOf({ ...request(w.watch, what), signers: [C] })).toEqual([...new Set([C, ...wish.deal.signers].map(toHex))].sort())
+    w.home.apply({ ...request(w.watch, what), signers: [B] })
+    expect(w.code({ ...request(w.watch, what), signers: [B] })).toBe('no:2')
     w.home.apply(w.post(1))
-    expect(w.code(w.ask(1, 1, wants))).toBe('ask:no(2)') // not due yet
-    expect(w.code(w.ask(1, 1, { kind: 'omitted', input: name(9) }))).toBe('ask:no(2)')
+    expect(w.code(w.ask(1, 1, wants))).toBe('no:2') // not due yet
+    expect(w.code(w.ask(1, 1, { kind: 'omitted', input: name(9) }))).toBe('no:2')
     w.wait(DAY)
     // Left out: its state would still take it
     w.home.apply(w.post(2))
     w.home.apply(w.ask(2, 2, wants))
-    const refused = () => w.history.showRefused(w.posted(2).claim, wish)
-    expect(w.code(w.answer(2, 2, refused()))).toBe('finding:not_found')
+    const refused = (n: number, by = what) => w.history.showRefused(w.posted(n).claim, by, wish.content)
+    expect([refused(2), w.code(w.answer(2, 2, null))]).toEqual([null, NOT_FOUND])
+    // Its money book refuses it with other signatures, which nobody asked for
+    const forged = refused(2, Carried.encode({ ...Carried.decode(what), signatures: wish.signatures.map(() => new Uint8Array(3309)) }))!
+    expect(w.code(w.answer(2, 2, forged))).toBe(NOT_FOUND)
     // Carried out: it wouldn't
     w.away.submit(wish)
     w.home.apply(w.post(3))
     w.home.apply(w.ask(3, 3, wants))
-    w.home.apply(w.answer(3, 3, w.history.showRefused(w.posted(3).claim, wish)))
+    expect(w.code(w.answer(2, 2, refused(3)))).toBe(NOT_FOUND)
+    w.home.apply(w.answer(3, 3, refused(3)))
     w.wait(DAY)
     w.home.apply(w.strike(2, 2))
+  })
+  it('is asked for nothing that an honest ledger could not carry out, or not at any time', () => {
+    const w = new World(), leaves = leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount: 50n }), code = (plan: IntentPlan) => w.code({ ...request(w.watch, carried(w.away.sign(plan))), signers: [B] })
+    expect(code(leaves)).toBe('accepted')
+    // It ends, or it needs something of the ledger's rules, whom home doesn't know
+    for (const more of [{ validUntilMs: w.away.now + DAY }, { validFromMs: w.away.now }, { rules: name(1) }]) expect(code({ ...leaves, ...more })).toBe(NOT_FOUND)
   })
   it('lets posts rest on posts, and what rests on a fallen one never stands', () => {
     const w = new World()
@@ -142,7 +169,7 @@ describe('a ledger that is checked', () => {
     expect(w.code(w.stand(2))).toBe(NOT_KNOWN)
     w.home.apply(w.strike(1, 1))
     expect(w.code(w.stand(2))).toBe(NOT_KNOWN)
-    expect(w.code(withdraw(w.watch, w.w, name(2), w.posted(2), { signers: [A] }))).toBe('ask:no(7)')
+    expect(w.code(withdraw(w.watch, w.w, name(2), w.posted(2), { signers: [A] }))).toBe('no:7')
     w.home.apply(withdraw(w.watch, w.w, name(2), w.posted(2), { signers: [P] }))
     expect([w.has(P), w.has(w.watch.thing)]).toEqual([1_000n - 2n * BOND, 0n])
     // With both sound, one after the other
@@ -154,14 +181,14 @@ describe('a ledger that is checked', () => {
   })
   it('takes no post but one its source vouched for, by its rules, from where it stands, and not of long ago', () => {
     const w = new World(), claim = w.claimed()
-    for (const bad of [{ rules: name(1) }, { from: name(1) }, { fromMs: claim.fromMs - 1n }, { throughMs: claim.throughMs - DAY }, { throughMs: claim.throughMs + 1n }, { count: 0n }])
+    for (const bad of [{ book: name(1) }, { from: name(1) }, { fromMs: claim.fromMs - 1n }, { throughMs: claim.throughMs - DAY }, { throughMs: claim.throughMs + 1n }, { count: 0n }])
       expect(w.code(w.post(1, { ...claim, ...bad }))).toBe(BAD)
     expect(w.code(w.post(1, claim, { shown: w.vouched(claim.to, claim.throughMs, 'other') }))).toBe(NOT_FOUND)
     expect(w.code(w.post(1, claim, { shown: w.vouched(name(1), claim.throughMs) }))).toBe(NOT_FOUND)
     expect(w.code(w.post(1, claim, { shown: null }))).toBe(NOT_FOUND)
     expect(w.code({ ...w.post(1, claim), takes: [] })).toBe('row:underpaid')
     w.home.apply(w.post(1, claim))
-    expect(w.code(w.post(1, claim))).toBe('ask:no(2)')
+    expect(w.code(w.post(1, claim))).toBe('no:2')
     expect(w.code({ ...w.ask(1, 1, { kind: 'data' }), takes: [] })).toBe('row:underpaid')
     // It can't be taken back while somebody asks
     w.home.apply(w.ask(1, 1, { kind: 'data' }))
@@ -170,7 +197,7 @@ describe('a ledger that is checked', () => {
   it('is asked only by those its members let, where they say so', () => {
     const w = new World({ gate: C })
     w.home.apply(w.post(1))
-    expect(w.code(w.ask(1, 1, { kind: 'data' }))).toBe('ask:no(7)')
+    expect(w.code(w.ask(1, 1, { kind: 'data' }))).toBe('no:7')
     w.home.apply(askAbout(w.watch, w.w, { name: name(1), question: name(1), wants: { kind: 'data' }, by: A, gate: { signers: [C] } }))
   })
   it('pays everybody out by the last state that stood, once nobody posts any more', () => {

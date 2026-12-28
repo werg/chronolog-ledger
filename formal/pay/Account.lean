@@ -55,11 +55,11 @@ def State.byId (s : State) (id : String) : Option Aside := s.asides.find? (·.id
 -- ---- What it is on the ledger
 
 /-- One entry of `me`'s, of one source and one take. -/
-def entry (s : State) (once : Digest32) (from_ : RowSource) (much : U256) (to : PrincipalId) (laid : Option Laying) : IntentBody :=
+def entry (s : State) (once : Digest32) (from_ : RowSource) (much : U256) (to : PrincipalId) (laid : Option Laying) : Deal :=
   { logId := s.currency.logId, domainId := s.currency.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.me.key, once⟩, signers := [s.me.key],
     sources := [from_], takes := [⟨0, much, s.me.key, .one to, laid⟩] }
 
-def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
+def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .pay to much => if h : much < 2^256 then some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ to none) else none
   | .offer give least days => if h : give < 2^256 ∧ least < 2^256 then
       some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨give, h.1⟩ s.me.key (some ⟨{ by_ := none, pay := assetOf s.quoteCurrency.asset, least, until_ := 0, days }, none, none, none⟩))
@@ -69,7 +69,7 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
     else none
   | .takeBack id => (s.byId id).bind fun a => if h : a.much < 2^256 then some (entry s once (.row a.row) ⟨a.much, h⟩ s.me.key none) else none
 
-def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.body s once).bind fun b => (encodeLedgerCbor (encodeIntentBody b)).toOption
+def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption
 
 -- ---- What the owner says of it
 
@@ -217,9 +217,9 @@ theorem same_effect : rules.SameEffect := by
       · rw [wb.2]
 
 /-- **Only a payment gives money away.** Whatever else is signed here lays or takes back a row that stays theirs. -/
-theorem stays_mine {s : State} {c : Command} {once : Digest32} {b : IntentBody} (h : c.body s once = some b) :
+theorem stays_mine {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
     b.signers = [s.me.key] ∧ b.asks = [] ∧ ∀ t ∈ b.takes, t.by_ = s.me.key ∧ (t.to_ = .one s.me.key ∨ ∃ to, c = .pay to t.amount.val ∧ t.to_ = .one to ∧ t.laid = none) := by
-  cases c <;> simp only [Command.body, Option.bind_eq_some_iff] at h
+  cases c <;> simp only [Command.deal, Option.bind_eq_some_iff] at h
   case takeBack =>
     obtain ⟨a, _, h⟩ := h
     split at h <;> cases h

@@ -17,10 +17,10 @@ export const TERMS_KEY = utf8('terms')
 
 /** Lock `total` of `from`'s on these terms. */
 export function vest(program: Uint8Array, from: Party, terms: VestingTerms): IntentPlan {
-  const at: Asking = { thing: null, program, input: VestingWish.encode({ kind: 'begin', terms }), reads: [TERMS_KEY] }
+  const at: Asking = { thing: null, program, input: VestingWish.encode({ kind: 'begin', terms }) }
   return { asks: [at], takes: [{ from: { owner: accountOf(from), resourceId: terms.resourceId }, amount: terms.total, to: at, by: from }] }
 }
-const asked = (at: Thing, t: VestingTerms, kind: 'claim' | 'cancel', to: Uint8Array, by: Speaking): IntentPlan => ({ asks: [{ ...at, input: VestingWish.encode({ kind }), reads: [TERMS_KEY],
+const asked = (at: Thing, t: VestingTerms, kind: 'claim' | 'cancel', to: Uint8Array, by: Speaking): IntentPlan => ({ asks: [{ ...at, input: VestingWish.encode({ kind }),
   rows: [{ owner: at.thing, resourceId: t.resourceId }], pays: [{ of: t.resourceId, to }], signers: by.signers ?? [], after: by.accounts ?? [] }] })
 /** Pay out all that has vested. Anybody may ask for it, `who`, and only the beneficiary gets it. */
 export const claimVested = (at: Thing, t: VestingTerms, who: Uint8Array): IntentPlan => asked(at, t, 'claim', t.beneficiary, { signers: [who] })

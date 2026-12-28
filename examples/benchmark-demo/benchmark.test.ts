@@ -45,7 +45,7 @@ const [
   INVALID_KEY,
   BAD_PROOF,
   NOTHING_TO_RECLAIM,
-] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => `ask:no(${n})`) as [
+] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => `no:${n}`) as [
   string, string, string, string, string, string, string, string, string, string, string,
 ]
 
@@ -54,7 +54,6 @@ function setupWorld() {
   const l0 = new TestLedger(everyone)
   const usdc = l0.asset(sponsor, 'usdc')
   const ledger = new TestLedger(everyone, {
-    programs: [benchmarkProgram.bytes, accountProgram.bytes],
     assets: [usdc],
     accounts: [
       { owner: S, resourceId: usdc.resourceId, amount: 10_000n },
@@ -411,7 +410,6 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
             candidateRef: idOf('spoof-cand'),
             keyCommitment: null,
           }),
-          reads: [HUB_KEY, benchKey(benchId), queryKey(benchId, RA), subKey(spoofSubId)],
         }],
         signers: [X],
       }),

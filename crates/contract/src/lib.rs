@@ -1,119 +1,583 @@
-//! For whoever writes a contract (Spec 04). A program is one function from a question to an answer, and `program!` makes a module of it. The words are those of the
-//! money book, which asks it, so the two can't come apart.
+//! Layer-3 Chronolog batch program shell for contracts (Spec 04 §5 and §6.1).
 //!
+//! A contract is two functions, wrapped by `contract::program!(needs, run)`:
 //! ```text
-//! contract::program!(answer);
-//! fn answer(q: &Question) -> Result<Yes, No> { … }
+//! contract::program!(needs, run);
+//! fn needs(input: &[u8]) -> Needs { … }
+//! fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> { … }
 //! ```
-pub use book::ask::{Answer, Gets, Gives, Pays, Puts, Question, ShownAsk, ShownDefinition, ShownRow, ShownState, ShownStatement, ShownTake, StateKey};
-pub use book::cbor::{decode, encode, Cbor, Malformed, Read, Reader};
-pub use book::finding::{Claim, Finding, FINDING};
-pub use book::ids::{asset_principal, can_freeze, prefixed, sha256, statement_type, Amount, DomainId, Id};
-pub use book::imports::{is_state_row, parse_balance_row, parse_tree_row, PathStep, ShownEntryRow, ShownFrom, ShownPart};
+//! Contracts that have parts (such as `examples/fund`) use `contract::program_with_parts!`.
+pub use book::ask::{
+    Gets, Gives, Mine, Pays, Said, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement,
+    ShownTake, StateKey, MAX_KEY_BYTES, MAX_VALUE_BYTES,
+};
+pub use book::cbor::{decode, encode, ensure, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
+pub use book::genesis::{ContractGenesis, ContractStateRow};
+pub use book::ids::{asset_principal, can_freeze, plan_id, prefixed, sha256, statement_type, Amount, DomainId, Id};
+pub use book::imports::{
+    is_state_row, parse_balance_row, parse_branch_row, parse_tree_row, state_row_at, PathStep, ShownEntryRow,
+    ShownFrom, ShownPart,
+};
+pub use book::maps::{Fields, Map};
 pub use book::rows::{Goes, Laid, Terms, Want};
 pub use book::types::MintedBy;
 pub use book::{choice, names, record};
+pub use door;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 pub mod account;
+#[doc(hidden)]
+pub mod words;
 
-/// Why not, in a number of the program's own.
+pub const CONTRACT_READ: &str = "ledger/contract/1";
+pub const CONTRACT_ROWS: &str = "ledger/rows/1";
+
+/// Why a contract refuses, as a code of its own (`no:<number>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct No(pub u32);
-/// All that a program can say but no. What it doesn't mention stays as it is.
-#[derive(Default)]
-pub struct Yes {
-    /// The mark of what the entry carries out may lie here. Only for what those decided who may decide everything: the id is used up by it.
-    pub once: bool,
-    pub over: bool,
-    pub state: Vec<Puts>,
-    pub takes: Vec<Gives>,
-    pub wants: Vec<Gets>,
-    pub becomes: Option<Id>,
-    /// Other laws from now on, which whoever asks has to name (Spec 17 §8).
-    pub laws: Option<Id>,
-}
-impl Yes {
-    /// Pays so much out of a row, and nothing at all if that is 0.
-    pub fn give(&mut self, row: u32, amount: u128, to: Goes) {
-        if amount > 0 {
-            self.takes.push(Gives { to, row, laid: None, amount: Amount::from_u128(amount) });
-        }
-    }
-    pub fn want(&mut self, of: Id, amount: u128) {
-        if amount > 0 {
-            self.wants.push(Gets { of, form: None, amount: Amount::from_u128(amount) });
-        }
-    }
-    pub fn put(&mut self, at: u32, value: &impl Cbor) {
-        self.put_bytes(at, encode(value).into());
-    }
-    pub fn put_bytes(&mut self, at: u32, value: Rc<[u8]>) {
-        self.state.push(Puts { at, value: Some(value) });
-    }
-    pub fn drop(&mut self, at: u32) {
-        self.state.push(Puts { at, value: None });
-    }
-}
 
 /// The entry did not name something that the program has to see.
 pub const NOT_NAMED: No = No(1);
 /// What was asked can't be read, or makes no sense.
 pub const MALFORMED: No = No(2);
-/// Looking things up in a question, always by name: the order is whoever asks' own.
-pub trait Look {
-    /// A row of the thing's own state: its place, for `put`, and what stands there.
-    fn own<T: Cbor>(&self, key: &[u8]) -> Result<(u32, Option<T>), No>;
-    /// The place of such a row.
-    fn place(&self, key: &[u8]) -> Result<u32, No>;
-    /// The thing's own, free of terms, in this asset.
-    fn mine(&self, what: &Id) -> Result<u32, No>;
-    /// What there isn't yet of an asset.
-    fn unmade(&self, what: &Id) -> Result<u32, No>;
+
+/// Convenience builders on `Said`.
+pub trait SaidExt {
+    fn give(&mut self, row: u32, amount: u128, to: Goes);
+    fn want(&mut self, of: Id, amount: u128);
 }
-impl Look for Question {
-    fn own<T: Cbor>(&self, key: &[u8]) -> Result<(u32, Option<T>), No> {
-        let at = self.place(key)?;
-        let value = self.state[at as usize].value.as_ref().map(|b| decode(b)).transpose().map_err(|_| MALFORMED)?;
-        Ok((at, value))
+impl SaidExt for Said {
+    fn give(&mut self, row: u32, amount: u128, to: Goes) {
+        if amount > 0 {
+            self.takes.push(Gives { to, row, laid: None, amount: Amount::from_u128(amount) });
+        }
     }
-    fn place(&self, key: &[u8]) -> Result<u32, No> {
-        self.state.iter().position(|s| s.at.is_none() && *s.key == *key).map(|i| i as u32).ok_or(NOT_NAMED)
-    }
-    fn mine(&self, what: &Id) -> Result<u32, No> {
-        self.rows.iter().position(|r| r.owner == self.me && r.laid.is_none() && r.resource_id == *what).map(|i| i as u32).ok_or(NOT_NAMED)
-    }
-    fn unmade(&self, what: &Id) -> Result<u32, No> {
-        let issuer = asset_principal(what);
-        self.rows.iter().position(|r| r.owner == issuer && r.resource_id == *what).map(|i| i as u32).ok_or(NOT_NAMED)
+    fn want(&mut self, of: Id, amount: u128) {
+        if amount > 0 {
+            self.wants.push(Gets { of, form: None, amount: Amount::from_u128(amount) });
+        }
     }
 }
 
-/// What a module does with a message. A question that can't be read is a mistake of whoever runs it, and has no answer.
-pub fn respond(message: &[u8], program: fn(&Question) -> Result<Yes, No>) -> Vec<u8> {
-    let Ok(question) = decode::<Question>(message) else { return Vec::new() };
-    encode(&match program(&question) {
-        Err(No(number)) => Answer::No { number },
-        Ok(Yes { once, over, mut state, takes, wants, becomes, laws }) => {
-            // The kernel takes them in this order; a program says them in any
-            state.sort_by_key(|p| p.at);
-            Answer::Yes { laws, once, over, state, takes, wants, becomes }
+/// Convenience constructors for `Said`.
+pub fn yes() -> Said {
+    Said { once: false, takes: Vec::new(), wants: Vec::new() }
+}
+
+/// Fuel and signers declared by a plain contract in `bound`.
+#[derive(Clone, Debug)]
+pub struct Needs {
+    pub fuel: u64,
+    pub signers: Vec<Id>,
+}
+impl Needs {
+    /// `fuel` for its own work, in units of 10,000 instructions, and one more for each byte that it is asked with. The book adds what it takes to read the deal.
+    pub const fn of(fuel: u64, input: &[u8]) -> Self {
+        Self { fuel: fuel + input.len() as u64, signers: Vec::new() }
+    }
+    pub fn signed_by(mut self, mut signers: Vec<Id>) -> Self {
+        signers.sort();
+        signers.dedup();
+        self.signers = signers;
+        self
+    }
+}
+
+/// A child part invocation declared by a contract that has parts (§2.7).
+#[derive(Clone, Debug)]
+pub struct ChildAsk {
+    pub topic: String,
+    pub program: Id,
+    pub fuel: u64,
+    pub input: Vec<u8>,
+    pub begins: Option<(Vec<u8>, u64)>,
+}
+/// Fuel, signers, and child asks for a contract using `program_with_parts!`.
+#[derive(Clone, Debug, Default)]
+pub struct NeedsWithParts {
+    pub fuel: u64,
+    pub signers: Vec<Id>,
+    pub asks: Vec<ChildAsk>,
+}
+/// Output of `admit` for a contract that has parts.
+#[derive(Clone, Debug, Default)]
+pub struct AdmitParts {
+    pub all: Option<Vec<u8>>,
+    pub each: Vec<(String, Vec<u8>)>,
+    pub note: Option<Vec<u8>>,
+}
+/// One layer-4 child's answer delivered to `settle`.
+#[derive(Clone, Debug)]
+pub struct PartAnswer {
+    pub topic: String,
+    pub program: Id,
+    pub answer: Vec<u8>,
+    pub up: Option<Vec<u8>>,
+}
+
+/// Direct access to this contract's own topic state (Chronolog host words).
+pub struct State {
+    topic: u32,
+}
+impl State {
+    pub fn own() -> Self {
+        Self { topic: words::own_topic() }
+    }
+    pub fn get_bytes(&self, key: &[u8]) -> Option<Vec<u8>> {
+        words::get_raw(self.topic, key)
+    }
+    pub fn get<T: Cbor>(&self, key: &[u8]) -> Result<Option<T>, No> {
+        self.get_bytes(key).map(|b| decode(&b).map_err(|_| MALFORMED)).transpose()
+    }
+    pub fn has(&self, key: &[u8]) -> bool {
+        words::has_raw(self.topic, key)
+    }
+    pub fn list(&self, prefix: &[u8]) -> Vec<Vec<u8>> {
+        words::list_keys(self.topic, prefix)
+    }
+    pub fn set_bytes(&mut self, key: &[u8], value: &[u8]) -> Result<(), No> {
+        if !(1..=MAX_KEY_BYTES).contains(&key.len()) || value.len() > MAX_VALUE_BYTES {
+            return Err(MALFORMED);
         }
+        words::set_raw(self.topic, key, value);
+        Ok(())
+    }
+    pub fn set<T: Cbor>(&mut self, key: &[u8], value: &T) -> Result<(), No> {
+        let bytes = encode(value);
+        self.set_bytes(key, &bytes)
+    }
+    pub fn drop(&mut self, key: &[u8]) {
+        words::drop_raw(self.topic, key);
+    }
+    /// Ask Chronolog's runner for the verdict of another module on a `judge` message (§2.8).
+    pub fn verdict(&self, module: &Id, judge_message: &[u8]) -> Option<Vec<u8>> {
+        words::ask_verdict(module, judge_message)
+    }
+}
+
+/// What a contract is told: what the money book tells all that are asked, and the rows of other logs that Chronolog checked for this entry.
+pub struct Question {
+    pub deal: book::ask::Question,
+    pub shown: Vec<ShownPart>,
+}
+impl std::ops::Deref for Question {
+    type Target = book::ask::Question;
+    fn deref(&self) -> &Self::Target {
+        &self.deal
+    }
+}
+
+/// Lookups on `Question` + `Mine`.
+pub trait Look {
+    /// The thing's own balance row in `Question.rows` (free of terms) for this asset.
+    fn mine(&self, me: &Id, what: &Id) -> Result<u32, No>;
+    /// What there isn't yet of an asset (its supply row).
+    fn unmade(&self, what: &Id) -> Result<u32, No>;
+    /// What the entry asked this thing (`asks` entry for `me`).
+    fn input_of(&self, me: &Id) -> &[u8];
+}
+impl Look for Question {
+    fn mine(&self, me: &Id, what: &Id) -> Result<u32, No> {
+        self.rows
+            .iter()
+            .position(|r| r.owner == *me && r.laid.is_none() && r.resource_id == *what)
+            .map(|i| i as u32)
+            .ok_or(NOT_NAMED)
+    }
+    fn unmade(&self, what: &Id) -> Result<u32, No> {
+        let issuer = asset_principal(what);
+        self.rows
+            .iter()
+            .position(|r| r.owner == issuer && r.resource_id == *what)
+            .map(|i| i as u32)
+            .ok_or(NOT_NAMED)
+    }
+    fn input_of(&self, me: &Id) -> &[u8] {
+        self.input(me)
+    }
+}
+
+/// Cross-thing read helper on `Mine`.
+pub trait MineLook {
+    fn read_bytes(&self, at: &Id, key: &[u8]) -> Result<Option<&[u8]>, No>;
+    fn read<T: Cbor>(&self, at: &Id, key: &[u8]) -> Result<Option<T>, No>;
+}
+impl MineLook for Mine {
+    fn read_bytes(&self, at: &Id, key: &[u8]) -> Result<Option<&[u8]>, No> {
+        self.reads
+            .iter()
+            .find(|r| r.at == *at && *r.key == *key)
+            .map(|r| r.value.as_deref())
+            .ok_or(NOT_NAMED)
+    }
+    fn read<T: Cbor>(&self, at: &Id, key: &[u8]) -> Result<Option<T>, No> {
+        self.read_bytes(at, key)?.map(|b| decode(b).map_err(|_| MALFORMED)).transpose()
+    }
+}
+
+// ---- Chronolog batch program dispatch for plain contracts ----
+
+fn about_msg(below: &[&str], functions: &[&str]) -> Vec<u8> {
+    let texts = |t: &&str, out: &mut Vec<u8>| write_text(out, t);
+    let mut m = Map::of("about")
+        .list("interfaces", &[CONTRACT_READ, CONTRACT_ROWS], texts)
+        .list("adopts", &[(); 0], |_, _| {})
+        .list("functions", functions, texts);
+    if !below.is_empty() {
+        m = m.list("below", below, texts);
+    }
+    m.encode()
+}
+
+fn handle_start(genesis: &[u8]) -> Vec<u8> {
+    if !genesis.is_empty() {
+        let Ok(g) = decode::<ContractGenesis>(genesis) else {
+            return Map::of("refused").text("code", "genesis:malformed").encode();
+        };
+        let topic = words::own_topic();
+        for (i, row) in g.rows.iter().enumerate() {
+            if !(1..=MAX_KEY_BYTES).contains(&row.key.len()) || row.value.len() > MAX_VALUE_BYTES {
+                return Map::of("refused").text("code", "thing:malformed").encode();
+            }
+            if i > 0 && g.rows[i - 1].key >= row.key {
+                return Map::of("refused").text("code", "thing:malformed").encode();
+            }
+            words::offer_raw(topic, &row.key, &row.value);
+        }
+    }
+    Map::of("done").encode()
+}
+
+fn handle_query(interface: &str, ask: &[u8]) -> Vec<u8> {
+    if interface != CONTRACT_READ {
+        return Map::of("fault").text("code", "interface").encode();
+    }
+    let Ok(keys) = decode::<Vec<Rc<[u8]>>>(ask) else {
+        return Map::of("fault").text("code", "message").encode();
+    };
+    let topic = words::own_topic();
+    let answers: Vec<Option<Rc<[u8]>>> = keys.iter().map(|k| words::get_raw(topic, k).map(Rc::from)).collect();
+    Map::of("answer").bytes("bytes", &encode(&answers)).encode()
+}
+
+const CHANGES_PART: u32 = 256;
+fn handle_changes(interface: &str, at: Option<&[u8]>) -> Vec<u8> {
+    if interface != CONTRACT_ROWS {
+        return Map::of("fault").text("code", "interface").encode();
+    }
+    let steps = words::differ_keys(CHANGES_PART, at.unwrap_or(&[]));
+    let next = steps.last().filter(|_| steps.len() == CHANGES_PART as usize).cloned();
+    let mut rows = Vec::with_capacity(steps.len());
+    for step in &steps {
+        let Some(key) = step.strip_prefix(&[2u8]) else {
+            return Map::of("fault").text("code", "state").encode();
+        };
+        let val = words::get_raw(0, key);
+        let row = match val {
+            None => Map::new().text("table", "state").bytes("key", key).put("labels", |out| head(out, 5, 0)).encode(),
+            Some(bytes) => {
+                let mut named = BTreeSet::new();
+                if whole(&bytes, |r| ids_in(r, &mut named)).is_err() {
+                    named.clear();
+                }
+                let labels_map = if named.is_empty() {
+                    Map::new()
+                } else {
+                    let ids: Vec<Id> = named.into_iter().collect();
+                    Map::new().value("named", &ids)
+                };
+                Map::new()
+                    .text("table", "state")
+                    .bytes("key", key)
+                    .bytes("value", &bytes)
+                    .put("labels", |out| labels_map.write(out))
+                    .encode()
+            }
+        };
+        rows.push(row);
+    }
+    Map::of("rows")
+        .list("rows", &rows, |r, out| out.extend(r))
+        .maybe("next", next.as_deref())
+        .encode()
+}
+
+fn ids_in(r: &mut Reader, out: &mut BTreeSet<Id>) -> Read<()> {
+    match r.kind() {
+        Some(2) => {
+            out.extend(Id::try_from(r.bytes()?).ok());
+            Ok(())
+        }
+        Some(4) => (0..r.array()?).try_for_each(|_| ids_in(r, out)),
+        Some(5) => (0..r.map()?).try_for_each(|_| {
+            r.text()?;
+            ids_in(r, out)
+        }),
+        kind => {
+            ensure(kind.is_some())?;
+            r.any().map(|_| ())
+        }
+    }
+}
+
+fn read_question(f: &mut Fields) -> Read<(Question, Mine)> {
+    let shown = f.map("fact", |fact| {
+        let _: Id = fact.get("id")?;
+        let _: Option<Id> = fact.some("author")?;
+        let _: u64 = fact.get("atMs")?;
+        let _ = fact.bytes("payload")?;
+        let _ = fact.bytes("seal")?;
+        book::imports::read_shown_parts(fact)
+    })?;
+    f.map("given", |g| {
+        let all = g.bytes("all")?;
+        let each = g.bytes("each")?;
+        Ok((Question { deal: decode(all)?, shown }, decode(each)?))
     })
 }
-/// Makes a function the program of a module.
+
+fn skip_place_config(f: &mut Fields) -> Read<()> {
+    f.map("place", |p| {
+        let _: Id = p.get("log")?;
+        let _: DomainId = p.get("domain")?;
+        let _: Id = p.get("creator")?;
+        let _: Id = p.get("module")?;
+        Ok(())
+    })?;
+    let _ = f.bytes("config")?;
+    Ok(())
+}
+
+fn encode_outcome(res: Result<Said, No>) -> Vec<u8> {
+    match res {
+        Ok(said) => Map::of("judged")
+            .text("code", "accepted")
+            .text("stage", "done")
+            .bytes("answer", &[])
+            .bytes("up", &encode(&said))
+            .encode(),
+        Err(No(n)) => Map::of("judged")
+            .text("code", &format!("no:{n}"))
+            .text("stage", "run")
+            .bytes("answer", &[])
+            .encode(),
+    }
+}
+
+#[doc(hidden)]
+pub fn dispatch(
+    message: &[u8],
+    needs_fn: fn(&[u8]) -> Needs,
+    run_fn: fn(&Question, &Mine, &mut State) -> Result<Said, No>,
+) -> Vec<u8> {
+    let Ok(mut f) = Fields::open(message) else {
+        return Map::of("fault").text("code", "message").encode();
+    };
+    let Ok(kind) = f.text("kind") else {
+        return Map::of("fault").text("code", "message").encode();
+    };
+    if kind == "about" {
+        return about_msg(&[], &["run"]);
+    }
+    if skip_place_config(&mut f).is_err() {
+        return Map::of("fault").text("code", "message").encode();
+    }
+    match kind {
+        "bound" => {
+            let Ok(payload) = f.bytes("payload") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let _ = f.bytes("seal");
+            let mut needs = needs_fn(payload);
+            needs.signers.sort();
+            needs.signers.dedup();
+            Map::of("bound")
+                .number("fuel", needs.fuel)
+                .list("uses", &[("", "write")], |(name, how), out| {
+                    head(out, 4, 2);
+                    write_text(out, name);
+                    write_text(out, how);
+                })
+                .list("signers", &needs.signers, |id, out| write_bytes(out, id))
+                .encode()
+        }
+        "start" => {
+            let Ok(genesis) = f.bytes("genesis") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            handle_start(genesis)
+        }
+        "run" => {
+            let Ok((q, mine)) = read_question(&mut f) else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let mut state = State::own();
+            encode_outcome(run_fn(&q, &mine, &mut state))
+        }
+        "query" => {
+            let Ok(interface) = f.text("interface") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let Ok(ask) = f.bytes("ask") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            handle_query(interface, ask)
+        }
+        "changes" => {
+            let Ok(interface) = f.text("interface") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let _ = f.text("topic");
+            let at = f.maybe_bytes("at").ok().flatten();
+            handle_changes(interface, at)
+        }
+        _ => Map::of("fault").text("code", "message").encode(),
+    }
+}
+
+#[doc(hidden)]
+pub fn dispatch_with_parts(
+    message: &[u8],
+    below: &[&str],
+    needs_fn: fn(&[u8]) -> NeedsWithParts,
+    admit_fn: fn(&Question, &Mine, &State) -> Result<AdmitParts, No>,
+    settle_fn: fn(&Question, &Mine, &[u8], &[PartAnswer], &mut State) -> Result<Said, No>,
+) -> Vec<u8> {
+    let Ok(mut f) = Fields::open(message) else {
+        return Map::of("fault").text("code", "message").encode();
+    };
+    let Ok(kind) = f.text("kind") else {
+        return Map::of("fault").text("code", "message").encode();
+    };
+    if kind == "about" {
+        return about_msg(below, &["admit", "settle"]);
+    }
+    if skip_place_config(&mut f).is_err() {
+        return Map::of("fault").text("code", "message").encode();
+    }
+    match kind {
+        "bound" => {
+            let Ok(payload) = f.bytes("payload") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let _ = f.bytes("seal");
+            let mut needs = needs_fn(payload);
+            needs.signers.sort();
+            needs.signers.dedup();
+            needs.asks.sort_by(|a, b| a.topic.as_bytes().cmp(b.topic.as_bytes()));
+            let mut m = Map::of("bound")
+                .number("fuel", needs.fuel)
+                .list("uses", &[("", "write")], |(name, how), out| {
+                    head(out, 4, 2);
+                    write_text(out, name);
+                    write_text(out, how);
+                })
+                .list("signers", &needs.signers, |id, out| write_bytes(out, id));
+            if !needs.asks.is_empty() {
+                m = m.list("asks", &needs.asks, |a, out| {
+                    let mut am = Map::new()
+                        .text("topic", &a.topic)
+                        .bytes("program", &a.program)
+                        .number("fuel", a.fuel)
+                        .bytes("input", &a.input);
+                    if let Some((cfg, notice)) = &a.begins {
+                        am = am.put("begins", |out| {
+                            Map::new().bytes("config", cfg).number("notice", *notice).write(out);
+                        });
+                    }
+                    am.write(out);
+                });
+            }
+            m.encode()
+        }
+        "start" => {
+            let Ok(genesis) = f.bytes("genesis") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            handle_start(genesis)
+        }
+        "admit" => {
+            let Ok((q, mine)) = read_question(&mut f) else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let state = State::own();
+            match admit_fn(&q, &mine, &state) {
+                Err(No(n)) => Map::of("judged")
+                    .text("code", &format!("no:{n}"))
+                    .text("stage", "admit")
+                    .bytes("answer", &[])
+                    .encode(),
+                Ok(mut parts) => {
+                    parts.each.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+                    let mut m = Map::of("admitted");
+                    if let Some(all) = &parts.all {
+                        m = m.bytes("all", all);
+                    }
+                    if !parts.each.is_empty() {
+                        m = m.list("each", &parts.each, |(topic, given), out| {
+                            Map::new().text("topic", topic).bytes("given", given).write(out);
+                        });
+                    }
+                    if let Some(note) = &parts.note {
+                        m = m.bytes("note", note);
+                    }
+                    m.encode()
+                }
+            }
+        }
+        "settle" => {
+            let Ok((q, mine)) = read_question(&mut f) else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let note = f.maybe_bytes("note").ok().flatten().unwrap_or(&[]).to_vec();
+            let below_res: Read<Vec<PartAnswer>> = f.maps("below", |b| {
+                Ok(PartAnswer {
+                    topic: b.text("topic")?.to_string(),
+                    program: b.get("program")?,
+                    answer: b.bytes("answer")?.to_vec(),
+                    up: b.maybe_bytes("up")?.map(|u| u.to_vec()),
+                })
+            });
+            let Ok(parts) = below_res else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let mut state = State::own();
+            encode_outcome(settle_fn(&q, &mine, &note, &parts, &mut state))
+        }
+        "query" => {
+            let Ok(interface) = f.text("interface") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let Ok(ask) = f.bytes("ask") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            handle_query(interface, ask)
+        }
+        "changes" => {
+            let Ok(interface) = f.text("interface") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let _ = f.text("topic");
+            let at = f.maybe_bytes("at").ok().flatten();
+            handle_changes(interface, at)
+        }
+        _ => Map::of("fault").text("code", "message").encode(),
+    }
+}
+
+/// Makes `(needs, run)` a Chronolog batch program module.
 #[macro_export]
 macro_rules! program {
-    ($answer:path) => {
-        #[no_mangle]
-        pub extern "C" fn alloc(len: u32) -> *mut u8 {
-            Box::leak(vec![0u8; len as usize].into_boxed_slice()).as_mut_ptr()
-        }
-        /// # Safety
-        /// The two are what `alloc` was asked for and gave.
-        #[no_mangle]
-        pub unsafe extern "C" fn call(at: *const u8, len: u32) -> u64 {
-            let answer = $crate::respond(core::slice::from_raw_parts(at, len as usize), $answer).leak();
-            (answer.as_ptr() as u64) << 32 | answer.len() as u64
-        }
+    ($needs:path, $run:path) => {
+        $crate::door::door!(|message: &[u8]| $crate::dispatch(message, $needs, $run));
+    };
+}
+
+/// Makes `(below, needs, admit, settle)` a Chronolog batch program module that has parts (§2.7).
+#[macro_export]
+macro_rules! program_with_parts {
+    ($below:expr, $needs:path, $admit:path, $settle:path) => {
+        $crate::door::door!(|message: &[u8]| $crate::dispatch_with_parts(message, $below, $needs, $admit, $settle));
     };
 }

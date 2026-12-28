@@ -3,7 +3,7 @@ import { fixedBytes } from './ids.js'
 import { bytesToU256, checkedUint, u256ToBytes } from './u256.js'
 
 /**
- * How a value is written and read. One schema gives the type, the writer and the reader, as `record!` and `choice!` do in `crates/ledger`: `Of<typeof X>` is the type
+ * How a value is written and read. One schema gives the type, the writer and the reader, as `record!` and `choice!` do in `crates/book`: `Of<typeof X>` is the type
  * of what `X` reads. Reading is strict, so nothing that a signer committed to can be left out: a field too many is refused like one that is missing.
  */
 export class Codec<T> {
@@ -39,8 +39,8 @@ export const publicKey = sized(1952)
 export const value = new Codec<CborVal>(v => v, v => v)
 /** Bytes that are themselves canonical ledger CBOR. */
 export const canonical = where(raw, b => { decodeLedgerCbor(b); return true }, 'not canonical')
-/** Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log. At most 86 characters, so that `admitted/` and 64 of hex fit after it: a log makes no longer topic than 160. */
-export const domainId = where(str, s => s === '/' || s.length <= 86 && /^(?!\.\.?(?:\/|$))[A-Za-z0-9._-]{1,64}(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]{1,64})*$/u.test(s), 'invalid domain id')
+/** Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log. At most 256 characters: a log makes no longer name than 512, and the ledger's own topics below it add some 150. */
+export const domainId = where(str, s => s === '/' || s.length <= 256 && /^(?!\.\.?(?:\/|$))[A-Za-z0-9._-]{1,64}(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]{1,64})*$/u.test(s), 'invalid domain id')
 
 export function where<T>(of: Codec<T>, holds: (x: T) => boolean, why: string): Codec<T> {
   const check = (x: T) => { if (!holds(x)) throw new TypeError(why); return x }

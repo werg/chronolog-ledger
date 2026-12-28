@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { onceId, Payload, onceUntil, toHex, fromHex, Transaction, txId, type IntentBody } from '@chronolog-ledger/core'
-import { asset, buildIntent, defineAsset, drawUp, formatAmount, parseAmount, pay, swap, unsignedPayload, Wallet, type Approve, type IntentPlan, type IntentReview } from './index.js'
+import { fromHex, onceId, onceUntil, toHex } from '@chronolog-ledger/core'
+import { asset, bookAsked, defineAsset, entryPayload, formatAmount, parseAmount, pay, swap, unsigned, Wallet, type Approve, type AskBelow, type IntentPlan, type IntentReview, type Signable, type SignedEntry } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), mallory = testSigner('mallory'), a = alice.principalId, b = bob.principalId
@@ -9,16 +9,16 @@ function world() {
   l.apply(defineAsset(usd, a, [{ to: a, amount: 100n }]))
   l.now = BigInt(Date.now())
   const submitted: string[] = []
-  const reads = { accountProgram: null, row: async (id: string) => l.state.lying(fromHex(id)) }, ledger = { terms: async () => l.ref, ...reads, bound: async (payload: Uint8Array) => l.bound(payload),
-    submit: async ({ evidence, ...transaction }: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
+  const reads = { accountProgram: null, row: async (id: string) => l.state.lying(fromHex(id)) }, needs = async (below: AskBelow) => l.needs(below), ledger = { terms: async () => l.ref, ...reads, needs, bound: async (entry: Parameters<TestLedger['bound']>[0]) => l.bound(entry),
+    submit: async (entry: SignedEntry, { commandId }: { commandId: string }) => {
       submitted.push(commandId)
-      const result = l.run(transaction, evidence)
+      const result = l.run(l.entry(entry))
       if (!result.ok) return result.code
       l.state = result.state
       return 'accepted'
     } }
   const wallet = (who: typeof alice, approve: Approve = () => true) => new Wallet(ledger, who, approve)
-  return { l, $, reads, submitted, wallet, send: (n: bigint) => pay({ from: a, to: b, ...$(n) }) }
+  return { l, $, reads: { ...reads, needs }, submitted, wallet, send: (n: bigint) => pay({ from: a, to: b, ...$(n) }) }
 }
 
 describe('a wallet', () => {
@@ -32,7 +32,7 @@ describe('a wallet', () => {
     expect(submitted).toEqual([toHex(rent)])
   })
   it('gives every plan an id nobody can guess and that ends, and leaves one that has its own', async () => {
-    const { wallet, send } = world(), ids: Uint8Array[] = [], plan = send(30n), watched: Approve = (_, body) => { ids.push(body.once.id); return false }
+    const { wallet, send } = world(), ids: Uint8Array[] = [], plan = send(30n), watched: Approve = (_, { deal }) => { ids.push(deal.once.id); return false }
     const own = onceId(7, new Uint8Array(28).fill(7)), began = Math.floor(Date.now() / 60_000)
     for (const p of [plan, plan, { ...plan, once: { id: own } }, { ...plan, once: { id: own } }]) await wallet(alice, watched).send(p)
     expect(new Set(ids.map(toHex)).size).toBe(3)
@@ -45,23 +45,22 @@ describe('a wallet', () => {
     await wallet(alice, r => { told.push(r); return false }).send({ takes: [{ from: { rowId: id, resourceId: $(1n).resourceId }, by: a, amount: 1n, to: a }] })
     expect(told[0]!.concerns).toEqual([{ kind: 'unknown-row', rowId: toHex(id) }])
     // An app that changes the intent while the person is reading it gets a signature on what was shown
-    const body = buildIntent(l.ref, { ...send(1n), once: { id: onceId(null, new Uint8Array(28)) } }) as unknown as IntentBody & { takes: { to: unknown }[] }
-    const signature = await wallet(alice, () => { Object.assign(body.takes[0]!, { to: { kind: 'one', principalId: mallory.principalId } }); return true }).sign(body)
+    const drawn = l.draw(send(1n)), redirect = ({ deal }: Signable) => { (deal.takes[0] as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId } }
+    const signature = await wallet(alice, () => { redirect(drawn); return true }).sign(drawn)
     expect(signature).not.toBeNull()
-    expect(l.run({ intent: { body, signatures: [signature!] }, statements: [] })).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
+    expect(l.run(l.entry({ ...drawn, signatures: [signature!] }))).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
   })
-  it('puts no signature of its own into an entry that its person signs, and enters nothing but what was reviewed', async () => {
+  it('enters nothing but what was reviewed', async () => {
     const { l, $, submitted, wallet, send } = world()
     l.entering(alice)
-    expect(l.transaction(send(1n))).toMatchObject({ intent: { signatures: [null] } })
     expect(await wallet(alice, () => false).send(send(30n))).toBeNull()
     expect(submitted).toEqual([])
     // Neither the app nor somebody who signs beside them can change it once it was shown
     const plan = pay({ from: a, to: b, ...$(30n) }) as unknown as IntentPlan & { takes: { to: unknown }[] }
     expect(await wallet(alice, () => { plan.takes[0]!.to = mallory.principalId; return true }).send(plan)).toBe('accepted')
-    const both = { ...send(10n), signers: [b] }, sly = { principalId: b, publicKey: bob.publicKey, sign: async (body: IntentBody) => {
-      const signature = await wallet(bob).sign(body)
-      ;(body.takes[0] as unknown as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId }
+    const both = { ...send(10n), signers: [b] }, sly = { principalId: b, publicKey: bob.publicKey, sign: async (what: Signable) => {
+      const signature = await wallet(bob).sign(what)
+      ;(what.deal.takes[0] as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId }
       return signature
     } }
     expect(await wallet(alice).send(both, { cosigners: [sly] })).toBe('accepted')
@@ -69,10 +68,10 @@ describe('a wallet', () => {
   })
   it('asks nobody to sign what counts more than the ledger allows', async () => {
     const { l, reads, submitted, send } = world(), plan = { ...send(30n), once: { id: onceId(Math.floor(Date.now() / 60_000) + 9, new Uint8Array(28)) } }, asked: IntentReview[] = []
-    const work = l.bound(unsignedPayload(l.ref, drawUp(l.ref, plan)))
+    const drawn = l.draw(plan), book = bookAsked(l.ref, drawn), work = l.bound(entryPayload(l.ref, unsigned(l.ref, drawn), book, l.needs(book)))
     // Signatures count by their size, which is known before
-    expect(l.bound(Payload.encode({ transaction: Transaction.encode(l.transaction(plan)), evidence: [] }))).toBe(work)
-    const wallet = (maxFuel: bigint) => new Wallet({ terms: async () => ({ ...l.ref, maxFuel }), ...reads, bound: async p => l.bound(p), submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
+    expect(l.bound(l.sign(plan).payload)).toBe(work)
+    const wallet = (maxFuel: bigint) => new Wallet({ terms: async () => ({ ...l.ref, maxFuel }), ...reads, bound: async payload => l.bound(payload), submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
     await expect(wallet(work - 1n).send(plan)).rejects.toThrow(`LEDGER_WORK_TOO_LARGE:${work}>${work - 1n}`)
     expect([asked, submitted]).toEqual([[], []])
     expect(await wallet(work).send(plan)).toBe('sent')
@@ -82,7 +81,7 @@ describe('a wallet', () => {
     l.apply(defineAsset(eur, b, [{ to: b, amount: 5n }]))
     const plan = swap({ who: a, gives: [$(100n)] }, { who: b, gives: [theirs] })
     const views: IntentReview[] = [], bobs = wallet(bob, r => { views.push(r); return views.length > 1 })
-    const cosigner = { principalId: b, publicKey: bob.publicKey, sign: (body: IntentBody) => bobs.sign(body) }
+    const cosigner = { principalId: b, publicKey: bob.publicKey, sign: (what: Signable) => bobs.sign(what) }
     expect(await wallet(alice).send(plan, { cosigners: [cosigner] })).toBeNull()
     expect(await wallet(alice).send(plan, { cosigners: [cosigner] })).toBe('accepted')
     expect([views[0]!.gives, views[0]!.receives]).toEqual([[theirs], [$(100n)]])

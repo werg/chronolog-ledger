@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
-import { decodeLedgerCbor, IntentBody, planId, principalId, sha256, SignedStatement, sigPayload, statementDigest, toHex, TransitionIntent, txId, utf8 } from '@chronolog-ledger/core'
+import { array, BookInput, bytes, Deal, decodeLedgerCbor, EMPTY_OWN_HASH, encodeLedgerCbor, Payload, planId, principalId, sha256, SignedStatement, sigPayload, statementDigest, toHex, txId, utf8 } from '@chronolog-ledger/core'
 import { alice, encode, oracle } from './ledger-fixtures.js'
 import { generated } from './ledger-scenarios.js'
 
@@ -13,10 +13,10 @@ it('hashes as others do, and reads no number written in two ways', () => {
 it('names somebody by the hash of their public key', () => {
   expect(principalId(alice.publicKey)).toEqual(sha256(Uint8Array.from([...utf8('chronolog/principal/v2'), 0x82, 0x69, ...utf8('ml-dsa-65'), 0x59, 0x07, 0xa0, ...alice.publicKey])))
 })
-it('reckons the bytes and ids of a transition, and those of what is signed beside it', () => {
-  const s = generated(3, 40), bodies = s.steps.map(x => TransitionIntent.decode(x.intent).body)
-  const said = oracle('tx', bodies.map(b => IntentBody.encode(b)))
-  expect(said).toEqual(bodies.map(b => { const id = txId(b); return { cbor: toHex(IntentBody.encode(b)), txId: toHex(id), planId: toHex(planId(b)), sigPayload: toHex(sigPayload(b.logId, b.domainId, id)) } }))
+it('reckons the bytes and ids of a deal, and those of what is signed beside it', () => {
+  const s = generated(3, 40), inputs = s.steps.map(x => BookInput.decode(Payload.decode(x.payload).book.input)).map(({ deal, own }) => ({ deal, own: own ?? EMPTY_OWN_HASH }))
+  const said = oracle('tx', inputs.map(({ deal, own }) => encodeLedgerCbor(array([Deal.write(deal), bytes(own)]))))
+  expect(said).toEqual(inputs.map(({ deal, own }) => { const id = txId(deal, own); return { cbor: toHex(Deal.encode(deal)), txId: toHex(id), planId: toHex(planId(deal, own)), sigPayload: toHex(sigPayload(deal.logId, deal.domainId, id)) } }))
   const statement: SignedStatement = { core: { logId: sha256(utf8('log')), domainId: 'market', typeId: sha256(utf8('type')), signers: [alice.principalId], payload: encode(['yes', 7n]) }, signatures: [alice.sign(utf8('x'))] }
   expect(oracle('statement', [SignedStatement.encode(statement)])).toEqual([{ digest: toHex(statementDigest(statement.core)) }])
 })

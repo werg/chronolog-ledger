@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { toHex, txId, type LaidRow } from '@chronolog-ledger/core'
+import { toHex, type LaidRow } from '@chronolog-ledger/core'
+import { idOf } from './intent.js'
 import { forDays, laneIds, priceOf, sell, takeAcross, takeFrom, type LyingRow } from './rows.js'
 import { TestLedger, testSigner } from './testing.js'
 
@@ -10,11 +11,11 @@ function shelf(n: bigint, lanes: number) {
   const l = new TestLedger([alice, bob]), apples = l.asset(alice, 'apples'), usd = l.asset(bob, 'usd')
   l.apply({ definitions: [apples.definition], takes: [{ from: { supply: apples.resourceId }, amount: n, to: A, by: A }], signers: [A] })
   l.apply({ definitions: [usd.definition], takes: [{ from: { supply: usd.resourceId }, amount: 10_000n, to: B, by: B }], signers: [B] })
-  const laying = l.transaction(sell({ from: A, sum: { resourceId: apples.resourceId, amount: n }, price: { resourceId: usd.resourceId, amount: 5n }, per: 3n, until: forDays(9), lanes }))
+  const laying = l.sign(sell({ from: A, sum: { resourceId: apples.resourceId, amount: n }, price: { resourceId: usd.resourceId, amount: 5n }, per: 3n, until: forDays(9), lanes }))
   l.submit(laying)
-  const ids = laneIds(txId(laying.intent.body), 0, lanes)
+  const ids = laneIds(idOf(laying), 0, lanes)
   const there = (): LyingRow[] => ids.flatMap(rowId => { const row: LaidRow | null = l.state.lying(rowId); return row ? [{ rowId, row }] : [] })
-  const has = (who: Uint8Array, what: Uint8Array) => l.state.ask(l.rules, [{ kind: 'balance', owner: who, resourceId: what }])[0]
+  const has = (who: Uint8Array, what: Uint8Array) => l.state.askBook(l.rules, [{ kind: 'balance', owner: who, resourceId: what }])[0]
   return { l, there, apples: () => has(B, apples.resourceId), paid: () => has(A, usd.resourceId) }
 }
 

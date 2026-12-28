@@ -23,9 +23,9 @@ export const MAX_DONE = 15
 
 /** A list of jobs for `keeper`: a person, or an account that several decide about. */
 export const newDesk = (program: Uint8Array, keeper: Uint8Array): IntentPlan =>
-  ({ asks: [{ thing: null, program, input: DeskWish.encode({ kind: 'begin', keeper }), reads: [DESK_KEY] }] })
+  ({ asks: [{ thing: null, program, input: DeskWish.encode({ kind: 'begin', keeper }) }] })
 const at = (desk: Thing, wish: Of<typeof DeskWish>, names: readonly Uint8Array[], more: Partial<Asking>): Asking =>
-  ({ ...desk, input: DeskWish.encode(wish), reads: [DESK_KEY, ...names.map(openJobKey)], ...more })
+  ({ ...desk, input: DeskWish.encode(wish), ...more })
 const wordOf = (by: Party): Partial<Asking> => by instanceof Uint8Array ? { signers: [by] } : { after: [by] }
 
 export interface Order {

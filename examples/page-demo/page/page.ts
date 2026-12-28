@@ -227,9 +227,9 @@ function nameForm(): HTMLElement {
   return box
 }
 
-/** The rules of the ledger, which its log names from then on. Only whoever sets it up loads them from here. */
-const program = async (): Promise<Uint8Array> => {
-  const file = await fetch(new URL('./ledger.wasm', import.meta.url))
+/** A program of the ledger, which its log names from then on. Only whoever sets it up loads them from here. */
+const program = async (name: 'rules' | 'book'): Promise<Uint8Array> => {
+  const file = await fetch(new URL(`./${name}.wasm`, import.meta.url))
   if (!file.ok) throw says('The ledger\'s program could not be loaded. Try again.')
   return new Uint8Array(await file.arrayBuffer())
 }
@@ -244,7 +244,7 @@ function setUpForm(): HTMLElement {
     ], async onSubmit(values) {
       if (!ledger || !view) throw says('This page is not ready yet.')
       const amount = typedAmount(values.amount), name = String(values.name).trim()
-      const status = view.status.ref ? view.status : await ledger.setUp(await program())
+      const status = view.status.ref ? view.status : await ledger.setUp({ rules: await program('rules'), book: await program('book') })
       if (!status.ref) throw says('The ledger could not be set up.')
       const me = status.me.principalId
       const money = asset(status.ref, me, { name, decimals: DECIMALS, ...(values.more ? {} : { supply: 'fixed' as const }) })

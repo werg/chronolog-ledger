@@ -580,11 +580,11 @@ theorem nest_at (depth : Nat) : ∀ {rows : StateRows}, (∀ r ∈ rows, r.1 ≠
 
 theorem row_at {rows : StateRows} (laid : Laid rows) {path : List ByteArray} (some_ : path ≠ []) {value : Option Cell} (h : (stateOf rows).at path = value.map Cell.val) : RowIs rows path value := by
   cases value with
-  | some c => exact (nest_at 3 laid.steps laid.apart some_ c).mp h
+  | some c => exact (nest_at maxRowDepth laid.steps laid.apart some_ c).mp h
   | none =>
     intro m
     obtain ⟨⟨_, c⟩, there, rfl⟩ := List.mem_map.mp m
-    cases ((nest_at 3 laid.steps laid.apart some_ c).mpr there).symm.trans h
+    cases ((nest_at maxRowDepth laid.steps laid.apart some_ c).mpr there).symm.trans h
 
 /-! ## A row and its path -/
 
@@ -685,8 +685,8 @@ theorem one_root_one_ledger {a b : StateRows} (la : Laid a) (lb : Laid b) {t u :
   have moves : ∀ {a b : StateRows}, Laid a → Laid b → treeOf blake (stateOf a) none = .ok t → treeOf blake (stateOf b) none = .ok t →
       NoCollision (stepInputs ((stateOf a).steps ++ path)) → NoCollision (stepInputs ((stateOf b).steps ++ path)) → ∀ c, (path, c) ∈ a → (path, c) ∈ b := by
     intro a b la lb ha hb na nb c m
-    have there := (nest_at 3 la.steps la.apart some_ c).mpr m
-    refine (nest_at 3 lb.steps lb.apart some_ c).mp ?_
+    have there := (nest_at maxRowDepth la.steps la.apart some_ c).mpr m
+    refine (nest_at maxRowDepth lb.steps lb.apart some_ c).mp ?_
     rcases at_built blake_size path ha (fun k hk s hs => na.step (List.mem_append_left _ hk) (List.mem_append_right _ hs)) with ⟨no, _⟩ | ⟨v, u, is, at_, hv⟩
     · cases there.symm.trans no
     cases there.symm.trans is

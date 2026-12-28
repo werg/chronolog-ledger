@@ -7,10 +7,10 @@ import { program, TestLedger, testSigner } from './testing.js'
 
 type Person = ReturnType<typeof testSigner>
 const [alice, bank, carol] = ['alice', 'bank', 'carol'].map(testSigner) as [Person, Person, Person], A = alice.principalId, K = bank.principalId, C = carol.principalId
-const jobs = program('jobs'), account = program('account'), NOT_YOURS = 'ask:no(3)', MALFORMED = 'ask:no(2)', name = (n: number) => new Uint8Array(32).fill(n), what = utf8('to account 7')
+const jobs = program('jobs'), account = program('account'), NOT_YOURS = 'no:3', MALFORMED = 'no:2', name = (n: number) => new Uint8Array(32).fill(n), what = utf8('to account 7')
 function start(keeper = K) {
-  const l = new TestLedger([alice, bank, carol], { programs: [jobs.bytes, account.bytes] }), usd = l.asset(bank, 'usd')
-  const s = new TestLedger([alice, bank, carol], { programs: [jobs.bytes, account.bytes], assets: [usd], accounts: [A, C].map(owner => ({ owner, resourceId: usd.resourceId, amount: 100n })) })
+  const l = new TestLedger([alice, bank, carol]), usd = l.asset(bank, 'usd')
+  const s = new TestLedger([alice, bank, carol], { assets: [usd], accounts: [A, C].map(owner => ({ owner, resourceId: usd.resourceId, amount: 100n })) })
   const [thing] = s.apply(newDesk(jobs.id, keeper)), desk = { thing: thing!, program: jobs.id }
   const held = { get: (id: string) => s.state.lying(fromHex(id)) ?? undefined }
   const open = () => openJobs(new Map([1, 2, 3, 4].flatMap(n => { const row = s.state.said(thing!, openJobKey(name(n))); return row ? [[toHex(openJobKey(name(n))), row] as const] : [] })))

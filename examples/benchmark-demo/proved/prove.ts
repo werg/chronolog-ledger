@@ -20,7 +20,7 @@ const from = (path: string) => import(resolve(chronolog, 'packages', path)) as P
 interface Run { readonly output: { readonly exitCode: number; readonly stdout: string; readonly usage: { readonly wasmOps: number } }; readonly stated: { readonly run: Uint8Array } }
 const [proofs, prover, records] = await Promise.all([from('materializer/src/wasi-process-proof.ts'), from('materializer/src/wasm-native-prover.ts'), from('records/src/index.ts')]) as [
   { runWasiProcessForProof(of: object): Promise<Run>; putWasiProcessProof(cas: unknown, of: object): Promise<object>; wasiProcessProofBundle(cas: unknown, certificate: object): Promise<object> },
-  { wasmNativeAsk(run: Run, module: Uint8Array): Uint8Array; proveWasmNative(asked: Uint8Array): Promise<{ readonly run: Uint8Array; readonly receipt: Uint8Array }> },
+  { wasmNativeAsk(run: Run, module: Uint8Array): Uint8Array; proveWasmNative(asked: Uint8Array): Promise<{ readonly run: Uint8Array; readonly proof: Uint8Array }> },
   { ContentAddressedStore: new (of: object) => unknown; MemoryBytesStore: new () => object; putBlobDag(cas: unknown, bytes: Uint8Array, partition: string): Promise<{ readonly hash: string }>; casRef(hash: string): string },
 ]
 const cas = new records.ContentAddressedStore({ store: new records.MemoryBytesStore() }), module = evaluator()
@@ -29,8 +29,8 @@ const run = await proofs.runWasiProcessForProof({
   cas, partition: 'public', context: {}, salt: new Uint8Array(randomBytes(32)), place: runPlace(whose, question), inputs: { args: [], timeMs: 0, stdinBase64: Buffer.from(input).toString('base64') },
   descriptor: { format: 'chronolog-wasi-process-descriptor/v4', profile: 'wasi-proc-v3', program: records.casRef((await records.putBlobDag(cas, module, 'public')).hash), maxFuel: Number(question.maxFuel), maxMemoryBytes: MEMORY },
 })
-const began = performance.now(), { run: name, receipt } = await prover.proveWasmNative(prover.wasmNativeAsk(run, module))
+const began = performance.now(), { run: name, proof } = await prover.proveWasmNative(prover.wasmNativeAsk(run, module))
 if (!equalBytes(name, run.stated.run)) throw new Error('the proof is of another run')
-console.log(run.output.stdout, `\n${run.output.usage.wasmOps} instructions, ${receipt.length} bytes, ${Math.round(performance.now() - began)} ms`)
-const certificate = await proofs.putWasiProcessProof(cas, { profile: 'wasm-native/v1', engine: 'program', image: toHex(question.evaluatorRef), receipt, run, open: PROVED_RUN_OPEN })
+console.log(run.output.stdout, `\n${run.output.usage.wasmOps} instructions, ${proof.length} bytes, ${Math.round(performance.now() - began)} ms`)
+const certificate = await proofs.putWasiProcessProof(cas, { proof, run, open: PROVED_RUN_OPEN })
 writeFileSync(new URL('score.json', import.meta.url), `${JSON.stringify(await proofs.wasiProcessProofBundle(cas, certificate))}\n`)

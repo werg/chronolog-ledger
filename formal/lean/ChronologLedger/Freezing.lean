@@ -1,7 +1,7 @@
 import ChronologLedger.Accounts
 
 /-!
-# Freezing, chosen by each asset (`freezing.rs`; Spec 13 §6)
+# Freezing, chosen by each asset (`crates/rules/src/freezing.rs`; Spec 13 §6, Spec 03 §2.2)
 
 Whoever defines an asset may say who can freeze what others have of it, once and for good, and its id tells that there is somebody. Nothing that a frozen
 account has of the asset leaves it. The freezer can't take it either.
@@ -13,8 +13,8 @@ def maxFreezes : Nat := 8
 abbrev FrozenRows := List (AccountKey × Frozen)
 
 /-- Each account once, and nobody named without need. -/
-def checkFreezeShapes (b : IntentBody) : Result Unit :=
-  require ((b.freezes.map fun f => frozenId f.owner f.of_.what).Nodup ∧ b.holders.Nodup ∧ ∀ h ∈ b.holders, canFreeze h.2 = true) "freeze:malformed"
+def checkFreezeShapes (o : Own) : Result Unit :=
+  require ((o.freezes.map fun f => frozenId f.owner f.of_.what).Nodup ∧ o.holders.Nodup ∧ ∀ h ∈ o.holders, canFreeze h.2 = true) "freeze:malformed"
 
 /-- What its owner gave out of their hands until a day that hasn't come: only those whom its terms name can take it. -/
 def isBound (today : Nat) (r : Rows.Row) : Prop := r.bound = true ∧ today < r.until_
@@ -30,14 +30,22 @@ def namesOwner : RowSource → Bool
   | .balance _ => true
   | _ => false
 
-def checkFrozenRow (frozen : FrozenRows) (b : IntentBody) (ts : List Go) (today : Nat) (x : (RowSource × Rows.Row) × Nat) : Result Unit :=
+/-- Holders whose freezable non-bound row had anything leave or attach terms (Spec 03 §2.2 `BookToRules.left`). -/
+def leftHolders (d : Deal) (rows : Rows.State) (ts : List Go) (today : Nat) : List AccountKey :=
+  ((d.sources.zip rows).zipIdx.filterMap fun ((src, r), i) =>
+    let k := holderOf r
+    if src.supply?.isSome = true ∨ canFreeze k.2 = false ∨ isBound today r then none
+    else if (∀ t ∈ ts, t.row = i → staysWith k t) then none
+    else some k).eraseDups
+
+def checkFrozenRow (frozen : FrozenRows) (o : Own) (ts : List Go) (today : Nat) (x : (RowSource × Rows.Row) × Nat) : Result Unit :=
   let k := holderOf x.1.2
-  if x.1.1.supply?.isSome = true ∨ canFreeze k.2 = false then .ok () else do
-    require (namesOwner x.1.1 = true ∨ k ∈ b.holders) "freeze:holder_not_named"
-    require (isBound today x.1.2 ∨ (∀ t ∈ ts, t.row = x.2 → staysWith k t) ∨ (look frozen k).isNone = true) "asset:frozen"
+  if x.1.1.supply?.isSome = true ∨ canFreeze k.2 = false ∨ isBound today x.1.2 ∨ (∀ t ∈ ts, t.row = x.2 → staysWith k t) then .ok () else do
+    require (namesOwner x.1.1 = true ∨ k ∈ o.holders) "freeze:holder_not_named"
+    require ((look frozen k).isNone = true) "asset:frozen"
 /-- Nothing leaves a frozen account, and nothing is attached to what it has. -/
-def checkFrozen (frozen : FrozenRows) (b : IntentBody) (rows : Rows.State) (ts : List Go) (today : Nat) : Result Unit :=
-  each (checkFrozenRow frozen b ts today) (b.sources.zip rows).zipIdx
+def checkFrozen (frozen : FrozenRows) (d : Deal) (o : Own) (rows : Rows.State) (ts : List Go) (today : Nat) : Result Unit :=
+  each (checkFrozenRow frozen o ts today) (d.sources.zip rows).zipIdx
 
 /-- What a freeze or a release writes, on the word of the asset's freezer. -/
 def settleFreeze (frozen : FrozenRows) (defs : Definitions) (decides : PrincipalId → Bool) (nowMs : Nat) (f : Freeze) : Result (AccountKey × Option Frozen) := do

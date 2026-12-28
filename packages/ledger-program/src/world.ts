@@ -1,374 +1,392 @@
 import { readFileSync } from 'node:fs'
-import { BATCH_LIMITS, type BatchChanges } from '@chronolog/peer-session'
+import { BATCH_LIMITS, preloadStateTree, type BatchChanges } from '@chronolog/peer-session'
 import type { Path } from '@chronolog/peer-session/canonical'
 import {
   loadBatchProgram, Tree,
   type BatchFact, type BatchHost, type BatchNode, type BatchOutcome, type BatchProgram, type BatchRun, type BatchTopicState,
 } from '@chronolog/peer-session/testing'
 import {
-  array, asRecord, balanceKey, bytes, contentRef, decodeAnswers, decodeBalance, decodeLedgerCbor, encodeLedgerCbor, encodeQuestions, equalBytes, expectTag, fromHex, fromPathSteps, Keys, LaidRow, ledgerConfig, LedgerConfig, LedgerRules, markKey, MAX_CBOR_BYTES, modulesAsked, nameBelow,
-  Payload, rowKey, rulesHash, ShownEntry, stateKey, StepInput, stepInputHash, stepPath, stepsRoot, SupplyRecord, stateRowPath, text, toCbor, toHex, topic, topicIn, topicsAsked, toPathSteps, Transaction, transactionHash,
-  type Above, type Bytes32, type CborVal, type Claim, type Evidence, type Finding, type Question, type RowKey, type ShownPart, type StepLeaf,
+  array, balanceKey, BOOK_QUESTIONS, bookOfDigest, bookTopicsAsked, bytes, Carried, carriedHash, codec, contentRef, decodeBalance, decodeBookAnswers, decodeLedgerCbor, decodeRulesAnswers,
+  encodeBookQuestions, encodeGenesis, encodeLedgerCbor, encodeRulesQuestions, equalBytes, expectTag, fromHex, fromPathSteps, Keys, LaidRow, markKey, MAX_CBOR_BYTES, Payload, rowKey, RULES_QUESTIONS,
+  RulesConfig, rulesTopicsAsked, RulesToBook, stateKey, StepInput, stepInputHash, stepPath, stepsRoot, SupplyRecord, text, toCbor, toHex, topic, topicIn, toPathSteps, treeRowPath, TopicUse,
+  type Above, type BookOf, type BookQuestion, type Bytes32, type Claim, type Evidence, type LedgerRules, type NeedsBelow, type RowKey, type RulesQuestion, type ShownPart, type StepLeaf, topicUse,
 } from '@chronolog-ledger/core'
-import { buildModule } from './rust.js'
-import { put, taken, type Exports } from './wasm.js'
+import { buildModule, contract, contracts } from './rust.js'
 
 /**
- * Ledgers in memory for suites and demos: the module that a log runs, in Chronolog's own runner, on states that never change. So a test can go back to one, or try
- * several things from it. Node only.
+ * Ledgers in memory, for suites, for demos and for whoever checks a history: the very modules, run by Chronolog's runner. Node only.
  */
+
 /** The keys of all whose signatures ledgers here can check, as a log has those of its people. */
 export const known = new Keys()
 
-const load = async (name: string): Promise<BatchProgram> => {
-  const wasm = new Uint8Array(readFileSync(buildModule('rules', name)))
-  return loadBatchProgram(toHex(contentRef(wasm)), wasm, BATCH_LIMITS)
-}
-/** The ledger, and what puts rows into a state without a rule (`crates/ledger/writer`). */
-const [ledger, writer] = await Promise.all([load('ledger-module'), load('ledger-writer')])
-/** The ledger's program by its hash, as rules name it. */
-export const MODULE = fromHex(ledger.module)
+const load = async (wasm: Uint8Array): Promise<BatchProgram> => loadBatchProgram(toHex(contentRef(wasm)), wasm, BATCH_LIMITS)
+const moduleOf = (name: string) => load(new Uint8Array(readFileSync(buildModule('rules', name))))
+/** `writer` stands where the rules stand and does what it is told (`crates/rules/writer`). */
+await preloadStateTree()
+const [stock, theBook, writer, ...theirs] = await Promise.all([moduleOf('rules-module'), moduleOf('book-module'), moduleOf('rules-writer'), ...contracts().map(name => load(contract(name)))])
+/** The stock rules, and the money book that they ask. */
+export const MODULE: Bytes32 = fromHex(stock.module), BOOK_MODULE: Bytes32 = fromHex(theBook.module)
 
-/** All nodes of the states here, by their hashes. */
+const programs = new Map([stock, theBook, ...theirs].map(p => [p.module, p]))
+/** Another module that ledgers here can run. */
+export async function declareProgram(wasm: Uint8Array): Promise<Bytes32> {
+  const id = contentRef(wasm)
+  if (!programs.has(toHex(id))) programs.set(toHex(id), await load(wasm))
+  return id
+}
+const programOf = (module: Bytes32): BatchProgram => {
+  const program = programs.get(toHex(module))
+  if (!program) throw new Error('world: no such module here')
+  return program
+}
+
+/** The parts of all states, by their hashes: a state here is only what leads to them. */
 const nodes = new Map<string, BatchNode>()
-const host: BatchHost = {
-  key: by => known.of(by),
-  node: part => nodes.get(part.hash) ?? null,
-  program: module => module === ledger.module ? ledger : null,
-}
-const NOTHING = new Uint8Array(), NOBODY = new Uint8Array(32)
-const contextOf = ({ logId, domainId, config }: Pick<LedgerRules, 'logId' | 'domainId' | 'config'>) => ({ config, place: { log: logId, domain: domainId, creator: NOBODY } })
-/** Where rows are written without a ledger. */
-const NOWHERE = { config: NOTHING, place: { log: NOBODY, domain: 'suite', creator: NOBODY } }
+const keep = (made: readonly BatchNode[]) => { for (const node of made) nodes.set(node.prepared.hash, node) }
+export const host: BatchHost = { key: by => known.of(by), node: part => nodes.get(part.hash) ?? null, program: module => programs.get(module) ?? null }
 
-/** The rules on plain rows, for what no runner tells: which entry a step shows (`crates/ledger/oracle`). */
-let instance: Exports | null = null
-export function oracle(): Exports {
-  if (instance) return instance
-  const at = (from: number, n: number) => new Uint8Array(e.memory.buffer, from >>> 0, n).slice()
-  let said: Uint8Array = NOTHING
-  const e = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(buildModule('rules', 'ledger-worlds'))), { host: {
-    failed: (why: number, n: number) => { throw new Error('ledger-oracle: ' + new TextDecoder().decode(at(why, n))) },
-    verify: (by: number, message: number, n: number, signature: number, m: number) => Number(known.verify(at(by, 32), at(message, n), at(signature, m))),
-    verdict: (module: number, message: number, n: number) => {
-      const answer = verdictOf(at(module, 32), at(message, n))
-      if (answer) said = answer
-      return answer ? answer.length : -1
-    },
-    answer: (to: number) => { new Uint8Array(e.memory.buffer, to >>> 0, said.length).set(said) },
-  } }).exports as unknown as Exports
-  e.begin!()
-  return instance = e
+const NOTHING: Uint8Array = new Uint8Array(), NOBODY: Bytes32 = new Uint8Array(32), BOOK = 'book'
+type Place = Pick<LedgerRules, 'logId' | 'domainId'>
+const contextOf = ({ logId, domainId, config = NOTHING }: Place & { readonly config?: Uint8Array }, creator = NOBODY) => ({ config, place: { log: logId, domain: domainId, creator } })
+export const bookOfRules = ({ logId, domainId, config }: LedgerRules): BookOf => {
+  const { book, bookConfig } = RulesConfig.decode(config)
+  return { logId, domainId, program: book, config: bookConfig }
 }
-/** What the program with this hash says of a step that it is asked about, as Chronolog's runner has it answer: null for one that nobody has. */
-function verdictOf(module: Bytes32, message: Uint8Array): Uint8Array | null {
-  return toHex(module) === ledger.module ? ledger.verdict(message, host) : null
+export const rulesOf = ({ logId, domainId }: Place, config: RulesConfig, module: Bytes32 = MODULE): LedgerRules => ({ logId, domainId, config: RulesConfig.encode(config), module })
+
+/** What a program says that it needs to be asked this (`LogSession.boundBelow`). */
+export function needsOf(place: Place, { program, config, input }: { readonly program: Bytes32; readonly config: Uint8Array; readonly input: Uint8Array }): { readonly fuel: number } & NeedsBelow {
+  const needs = programOf(program).needs(contextOf({ ...place, config }), input)
+  if (!needs) throw new RangeError('world: a program that comes to no end with this')
+  return { fuel: needs.fuel, uses: needs.uses.map(topicUse), signers: [...needs.signers] }
 }
-/** The answer to a request (`ledger_oracle::answer`), or null for what is none. */
-export function askOracle(command: string, request: Uint8Array): Uint8Array | null {
-  const e = oracle(), name = new TextEncoder().encode(command + ' '), all = new Uint8Array(name.length + request.length)
-  all.set(name)
-  all.set(request, name.length)
-  put(e, all)
-  const answer = taken(e, e.answer!())
-  return answer.length ? answer : null
+type Bound = NonNullable<BatchRun['bounds'][number]>
+/** What an entry's bytes tell of it. */
+export function boundOf(rules: LedgerRules, payload: Uint8Array): Omit<Bound, 'fuel'> & { readonly fuel: bigint } {
+  const [bound] = programOf(rules.module).bound(contextOf(rules), [{ payload, seal: NOTHING }])
+  if (!bound) throw new RangeError('world: the rules come to no end with this')
+  return { ...bound, fuel: BigInt(bound.fuel) }
 }
-function ask(command: string, request: object): Record<string, CborVal> {
-  const answer = askOracle(command, encodeLedgerCbor(toCbor(request)))
-  if (!answer) throw new TypeError('world: ' + command)
-  return asRecord(decodeLedgerCbor(answer, MAX_CBOR_BYTES))
-}
-const raw = (v: CborVal | undefined) => expectTag(v!, 'bytes').value
 
 export { balanceKey, markKey, rowKey, stateKey, topic }
 export type { RowKey }
 export type Row = readonly [...RowKey, row: Uint8Array]
 type Written = readonly [...RowKey, Uint8Array | null]
+/** The writer's names for topics are these with `AT` in front. */
+const ROWS = 'ledger/writer/1', AT = 'at/', NOWHERE = { logId: NOBODY, domainId: 'world' }, { id, raw, record, u64 } = codec
+/** Which program a thing has, in the table `program` and under no key: Chronolog's runner writes it, and no program can. */
+export const ProgramRow = record({ program: id, config: raw, notice: u64 })
+/** The row of the money book that stands from the ledger's beginning. */
+export const bookRow = ({ book: program, bookConfig: config, noticeMs: notice }: RulesConfig): Row => [BOOK, 'program', NOTHING, ProgramRow.encode({ program, config, notice })]
+export const programRow = (thing: Bytes32, program: Bytes32, notice: bigint): Row => [topic('thing', thing), 'program', NOTHING, ProgramRow.encode({ program, config: NOTHING, notice })]
+/** What the writer is told to ask the book, with all that Chronolog's runner has to know of it. */
+const ToldBook = record({ book: record({ fuel: codec.u32, uses: codec.list(TopicUse), input: raw, program: id, signers: codec.list(id) }), given: raw })
+/** The names of the rules' own topics are as the rules say them. All others are the book's, which stand below it. */
+const inLedger = (name: string) => name === BOOK || name.startsWith('frozen/') ? name : name === '' ? BOOK : `${BOOK}/${name}`
+const inBook = (name: string): string | null => name === BOOK ? '' : name.startsWith(BOOK + '/') ? name.slice(BOOK.length + 1) : null
 
-/** What Chronolog shows a program of a part that a ledger is shown: the same in its words. Who signed it, and when, are Chronolog's own matter. */
-const given = ({ of, root, throughMs, rows }: ShownPart): NonNullable<BatchFact['shown']>[number] => ({
-  of: of.kind === 'none' ? null : of.kind === 'source' ? of.name : [of.logId, of.domainId], root,
+/** An entry as a ledger here takes it. `content`: the programs that it declares, by their hashes. Only those can it ask, or have judge a step. */
+export interface Entered {
+  readonly payload: Uint8Array
+  readonly id: Bytes32
+  readonly atMs: bigint
+  readonly content: readonly Bytes32[]
+  readonly author?: Uint8Array | undefined
+  readonly shown?: readonly ShownPart[] | undefined
+}
+const givenPart = ({ of, root, throughMs, rows }: ShownPart): NonNullable<BatchFact['shown']>[number] => ({
+  of: of.kind === 'none' ? null : of.kind === 'source' ? of.name : [of.logId, of.domainId],
+  root,
   by: throughMs === null ? null : { throughMs: Number(throughMs), authorityMs: Number(throughMs), step: { number: 0, hash: toHex(NOBODY) }, weight: 1 },
-  rows: rows.map(({ path, value, taken }) => ({
-    // An amount is a number there, and all else that a ledger shows is bytes
-    path: fromPathSteps(path), found: value === null ? false : path.at(-1)?.kind === 'amount' ? 'value' : 'bytes', value: value && path.at(-1)?.kind === 'amount' ? decodeBalance(value) : value, taken: taken && fromPathSteps(taken),
-  })),
+  rows: rows.map(({ path, value, taken }) => {
+    const isAmount = path.at(-1)?.kind === 'amount'
+    return { path: fromPathSteps(path), found: value === null ? false : isAmount ? 'value' : 'bytes', value: value && isAmount ? decodeBalance(value) : value, taken: taken && fromPathSteps(taken) }
+  }),
+})
+const factOf = ({ payload, id, atMs, content, author, shown }: Entered): BatchFact => ({
+  id, atMs: Number(atMs), payload, seal: NOTHING, content: content.map(toHex), ...(author ? { author } : {}), ...(shown?.length ? { shown: shown.map(givenPart) } : {}),
 })
 
-const factOf = ({ transaction, id, atMs, author, shown }: Entered, evidence: readonly Uint8Array[]): BatchFact => {
-  const payload = Payload.encode({ transaction, evidence })
-  return { id, atMs: Number(atMs), payload, seal: NOTHING, content: modulesAsked(payload), ...author && { author }, ...shown?.length && { shown: shown.map(given) } }
-}
+/* The tree of topics, as Chronolog has it (its `domain-tree.ts`): each topic hangs by its root under the parts of its name, and a map on the way is there as long as something lies below it. */
 
-/** The tree of all topics, each under its whole name, of which only the roots are there. */
-function names<T>(domain: string, roots: ReadonlyMap<string, Bytes32>, use: (tree: Tree) => T): T {
-  const empty = Tree.of({})
+type Roots = ReadonlyMap<string, Bytes32>
+type Edits = Parameters<Tree['with']>[0]
+const partsOf = (name: string): string[] => [...name.split('/').filter(Boolean), '']
+const waysTo = (path: Path): Path[] => path.slice(1).map((_, i) => path.slice(0, i + 1))
+function edited(tree: Tree, edits: Edits): Tree {
+  const next = tree.with(edits)
+  if (!(next instanceof Tree)) throw new Error('world: a tree with something missing')
+  return next
+}
+function treeOf<T>(topics: readonly (readonly [Path, Bytes32])[], use: (tree: Tree) => T): T {
+  const maps = {}
+  for (const [path] of topics) path.slice(0, -1).reduce<Record<string, object>>((at, part) => (at[String(part)] ??= {}) as Record<string, object>, maps)
+  const empty = Tree.of(maps)
   try {
-    const tree = roots.size ? empty.with([...roots].map(([name, root]) => ({ path: [topicIn(domain, name)], known: root, private: false }))) : empty
-    if (!(tree instanceof Tree)) throw new Error('world: a tree with nothing missing')
-    try { return use(tree) } finally { if (tree !== empty) tree.release() }
+    const tree = edited(empty, topics.map(([path, known]) => ({ path, known, private: false })))
+    try { return use(tree) } finally { tree.release() }
   } finally { empty.release() }
 }
-const rootOf = (domain: string, roots: ReadonlyMap<string, Bytes32>): Bytes32 => names(domain, roots, tree => tree.root)
+const branch = <T>(roots: Roots, use: (tree: Tree) => T): T => treeOf([...roots].map(([name, root]) => [partsOf(name), root]), use)
+
+/** What shows that these topics have these roots in the book's branch, and what its root is once they have others: just what `Branch` of the watch looks at (`crates/contracts/watch/src/judge.rs`). */
+function above(before: Roots, after: Roots, names: readonly string[]): Above {
+  const topics = [...names].sort().map(name => ({ name, root: before.get(name) ?? null })), open: Tree[] = []
+  const witness = branch(before, tree => tree.record(start => {
+    let now = start
+    const isThere = (path: Path) => { const at = now.get(path); return 'found' in at && at.found !== false }
+    const edit = (...edits: Edits) => { open.push(now = edited(now, edits)) }
+    for (const { name } of topics) if (waysTo(partsOf(name)).every(isThere)) isThere(partsOf(name))
+    const changed = topics.filter(({ name, root }) => toHex(after.get(name) ?? NOTHING) !== toHex(root ?? NOTHING)).map(({ name }) => ({ path: partsOf(name), known: after.get(name) }))
+    for (const { path, known } of changed) if (known) {
+      for (const way of waysTo(path)) if (!isThere(way)) edit({ path: way, value: {} })
+      edit({ path, known, private: false })
+    }
+    for (const { path, known } of changed) if (!known) {
+      edit({ path, gone: true })
+      for (const way of waysTo(path).reverse()) {
+        const at = now.get(way)
+        if (!('count' in at) || at.count > 0) break
+        edit({ path: way, gone: true })
+      }
+    }
+  }, { neighbours: true }))
+  for (const tree of open) tree.release()
+  return { topics, witness, keys: null }
+}
+
+/** What a step of the book needs for somebody else to run it again. */
+export interface Shows { readonly above: Above; readonly witness: Uint8Array; readonly given: Uint8Array }
+export interface Outcome {
+  readonly ok: boolean
+  readonly code: string
+  readonly stage: string
+  /** The topic whose program said no, if it wasn't the rules. */
+  readonly at?: string | undefined
+  readonly lasts: boolean
+  readonly fuel: bigint
+  readonly state: LedgerState
+  /** Where it was asked for, and the book was asked. */
+  readonly shows: Shows | null
+}
 
 /** One state of a ledger. */
 export class LedgerState {
   private constructor(readonly domain: string, private readonly topics: ReadonlyMap<string, BatchTopicState>) {}
-  /** The state with these rows of a ledger that stands at `domain`, whether or not any transaction leads there. */
-  static from(domain: string, rows: readonly Row[]): LedgerState { return new LedgerState(domain, new Map()).with(...rows) }
-  /** What a ledger starts from by its genesis, or why it doesn't. */
-  static start({ logId, domainId }: Pick<LedgerRules, 'logId' | 'domainId'>, creator: Bytes32, genesis: Uint8Array): LedgerState | string {
-    const config = LedgerConfig.encode(ledgerConfig({ maxFuel: 1n, programs: 'open', checkable: null })), began = ledger.start({ config, place: { log: logId, domain: domainId, creator } }, genesis, host)
+
+  /** What a ledger with these rules begins with, or why it doesn't. */
+  static start(rules: LedgerRules, creator: Bytes32, genesis: Uint8Array): LedgerState | string {
+    const began = programOf(rules.module).start(contextOf(rules, creator), genesis, host)
     if ('refused' in began) return began.refused
-    for (const node of began.nodes) nodes.set(node.prepared.hash, node)
-    return new LedgerState(domainId, new Map(began.topics.map(({ name, state }) => [name, state!])))
+    keep(began.nodes)
+    return new LedgerState(rules.domainId, new Map(began.topics.map(({ name, state }) => [name, state])))
   }
-  /** Another one with rows as somebody says, null for one that is gone. */
+  static from(rules: LedgerRules, rows: readonly Row[] = []): LedgerState {
+    const empty = LedgerState.start(rules, NOBODY, encodeGenesis({}))
+    if (typeof empty === 'string') throw new Error('world: ' + empty)
+    return empty.with(...rows)
+  }
+  /** The same with these rows put in or taken out, whatever they say. A thing begins with the row that says which program it has. */
   with(...rows: readonly Written[]): LedgerState {
-    let all: LedgerState = this
-    // The writer runs under the limits of any entry
-    for (let i = 0; i < rows.length; i += 200) {
-      const payload = encodeLedgerCbor(array(rows.slice(i, i + 200).map(([topic, table, key, row]) => array([text(topic), text(table), bytes(key), row ? bytes(row) : { tag: 'null' }]))))
-      const { outcome, state } = all.step(writer, NOWHERE, { id: NOBODY, atMs: 0, payload, seal: NOTHING })
-      if (outcome.code !== 'accepted') throw new Error('world: ' + outcome.code)
-      all = state
+    const begin = rows.filter(([name, table]) => table === 'program' && name !== BOOK), others = rows.filter(([, table]) => table !== 'program')
+    let is: LedgerState = this
+    if (begin.length) {
+      const started = writer.start(contextOf(NOWHERE), encodeLedgerCbor(array(begin.map(([name, , , row]) => {
+        const { program, config, notice } = ProgramRow.decode(row!)
+        return array([text(name), bytes(program), bytes(config), toCbor(notice), bytes(NOTHING)])
+      }))), host)
+      if ('refused' in started) throw new Error('world: ' + started.refused)
+      keep(started.nodes)
+      is = new LedgerState(this.domain, new Map([...this.topics, ...started.topics.map(({ name, state }) => [inLedger(name), state] as const)]))
     }
-    return all
-  }
-  private step(program: BatchProgram, context: Parameters<BatchProgram['run']>[0], fact: BatchFact, trace?: BatchRun['trace']): { outcome: BatchOutcome; state: LedgerState; used: readonly string[]; witness: Uint8Array | undefined } {
-    const bounds = program.bound(context, [fact]), used = bounds[0]?.uses.map(u => u.name) ?? []
-    const done = program.run(context, { topics: used.map(name => ({ name, state: this.topics.get(name) ?? null })), sinceMs: 0, facts: [fact], bounds, ...trace && { trace } }, host)
-    for (const node of done.nodes) nodes.set(node.prepared.hash, node)
-    const topics = new Map(this.topics)
-    let same = true
-    done.states.forEach((state, i) => {
-      const name = used[i]!
-      if (state === 'unseen') throw new Error('world: ' + name)
-      if (toHex(state?.root ?? NOTHING) === toHex(this.topics.get(name)?.root ?? NOTHING)) return
-      same = false
-      if (state) topics.set(name, state); else topics.delete(name)
-    })
-    return { outcome: done.outcomes[0]!, state: same ? this : new LedgerState(this.domain, topics), used, witness: done.traces?.[0]?.witness }
+    // The writer writes some hundred in one go
+    for (let i = 0; i < others.length; i += 200) {
+      const payload = encodeLedgerCbor(array(others.slice(i, i + 200).map(([name, table, key, row]) => array([text(AT + inLedger(name)), text(table), bytes(key), row ? bytes(row) : toCbor(null)]))))
+      const { outcome, state } = is.named(name => AT + name).step(writer, contextOf(NOWHERE), { id: NOBODY, atMs: 0, payload, seal: NOTHING })
+      if (outcome.code !== 'accepted') throw new Error('world: ' + outcome.code)
+      is = state.named(name => name.slice(AT.length))
+    }
+    return is
   }
 
-  private top: Bytes32 | undefined
-  get root(): Bytes32 { return this.top ??= rootOf(this.domain, this.roots) }
-  private get roots(): ReadonlyMap<string, Bytes32> { return new Map([...this.topics].map(([name, { root }]) => [name, root])) }
-  /** Where these topics stand, for whoever sees that some of them have other roots in `after`. */
-  private above(used: readonly string[], after: LedgerState): Above {
-    const paths = used.map((name): Path => [topicIn(this.domain, name)]), rootIn = (state: LedgerState, name: string) => state.topics.get(name)?.root ?? null
-    const edits = used.flatMap((name, i) => {
-      const [was, is] = [rootIn(this, name), rootIn(after, name)]
-      return toHex(was ?? NOTHING) === toHex(is ?? NOTHING) ? [] : [is ? { path: paths[i]!, known: is, private: false } : { path: paths[i]!, gone: true as const }]
-    })
-    const witness = names(this.domain, this.roots, tree => tree.record(tree => {
-      for (const path of paths) tree.get(path)
-      const next = edits.length ? tree.with(edits) : null
-      if (next instanceof Tree) next.release()
-    }, { neighbours: true }))
-    return { keys: null, witness, topics: used.map((name, i) => ({ name: paths[i]![0] as string, root: rootIn(this, name) })) }
+  private named(as: (name: string) => string): LedgerState { return new LedgerState(this.domain, new Map([...this.topics].map(([name, state]) => [as(name), state]))) }
+  private step(program: BatchProgram, context: Parameters<BatchProgram['run']>[0], fact: BatchFact, shows = false): { readonly outcome: BatchOutcome; readonly state: LedgerState; readonly shows: Shows | null } {
+    const bounds = program.bound(context, [fact]), names = bounds[0]?.uses.map(u => u.name) ?? []
+    const done = program.run(context, {
+      topics: names.map(name => ({ name, state: this.topics.get(name) ?? null })), sinceMs: 0, facts: [fact], bounds, ...(shows ? { trace: 'evidence', traceAt: BOOK, neighbours: true } : {}),
+    }, host)
+    keep(done.nodes)
+    const topics = new Map(this.topics)
+    done.states.forEach((is, i) => { if (is === 'unseen') throw new Error('world: a state that was given'); if (is) topics.set(names[i]!, is); else topics.delete(names[i]!) })
+    const state = new LedgerState(this.domain, topics), trace = done.traces?.[0]
+    return {
+      outcome: done.outcomes[0]!, state,
+      shows: trace?.topics && trace.witness ? { above: above(this.bookRoots, state.bookRoots, trace.topics), witness: trace.witness, given: trace.given?.each ?? NOTHING } : null,
+    }
   }
+  private outcome({ outcome: { code, stage, fuel, lasts, at }, state, shows }: ReturnType<LedgerState['step']>): Outcome {
+    return { ok: code === 'accepted', code, stage, at, lasts: lasts === true, fuel: BigInt(fuel), state, shows }
+  }
+  /** One entry. `shows`: also what somebody else needs to run it again. */
+  run(rules: LedgerRules, entry: Entered, shows = false): Outcome { return this.outcome(this.step(programOf(rules.module), contextOf(rules), factOf(entry), shows)) }
+  /** What the book does with this, whatever rules there are: `given` is what those would hand down (`RulesToBook`). */
+  runBook(book: BookOf, asked: Omit<Entered, 'payload'> & { readonly input: Uint8Array; readonly given: Uint8Array; readonly fuel?: number }, shows = false): Outcome {
+    const { program, config } = book, { input, given } = asked, needs = needsOf(book, { program, config, input })
+    const payload = ToldBook.encode({ book: { program, input, ...needs, fuel: asked.fuel ?? needs.fuel }, given })
+    return this.outcome(this.step(writer, contextOf({ logId: book.logId, domainId: book.domainId }), factOf({ ...asked, payload, content: [program, ...asked.content] }), shows))
+  }
+
+  /** What whoever is shown a step of the book, and has nothing else but the roots before it, finds that it comes to. Null: what is shown is no evidence for one. */
+  judgeBook({ program, config, logId, domainId }: BookOf, { input, fuel, content, ...fact }: Omit<Entered, 'payload'> & { readonly input: Uint8Array; readonly fuel: number }, { above: { topics }, witness, given }: Shows): { readonly code: string; readonly stage: string; readonly root: Bytes32 } | null {
+    const roots = new Map(this.bookRoots), verdict = programOf(program).judge(contextOf({ logId, domainId, config }), {
+      topics: topics.map(({ name }) => { const root = roots.get(name); return root ? { name, root } : { name } }), fact: factOf({ ...fact, content, payload: input }), given: { each: given, fuel }, evidence: witness,
+    }, host)
+    if (verdict.says !== 'outcome') return null
+    verdict.roots.forEach((root, i) => { if (root) roots.set(topics[i]!.name, root); else roots.delete(topics[i]!.name) })
+    return { code: verdict.code, stage: verdict.stage, root: branch(roots, tree => tree.root) }
+  }
+
+  private get bookRoots(): Roots { return new Map([...this.topics].flatMap(([name, { root }]) => { const own = inBook(name); return own === null ? [] : [[own, root] as const] })) }
+  private top: Bytes32 | undefined
+  /** Of the ledger's whole domain, as its signers sign it. */
+  get root(): Bytes32 { return this.top ??= treeOf([...this.topics].map(([name, { root }]) => [['tree', ...partsOf(topicIn(this.domain, name))], root]), tree => tree.root) }
+  private bookTop: Bytes32 | undefined
+  /** Of the book and everything below it, which is all that a vault goes by. */
+  get bookRoot(): Bytes32 { return this.bookTop ??= branch(this.bookRoots, tree => tree.root) }
 
   private all: readonly Row[] | undefined
-  /** Every row there is. */
+  /** All that stands in it, also which program a topic has. */
   get rows(): readonly Row[] {
-    return this.all ??= [...this.topics].flatMap(([name, state]) => expectTag(decodeLedgerCbor(writer.query(NOWHERE, [{ name, state }], 'ledger/writer/1', encodeLedgerCbor(text(name)), host), MAX_CBOR_BYTES), 'array').items.map((row): Row => {
-      const [table, key, value] = expectTag(row, 'array').items
-      return [name, expectTag(table, 'text').value, raw(key), raw(value)]
-    }))
+    return this.all ??= [...this.topics].flatMap(([name, state]) => {
+      const held = writer.held({ name: AT + name, state }, 0, host), own = inBook(name) || name
+      const program: Row[] = held ? [[own, 'program', NOTHING, ProgramRow.encode({ program: fromHex(held.program), config: held.config, notice: BigInt(held.notice) })]] : []
+      return [...program, ...expectTag(decodeLedgerCbor(writer.query(contextOf(NOWHERE), [{ name: AT + name, state }], ROWS, encodeLedgerCbor(text(AT + name)), host), MAX_CBOR_BYTES), 'array').items.map((row): Row => {
+        const [table, key, value] = expectTag(row, 'array').items, blob = (v: typeof key) => expectTag(v!, 'bytes').value
+        return [own, expectTag(table!, 'text').value, blob(key), blob(value)]
+      })]
+    })
   }
   private found: ReadonlyMap<string, Uint8Array> | undefined
-  row([topic, table, key]: RowKey): Uint8Array | null {
-    const place = (topic: string, table: string, key: Uint8Array) => [topic, table, toHex(key)].join(' ')
-    this.found ??= new Map(this.rows.map(([topic, table, key, row]) => [place(topic, table, key), row]))
-    return this.found.get(place(topic, table, key)) ?? null
+  row([own, table, key]: RowKey): Uint8Array | null {
+    const place = (name: string, of: string, at: Uint8Array) => [name, of, toHex(at)].join(' ')
+    this.found ??= new Map(this.rows.map(([name, of, at, row]) => [place(name, of, at), row]))
+    return this.found.get(place(own, table, key)) ?? null
   }
-  private table<T>(name: string, key: (topic: string, key: Uint8Array) => string, read: (row: Uint8Array) => T): ReadonlyMap<string, T> {
-    return new Map(this.rows.filter(([, table]) => table === name).map(([topic, , k, row]) => [key(topic.slice(topic.indexOf('/') + 1), k), read(row)]))
+  private table<T>(name: string, key: (own: string, key: Uint8Array) => string, read: (row: Uint8Array) => T): ReadonlyMap<string, T> {
+    return new Map(this.rows.filter(([, of]) => of === name).map(([own, , k, row]) => [key(own.slice(own.indexOf('/') + 1), k), read(row)]))
   }
+  private held: ReadonlyMap<string, bigint> | undefined
   /** By owner and asset, in hex. */
   get balances(): ReadonlyMap<string, bigint> { return this.held ??= this.table('balances', (who, asset) => who + toHex(asset), decodeBalance) }
-  private held: ReadonlyMap<string, bigint> | undefined
   get supply(): ReadonlyMap<string, SupplyRecord> { return this.table('supply', asset => asset, row => SupplyRecord.decode(row)) }
-  get programs(): ReadonlyMap<string, Uint8Array> { return this.table('programs', id => id, bytes => bytes) }
+  balance(who: Uint8Array, asset: Uint8Array): bigint { return this.balances.get(toHex(who) + toHex(asset)) ?? 0n }
   /** What stands in a thing's state. */
   said(thing: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(thing, key)) }
-  balance(who: Uint8Array, asset: Uint8Array): bigint {
-    const row = this.row(balanceKey(who, asset))
-    return row ? decodeBalance(row) : 0n
-  }
+  /** Which program a thing has. */
+  programOf(thing: Uint8Array): Uint8Array | null { const row = this.row([topic('thing', thing), 'program', NOTHING]); return row && ProgramRow.decode(row).program }
   /** What was laid under terms and lies there still. */
-  lying(id: Uint8Array): LaidRow | null {
-    const row = this.row(rowKey(id))
-    return row && LaidRow.decode(row)
-  }
-  /** What the program answers about it (`questions.ts`). */
-  ask<const Q extends readonly Question[]>(rules: LedgerRules, questions: Q) {
-    const topics = topicsAsked(questions).map(name => ({ name, state: this.topics.get(name) ?? null }))
-    return decodeAnswers(questions, ledger.query(contextOf(rules), topics, 'ledger/read/1', encodeQuestions(questions), host))
-  }
-  /** What shows a row to those who know only the root, or that nothing is there. */
-  prove(key: RowKey): Uint8Array { return proofs(this.domain, this.rows, [key]).proofs[0]! }
+  lying(id: Uint8Array): LaidRow | null { const row = this.row(rowKey(id)); return row && LaidRow.decode(row) }
 
-  /** What whoever is shown a step, and has nothing else, finds that it comes to: the roots of the topics it uses, one after another, or null where the evidence shows no step. */
-  judge(rules: LedgerRules, entry: Entered, evidence: readonly Uint8Array[], witness: Uint8Array): { readonly code: string; readonly stage: string; readonly fuel: bigint; readonly root: Bytes32 } | null {
-    const fact = factOf(entry, evidence), context = contextOf(rules), used = ledger.bound(context, [fact])[0]?.uses.map(u => u.name) ?? []
-    const verdict = ledger.judge(context, { topics: used.map(name => { const root = this.topics.get(name)?.root; return root ? { name, root } : { name } }), fact, evidence: witness }, host)
-    if (verdict.says !== 'outcome') return null
-    const topics = new Map(this.roots)
-    verdict.roots.forEach((root, i) => { if (root) topics.set(used[i]!, root); else topics.delete(used[i]!) })
-    return { code: verdict.code, stage: verdict.stage, fuel: BigInt(verdict.fuel), root: rootOf(this.domain, topics) }
+  /** As a session asks a ledger's programs (`LogSession.query`, `changes`). The book hears its own names for its topics. */
+  askBook<const Q extends readonly BookQuestion[]>(rules: LedgerRules, questions: Q) {
+    const topics = bookTopicsAsked(questions).map(name => ({ name, state: this.topics.get(inLedger(name)) ?? null })), book = bookOfRules(rules)
+    return decodeBookAnswers(questions, programOf(book.program).query(contextOf(book), topics, BOOK_QUESTIONS, encodeBookQuestions(questions), host))
   }
-  /** What a device is told that follows the ledger from `from`, or that has nothing yet (`LogSession.changes`). */
+  askRules<const Q extends readonly RulesQuestion[]>(rules: LedgerRules, questions: Q) {
+    const topics = rulesTopicsAsked(questions).map(name => ({ name, state: this.topics.get(name) ?? null }))
+    return decodeRulesAnswers(questions, programOf(rules.module).query(contextOf(rules), topics, RULES_QUESTIONS, encodeRulesQuestions(questions), host))
+  }
+  /** What is another than in `from`, in the words of `name`. A thing's own topic only its contract can tell of. */
   changes(rules: LedgerRules, from: LedgerState | null, name: string, take: (topic: string, part: BatchChanges) => void): void {
-    for (const topic of new Set([...from?.topics.keys() ?? [], ...this.topics.keys()])) {
-      const [was, state] = [from?.topics.get(topic) ?? null, this.topics.get(topic) ?? null]
-      if (toHex(was?.root ?? NOTHING) !== toHex(state?.root ?? NOTHING)) ledger.changes(contextOf(rules), was, { name: topic, state }, name, host, part => { take(topic, part) })
+    const book = bookOfRules(rules)
+    for (const full of new Set([...from?.topics.keys() ?? [], ...this.topics.keys()])) {
+      const was = from?.topics.get(full) ?? null, state = this.topics.get(full) ?? null, own = inBook(full)
+      if (toHex(was?.root ?? NOTHING) === toHex(state?.root ?? NOTHING) || own === '' || own?.startsWith('thing/')) continue
+      const [program, context] = own === null ? [programOf(rules.module), contextOf(rules)] : [programOf(book.program), contextOf(book)]
+      program.changes(context, was, { name: own ?? full, state }, name, host, part => { take(own ?? full, part) })
     }
   }
-
-  /** One transaction more. `shows`: with what a member keeps of it for others. */
-  run(rules: LedgerRules, entry: Entered, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
-    const { outcome: { code, stage, fuel, lasts = false }, state, used, witness } = this.step(ledger, contextOf(rules), factOf(entry, evidence), shows ? 'evidence' : undefined)
-    return { ok: code === 'accepted', code, stage, lasts, fuel: BigInt(fuel), state, shown: shows ? { above: this.above(used, state), witness: witness ?? NOTHING } : null }
-  }
-}
-/** The root of a state with these rows, and what shows each of these places in it, or that nothing is there: from the rows alone, without a runner. */
-export function proofs(domain: string, rows: readonly Row[], keys: readonly RowKey[]): { readonly root: Bytes32; readonly proofs: readonly Uint8Array[] } {
-  const answer = askOracle('prove', encodeLedgerCbor(toCbor([domain, rows, keys])))
-  if (!answer) throw new TypeError('world: prove')
-  const { root, proofs } = JSON.parse(new TextDecoder().decode(answer)) as { root: string; proofs: string[] }
-  return { root: fromHex(root), proofs: proofs.map(fromHex) }
-}
-/** A transaction with what its program is told of the entry: its id, who signed it, if somebody did, what Chronolog showed it, and the time that counts. */
-export interface Entered { readonly transaction: Uint8Array; readonly id: Bytes32; readonly atMs: bigint; readonly author?: Uint8Array | undefined; readonly shown?: readonly ShownPart[] | undefined }
-/** An entry in which `author` brings a transaction without evidence and agrees to it, as a step shows it. */
-export function enter(ledger: { logId: Bytes32; domainId: string }, transaction: Uint8Array, author: { readonly principalId: Uint8Array; sign(message: Uint8Array): Uint8Array }, atMs: bigint): ShownEntry {
-  // A log takes it only under a topic that it touches
-  const about = topicIn(ledger.domainId, topic('account', Transaction.decode(transaction).intent.body.once.at))
-  const r = ask('entry', { log: ledger.logId, domain: ledger.domainId, by: author.principalId, atMs, topic: about, payload: Payload.encode({ transaction, evidence: [] }) }), entry = ShownEntry.read(r.entry!)
-  return { ...entry, seal: { ...entry.seal, signature: author.sign(raw(r.message)) } }
-}
-/** The id of an entry shown with its input, in canonical CBOR, and what its author signed; null if there is none. That the signature holds is for `verify`. `others`: the leaves of its other commands, of which a ledger's entry has none. */
-export function entered(ledger: { logId: Bytes32; domainId: string }, entry: ShownEntry, input: Uint8Array, others: readonly Bytes32[] = []): { id: Bytes32; message: Uint8Array } | null {
-  const r = ask('entered', { log: ledger.logId, domain: ledger.domainId, input, others, entry: ShownEntry.encode(entry) })
-  return r.id ? { id: raw(r.id), message: raw(r.message) } : null
-}
-/** What the program is told of a step's entry, or null if its author never signed that. */
-export function stepEntered(rules: LedgerRules, { transaction, atMs, entry, shown }: StepInput): Entered | null {
-  const is = entered(rules, entry, encodeLedgerCbor(toCbor(Payload.encode({ transaction, evidence: [] }))))
-  return is && known.verify(entry.by, is.message, entry.seal.signature) ? { transaction, atMs, id: is.id, author: entry.by, shown } : null
-}
-export interface Outcome {
-  readonly ok: boolean
-  /** `accepted`, or why not. */
-  readonly code: string
-  readonly stage: string
-  /** It is refused for good, whatever comes after. */
-  readonly lasts: boolean
-  /** What it took. What it can take at most is `boundOf`. */
-  readonly fuel: bigint
-  readonly state: LedgerState
-  readonly shown: { readonly above: Above; readonly witness: Uint8Array } | null
-}
-/** What the program tells of a payload before anything is looked up: the most it can count, and whose signatures it holds beside its author's, so whose keys a log needs to take it in. */
-export function boundOf(rules: LedgerRules, payload: Uint8Array): { readonly fuel: bigint; readonly uses: NonNullable<BatchRun['bounds'][number]>['uses']; readonly signers: readonly Bytes32[] } {
-  const [bound] = ledger.bound(contextOf(rules), [{ payload, seal: NOTHING }])
-  if (!bound) throw new Error('world: bound')
-  return { fuel: BigInt(bound.fuel), uses: bound.uses, signers: bound.signers }
-}
-export const rulesOf = (ledger: { logId: Bytes32; domainId: string }, config: LedgerConfig, module = MODULE): LedgerRules => ({ logId: ledger.logId, domainId: ledger.domainId, config: LedgerConfig.encode(config), module })
-
-/**
- * Whether what another ledger's step was shown of `home` is so in `here`. A member of both asks that before a step, as `here` will
- * when it is shown the step; the other ledger cannot. Only rows of state are shown there, and each has to stand as it was shown.
- */
-export function isSo(here: LedgerState, home: { logId: Bytes32; domainId: string; source: string | null }, part: ShownPart): boolean {
-  const ofHome = part.of.kind === 'log' ? equalBytes(part.of.logId, home.logId) && part.of.domainId === home.domainId
-    : part.of.kind === 'source' ? home.source !== null && part.of.name === home.source : false
-  if (!ofHome) return true
-  return part.rows.every(({ path, value }) => {
-    const [, name, , key] = path, own = name?.kind === 'text' ? nameBelow(home.domainId, name.value) : null
-    if (value === null || key?.kind !== 'bytes' || !own?.startsWith('account/')) return false
-    const thing = fromHex(own.slice('account/'.length)), now = here.said(thing, key.value)
-    return !!now && equalBytes(now, value) && toHex(encodeLedgerCbor(toCbor(path))) === toHex(encodeLedgerCbor(toCbor(toPathSteps(stateRowPath(home.domainId, thing, key.value)))))
-  })
 }
 
-/** A step as those who hold a ledger's history have it, and as `Data` shows it. */
+/** Whether what a step was shown of `home` is so in `here`. Of what it was shown of others, home says nothing. */
+export function isSo(here: LedgerState, home: Place & { readonly source: string | null }, { of, rows }: ShownPart): boolean {
+  const ofHome = of.kind === 'log' ? equalBytes(of.logId, home.logId) && of.domainId === home.domainId : of.kind === 'source' && of.name === home.source
+  // Only a contract's own rows: those are what the watch can be shown (`state_row_at`)
+  const at = (row: ShownPart['rows'][number]) => here.rows.find(([own, table, key]) => table === 'state' && equalBytes(pathBytes(toPathSteps(treeRowPath(home.domainId, [own, table, key]))), pathBytes(row.path)))
+  return !ofHome || rows.every(row => { const found = row.value && at(row); return !!found && equalBytes(found[3], row.value!) })
+}
+const pathBytes = (path: ShownPart['rows'][number]['path']) => encodeLedgerCbor(toCbor(path))
+
+/** A step as whoever holds a ledger's history has it, and as `Evidence.Data` shows it. */
 export interface HeldStep { readonly input: Uint8Array; readonly after: Bytes32; readonly clockMs: bigint; readonly keysHash: Bytes32 | null }
-/** A finding with what shows it. */
-export interface ShownFinding { readonly finding: Finding; readonly evidence: Evidence }
 export const stepLeaf = (s: HeldStep): StepLeaf => ({ ...s, input: stepInputHash(s.input) })
 
-/**
- * The history of a checkable ledger (Spec 07) from a state somebody trusts, such as a vault's tip: what a member keeps to post states of it, to
- * answer questions about them, and to see through a false one. `here`: the state now of the ledger with the vault, which looks after its own objects.
- */
+/** What the money book of a ledger did that others check, step by step (Spec 07 §3.1), and what shows it to them. `here`: home as it stands. */
 export class History {
+  readonly book: BookOf
   /** The state after each step; the first is the one before any. */
   readonly states: LedgerState[]
   readonly steps: HeldStep[] = []
-  private readonly shown: NonNullable<Outcome['shown']>[] = []
-  constructor(readonly rules: LedgerRules, start: LedgerState, readonly startMs: bigint, private readonly here: () => LedgerState) { this.states = [start] }
-  /** The time of the last of the first `n` steps. */
+  private readonly shown: Shows[] = []
+  constructor(readonly rules: LedgerRules, start: LedgerState, readonly startMs: bigint, private readonly here: () => LedgerState) {
+    this.book = bookOfRules(rules)
+    this.states = [start]
+  }
   clock(n = this.steps.length): bigint { return n === 0 ? this.startMs : this.steps[n - 1]!.clockMs }
   get state(): LedgerState { return this.states.at(-1)! }
-  /** Run one more transaction; it is a step if the rules accept it. */
-  add(t: Transaction, fact: Omit<StepInput, 'transaction'>, evidence: readonly Uint8Array[] = []): Outcome {
-    const input: StepInput = { ...fact, transaction: Transaction.encode(t) }, home = LedgerConfig.decode(this.rules.config).checkable?.home, own = stepEntered(this.rules, input)
-    if (!own) throw new TypeError('history: its author did not sign that')
-    const r = this.state.run(this.rules, own, evidence, true)
-    if (r.ok && home && !fact.shown.every(x => isSo(this.here(), home, x))) return { ...r, ok: false, code: 'import:not_so', state: this.state, shown: null }
+
+  /** One more entry, which is a step if it counts. */
+  add(entry: Entered): Outcome {
+    const { home } = RulesConfig.decode(this.rules.config), r = this.state.run(this.rules, entry, true), { atMs, shown = [] } = entry
+    // Whoever knows home takes in nothing that isn't so there
+    if (r.ok && home && !shown.every(part => isSo(this.here(), home, part))) return { ...r, ok: false, code: 'import:not_so', state: this.state, shows: null }
     if (!r.ok) return r
-    this.steps.push({ input: StepInput.encode(input), after: r.state.root, clockMs: input.atMs, keysHash: null })
-    this.shown.push(r.shown!)
+    const content = entry.content.filter(x => !equalBytes(x, this.book.program))
+    const { fuel, input: asked } = Payload.decode(entry.payload).book, input = StepInput.encode({ atMs, fuel, given: r.shows!.given, input: asked, shown: [...shown], content: [...content] })
+    this.steps.push({ input, after: r.state.bookRoot, clockMs: atMs, keysHash: null })
+    this.shown.push(r.shows!)
     this.states.push(r.state)
     return r
   }
-  /** That the steps from number `first` up to `end` lead where they do. */
+
   claim(first: number, end: number, throughMs: bigint): Claim {
-    return { rules: rulesHash(this.rules), from: this.states[first]!.root, fromMs: this.clock(first), to: this.states[end]!.root, toMs: this.clock(end), throughMs, count: BigInt(end - first),
-      steps: stepsRoot(this.steps.slice(first, end).map(stepLeaf)) }
+    return {
+      book: bookOfDigest(this.book), from: this.states[first]!.bookRoot, fromMs: this.clock(first), to: this.states[end]!.bookRoot, toMs: this.clock(end), throughMs,
+      count: BigInt(end - first), steps: stepsRoot(this.steps.slice(first, end).map(stepLeaf)),
+    }
   }
-  /** The place of the state a claim starts from. */
   private base(claim: Claim): number {
-    const first = this.states.findIndex(s => equalBytes(s.root, claim.from))
+    const first = this.states.findIndex(s => equalBytes(s.bookRoot, claim.from))
     if (first < 0 || first + Number(claim.count) >= this.states.length) throw new TypeError('history: not from a state it holds')
     return first
   }
   private of(claim: Claim) { const first = this.base(claim); return this.steps.slice(first, first + Number(claim.count)) }
-  /** Answer a question about step `index`. */
-  showStep(claim: Claim, index: number): ShownFinding {
+
+  showData(claim: Claim): Evidence { return { kind: 'data', steps: this.of(claim) } }
+  showStep(claim: Claim, index: number): Evidence {
     const steps = this.of(claim), leaves = steps.map(stepLeaf), { input, after, clockMs } = steps[index]!, { above, witness } = this.shown[this.base(claim) + index]!
-    return { finding: { kind: 'step', claim, index: BigInt(index) }, evidence: { kind: 'step', rules: LedgerRules.encode(this.rules), input, after, clockMs, path: stepPath(leaves, index),
-      before: index === 0 ? null : { ...leaves[index - 1]!, path: stepPath(leaves, index - 1) }, above, witness, editKeys: null, committed: null } }
+    const before = index === 0 ? null : { ...leaves[index - 1]!, path: stepPath(leaves, index - 1) }
+    return { kind: 'step', bookOf: this.book, input, after, clockMs, path: stepPath(leaves, index), before, above, witness, editKeys: null, committed: null }
   }
-  showData(claim: Claim): ShownFinding { return { finding: { kind: 'data', claim }, evidence: { kind: 'data', steps: this.of(claim) } } }
-  /** That the state a claim leads to refuses a transaction, since it was carried out or never could be. */
-  showRefused(claim: Claim, t: Transaction): ShownFinding {
-    const transaction = Transaction.encode(t), input = transactionHash(transaction), at = this.states[this.base(claim) + Number(claim.count)]!
-    const { above, witness } = at.run(this.rules, { transaction, atMs: claim.throughMs, id: input }, [], true).shown!
-    return { finding: { kind: 'refused', rules: claim.rules, root: claim.to, clockMs: claim.throughMs, input }, evidence: { kind: 'refused', rules: LedgerRules.encode(this.rules), above, transaction, witness } }
+  /** That the book refuses at the claim's end what home was asked for. Null: it doesn't. `content`: the contracts that it asks. */
+  showRefused(claim: Claim, carried: Uint8Array, content: readonly Bytes32[]): Evidence | null {
+    const { input, signatures } = Carried.decode(carried), at = this.states[this.base(claim) + Number(claim.count)]!
+    const r = at.runBook(this.book, { input, given: RulesToBook.encode({ changes: [], signatures, checkFreezes: [] }), id: carriedHash(carried), atMs: claim.throughMs, content }, true)
+    return r.ok || !r.shows ? null : { kind: 'refused', bookOf: this.book, above: r.shows.above, carried, content: [...content], witness: r.shows.witness }
   }
 }
 
-/**
- * What is wrong with a claim that starts from `start`, given the steps it was shown with: the number of the first that does not follow the rules, which
- * nobody can show, or null when all do.
- */
+/** The first step of a claim that isn't one, for whoever holds the state it begins from. Null: all of them hold. `here`: home, if the ledger is shown something of it. */
 export function firstFalseStep(rules: LedgerRules, start: LedgerState, claim: Claim, steps: readonly HeldStep[], here: LedgerState): number | null {
-  const { home } = LedgerConfig.decode(rules.config).checkable!
+  const { home } = RulesConfig.decode(rules.config), book = bookOfRules(rules)
   let state = start, clockMs = claim.fromMs
   for (const [i, { input, after, clockMs: next }] of steps.entries()) {
     let s: StepInput
-    try {
-      s = StepInput.decode(input)
-      Transaction.decode(s.transaction)
-    } catch { return i }
-    if (!s.shown.every(x => isSo(here, home, x)) || s.atMs < clockMs || s.atMs > claim.throughMs || next !== s.atMs) return i
-    const own = stepEntered(rules, s), r = own && state.run(rules, own)
-    if (!r?.ok || !equalBytes(r.state.root, after) || i === steps.length - 1 && (!equalBytes(after, claim.to) || next !== claim.toMs)) return i
+    try { s = StepInput.decode(input) } catch { return i }
+    if (home && !s.shown.every(part => isSo(here, home, part)) || s.atMs < clockMs || s.atMs > claim.throughMs || next !== s.atMs) return i
+    const r = state.runBook(book, { input: s.input, fuel: s.fuel, given: s.given, id: stepInputHash(input), atMs: s.atMs, shown: s.shown, content: s.content })
+    if (!r.ok || !equalBytes(r.state.bookRoot, after) || i === steps.length - 1 && (!equalBytes(after, claim.to) || next !== claim.toMs)) return i
     state = r.state
     clockMs = next
   }

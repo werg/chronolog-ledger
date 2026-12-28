@@ -81,7 +81,7 @@ What the third one replaces:
 - *A freeze* is no limit. The asset decides on it and not the owner, and it stops everything.
 - *A hold* is no rule. It is what a device shows before something is final.
 - *Live signals* (a cursor, a voice level) are no entries, since nobody signs them: 109 bytes instead of 5.4 KB, up to 60 times a second. **What has no signature is not an entry.**
-- *A finding* (Spec 07) is no signature. It is something every device works out itself.
+- *Evidence* about another ledger's step (Spec 07) is no signature. Every device works out itself whether it holds.
 
 ## 4. Order and finality
 
@@ -100,15 +100,18 @@ The ledger's rules depend on neither. Batches of an agreed order keep their cert
 
 | Topic | Rows |
 |---|---|
-| `account/<id>` | of a person: balances, the person (helpers, what waits), devices, what has been carried out. Of a contract: its program, its state, balances, what has been carried out |
+| `account/<id>` | balances, what has been carried out; of persons and contracts alike |
+| `thing/<id>` | a contract: its program, its state |
 | `asset/<id>`, `frozen/<id>`, `supply/<id>` | definition; whether one holder is frozen in it; what circulates |
-| `row/<id>`, `program/<hash>` | a row that was laid; code |
+| `row/<id>` | a row that was laid |
+
+All but `frozen/<id>` lie below `book` ([05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). Programs are content of the log.
 
 Specs 03 and 13 had eighteen tables together. The four for messages and points are Chronolog's and serve every program.
 
 Gone are `objects`, `grants`, `consumed`, `receipts`, `requests` and `imports` as tables of their own, `intentions`, `numbers`, `charges0`, `charges1`, and the lists of assets, accounts and devices by number.
 
-**What is somebody's own is a balance, a row, or a note in their account; what a program decides about is a thing.** Nothing is both.
+**What is somebody's own is a balance or a row; what a program decides about is a thing.** Nothing is both.
 
 ## 6. What goes from the code
 

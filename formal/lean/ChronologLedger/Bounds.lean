@@ -1,68 +1,56 @@
 import ChronologLedger.History
 
 /-!
-# What a transition may take
+# What a transition may take (Spec 03 §2.2, Spec 07 §7.2)
 
-It counts what its bytes say (`fuel_counted`), so no transition past its first stage counts more than the ledger allows (`fuel_bounded`), and
-none more than whoever orders was told before anything was checked (`bound_holds`). What it shows of other logs is counted too, for each that is given it (`shown_counted`).
+It counts what its bytes say (`fuel_counted`), so no transition past its first stage counts more than the ledger allows (`fuel_bounded`),
+and what it shows of other logs is counted too (`shown_counted`).
+On a checkable ledger, accepted steps satisfy the step evidence cap (`accepted_step_evidence_within_cap`).
 -/
 
 namespace ChronologLedger
 
 /-- What a transition counts is told by its bytes, whatever becomes of it. -/
-theorem fuel_counted {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} : (transition c s tx).fuel = c.count tx.body := by
+theorem fuel_counted {c : BatchContext} {s : LedgerState} {e : Entry} : (transition c s e).fuel = c.counted e := by
   unfold transition
   simp only
   repeat' split
   all_goals rfl
 
-/-- **No transition counts more than the ledger allows**, accepted or refused, unless the first stage refused it: that one looks up
-    nothing but whether it was carried out before. -/
-theorem fuel_bounded {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} (later : (transition c s tx).stage ≠ 1) :
-    (transition c s tx).fuel ≤ c.maxFuel := by
+/-- **No transition counts more than the ledger allows**, accepted or refused, unless the first stage refused it. -/
+theorem fuel_bounded {c : BatchContext} {s : LedgerState} {e : Entry} (later : (transition c s e).stage ≠ 1) :
+    (transition c s e).fuel ≤ c.maxFuel := by
   rw [fuel_counted]
   unfold transition at later
   simp only at later
   split at later
   · exact absurd rfl later
   rename_i p syn
-  exact (syntax_ok syn).bounds.2.2
+  rw [BatchContext.counted, ite_eq_left (syntax_ok syn).counted]
+  exact (syntax_ok syn).counted
 
-/-- **Nothing counts more than its bytes said it could**, whatever they are and whatever the state: so whoever
-    bounds the sum of what the transitions of a batch say bounds what the batch takes. -/
-theorem bound_holds {c : BatchContext} {s : LedgerState} {intent : ByteArray} {whole : Bool} :
-    (receive c s intent whole).fuel ≤ workBound c.maxFuel intent c.bytes c.evidence := by
-  unfold receive workBound
-  simp only
-  split
-  · exact Nat.le_refl _
-  split
-  · rename_i h
-    simp only [h]
-    exact Nat.le_of_eq fuel_counted
-  · split
-    · exact Nat.le_refl _
-    · exact bytes_counted _ _ _
-
-/-- **What is shown of other logs is paid for**, and paid again for each thing that is asked, since each is given all of it: nothing that goes past
-    its first stage shows more than it counts. -/
-theorem shown_counted {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} (later : (transition c s tx).stage ≠ 1) :
-    byteWork * c.shownSize * (1 + tx.body.asks.length) ≤ unitWork * (transition c s tx).fuel := by
-  rw [fuel_counted]
-  refine Nat.le_trans ?_ (inFuel_covers _)
+/-- **What is shown of other logs is paid for**: nothing that goes past its first stage shows more than the book counts for it. -/
+theorem shown_counted {c : BatchContext} {s : LedgerState} {e : Entry} (later : (transition c s e).stage ≠ 1) :
+    byteWork * c.shownSize ≤ unitWork * c.bookCount e.deal := by
   unfold transition at later
   simp only at later
   split at later
   · exact absurd rfl later
   rename_i p syn
-  have shows := (syntax_ok syn).shows
-  have each : byteWork * c.shownSize * tx.body.asks.length ≤ byteWork * tx.body.brings c.bytes * tx.body.asks.length :=
-    Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.le_trans shows (Nat.le_add_left _ _)))
-  have once : byteWork * c.shownSize ≤ byteWork * tx.body.shows := Nat.mul_le_mul_left _ shows
-  rw [Nat.mul_add, Nat.mul_one]
-  simp only [IntentBody.work]
-  generalize byteWork * c.shownSize * tx.body.asks.length = x at *
-  generalize byteWork * tx.body.brings c.bytes * tx.body.asks.length = y at *
+  have once : byteWork * c.shownSize ≤ byteWork * e.deal.shows := Nat.mul_le_mul_left _ (syntax_ok syn).shows
+  have bookLe : unitWork * e.deal.bookFuel c.brought ≤ unitWork * c.bookCount e.deal := Nat.mul_le_mul_left _ (Nat.le_add_right _ _)
+  refine Nat.le_trans ?_ (Nat.le_trans (inFuel_covers _) bookLe)
+  unfold Deal.bookInstructions
+  rw [Nat.mul_add]
   omega
+
+/-- **Accepted step evidence fits in 512 KiB (Spec 07 §7.2, Spec 03 §6):** on a checkable ledger (`c.home.isSome`),
+    every accepted step's evidence bound `9,300 * topics + 80 * bookFuel`, the topic of the book itself among them, is at most `maxStepBytes = 512 KiB`. -/
+theorem accepted_step_evidence_within_cap {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted}
+    (h : transition c s e = .accepted a) (checked : c.home.isSome) :
+    stepEvidenceBound (e.bookTopics a.prepared.id) (c.bookCount e.deal) ≤ maxStepBytes := by
+  rcases (syntax_ok (accepted_stages h).syntaxOk).shown with none_ | ⟨fits, _⟩
+  · rw [none_] at checked; cases checked
+  · exact fits
 
 end ChronologLedger

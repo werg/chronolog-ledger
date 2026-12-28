@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The ledger's rules and the contracts in Rust (`crates`), for suites and demos in this repository, which build them from their source. Node only. */
@@ -15,7 +15,7 @@ function once(command: string, args: readonly string[]): void {
   execFileSync(command, args, { cwd: CRATES, env: { CARGO_BUILD_JOBS: '4', ...process.env, CARGO_TARGET_DIR: CRATES + 'target', PATH: join(homedir(), '.cargo/bin') + ':' + process.env.PATH } })
   done.add(what)
 }
-/** A module of the rules (`ledger-module`, `ledger-worlds`, `ledger-writer`), or a contract; where it is. */
+/** A module of the rules (`rules-module`, `book-module`, `rules-worlds`, `rules-writer`), or a contract; where it is. */
 export function buildModule(kind: 'rules' | 'contracts', name: string): string {
   once('./build.sh', [kind])
   return CRATES + `target/wasm32-unknown-unknown/${kind === 'rules' ? 'release' : 'contract'}/${name.replaceAll('-', '_')}.wasm`
@@ -28,4 +28,9 @@ export function contract(name: string): Uint8Array {
   return bytes
 }
 const read = new Map<string, Uint8Array>()
-
+/** All that there are here: the crates that make themselves one with a macro of `crates/contract`. */
+export function contracts(): string[] {
+  const isOne = (folder: string) => /^contract::program/mu.test(readFileSync(join(folder, 'src/lib.rs'), 'utf8'))
+  const folders = [CRATES + 'obedient', ...['contracts', 'examples'].flatMap(kind => readdirSync(CRATES + kind).map(name => CRATES + kind + '/' + name))]
+  return folders.filter(isOne).map(folder => basename(folder))
+}

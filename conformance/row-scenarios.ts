@@ -1,4 +1,4 @@
-import { fromHex, toHex, TransitionIntent, type Named, type RowTerms } from '@chronolog-ledger/core'
+import { fromHex, toHex, type Named, type RowTerms } from '@chronolog-ledger/core'
 import { capture, hold, handBack, untilDay, DAY_MS, type LayingInput, type RowFrom, type Signer, type Taking } from '@chronolog-ledger/kit'
 import { world } from './ledger-scenarios.js'
 import { alice, bob, carol, dave, destroy, encode, fixed, has, make, random, Scenario, SIGNERS, tell, times, type Draft, type Of, type Plan, type Random } from './ledger-fixtures.js'
@@ -18,7 +18,7 @@ const UNSAID = fixed(0)
 const take = (row: Uint8Array, amount: bigint, by: Signer, to = by): Taking => ({ from: { rowId: row, resourceId: UNSAID }, amount, by: by.principalId, to: to.principalId })
 
 function shapes(): Scenario {
-  const w = world(), s = new Scenario('the form of rows', w.genesis), malformed = 'row:malformed@1', unread = 'codec:invalid_cbor@0', over = 'bounds:exceeded@1'
+  const w = world(), s = new Scenario('the form of rows', w.genesis), malformed = 'row:malformed@1', unread = 'codec:invalid_cbor@1', over = 'bounds:exceeded@1'
   const send: Plan = { takes: [give(alice, w.usd, 10n, bob)] }, first = { kind: 'ask' as const, index: 0 }, asks = [tell(null)]
   const sale = (more: Partial<RowTerms>): Plan => ({ takes: [give(alice, w.usd, 10n, alice, { terms: terms(w.gold, 1n, more), form: null })] })
   const bad = (name: string, plan: Plan, code = malformed, edit?: (b: Draft) => void) => s.run(name, plan, code, edit ? { edit } : {})
@@ -40,7 +40,7 @@ function shapes(): Scenario {
   bad('17 wants', send, over, b => { b.wants = times(17, () => ({ to: alice.principalId, of: w.gold.resourceId, amount: 1n, form: null })) })
   // Nothing here writes these, so the bytes of a good one are changed
   const wrong = (name: string, good: Partial<RowTerms>, from: string, to: string) => {
-    const parts = toHex(TransitionIntent.encode(s.signed(sale(good)))).split(from)
+    const parts = toHex(s.payloadOf(s.signed(sale(good)))).split(from)
     if (parts.length !== 2) throw new Error(name)
     s.add(name, fromHex(parts.join(to)), unread)
   }

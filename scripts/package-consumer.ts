@@ -1,24 +1,24 @@
-/** What `scripts/package.ts` runs against the packed archive alone: a payment, a contract, the program a log takes and every entry. */
-import { encodeBalance, fromHex, LEDGER_DOMAIN, ledgerConfig, LedgerSession, Payload, toHex, Transaction } from '@chronolog/ledger'
+/** What `scripts/package.ts` runs against the packed archive alone: a payment, a contract, the programs a log takes and every entry. */
+import { contentRef, encodeBalance, fromHex, LEDGER_DOMAIN, LedgerSession, rulesConfig, toHex } from '@chronolog/ledger'
 import { ESCROW_RIGHTS, rightKey, byRight, escrow, pay, setAside } from '@chronolog/ledger/kit'
-import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerProgram, openLedger, members, ResultChecker } from '@chronolog/ledger/node'
+import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerPrograms, openLedger, members, ResultChecker } from '@chronolog/ledger/node'
 import {
-  balanceKey, boundOf, enter, entered, firstFalseStep, History, isSo, LedgerState, markKey, rowKey, rulesOf, stateKey, stepEntered, stepLeaf, topic,
-  type Entered, type HeldStep, type Outcome, type Row, type RowKey, type ShownFinding,
+  balanceKey, boundOf, firstFalseStep, History, isSo, LedgerState, markKey, rowKey, rulesOf, stateKey, stepLeaf, topic,
+  type Entered, type HeldStep, type Outcome, type Row, type RowKey,
 } from '@chronolog/ledger/program'
 import { ledgerClient } from '@chronolog/ledger/page'
 import { ledgerExtension } from '@chronolog/ledger/worker'
 import { TEST_LEDGER, TestLedger, testSigner } from '@chronolog/ledger/testing'
 
 const need = (ok: unknown, what: string) => { if (!ok) throw new Error('consumer: ' + what) }
-const [alice, bob] = [testSigner('alice'), testSigner('bob')], { id: account, bytes } = loadContract('account')
-const usd = new TestLedger([alice, bob]).asset(alice, 'usd'), ledger = new TestLedger([alice, bob], { programs: [bytes], assets: [usd], accounts: [{ owner: alice.principalId, resourceId: usd.resourceId, amount: 10n }] }, TEST_LEDGER), send = (amount: bigint) => pay({ from: alice.principalId, to: bob.principalId, resourceId: usd.resourceId, amount })
+const [alice, bob] = [testSigner('alice'), testSigner('bob')], { id: account } = loadContract('account')
+const usd = new TestLedger([alice, bob]).asset(alice, 'usd'), ledger = new TestLedger([alice, bob], { assets: [usd], accounts: [{ owner: alice.principalId, resourceId: usd.resourceId, amount: 10n }] }, TEST_LEDGER), send = (amount: bigint) => pay({ from: alice.principalId, to: bob.principalId, resourceId: usd.resourceId, amount })
 ledger.apply(send(3n))
 need(ledger.outcome(send(8n)) === 'row:too_little', 'an account pays what it does not have')
 need(ledger.balance(bob, usd) === 3n, 'a payment changed nothing')
 // A contract
 const price = { resourceId: usd.resourceId, amount: 5n }, [locked] = ledger.apply(escrow(account, alice.principalId, { buyer: alice.principalId, seller: bob.principalId, ...price, deadlineMs: 1_000_000n, document: fromHex('ab'.repeat(32)) })) as [Uint8Array]
-ledger.apply(pay({ from: byRight({ thing: locked, program: account }, { signers: [alice.principalId] }, usd.resourceId, [ESCROW_RIGHTS.release]), to: bob.principalId, ...price }))
+ledger.apply(pay({ from: byRight({ thing: locked, program: account }, { signers: [alice.principalId] }, usd.resourceId, ESCROW_RIGHTS.release), to: bob.principalId, ...price }))
 need(ledger.state.said(locked, rightKey(ESCROW_RIGHTS.release)), 'the escrow says nothing')
 need(ledger.balance(bob, usd) === 8n, 'the escrow did not pay the seller')
 // @ts-expect-error the types must be the real ones and not `any`
@@ -28,27 +28,26 @@ void wrong
 // Public `@chronolog/ledger/program` (and `/node` re-export): LedgerState, boundOf, rulesOf
 const key: RowKey = balanceKey(alice.principalId, usd.resourceId)
 const initialRow: Row = [...key, encodeBalance(42n)]
-const directState = LedgerState.from(TEST_LEDGER.domainId, [initialRow])
+const programs = await loadLedgerPrograms(), directRules = rulesOf(TEST_LEDGER, rulesConfig({ book: contentRef(programs.book), maxFuel: 800_000n }))
+const directState = LedgerState.from(directRules, [initialRow])
 need(directState.balance(alice.principalId, usd.resourceId) === 42n, 'LedgerState.from did not hold balance')
 need(NodeLedgerState === LedgerState, '/node must re-export LedgerState')
-const directRules = rulesOf(TEST_LEDGER, ledgerConfig({ maxFuel: 800_000n, programs: 'open', checkable: null }))
-const sampleTx = ledger.transaction(send(1n))
-const directBound = boundOf(directRules, Payload.encode({ transaction: Transaction.encode(sampleTx), evidence: [] }))
+const directBound = boundOf(directRules, ledger.sign(send(1n)).payload)
 need(directBound.fuel > 0n, 'boundOf did not return positive fuel')
-type _CheckProgramTypes = [Entered, HeldStep, Outcome, ShownFinding]
+type _CheckProgramTypes = [Entered, HeldStep, Outcome]
 const _checkTypes: _CheckProgramTypes | null = null
 void _checkTypes
 
-// The same rules on a log, as the program that its members run
+// The same rules on a log, as the programs that its members run
 const owner = createLogIdentity(), { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: Date.now(), ...members({ one: owner.publicKeyHex }), initialAuthority: admitAs(createLogIdentity().id, 'writer') })
 const replica = await openLedger({ genesis, identity: owner })
 await replica.session.ingestPeerEntries('authority', entries.map(e => e.entry), { keys: entries.flatMap(e => e.keys) })
 need(await replica.refusal() === 'LEDGER_UNBOUND', 'a log has a ledger that nobody made')
-await replica.bind(await loadLedgerProgram())
-need(await replica.refusal() === null && toHex((await replica.terms()).logId) === genesis.logId, 'the shipped program does not answer')
+await replica.bind(programs)
+need(await replica.refusal() === null && toHex((await replica.terms()).logId) === genesis.logId, 'the shipped programs do not answer')
 need([
   LedgerSession, ledgerClient, ledgerExtension, setAside, LEDGER_DOMAIN,
   checkProcessResult, ResultChecker,
-  rowKey, markKey, stateKey, topic, isSo, History, firstFalseStep, enter, entered, stepEntered, stepLeaf,
+  rowKey, markKey, stateKey, topic, isSo, History, firstFalseStep, stepLeaf,
 ].every(Boolean), 'an entry is empty')
 console.log('consumer: a payment, a refused one, an escrow, /program exports and a ledger on a log ran from the archive')

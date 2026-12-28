@@ -5,11 +5,12 @@
 //! less than their rows say, and everybody can take their own back. `conformance/row-scenarios.ts` compares the two.
 use crate::cbor::{Cbor, Malformed, Read, Reader};
 use crate::ids::{asset_principal, thing_id, Amount, Id};
-use crate::state::{require, OrRefuse, Rule, State};
+use crate::state::{refuse, require, OrRefuse, Rule, State};
 use crate::supply::{self, Definitions, Supply};
-use crate::types::Order;
+use crate::types::Deal;
 use crate::{choice, record};
 use alloc::{collections::BTreeMap, vec::Vec};
+use book_strike::{Lot, Move, Struck};
 
 pub const MAX_ROWS: usize = 32;
 pub const MAX_TAKES: usize = 32;
@@ -166,11 +167,9 @@ pub fn standing_ok(st: &StandingSpec) -> bool {
     st.period_ms >= MIN_STANDING_PERIOD_MS && st.per_period > Amount::ZERO && st.per_period.is_u128()
 }
 impl StandingSpec {
-    /// Once somebody has drawn at `now`: next at the start of the period after the one `now` is in. What wasn't drawn before doesn't add up, or whoever
-    /// waits, or a first day long past, would have it all at once.
+    /// Once somebody has drawn at `now`: next at the start of the period after the one `now` is in.
     pub fn after(&self, now: u64) -> Self {
-        let begun = now.saturating_sub(self.next_ms) / self.period_ms.max(1);
-        Self { next_ms: self.next_ms.saturating_add(self.period_ms.saturating_mul(begun.saturating_add(1))), ..self.clone() }
+        Self { next_ms: book_strike::standing_after(self.next_ms, self.period_ms, now), ..self.clone() }
     }
 }
 /// Whether an optional lane count is well formed (`None`, or `2..=64`).
@@ -188,7 +187,7 @@ pub fn lane_amounts(n: u128, per: Option<Piece>, lanes: u32) -> Vec<(u32, u128)>
 }
 
 /// Stage 1: every source once, and every take and want of something.
-pub fn check_shapes(b: &Order) -> Rule<()> {
+pub fn check_shapes(b: &Deal) -> Rule<()> {
     let some = |n: &Amount| *n > Amount::ZERO && n.is_u128();
     let begins = |i: u32| b.asks.get(i as usize).is_some_and(|x| x.thing.is_none());
     let named = |n: &Option<Named>| match n {
@@ -259,7 +258,7 @@ impl To {
     }
 }
 /// Its takes, once their form is right.
-pub fn takes(b: &Order, tx: &Id) -> Vec<Go> {
+pub fn takes(b: &Deal, tx: &Id) -> Vec<Go> {
     let named = |n: &Option<Named>| match n {
         Some(Named::Ask { index }) => Some(Named::One { id: thing_id(tx, *index) }),
         n => n.clone(),
@@ -286,7 +285,7 @@ pub fn takes(b: &Order, tx: &Id) -> Vec<Go> {
     b.takes.iter().enumerate().map(go).collect()
 }
 /// The rows a transition takes from, as they are.
-pub fn load(state: &State, definitions: &Definitions, b: &Order, takes: &[Go]) -> Rule<Vec<Row>> {
+pub fn load(state: &State, definitions: &Definitions, b: &Deal, takes: &[Go]) -> Rule<Vec<Row>> {
     let of = |source: &Source| match source {
         Source::Supply { unit, resource_id } => supply::unmade(state, definitions, &Supply { resource_id: *resource_id, unit: *unit }),
         Source::Balance { owner, resource_id } => Ok(Row { owner: *owner, what: *resource_id, n: state.balance(owner, resource_id)?.amount.low(), laid: None }),
@@ -320,32 +319,29 @@ pub struct Dealt {
 /// Judges a deal at `effective_time_ms`. That everybody in whose name something is taken said so, somebody else has looked at.
 pub fn deal(effective_time_ms: u64, rows: &[Row], wants: &[Want], takes: &[Go]) -> Rule<Dealt> {
     let today = day(effective_time_ms);
-    let mut left: Vec<u128> = rows.iter().map(|r| r.n).collect();
-    let mut used = alloc::vec![0u128; rows.len()];
+    let lots: Vec<Lot> = rows.iter().map(|r| Lot { n: r.n, limit: r.standing().map(|s| s.per_period.low()) }).collect();
+    let mut moves = Vec::with_capacity(takes.len());
+    for t in takes {
+        let to = t.to.owner();
+        let row = rows.get(t.row).or_refuse("row:malformed")?;
+        let (own, to_owner) = (row.owned_by(today, &t.by), to == row.owner);
+        // A standing order isn't drawn from before its time, though it may be handed back
+        let due = to_owner || row.standing().is_none_or(|s| s.next_ms <= effective_time_ms);
+        moves.push(Move { row: t.row, n: t.n, own, to_owner, allowed: own || due && row.lets(today, t, &to) });
+    }
+    let (left, used) = match book_strike::strike_moves(&lots, &moves) {
+        Struck::Done(left, used) => (left, used),
+        Struck::NotAllowed => return refuse("row:not_allowed"),
+        Struck::TooLittle => return refuse("row:too_little"),
+    };
     let (mut landed, mut paid) = (Vec::with_capacity(takes.len()), Paid::default());
     for t in takes {
-        let (at, n, to) = (t.row, t.n, t.to.owner());
-        let row = rows.get(at).or_refuse("row:malformed")?;
-        let own = row.owned_by(today, &t.by);
-        require(own || row.lets(today, t, &to), "row:not_allowed")?;
-        if !own && to != row.owner {
-            if let Some(st) = row.laid.as_ref().and_then(|l| l.standing.as_ref()) {
-                require(effective_time_ms >= st.next_ms, "row:not_allowed")?;
-                let next_used = used[at].checked_add(n).or_refuse("row:not_allowed")?;
-                require(next_used <= st.per_period.low(), "row:not_allowed")?;
-            }
+        let (row, to) = (&rows[t.row], t.to.owner());
+        if let Some(form) = form_of(t.laid.as_ref()).filter(|_| to != row.owner) {
+            paid.add(to, row.what, form, Some(t.n));
         }
-        left[at] = left[at].checked_sub(n).or_refuse("row:too_little")?;
-        if to != row.owner {
-            if !own {
-                used[at] += n; // no more than was in the row
-            }
-            if let Some(form) = form_of(t.laid.as_ref()) {
-                paid.add(to, row.what, form, Some(n));
-            }
-        }
-        let laid = t.laid.as_ref().map(|l| l.filled(today, &row.owner, n));
-        landed.push(Row { owner: to, what: row.what, n, laid });
+        let laid = t.laid.as_ref().map(|l| l.filled(today, &row.owner, t.n));
+        landed.push(Row { owner: to, what: row.what, n: t.n, laid });
     }
     let mut due = Paid::default();
     for (row, used) in rows.iter().zip(&used).filter(|(_, used)| **used > 0) {
@@ -356,8 +352,15 @@ pub fn deal(effective_time_ms: u64, rows: &[Row], wants: &[Want], takes: &[Go]) 
     for w in wants {
         due.add(w.to, w.of, w.form.as_ref(), Some(w.n.low()));
     }
-    let covered = |(what, n): (_, &Option<u128>)| *n == Some(0) || n.is_some_and(|n| paid.0.get(what).is_some_and(|got| got.is_some_and(|got| got >= n)));
-    require(due.0.iter().all(covered), "row:underpaid")?;
+    let obligations: Vec<book_strike::Obligation> = due
+        .0
+        .iter()
+        .map(|(what, d)| {
+            let p = paid.0.get(what).copied().unwrap_or(Some(0));
+            book_strike::Obligation { due_ok: d.is_some(), due: d.unwrap_or(0), paid_ok: p.is_some(), paid: p.unwrap_or(0) }
+        })
+        .collect();
+    require(book_strike::all_covered(&obligations), "row:underpaid")?;
     let advanced = used.into_iter().map(|u| u > 0).collect();
     Ok(Dealt { left, advanced, rows: landed })
 }
@@ -381,6 +384,9 @@ fn form_of(laid: Option<&Laid>) -> Option<Option<&Terms>> {
 }
 
 impl Row {
+    fn standing(&self) -> Option<&StandingSpec> {
+        self.laid.as_ref()?.standing.as_ref()
+    }
     /// As its topic keeps it with so much in it, if it was laid.
     pub fn lying(&self, n: u128) -> Option<Lying> {
         self.lying_drawn(n, None)
@@ -396,7 +402,8 @@ impl Row {
     }
     /// Whether they take it as its owner: at any time, or once the day has come up to which they bound it. No terms hold them.
     fn owned_by(&self, today: u64, who: &Id) -> bool {
-        self.owner == *who && self.laid.as_ref().is_none_or(|l| !l.terms.bound || l.terms.until.reached(today))
+        let (bound, reached) = self.laid.as_ref().map_or((false, true), |l| (l.terms.bound, l.terms.until.reached(today)));
+        book_strike::owned_by(self.owner == *who, bound, reached)
     }
     /// Whether its owner gave it out of their hands until a day that hasn't come: only those whom its terms name can take it.
     pub fn is_bound(&self, today: u64) -> bool {
@@ -407,12 +414,12 @@ impl Row {
     fn lets(&self, today: u64, t: &Go, to: &Id) -> bool {
         let Some(Laid { terms, .. }) = &self.laid else { return false };
         let back = *to == self.owner;
-        let by = match &terms.by {
-            None => !back,
-            Some(named) => named.is(&t.by),
+        let (by_any, by_matches) = match &terms.by {
+            None => (true, false),
+            Some(named) => (false, named.is(&t.by)),
         };
-        let only = terms.only.as_ref().is_none_or(|named| named.is(to)) || back;
-        t.laid.is_none() && by && only && terms.from <= today && !terms.until.reached(today)
+        let only_ok = terms.only.as_ref().is_none_or(|named| named.is(to));
+        book_strike::lets_take(today, terms.from, terms.until.reached(today), by_matches, by_any, only_ok, back, t.laid.is_some())
     }
 }
 impl Named {
@@ -438,16 +445,13 @@ impl Until {
 impl Terms {
     /// What the owner is due for `n` of a row of `all`: `least` for each piece, and for a begun one too.
     fn price(&self, all: u128, n: u128) -> Option<u128> {
-        // A piece larger than all there can be is begun and never whole
-        let pieces = match self.per {
-            Some(Piece(per)) if per.is_u128() => n.div_ceil(per.low()),
-            Some(_) => u128::from(n > 0),
-            None => n.div_ceil(all),
+        let per = match self.per {
+            Some(Piece(per)) if per.is_u128() => Some(per.low()),
+            Some(_) => return Some(self.least).filter(Amount::is_u128).map(|l| if n > 0 { l.low() } else { 0 }),
+            None => None,
         };
-        if pieces == 0 || self.least == Amount::ZERO {
-            return Some(0);
-        }
-        Some(self.least).filter(Amount::is_u128)?.low().checked_mul(pieces)
+        let least = Some(self.least).filter(Amount::is_u128)?.low();
+        book_strike::piece_price(all, per, least, n)
     }
 }
 impl Laid {

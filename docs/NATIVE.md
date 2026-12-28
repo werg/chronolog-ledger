@@ -1,6 +1,6 @@
 # What is still bolted on, and what takes its place
 
-Status: 26 December 2026. Since then done, and gone from the list: the certificate format for other ledgers (rows 3 and 4; [Spec 06 §1](specs/06-COMPOSITION-AND-MINIMAL-CORE.md)), and running any program that a log binds (row 9). A list to work from. Each part goes in the commit that brings what replaces it; nothing is kept beside it.
+Status: 26 December 2026. Since then done, and gone from the list: the certificate format for other ledgers (rows 3 and 4; [Spec 06 §1](specs/06-COMPOSITION-AND-MINIMAL-CORE.md)), running any program that a log binds (row 9), and one signature for a payment (row 8). A list to work from. Each part goes in the commit that brings what replaces it; nothing is kept beside it.
 
 The ledger is meant to be a topic of a log like any other, with rules that are content of the log. Where it has a way of its own for something every topic needs, that way goes, and what is missing is built in Chronolog or Tendriller.
 
@@ -11,7 +11,6 @@ The ledger is meant to be a topic of a log like any other, with rules that are c
 | 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§3) | A release of Chronolog with its `browser-seat` module (written, not released), and a way for the committee's frames through a page's connection |
 | 6 | The members who order and the voters who govern are two lists | One vote an account ([10-MEMBER-CONSENSUS.md](specs/10-MEMBER-CONSENSUS.md) §2) | A row in Chronolog's authority |
 | 7 | Whoever ran the log could stop somebody's money by its roles and a list of revoked keys | Gone. The log's authority decides nothing in the ledger. Several devices, helpers and offices are an `account` ([Spec 04 §7](specs/04-PROGRAMS.md)) | Nothing |
-| 8 | A payment is signed twice: the intent, and the fact around it | An entry that no carrier signs. The program says from its bytes which signatures make it valid | Batch programs |
 
 **What stays of its own, and why.** Rows and their terms, since the kernel has to look after them whatever programs say. The intent, since several people can sign one, and a vault elsewhere must be able to judge it without the log. The question period of checked vaults, which becomes one kind of evidence for everybody (`stood`).
 
@@ -39,7 +38,7 @@ export const topics = {
 - live queries, `balances`, `rows`, `history`, which tell the page when their result changes, and say of each row whether it is final;
 - SQL to read, in the same database as the page's other tables, so that "who paid for lunch" is a join of names and payments. The tables are made from the state and can be made again at any time. Nothing is decided by them.
 
-**What `ledger/read/1` answers** is in [Spec 05 §5](specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md). Every question takes a list, so that a screen is one call, and is asked on a root that the host chooses: the final one, or the view with this device's own pending writes.
+**What `ledger/book/1` and `ledger/rules/1` answer** is in [Spec 05 §5](specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md). Every question takes a list, so that a screen is one call, and is asked on a root that the host chooses: the final one, or the view with this device's own pending writes.
 
 **Lists come as named rows, `ledger/rows/1`.** `changes` gives raw rows, and a client that decodes those depends on the layout again. So the module turns each changed row into a named one: which table, the key's parts, the value decoded, and the labels it is filed under. One of them is *named*: each 32-byte value in the state of a contract or in the terms of a row. It finds everything open that concerns a person, for any contract, also one the module has never seen. It may find too much, and the client reads the terms anyway.
 

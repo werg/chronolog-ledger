@@ -1,19 +1,19 @@
 import { expect, it } from 'vitest'
 import { fromHex, toHex, utf8 } from '@chronolog-ledger/core'
-import { asset, Desk, DESK_KEY, forDays, type Job, jobsDone, keySigner, newDesk, openJobKey, openJobs, orderJob, paidFor, signTransition, type IntentPlan } from '@chronolog-ledger/kit'
+import { asset, Desk, DESK_KEY, forDays, type Job, jobsDone, keySigner, newDesk, openJobKey, openJobs, orderJob, paidFor, type IntentPlan } from '@chronolog-ledger/kit'
 import { loadContract } from './content.js'
 import { BFT, onceNo, openLog } from './ordered.fixture.js'
-import { beginning, enter, genesisOf } from './testing.js'
+import { beginning, enter, genesisOf, signed } from './testing.js'
 
 it('lets a service that was away find what it is to do, and do it once it is final', async () => {
   const { net, clock, alice, bob, a, b, ref, start } = await openLog(BFT), [from, service] = [keySigner(alice), keySigner(bob)], { bytes, id } = loadContract('jobs')
   const usd = asset(ref, service.principalId, { name: 'usd' })
-  await start(genesisOf({ assets: [usd], programs: [bytes], accounts: [{ owner: from.principalId, resourceId: usd.resourceId, amount: 100n }] }))
+  await start(genesisOf({ assets: [usd], accounts: [{ owner: from.principalId, resourceId: usd.resourceId, amount: 100n }] }), undefined, {}, 0, [bytes])
   let n = 0
   const sent = async (on: typeof a, who: typeof from, plan: IntentPlan) => {
-    const signed = signTransition({ ...ref, author: on.author }, { ...plan, once: { id: onceNo(++n) } }, [who])
-    expect((await enter(on, signed, { commandId: `n-${n}`, authorTimeMs: ++clock.t })).outcome).toBe('accepted')
-    return signed
+    const entry = await signed(on, { ...plan, once: { id: onceNo(++n) } }, [who])
+    expect((await enter(on, entry, { commandId: `n-${n}`, authorTimeMs: ++clock.t })).outcome).toBe('accepted')
+    return entry
   }
   const desk = beginning(await sent(a, from, newDesk(id, service.principalId)))
   await sent(a, from, orderJob(desk, Desk.decode((await a.state(desk.thing, DESK_KEY))!), { from: from.principalId, what: utf8('to account 7'), pays: { sum: { resourceId: usd.resourceId, amount: 60n }, until: forDays(7) } }))

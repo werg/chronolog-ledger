@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { onceId, toHex } from '@chronolog-ledger/core'
-import { asset, burn, defineAsset, issue, pay, payAll, signIntent, unitOf } from './index.js'
+import { asset, burn, defineAsset, issue, pay, payAll, unitOf } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dave = testSigner('dave'), all = [alice, bob, carol, dave]
@@ -23,8 +23,8 @@ describe('accounts', () => {
     expect(balances()).toEqual([70n, 30n, 0n, 0n])
     expect(l.outcome(send(71n))).toBe(LITTLE)
     // The same with another's signature in place of hers
-    const t = l.transaction(send(1n)), body = { ...t.intent.body, signers: [b] }
-    expect(l.run({ ...t, intent: signIntent({ ...body, once: { ...body.once, at: b } }, all) }).code).toBe('intent:no_say')
+    const { deal } = l.draw(send(1n))
+    expect(l.enters({ deal: { ...deal, signers: [b], once: { ...deal.once, at: b } } })).toBe('intent:no_say')
     // One after the other in one transaction, and all or none
     const split = (...n: bigint[]) => payAll(a, n.map((x, i) => ({ ...send(x).takes![0]!, resourceId: world().ku.resourceId, amount: x, to: [b, c, d][i]! })))
     expect(l.outcome(split(30n, 30n, 11n))).toBe(LITTLE)

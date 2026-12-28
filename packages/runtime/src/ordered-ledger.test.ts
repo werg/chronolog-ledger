@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { balanceRowPath, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { ESCROW_RIGHTS, keySigner, rightKey, signTransition } from '@chronolog-ledger/kit'
+import { ESCROW_RIGHTS, keySigner, rightKey, type IntentPlan } from '@chronolog-ledger/kit'
 import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
 import { checkShown } from '@chronolog/peer-session/shown'
 import {
   createLogIdentity, exportRecord, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, type LedgerSession, showsOf,
 } from './index.js'
 import { BFT, COMMITTEES, head, height, KINDS, ONE, onceNo, openLog, setup, showFrom, QUIET, withoutReplica, type Kind } from './ordered.fixture.js'
-import { beginning, enter, genesisOf, purchase } from './testing.js'
+import { beginning, enter, genesisOf, purchase, signed } from './testing.js'
 
 /** Whose word stands for this log's states: its owner's, or where the members govern it, theirs. */
 const stateSigners = (kind: Kind, owner: LedgerSession, members: readonly LedgerSession[]) => kind === BFT ? members : [owner]
@@ -97,11 +97,11 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
   it('shows what others act on as final once it is settled, on every replica', async () => {
     const { net, clock, alice, bob, a, all, ref, start } = await openLog(kind), buyer = keySigner(alice), seller = keySigner(bob)
     const p = purchase(ref, buyer, seller, { deadlineMs: BigInt(clock.t + 60_000) })
-    await start(genesisOf(p.start))
-    const sign = (plan: Parameters<typeof signTransition>[1], n: number) => signTransition({ ...ref, author: a.author }, { ...plan, once: { ...plan.once, id: onceNo(n) } }, [buyer, seller])
-    const lock = sign(p.lock(sha256(utf8('One desk for 100.'))), 1), escrow = beginning(lock)
+    await start(genesisOf(p.start), undefined, {}, 0, p.start.contracts)
+    const sign = (plan: IntentPlan, n: number) => signed(a, { ...plan, once: { ...plan.once, id: onceNo(n) } }, [buyer, seller])
+    const lock = await sign(p.lock(sha256(utf8('One desk for 100.'))), 1), escrow = beginning(lock)
     expect((await enter(a, lock, { commandId: 'fund', authorTimeMs: ++clock.t })).outcome).toBe('accepted')
-    expect((await enter(a, sign(p.release(escrow), 2), { commandId: 'release', authorTimeMs: ++clock.t })).outcome).toBe('accepted')
+    expect((await enter(a, await sign(p.release(escrow), 2), { commandId: 'release', authorTimeMs: ++clock.t })).outcome).toBe('accepted')
     const paid = { kind: 'state', thing: escrow.thing, rowKey: rightKey(ESCROW_RIGHTS.release) } as const
     expect((await a.readFinal(paid)).kind).toBe('pending')
     await net.settle()

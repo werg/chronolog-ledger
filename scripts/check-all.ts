@@ -193,7 +193,7 @@ const TLC_MODELS: readonly TlcModel[] = [
 ]
 
 /** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */
-const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'entry-seals', 'rust-parity', 'judge-parity', 'size-parity', 'work'].map(name => `conformance/${name}.test.ts`)
+const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'rust-parity', 'judge-parity', 'size-parity', 'work'].map(name => `conformance/${name}.test.ts`)
 
 const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 
@@ -394,7 +394,7 @@ async function checkRust(): Promise<string> {
 
 // --- contracts ---------------------------------------------------------------------------------
 async function checkContracts(): Promise<string> {
-  const proofs = ['contracts', 'examples'].flatMap(kind => readdirSync(join(root, 'crates', kind)).filter(name => existsSync(join(root, 'crates', kind, name, 'proof')))).sort()
+  const proofs = ['contracts', 'examples', 'book'].flatMap(kind => readdirSync(join(root, 'crates', kind)).filter(name => existsSync(join(root, 'crates', kind, name, 'proof'))).map(name => kind === 'book' ? `book_${name}` : name)).sort()
   const r = await run('scripts/contracts.sh', ['prove'], { threads: workers })
   const proved = [...r.out.matchAll(/^(\w+): (\d+) theorems$/gm)].map(x => x[1] ?? '').sort()
   if (r.status !== 0 || proofs.length === 0 || proved.join() !== proofs.join()) fail(`contracts\n${r.out.slice(-6000)}`)
@@ -502,7 +502,7 @@ const code = (): Promise<void>[] => {
   const built = buildModules()
   // The tests of the crates read what the suites write down for them too
   const remember = async (name: string, on: readonly string[], also: readonly string[], check: () => Promise<string>) => { ok(name, await passed.once(name, { on, also }, check)) }
-  const rust = () => remember('rust', [...below('crates', 'conformance', 'formal/lean')], [], checkRust), proofs = () => remember('contracts', below('crates', 'scripts/contracts.sh'), [env.AENEAS ?? '', env.AENEAS_LEAN ?? ''], checkContracts)
+  const rust = () => remember('rust', [...below('crates', 'conformance', 'formal/lean')], [], checkRust), proofs = () => remember('contracts', below('crates', 'scripts/contracts.sh', 'formal/lean/ChronologLedger/Rows.lean'), [env.AENEAS ?? '', env.AENEAS_LEAN ?? ''], checkContracts)
   return [remember('typecheck', files.filter(f => /\.[cm]?[jt]sx?$|\.json$/.test(f)), [CHRONOLOG], checkTypes), Promise.all([checkLean(), built]).then(checkTests), remember('wasm', below('crates', 'scripts/check-module.sh'), [], checkWasm), built.then(rust), built.then(proofs), checkSums()]
 }
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])

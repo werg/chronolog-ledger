@@ -1,0 +1,14 @@
+[package]
+name = "rules-oracle"
+version = "0.1.0"
+edition = "2021"
+description = "The rules + book + contract evaluator behind the Lean oracle's line format, for the conformance suites"
+
+[dependencies]
+book = { path = "../../book" }
+chronolog-tree = { workspace = true }
+rules = { path = ".." }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch", "deterministic"] }
+
+[dev-dependencies]
+contract = { path = "../../contract" }

@@ -7,7 +7,6 @@ import {
   type AuthorityAssertion, type BootCheckpoint, type DomainLogGenesis, type SequencePolicy, type SettlementPolicy, type TopicOptions,
 } from '@chronolog/peer-session'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
-import { modulesAsked } from '@chronolog-ledger/core'
 import { ContentAddressedStore, hashCasNode, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
 import { historyOf, takeHistory } from './history.js'
 import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
@@ -112,9 +111,9 @@ export interface LedgerSessionOptions {
 /** A replica this process holds itself; its peers get the entry when someone reconciles. */
 const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore): LedgerHost => ({
   session, genesis, cas,
-  async write(topic, input, { commandId, ...write }) {
+  async write(topic, { payload, content }, { commandId, ...write }) {
     const own = await session.ownEntryFor(commandId)
-    const factId = own?.entry.id ?? (await session.authorCommand({ topic, command: TRANSITION, input, content: modulesAsked(input), ...write, request: { id: commandId }, approved: true })).factId
+    const factId = own?.entry.id ?? (await session.authorCommand({ topic, command: TRANSITION, input: payload, content, ...write, request: { id: commandId }, approved: true })).factId
     await session.foldsHeld()
     return factId
   },

@@ -2,14 +2,14 @@ import { sha256, utf8 } from '@chronolog-ledger/core'
 import { beforeEach, expect, it } from 'vitest'
 import type { Asset } from './assets.js'
 import type { IntentPlan, Thing } from './intent.js'
-import { BOOK_KEY, carryProgram, collect, endSay, isReady, keepSay, leavePool, newPool, openPool, PoolBook, PoolTicket, proposeProgram, stopAsNamed, stopTrading, ticketKey, trade, type PoolLimit } from './market.js'
+import { BOOK_KEY, collect, endSay, isReady, keepSay, leavePool, newPool, openPool, PoolBook, PoolTicket, stopAsNamed, stopTrading, ticketKey, trade, type PoolLimit } from './market.js'
 import { pay } from './accounts.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
 const [alice, bob, carol, dan] = ['alice', 'bob', 'carol', 'dan'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId, DAY = 86_400_000n, name = (s: string) => sha256(utf8(s)), market = program('market')
-const LIMIT: PoolLimit = { days: 10, oneIn: 10, holdMs: 30n * DAY, stopMs: 3n * DAY, stopper: D, changer: null, noticeMs: 14n * DAY }
-const STOPPED = 'ask:no(5)', NO_SAY = 'ask:no(6)', NOT_YET = 'ask:no(7)', NOT_YOURS = 'ask:no(8)', MALFORMED = 'ask:no(2)'
+const LIMIT: PoolLimit = { days: 10, oneIn: 10, holdMs: 30n * DAY, stopMs: 3n * DAY, stopper: D }
+const STOPPED = 'no:5', NO_SAY = 'no:6', NOT_YET = 'no:7', NOT_YOURS = 'no:8', MALFORMED = 'no:2'
 
 let l: TestLedger, usd: Asset, art: Asset, share: Asset, pool: Thing
 const book = () => PoolBook.decode(l.state.said(pool.thing, BOOK_KEY)!)
@@ -27,7 +27,7 @@ beforeEach(() => {
   const first = new TestLedger([alice, bob, carol, dan])
   usd = first.asset(alice, 'usd'); art = first.asset(alice, 'art')
   const accounts = [A, B].flatMap(owner => [usd, art].map(({ resourceId }) => ({ owner, resourceId, amount: 10_000n })))
-  l = new TestLedger([alice, bob, carol, dan], { programs: [market.bytes], assets: [usd, art], accounts })
+  l = new TestLedger([alice, bob, carol, dan], { assets: [usd, art], accounts })
   l.now = 100n * DAY
   const [thing] = l.apply(newPool(market.id, A))
   pool = { thing: thing!, program: market.id }
@@ -122,38 +122,8 @@ it('is stopped by whoever is named, as seldom', () => {
   expect(l.outcome(stopAsNamed(pool, D))).toBe('accepted')
 })
 
-it('gets another program only after everybody could leave, and all who did have what is theirs', () => {
-  l.programs = 'open'
-  open({ ...LIMIT, changer: C })
-  const other = program('vesting').id, out = name('out'), carries = () => l.outcome(carryProgram(pool, A, program('vesting').bytes)), now = () => l.state.said(pool.thing, new Uint8Array())
-  expect([l.outcome(proposeProgram(pool, D, other)), carries()]).toEqual([NOT_YOURS, MALFORMED])
-  l.apply(proposeProgram(pool, C, other))
-  expect(book().limit!.next).toEqual({ dueMs: l.now + 25n * DAY, program: other })
-  l.now += 25n * DAY - 1n
-  expect(carries()).toBe(NOT_YET)
-  // Somebody leaves at the last moment: it waits until they have all of it, and then anybody carries it out
-  l.apply(leavePool(pool, book(), B, 300n, out))
-  l.now += 5n * DAY
-  expect(carries()).toBe(NOT_YET)
-  l.apply(fetches(out))
-  l.apply(stopAsNamed(pool, D))
-  expect(carries()).toBe(STOPPED)
-  l.now += 3n * DAY
-  l.apply(carryProgram(pool, A, program('vesting').bytes))
-  expect(now()).toEqual(other)
-})
-
-it('keeps its program if that is taken back, or if nobody may change it', () => {
-  l.programs = 'open'
-  open({ ...LIMIT, changer: C })
-  l.apply(proposeProgram(pool, C, program('vesting').id))
-  l.apply(proposeProgram(pool, C, null))
-  l.now += 60n * DAY
-  expect([book().limit!.next, l.outcome(carryProgram(pool, C, program('vesting').bytes))]).toEqual([null, MALFORMED])
-})
-
 it('has no limit unless its first owner wants one, and none that makes no sense', () => {
-  const odd: Partial<PoolLimit>[] = [{ days: 0 }, { days: 31 }, { stopMs: 0n }, { holdMs: LIMIT.stopMs }, { changer: D, noticeMs: 0n }]
+  const odd: Partial<PoolLimit>[] = [{ days: 0 }, { days: 31 }, { stopMs: 0n }, { holdMs: LIMIT.stopMs }]
   expect(odd.map(more => l.outcome(put({ ...LIMIT, ...more })))).toEqual(odd.map(() => MALFORMED))
   open(null)
   l.apply(leavePool(pool, book(), B, 300n))

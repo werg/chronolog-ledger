@@ -1,31 +1,48 @@
-import { codec, utf8, type Of } from '@chronolog-ledger/core'
-import { accountOf, type Asking, type IntentPlan, type Party, type Speaking, type Thing } from '@chronolog-ledger/kit'
+import { codec, statementType, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
+import { accountOf, signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Speaking, type Thing } from '@chronolog-ledger/kit'
 
 /**
- * A fund's money, for which somebody's strategy trades (`crates/examples/fund`). The strategy is a program that is proved to keep the fund's law, joined with the
- * fund's own part (`docs/RATTLE.md`). It says what whoever brings something gets, and the law bounds that; whom the fund pays and who may take money out is the fund's.
+ * A fund's money, for which somebody's strategy trades (`crates/examples/fund`). The strategy is a program of its own below the fund: it says what whoever brings something
+ * gets. Whom the fund pays and who may take money out is the fund's. It can name a law that every strategy has to keep, and who checks that (`docs/RATTLE.md`).
  */
-const { choice, id, list, nullable, record, u32, u64 } = codec
-/** `of`: what the law calls ku, and corn. `owner`: who may take money out and change the strategy, a person or an account about which several decide. */
-export const FundTerms = record({ of: list(id), owner: id })
+const { choice, flag, id, list, nullable, record, u32, u64 } = codec
+/** What a strategy has to keep (Chronolog's `lawId`), and who says whether it does: more than `liars` of the `checkers`, which are in order. */
+export const FundLaw = record({ law: id, liars: u32, checkers: list(id) })
+export type FundLaw = Of<typeof FundLaw>
+/** `of`: what the law calls ku, and corn. `owner`: who may take money out and choose the strategy, a person or an account about which several decide. */
+export const FundTerms = record({ of: list(id), law: nullable(FundLaw), owner: id })
 export type FundTerms = Of<typeof FundTerms>
-export const FundWish = choice({ begin: { terms: FundTerms }, deal: { payee: id, side: u32, least: u64, brings: u64, note: u64 }, withdraw: { payee: id, side: u32, amount: u64 }, change: { program: id, laws: nullable(id) } })
+const FundWish = choice({
+  begin: { terms: FundTerms }, deal: { note: u64, side: u32, least: u64, payee: id, units: u32, brings: u64, program: id }, withdraw: { side: u32, payee: id, amount: u64 },
+  trades: { begins: flag, program: id }, under: { under: nullable(FundLaw) }, stop: { program: id },
+})
 export const FUND_KEY = utf8('fund')
-const asked = (at: Thing | { readonly thing: null; readonly program: Uint8Array }, wish: Of<typeof FundWish>, more: Partial<Asking> = {}): Asking => ({ ...at, input: FundWish.encode(wish), reads: [FUND_KEY], ...more })
 
-/** `laws`: with it only a program that enough checkers have admitted under that law can ever trade for the fund. */
-export const newFund = (program: Uint8Array, laws: Uint8Array | null, terms: FundTerms, by: Uint8Array): IntentPlan =>
-  ({ asks: [asked({ thing: null, program }, { kind: 'begin', terms }, { laws })], signers: [by] })
-/** Bring `brings` of one asset for at least `least` of the other. `note`: a number that the strategy may go by. */
-export function dealWithFund(at: Thing, laws: Uint8Array | null, terms: FundTerms, by: Party, side: 0 | 1, brings: bigint, least: bigint, note = 0n): IntentPlan {
-  const who = accountOf(by)
-  return { asks: [asked(at, { kind: 'deal', payee: who, side, least, brings, note }, { laws, rows: terms.of.map(resourceId => ({ owner: at.thing, resourceId })), pays: terms.of.map(of => ({ of, to: who })) })],
-    takes: brings ? [{ from: { owner: who, resourceId: terms.of[side]! }, amount: brings, to: at.thing, by }] : [], wants: least ? [{ by, of: terms.of[1 - side]!, amount: least }] : [] }
+const asked = (at: Thing | { readonly thing: null; readonly program: Uint8Array }, wish: Of<typeof FundWish>, more: Partial<Asking> = {}): Asking => ({ ...at, input: FundWish.encode(wish), ...more })
+const wordOf = (by: Speaking): Partial<Asking> => ({ signers: by.signers ?? [], after: by.accounts ?? [] })
+const mine = (at: Thing, terms: FundTerms) => terms.of.map(resourceId => ({ owner: at.thing, resourceId }))
+
+export const newFund = (program: Uint8Array, terms: FundTerms, by: Uint8Array): IntentPlan => ({ asks: [asked({ thing: null, program }, { kind: 'begin', terms })], signers: [by] })
+/** Have this strategy trade. `begins`: for the first time in this fund. `word`: of the fund's checkers (`keepsLaw`), if it has a law. */
+export const letTrade = (at: Thing, by: Speaking, program: Uint8Array, { begins = true, word }: { readonly begins?: boolean; readonly word?: SignedStatement } = {}): IntentPlan =>
+  ({ asks: [asked(at, { kind: 'trades', begins, program }, { ...wordOf(by), content: begins ? [program] : [] })], statements: word ? [word] : [] })
+/** Another law from now on, or none. Nothing trades until a strategy is chosen again. */
+export const putUnder = (at: Thing, by: Speaking, law: FundLaw | null): IntentPlan => ({ asks: [asked(at, { kind: 'under', under: law }, wordOf(by))] })
+/** Bring `brings` of one asset for at least `least` of the other. `note`: a number that the strategy may go by. `units`: what it may take of the entry's fuel. */
+export function dealWithFund(at: Thing, terms: FundTerms, program: Uint8Array, by: Party, side: 0 | 1, brings: bigint, least: bigint, { note = 0n, units = 400 } = {}): IntentPlan {
+  const payee = accountOf(by)
+  return { asks: [asked(at, { kind: 'deal', note, side, least, payee, units, brings, program }, { rows: mine(at, terms), pays: terms.of.map(of => ({ of, to: payee })), content: [program] })],
+    takes: brings ? [{ from: { owner: payee, resourceId: terms.of[side]! }, amount: brings, to: at.thing, by }] : [], wants: least ? [{ by, of: terms.of[1 - side]!, amount: least }] : [] }
 }
-export function withdrawFromFund(at: Thing, laws: Uint8Array | null, terms: FundTerms, by: Speaking, side: 0 | 1, amount: bigint, payee: Uint8Array): IntentPlan {
-  const of = terms.of[side]!
-  return { asks: [asked(at, { kind: 'withdraw', payee, side, amount }, { laws, rows: [{ owner: at.thing, resourceId: of }], pays: [{ of, to: payee }], signers: by.signers ?? [], after: by.accounts ?? [] })] }
-}
-/** Another strategy from now on, whose module (`bytes`) the entry brings. `next`: other laws, which it has to be let in under (Spec 17 §8). Then it may also be the strategy that is there. */
-export const changeStrategy = (at: Thing, laws: Uint8Array | null, by: Speaking, program: { readonly id: Uint8Array; readonly bytes: Uint8Array }, next: Uint8Array | null = null): IntentPlan =>
-  ({ asks: [asked(at, { kind: 'change', program: program.id, laws: next }, { laws, nextLaws: next, signers: by.signers ?? [], after: by.accounts ?? [] })], programs: [program.bytes] })
+export const withdrawFromFund = (at: Thing, terms: FundTerms, by: Speaking, side: 0 | 1, amount: bigint, payee: Uint8Array): IntentPlan =>
+  ({ asks: [asked(at, { kind: 'withdraw', side, payee, amount }, { ...wordOf(by), rows: [mine(at, terms)[side]!], pays: [{ of: terms.of[side]!, to: payee }] })] })
+
+/** What a checker's run came to: which program and proof it was about, and the marks that nobody knows who hasn't run it. */
+export interface Checked { readonly module: Uint8Array; readonly proof: Uint8Array; readonly marks: Uint8Array }
+const Keeps = record({ law: id, marks: id, proof: id, program: id }), Breaks = record({ law: id, program: id })
+/** The word of checkers who ran the check themselves. They sign one statement, so all of them had the same marks. */
+export const keepsLaw = (ledger: LedgerId, law: Uint8Array, { module, proof, marks }: Checked, checkers: readonly Signer[]): SignedStatement =>
+  signStatement(ledger, statementType('chronolog-ledger/example/keeps-law/v1'), Keeps, { law, marks, proof, program: module }, checkers)
+/** Stop a strategy that breaks the law after all, for good. Anybody may enter it. */
+export const stopStrategy = (at: Thing, ledger: LedgerId, law: Uint8Array, program: Uint8Array, checkers: readonly Signer[], by: Uint8Array): IntentPlan =>
+  ({ asks: [asked(at, { kind: 'stop', program })], signers: [by], statements: [signStatement(ledger, statementType('chronolog-ledger/example/breaks-law/v1'), Breaks, { law, program }, checkers)] })

@@ -1,6 +1,6 @@
 # @chronolog/ledger
 
-A resource ledger that runs as a program on a [Chronolog](https://www.npmjs.com/package/@chronolog/peer-session) log. It holds money, unique items, permissions and contracts. Every member of the log checks every transaction, and the log decides in which order they count and when they are final.
+A resource ledger that runs as programs on a [Chronolog](https://www.npmjs.com/package/@chronolog/peer-session) log. It holds money, unique items, permissions and contracts. Every member of the log checks every entry, and the log decides in which order they count and when they are final.
 
 **Not for real money yet.** Until an outside review, use it for tests and for points among people who trust each other.
 
@@ -11,9 +11,9 @@ A resource ledger that runs as a program on a [Chronolog](https://www.npmjs.com/
 | `@chronolog/ledger/page` | the client for a page's own code |
 | `@chronolog/ledger/worker` | the ledger in a page's Worker |
 | `@chronolog/ledger/approval` | transactions in the approval window (`transactionKind`), for whoever serves one |
-| `@chronolog/ledger/node` | replicas without a host, committees, process-result checkers, and the program as bytes (`loadLedgerProgram`) |
+| `@chronolog/ledger/node` | replicas without a host, committees, process-result checkers, and the programs as bytes (`loadLedgerPrograms`) |
 | `@chronolog/ledger/program` | in-memory `LedgerState`, step `History`/`firstFalseStep` and `boundOf`/`rulesOf` |
-| `@chronolog/ledger/ledger.wasm` | the ledger's program, as the log binds it |
+| `@chronolog/ledger/rules.wasm`, `book.wasm` | the ledger's rules, as the log binds them, and its money book, which the rules ask |
 | `@chronolog/ledger/contracts/*.wasm` | the contracts that the kit has words for. |
 | `@chronolog/ledger/testing` | ledgers in memory, for tests |
 

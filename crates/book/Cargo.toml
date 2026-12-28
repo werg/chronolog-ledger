@@ -5,3 +5,4 @@ edition = "2021"
 description = "The money book: what people have, and that nothing of it is made, lost or moved without its owner's word"
 
 [dependencies]
+book_strike = { path = "strike" }

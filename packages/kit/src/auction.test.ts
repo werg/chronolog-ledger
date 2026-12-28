@@ -27,7 +27,6 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     const tok = seed.asset(seller, 'tok')
     const usd = seed.asset(seller, 'usd')
     const ledger = new TestLedger(signers, {
-      programs: [auctionProg.bytes],
       assets: [tok, usd],
       accounts: [
         { owner: seller.principalId, resourceId: tok.resourceId, amount: 1_000n },
@@ -197,7 +196,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       maxPriceNum: 3n * AUCTION_PRICE_SCALE,
       quantity: 30n,
       salt: saltAlice,
-    }))).toBe('ask:no(4)')
+    }))).toBe('no:4')
 
     ledger.now = 6_000n
     // Wrong salt is refused (BAD_COMMITMENT = 9)
@@ -207,7 +206,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       maxPriceNum: 3n * AUCTION_PRICE_SCALE,
       quantity: 30n,
       salt: sha256(utf8('wrong-salt')),
-    }))).toBe('ask:no(9)')
+    }))).toBe('no:9')
 
     // Bob's deposit is insufficient for revealed price * qty (INSUFFICIENT_DEPOSIT = 10)
     expect(ledger.outcome(revealAuctionBid(at, {
@@ -216,7 +215,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       maxPriceNum: 2n * AUCTION_PRICE_SCALE,
       quantity: 50n,
       salt: saltBob,
-    }))).toBe('ask:no(10)')
+    }))).toBe('no:10')
 
     // Alice reveals validly
     ledger.apply(revealAuctionBid(at, {
@@ -227,7 +226,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       salt: saltAlice,
     }))
     // Whoever has no bid in the round has nothing to reveal (NO_BID = 14)
-    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: dave.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 1n, salt: saltAlice }))).toBe('ask:no(14)')
+    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: dave.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 1n, salt: saltAlice }))).toBe('no:14')
 
     ledger.now = 10_000n
     const roundBefore = AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
@@ -241,7 +240,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     expect(ledger.balance(seller, usd)).toBe(90n + 2n * FORFEIT)
     expect(ledger.balance(at.thing, tok)).toBe(0n)
     expect(ledger.balance(at.thing, usd)).toBe(0n)
-    expect(ledger.outcome(clearAuctionRound(at, roundId, roundBefore, seller.principalId))).toBe('ask:no(12)')
+    expect(ledger.outcome(clearAuctionRound(at, roundId, roundBefore, seller.principalId))).toBe('no:12')
   })
 
   it('sells nothing below the reserve, and a larger deposit takes the smallest one\'s place in a full round', () => {
@@ -250,7 +249,6 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     const seed = new TestLedger(signers)
     const [tok, usd] = [seed.asset(seller, 'tok'), seed.asset(seller, 'usd')]
     const ledger = new TestLedger(signers, {
-      programs: [auctionProg.bytes],
       assets: [tok, usd],
       accounts: [
         { owner: seller.principalId, resourceId: tok.resourceId, amount: 1_000n },
@@ -274,14 +272,14 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     }))
     crowd.forEach((who, i) => ledger.apply(bid(who, 1n, BigInt(i + 1))))
     expect(() => bid(alice, 1n, 1n, round().reservePrice)).toThrow('auction: nobody sells below 2000000')
-    expect(ledger.outcome(bid(alice, 1n, 1n))).toBe('ask:no(7)')
+    expect(ledger.outcome(bid(alice, 1n, 1n))).toBe('no:7')
     ledger.apply(bid(alice, 3n * AUCTION_PRICE_SCALE, 300n))
     expect(ledger.balance(crowd[0]!, usd)).toBe(1_000n)
     expect(round().bids).toHaveLength(AUCTION_MAX_BIDDERS)
 
     ledger.now = 6_000n
     // One unit of money for the whole lot was the point of crowding the round (BELOW_RESERVE = 13)
-    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: crowd[1]!.principalId, maxPriceNum: 1n, quantity: 100n, salt }))).toBe('ask:no(13)')
+    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: crowd[1]!.principalId, maxPriceNum: 1n, quantity: 100n, salt }))).toBe('no:13')
     ledger.apply(revealAuctionBid(at, { roundId, bidder: alice.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 100n, salt }))
     ledger.now = 9_000n
     ledger.apply(clearAuctionRound(at, roundId, round(), alice.principalId))

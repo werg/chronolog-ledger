@@ -21,8 +21,8 @@ class World {
   readonly vault: Thing; readonly claims: Thing
   constructor(limit = 1_000n, by?: Word) {
     const plain = new TestLedger(everybody), usd = this.usd = plain.asset(carol, 'usd')
-    this.home = new TestLedger(everybody, { programs: programs.map(p => p.bytes), assets: [usd], accounts: [{ owner: A, resourceId: usd.resourceId, amount: 5_000n }, { owner: B, resourceId: usd.resourceId, amount: 100n }] })
-    this.away = new TestLedger(everybody, { programs: programs.map(p => p.bytes) }, AWAY)
+    this.home = new TestLedger(everybody, { assets: [usd], accounts: [{ owner: A, resourceId: usd.resourceId, amount: 5_000n }, { owner: B, resourceId: usd.resourceId, amount: 100n }] })
+    this.away = new TestLedger(everybody, {}, AWAY)
     const [vault] = this.home.apply({ asks: [newVault(vaultProgram.id, { peer: peerOf(AWAY, by ?? sourceBy('away')), asset: usd.resourceId, limit, waitMs: 7n * DAY, founder: C })], signers: [C] })
     this.vault = { thing: vault!, program: vaultProgram.id }
     this.claim = claimAsset(AWAY, C, { name: 'usd at home', limit })
@@ -59,7 +59,7 @@ describe('a bridge', () => {
   })
   it('lets in what was deposited, and pays what was given back', () => {
     const w = new World()
-    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(1), from: A, to: B, amount: 1n }))).toBe('ask:no(4)')
+    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(1), from: A, to: B, amount: 1n }))).toBe('no:4')
     w.open()
     expect(isBridge({ ...TEST_LEDGER, vault: w.vault.thing, book: w.v }, { ...AWAY, claims: w.claims.thing, book: w.b })).toBe(true)
     w.pays(1, 600n)
@@ -75,40 +75,40 @@ describe('a bridge', () => {
     const row = w.atHome([stateKey(w.vault.thing, inKey(name(1)))])
     w.enters(1, 100n)
     both(w, 2_000n)
-    expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, row))).toBe('ask:no(2)')
-    expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, w.atHome([stateKey(w.vault.thing, inKey(name(1)))])))).toBe('ask:no(2)')
+    expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, row))).toBe('no:2')
+    expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, w.atHome([stateKey(w.vault.thing, inKey(name(1)))])))).toBe('no:2')
     w.leaves(1, 40n)
     w.home.apply(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)])))
-    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)])))).toBe('ask:no(2)')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)])))).toBe('no:2')
     // Neither end takes a row of its own kind of another thing, nor one that says something else
     const [other] = w.home.apply({ asks: [newVault(vaultProgram.id, { ...w.v, founder: A })], signers: [A] }), at = { thing: other!, program: vaultProgram.id }
     w.home.apply(answerFor(at, VaultBook.decode(w.home.state.said(other!, VAULT_KEY)!), w.v.claims!, { signers: [A] }))
     w.home.apply(deposit(at, w.v, { name: name(2), from: A, to: B, amount: 7n }))
-    expect(w.away.outcome(enterClaims(w.claims, w.b, name(2), B, w.atHome([stateKey(other!, inKey(name(2)))])))).toBe('ask:no(8)')
+    expect(w.away.outcome(enterClaims(w.claims, w.b, name(2), B, w.atHome([stateKey(other!, inKey(name(2)))])))).toBe('no:8')
     const [note] = w.away.apply({ asks: [newAccount(accountProgram.id, rules(group(1, B)), { notes: { x: new Uint8Array([1]) } })], signers: [B] })
     const wrong = w.overThere([stateKey(note!, noteKey('x'))])
-    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, wrong))).toBe('ask:no(8)')
-    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B))).toBe('ask:no(1)')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, wrong))).toBe('no:8')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B))).toBe('no:1')
   })
   it('drops a row once the other side is shown to have taken it, and never pays it twice', () => {
     const w = new World().open(), key = stateKey(w.vault.thing, outKey(name(1)))
     w.pays(1, 100n)
-    expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)])))).toBe('ask:no(8)')
+    expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)])))).toBe('no:8')
     const row = w.atHome([stateKey(w.vault.thing, inKey(name(1)))])
     w.enters(1, 100n)
-    expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)], null)))).toBe('ask:no(3)')
+    expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)], null)))).toBe('no:3')
     w.home.apply(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)])))
     expect([w.home.state.said(w.vault.thing, inKey(name(1))), w.v.latest!.throughMs]).toEqual([null, w.away.now])
     // The name is used up over there, whatever is shown
-    expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, row))).toBe('ask:no(2)')
+    expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, row))).toBe('no:2')
     both(w, 2_000n)
     w.leaves(1, 40n)
     const exit = w.overThere([w.exitKey(1)]), last = w.copy()
-    expect(w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))).toBe('ask:no(8)')
+    expect(w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))).toBe('no:8')
     w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
     w.away.apply(exitPaid(w.claims, w.b, name(1), w.atHome([key])))
     expect(w.away.state.said(w.claims.thing, outKey(name(1)))).toBeNull()
-    expect([w.home.outcome(payExit(w.vault, w.v, name(1), B, exit)), w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))]).toEqual(['ask:no(2)', 'ask:no(2)'])
+    expect([w.home.outcome(payExit(w.vault, w.v, name(1), B, exit)), w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))]).toEqual(['no:2', 'no:2'])
     // And a vault that closes later still has enough for everybody
     w.home.now += DAY
     w.home.apply(closeVault(w.vault, w.v))
@@ -121,24 +121,24 @@ describe('a bridge', () => {
     w.pays(1, 100n)
     w.enters(1, 100n)
     w.leaves(1, 40n)
-    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], 'other')))).toBe('ask:no(3)')
-    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], null)))).toBe('ask:no(3)')
-    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], 'away', w.away, w.home.now + 1n)))).toBe('ask:no(4)')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], 'other')))).toBe('no:3')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], null)))).toBe('no:3')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], 'away', w.away, w.home.now + 1n)))).toBe('no:4')
     expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)])))).toBe('accepted')
   })
   it('never has more about than the vault holds, and holds no more than its limit', () => {
     const w = new World().open()
     w.pays(1, 1_000n)
-    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(2), from: A, to: B, amount: 1n }))).toBe('ask:no(6)')
+    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(2), from: A, to: B, amount: 1n }))).toBe('no:6')
     expect(w.home.outcome(deposit(w.vault, w.v, { name: name(1), from: A, to: B, amount: 0n }))).not.toBe('accepted')
     w.enters(1, 1_000n)
     w.leaves(1, 1_000n)
     w.home.apply(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)])))
     // A name is used once
-    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(1), from: A, to: B, amount: 5n }))).toBe('ask:no(2)')
+    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(1), from: A, to: B, amount: 5n }))).toBe('no:2')
     w.pays(2, 1_000n, C)
     w.enters(2, 1_000n, C)
-    expect(w.away.outcome(leaveClaims(w.claims, w.b, { name: name(1), from: C, to: C, amount: 5n }))).toBe('ask:no(2)')
+    expect(w.away.outcome(leaveClaims(w.claims, w.b, { name: name(1), from: C, to: C, amount: 5n }))).toBe('no:2')
     // Whoever defined the claim can't make any, nor begin with more than it says
     expect(w.away.outcome({ takes: [{ from: { supply: w.claim.resourceId }, amount: 1n, to: C, by: C }] })).toBe('supply:fixed')
     const more = claimAsset(AWAY, C, { name: 'more', limit: 100n }), plan = beginClaims(claimsProgram.id, more, { peer: w.b.peer, vault: w.vault.thing }, C)
@@ -149,15 +149,15 @@ describe('a bridge', () => {
   })
   it('has its claims named once, by its founder', () => {
     const w = new World(), c = { asset: w.claim.resourceId, thing: w.claims.thing }
-    expect(w.home.outcome(answerFor(w.vault, w.v, c, { signers: [A] }))).toBe('ask:no(7)')
+    expect(w.home.outcome(answerFor(w.vault, w.v, c, { signers: [A] }))).toBe('no:7')
     w.open()
-    expect(w.home.outcome(answerFor(w.vault, w.v, c, { signers: [C] }))).toBe('ask:no(2)')
+    expect(w.home.outcome(answerFor(w.vault, w.v, c, { signers: [C] }))).toBe('no:2')
   })
   it('is left by an account whose members agree', () => {
     const w = new World().open(), [joint] = w.away.apply({ asks: [newAccount(accountProgram.id, rules(group(2, B, C)))], signers: [B] }), at = { thing: joint!, program: accountProgram.id }
     w.pays(1, 100n, joint!)
     w.enters(1, 100n, joint!)
-    expect(w.away.outcome(leaveClaims(w.claims, w.b, { name: name(1), from: acting(at, { signers: [B] }), to: A, amount: 30n }))).toBe('ask:no(3)')
+    expect(w.away.outcome(leaveClaims(w.claims, w.b, { name: name(1), from: acting(at, { signers: [B] }), to: A, amount: 30n }))).toBe('no:3')
     w.away.apply(leaveClaims(w.claims, w.b, { name: name(1), from: acting(at, { signers: [B, C] }), to: A, amount: 30n }))
     const before = w.has(A)
     w.home.apply(payExit(w.vault, w.v, name(1), A, w.overThere([w.exitKey(1)])))
@@ -183,24 +183,24 @@ describe('the way out', () => {
     expect(w.v.closing).toBe(null) // it is as late as the closing
     w.home.now += 1n
     w.home.apply(closeVault(w.vault, w.v))
-    expect(w.home.outcome(closeVault(w.vault, w.v))).toBe('ask:no(4)')
+    expect(w.home.outcome(closeVault(w.vault, w.v))).toBe('no:4')
     w.home.now += 7n * DAY - 1n
-    expect(w.home.outcome(takeClaim(w.vault, w.v, B, B, { signers: [B] }, last))).toBe('ask:no(5)')
-    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(2), d, missing))).toBe('ask:no(5)')
+    expect(w.home.outcome(takeClaim(w.vault, w.v, B, B, { signers: [B] }, last))).toBe('no:5')
+    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(2), d, missing))).toBe('no:5')
     w.home.now += 1n
-    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(3), from: A, to: B, amount: 1n }))).toBe('ask:no(4)')
-    expect(w.home.outcome(takeClaim(w.vault, w.v, B, C, { signers: [C] }, last))).toBe('ask:no(7)')
+    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(3), from: A, to: B, amount: 1n }))).toBe('no:4')
+    expect(w.home.outcome(takeClaim(w.vault, w.v, B, C, { signers: [C] }, last))).toBe('no:7')
     const before = w.has(A)
     w.home.apply(takeClaim(w.vault, w.v, B, C, { signers: [B] }, last))
     w.home.apply(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], null)))
     w.home.apply(returnDeposit(w.vault, w.v, name(2), d, missing))
     expect([w.has(C), w.has(B), w.has(A) - before, w.has(w.vault.thing)]).toEqual([500n, 200n, 50n, 0n])
     w.home.apply(pay({ from: A, to: w.vault.thing, resourceId: w.usd.resourceId, amount: 900n }))
-    expect(w.home.outcome(takeClaim(w.vault, w.v, B, C, { signers: [B] }, last))).toBe('ask:no(2)')
-    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], null)))).toBe('ask:no(2)')
-    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(2), d, missing))).toBe('ask:no(2)')
+    expect(w.home.outcome(takeClaim(w.vault, w.v, B, C, { signers: [B] }, last))).toBe('no:2')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], null)))).toBe('no:2')
+    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(2), d, missing))).toBe('no:2')
     // A deposit that arrived doesn't go back
-    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(1), w.of(1, 600n), w.overThere([w.enteredKey(1)], null)))).toBe('ask:no(8)')
+    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(1), w.of(1, 600n), w.overThere([w.enteredKey(1)], null)))).toBe('no:8')
   })
   it('goes by the latest state anybody shows, and never by one older than any it paid from', () => {
     const w = silent(), was = w.copy()
@@ -214,10 +214,10 @@ describe('the way out', () => {
     w.home.apply(showState(w.vault, w.v, w.overThere([], 'away', was)))
     expect(w.v.latest!.throughMs).toBe(2n * DAY)
     w.home.now += 7n * DAY
-    expect(w.home.outcome(takeClaim(w.vault, w.v, B, B, { signers: [B] }, older))).toBe('ask:no(3)')
-    expect(w.home.outcome(showState(w.vault, w.v, w.overThere([])))).toBe('ask:no(4)')
+    expect(w.home.outcome(takeClaim(w.vault, w.v, B, B, { signers: [B] }, older))).toBe('no:3')
+    expect(w.home.outcome(showState(w.vault, w.v, w.overThere([])))).toBe('no:4')
     // Exit 2 was already paid while open — cannot be paid again after close with of: null!
-    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, w.overThere([w.exitKey(2)], null)))).toBe('ask:no(2)')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, w.overThere([w.exitKey(2)], null)))).toBe('no:2')
     w.home.apply(payExit(w.vault, w.v, name(1), B, w.overThere([w.exitKey(1)], null)))
     expect(w.has(w.vault.thing)).toBe(50n)
   })
@@ -235,11 +235,11 @@ describe('the way out', () => {
     const w = new World().open()
     w.pays(1, 60n)
     w.home.apply(closeVault(w.vault, w.v))
-    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(1), w.of(1, 60n), null))).toBe('ask:no(5)')
+    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(1), w.of(1, 60n), null))).toBe('no:5')
     w.home.now += 7n * DAY
     w.home.apply(returnDeposit(w.vault, w.v, name(1), w.of(1, 60n), null))
     expect([w.has(A), w.home.state.said(w.vault.thing, inKey(name(1)))]).toEqual([5_000n, null])
-    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(1), w.of(1, 60n), null))).toBe('ask:no(2)')
+    expect(w.home.outcome(returnDeposit(w.vault, w.v, name(1), w.of(1, 60n), null))).toBe('no:2')
   })
 })
 
@@ -247,16 +247,17 @@ describe('whose word counts', () => {
   it('can be that of a thing on the same ledger, which no signature replaces', () => {
     // An account stands in for one that checks steps
     const w0 = new World(), [watch] = w0.home.apply({ asks: [newAccount(accountProgram.id, rules(group(1, C)))], signers: [C] })
-    const w = new World(1_000n, { kind: 'thing', thing: watch! }).open(), says = (s: ShownState) => { w.home.state = w.home.state.with(['account/' + Buffer.from(watch!).toString('hex'), 'state', STANDS_KEY, ShownState.encode(s)]) }
+    const w = new World(1_000n, { kind: 'thing', thing: watch! }).open(), says = (s: ShownState) => { w.home.state = w.home.state.with([...stateKey(watch!, STANDS_KEY), ShownState.encode(s)]) }
     w.pays(1, 100n)
     w.enters(1, 100n)
     w.leaves(1, 40n)
-    const x = w.overThere([w.exitKey(1)], null)
-    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, x))).toBe('ask:no(3)')
+    // What it says is the root of the money book over there, and not of all that the log has
+    const ofBook = (n: number) => w.away.show([w.exitKey(n)], { as: null, book: true }), x = ofBook(1)
+    expect(w.home.outcome(payExit(w.vault, w.v, name(1), B, x))).toBe('no:3')
     says({ root: x.root, throughMs: w.away.now })
     // Its root says all that is in it, so whoever signed the proof is no matter
     w.home.apply(payExit(w.vault, w.v, name(1), B, x))
     w.leaves(2, 60n)
-    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, w.overThere([w.exitKey(2)], null)))).toBe('ask:no(3)')
+    expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, ofBook(2)))).toBe('no:3')
   })
 })

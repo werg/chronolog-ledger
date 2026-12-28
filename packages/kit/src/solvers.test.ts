@@ -11,7 +11,7 @@ const solvers = program('solvers'), market = program('market'), name = (s: strin
 /** Alice has 100 tok and wants usd. `bondOf`: bonds in the asset she wants, or in one of their own. */
 function start(bonds: 'usd' | 'bond' = 'bond', more: readonly Signer[] = []) {
   const signers = [alice, bob, carol, dan, ...more], seed = new TestLedger(signers), tok = seed.asset(alice, 'tok'), usd = seed.asset(alice, 'usd'), bond = seed.asset(alice, 'bond')
-  const l = new TestLedger(signers, { programs: [solvers.bytes, market.bytes], assets: [tok, usd, bond], accounts: [
+  const l = new TestLedger(signers, { assets: [tok, usd, bond], accounts: [
     { owner: A, resourceId: tok.resourceId, amount: 1_000n },
     ...signers.slice(1).flatMap(s => [usd, bond].map(a => ({ owner: s.principalId, resourceId: a.resourceId, amount: 1_000n }))),
   ] })
@@ -28,21 +28,21 @@ it('goes to whoever offers most, who pays just that, and gives everybody their b
     const { l, at, job, offer, has } = start(bonds), b = offer(B, 160n), c = offer(C, 170n)
     expect(has(A)[0]).toBe(900n)
     // What is offered can't be opened while others may still offer
-    expect(b).toThrow('ask:no(4)')
+    expect(b).toThrow('no:4')
     l.now = 2_000n
-    expect(() => offer(D, 180n)).toThrow('ask:no(4)')
+    expect(() => offer(D, 180n)).toThrow('no:4')
     // Only as it was sealed
-    expect(l.outcome(openOffer(at, B, { amount: 165n, salt: name('salt 160') }))).toBe('ask:no(9)')
+    expect(l.outcome(openOffer(at, B, { amount: 165n, salt: name('salt 160') }))).toBe('no:9')
     b(); c()
     expect(turnAt(job(), l.now)).toBe(null)
-    expect(l.outcome(settleJob(at, job(), C))).toBe('ask:no(4)')
+    expect(l.outcome(settleJob(at, job(), C))).toBe('no:4')
     l.now = 3_000n
     expect(turnsOf(job()).map(o => o.amount)).toEqual([170n, 160n])
     expect(turnAt(job(), l.now)!.solver).toEqual(C)
-    expect(l.outcome(settleJob(at, job(), B))).toBe('ask:no(12)')
-    expect(l.outcome(endJob(at, job(), D))).toBe('ask:no(4)')
+    expect(l.outcome(settleJob(at, job(), B))).toBe('no:12')
+    expect(l.outcome(endJob(at, job(), D))).toBe('no:4')
     l.apply(settleJob(at, job(), C))
-    expect(l.outcome(settleJob(at, job(), C))).toBe('ask:no(13)')
+    expect(l.outcome(settleJob(at, job(), C))).toBe('no:13')
     l.apply(endJob(at, job(), D))
     expect([has(A), has(B), has(C)]).toEqual([[900n, 170n, 0n], [0n, 1_000n, 1_000n], [100n, 830n, 1_000n]])
     expect(has(at.thing)).toEqual([0n, 0n, 0n])
@@ -57,7 +57,7 @@ it('gives the next one a turn, and the owner the bonds of those who kept no word
   // Carol lets her turn go by
   l.now = 3_500n
   expect(turnAt(job(), l.now)!.solver).toEqual(B)
-  expect(l.outcome(settleJob(at, job(), C))).toBe('ask:no(12)')
+  expect(l.outcome(settleJob(at, job(), C))).toBe('no:12')
   l.apply(settleJob(at, job(), B))
   l.apply(endJob(at, job(), B))
   expect([has(A), has(B), has(C), has(D)]).toEqual([[900n, 160n, 80n], [100n, 840n, 1_000n], [0n, 1_000n, 950n], [0n, 1_000n, 970n]])
@@ -66,30 +66,30 @@ it('gives the next one a turn, and the owner the bonds of those who kept no word
 
 it('gives the owner their own back when nobody does it, and at once while nobody has offered', () => {
   const { l, at, job, offer, has } = start(), b = offer(B, 160n)
-  expect(l.outcome(endJob(at, job(), A))).toBe('ask:no(4)')
+  expect(l.outcome(endJob(at, job(), A))).toBe('no:4')
   l.now = 2_500n
   b()
   l.now = 3_499n
-  expect(l.outcome(endJob(at, job(), A))).toBe('ask:no(4)')
+  expect(l.outcome(endJob(at, job(), A))).toBe('no:4')
   l.now = 3_500n
   expect(turnAt(job(), l.now)).toBe(null)
   l.apply(endJob(at, job(), D))
   expect([has(A), has(B), has(at.thing)]).toEqual([[1_000n, 0n, 20n], [0n, 1_000n, 980n], [0n, 0n, 0n]])
   const early = start()
-  expect(early.l.outcome(endJob(early.at, early.job(), B))).toBe('ask:no(4)')
+  expect(early.l.outcome(endJob(early.at, early.job(), B))).toBe('no:4')
   early.l.apply(endJob(early.at, early.job(), A))
   expect(early.has(A)).toEqual([1_000n, 0n, 0n])
 })
 
 it('has nobody end it who leaves out what lies there', () => {
   const { l, at, job } = start(), whole = endJob(at, job(), A), [ask] = whole.asks!
-  expect(l.outcome({ asks: [{ ...ask!, rows: ask!.rows!.slice(1) }] })).toMatch(/^ask:no/)
+  expect(l.outcome({ asks: [{ ...ask!, rows: ask!.rows!.slice(1) }] })).toMatch(/^no:/)
 })
 
 it('takes a larger bond in the place of the smallest in a full job', () => {
   const crowd = Array.from({ length: MAX_OFFERS }, (_, i) => testSigner(`crowd-${i}`)), { l, at, job, offer, has } = start('bond', crowd)
   crowd.forEach((s, i) => offer(s.principalId, 200n, BigInt(20 + i)))
-  expect(() => offer(B, 201n, 20n)).toThrow('ask:no(6)')
+  expect(() => offer(B, 201n, 20n)).toThrow('no:6')
   const b = offer(B, 201n, 21n)
   expect([has(crowd[0]!.principalId)[2], job().offers.length]).toEqual([1_000n, MAX_OFFERS])
   l.now = 2_000n

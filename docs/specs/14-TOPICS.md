@@ -1,36 +1,36 @@
 # Accounts and contracts are topics
 
-Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset, supply and program, each with a state tree of its own, `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)), and freezes ([Spec 13 §6](13-people.md)). What becomes final by account (§6) is Chronolog's `lasts`, which `LedgerSession.lasts` passes on. Devices are members of an `account` ([Spec 13 §1](13-people.md)), and work costs nothing ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)).
+Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset and supply, each with a state tree of its own, and with a program of its own for the money book and each contract, `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)), and freezes ([Spec 13 §6](13-people.md)). What becomes final by account (§6) is Chronolog's `lasts`, which `LedgerSession.lasts` passes on. Devices are members of an `account` ([Spec 13 §1](13-people.md)), and work costs nothing ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)).
 
 > Which mechanisms went, and why these stayed: [15-ONE-WAY-FOR-EACH-THING.md](15-ONE-WAY-FOR-EACH-THING.md). The signed form of an entry is Chronolog's (its `ENTRY_FORMAT.md`).
 
 ## 1. Why
 
-Today the ledger is one topic. Chronolog runs entries side by side when they touch different topics, so two payments between four people who have nothing to do with each other count as a conflict. They run one after the other, a payment that comes late makes every later one run again, and nothing is final before the whole ledger is closed up to it.
+Chronolog runs entries side by side when they touch different topics. When the ledger was one topic, two payments between four people who have nothing to do with each other counted as a conflict. They ran one after the other, a payment that came late made every later one run again, and nothing was final before the whole ledger was closed up to it.
 
 **So each person and each contract is a topic of its own.** What Chronolog has for topics then holds for them: they run side by side, have an address, can be followed one at a time, and come into being when they are first used.
 
-**The accounting stays one program that sees the whole transaction.** It is called once, with the state of every topic the transaction names, and gives back what changes in each. All of it counts, or none. So "no money is made or lost" stays a statement about one function, and a contract still sees everything it has to decide about.
+**One program sees all of a deal: the money book.** It is asked once, with the state of every topic of its own that the deal names. The contracts below it are asked first, each with its own state, and it hears their answers and strikes the deal ([03 §2.2](03-RESOURCES-AND-AUTHORITY.md)). All of it counts, or none. So "no money is made or lost" stays a statement about one function, and a contract still sees everything it has to decide about.
 
 ## 2. The topics
 
 | Topic | What is in it |
 |---|---|
-| `account/<id>` of a person | everything of one person: balances in all currencies, what has been carried out |
-| `account/<id>` of a contract | one contract: which program it has, its state, its own balances in all currencies, and what has been carried out in its name |
-| `asset/<id>` | the definition of a currency or a kind of thing. Its id fixes it |
-| `frozen/<id>` | whether one holder is frozen in one asset, by a hash of both. Only for an asset whose id says that it can be frozen (Spec 13 §6.2) |
-| `supply/<id>` | how much of it circulates, and for unique things a row for each one there ever was, so that no seat 14 is issued twice |
-| `program/<hash>` | the code of a contract, once and for good |
-| `row/<id>` | one row that was laid: what lies in it, whose it is, and its terms ([Spec 17 §2](17-LAWS.md)) |
+| `frozen/<id>` | whether one holder is frozen in one asset, by a hash of both. Only for an asset whose id says that it can be frozen (Spec 13 §6.2). It belongs to the rules |
+| `book` | which program the money book is, with all that follows below it |
+| `book/account/<id>` | everything of one person or one contract: balances in all currencies, what has been carried out in its name |
+| `book/thing/<id>` | one contract: which program it has, and its state. Contracts may begin topics below their own |
+| `book/asset/<id>` | the definition of a currency or a kind of thing. Its id fixes it |
+| `book/supply/<id>` | how much of it circulates, and for unique things a row for each one there ever was, so that no seat 14 is issued twice |
+| `book/row/<id>` | one row that was laid: what lies in it, whose it is, and its terms ([Spec 03 §2.4](03-RESOURCES-AND-AUTHORITY.md)) |
 
 - **Persons and contracts share one kind of name.** A payment holds 32 bytes that do not say which of the two it pays. Money paid to a contract's id under another kind of name would be lost.
-- *A contract's topic* bears its id, and money is paid to that same id.
-- *Whoever makes something of an asset, or begins a contract with a program,* names the asset or the program as read. Its content is fixed, but it may arrive late, and then what was refused for lack of it runs again. Whoever only moves something need not name it.
+- *A contract's topic* bears its id, and money is paid to that same id. Its money lies in the book's topic of that id, where its program can't write.
+- *Whoever makes something of an asset* names the asset as read. Its content is fixed, but it may arrive late, and then what was refused for lack of it runs again. Whoever only moves something need not name it. A program that an entry begins or asks is content that the entry declares.
 - The mark of an import lies with whoever acted on it.
 - **Every row lies in exactly one topic.** With that, what is proved about whole tables stays true.
 
-**One account for all currencies.** A person has one topic, and in it a row for each currency they have something of. Today the rows of one person's currencies have nothing to do with each other.
+**One account for all currencies.** A person has one topic, and in it a row for each currency they have something of. 
 
 - *One thing to follow, to give rights to, and to send to a shard.*
 - *A swap* touches one topic on each side.
@@ -51,14 +51,14 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 **Where members settle each topic by itself, two of these are told apart further** (`Uses::told`, `toldUses` in Lean), so that nobody waits for what makes no difference to them:
 
 - **spend** is a write that more money coming in cannot make fail. It is so for whoever only pays from their own account, for a row and for a supply. It is not so for a contract, which may answer anything once it has more, nor for an account whose state the entry looks at.
-- **fixed** is a read of what never changes once it is there: an asset's definition and a program.
+- **fixed** is a read of what never changes once it is there: an asset's definition.
 - **Turns:** an entry is settled first in the accounts of its signers, then in the contracts it asks, one after the other by their ids, and then in all else together (Spec 10 §3, item 5).
 
 *Tested* on random histories: whatever is accepted is accepted as well when somebody pays any of its signers right before. *To be proved in Lean.*
 
 **The topics follow from the signed entry alone**, with what is done to each. No state is needed for that, so every device has the same list, also one that is behind.
 
-- **The program has a second function for it:** the bytes of the entry in, the topics out. It sees no state, has a small limit of its own, and goes by the program and the ledger's rules in force at the entry's place. An entry signed for others is refused free of charge and never run under the old ones. So is one where the function fails, on every device alike.
+- **Each program has a second function for it** (`bound`): the bytes of what it is asked in, its topics and what it asks below out. It sees no state, has a small limit of its own, and goes by the program and the ledger's rules in force at the entry's place. An entry signed for others is refused free of charge and never run under the old ones. So is one where the function fails, on every device alike.
 - For a general transaction it gives what follows from the bytes: signers, asks and what they read, rows, payees. For a payment that is payer and payee.
 - So there is no second list that a carrier could get wrong. A host that only passes entries on and does not have the program can be told the topics, but nobody relies on that.
 
@@ -82,7 +82,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 **Everything stands under a hash, and nothing is numbered.** A number is the length of a list when something is added. In the order of the authors' times an addition that comes late moves all numbers after it, and so does another orderer who gives up batches. A payment that was signed with a number then means something else. If an asset is signed as a number, somebody can define a worthless one of their own so that it takes this number.
 
-**An asset's id covers its whole definition**, by a hash of it. Today it covers log, domain, issuer and a salt. Two different definitions could then have the same id and change places when an entry comes late.
+**An asset's id covers its whole definition**, by a hash of it. If it covered less, two different definitions could have the same id and change places when an entry comes late.
 
 **Balances**
 
@@ -91,7 +91,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - **An add never fails.** What circulates of an asset stays below 2^128, so no balance grows too large. That is to be proved for every way in which money comes in, the genesis included. In the module, a balance that is too large is a fault and not a refusal.
 - **An add needs no right in the payee's topic.** Chronolog checks once whether the author may write under names like `account/*` at all. Everything else the accounting decides.
 - A freeze concerns only whoever something is taken from, and only where the asset's id says that somebody can freeze it. Then the topic that says it is read. Somebody who is frozen can still be paid (Spec 13 §6).
-- **A contract sees the balance** only of those that money leaves. If it saw every balance touched, as today, each deposit would be a read.
+- **A contract sees the balance** only of those that money leaves. If it saw every balance touched, each deposit would be a read.
 - **Of its own money it sees what it has counted, and not what has merely arrived.** An act takes in a named amount, and is refused if less has arrived ([17-LAWS.md](17-LAWS.md) §4). Otherwise the price of a share would depend on payments that have no place in the contract's history, and nothing would be final there before the whole ledger is closed. Paying out takes from what is counted.
 
 **What has been carried out** (`once`)
@@ -170,7 +170,7 @@ The members present are drawn into groups, and each decides about the topics tha
 
 What this page asked of the log is Chronolog's since: one command over several topics of a program, topics that begin on the fly at any depth, `add`, running again only what hangs together, one root over all topics, views and finality by topic, and chained domains (its `docs/BATCH_PROGRAMS.md`, `docs/TOPIC_TREE.md`, `docs/STATE_TREE.md`, `docs/ENTRY_FORMAT.md`).
 
-Whoever may write in the log may add a contract, and that is so unless a ledger says otherwise. So each contract is the reducer of its own topic: it has its own code, state and money, says itself what it becomes, and runs beside those that touch other topics. Nobody binds it, and the log's authority doesn't know of it (`fund-log.test.ts`: a member with nothing but `write` starts one with a program nobody had seen). The accounting calls its code and carries out the answer, instead of the log calling it directly, because an entry about money has to hold for all it touches or for nothing. Three limits always hold:
+Whoever may write in the log may add a contract, and that is so unless a ledger says otherwise. So each contract is the program of its own topic: it has its own code and state, says itself what it becomes, and runs beside those that touch other topics. Nobody binds it, and the log's authority doesn't know of it (`fund-log.test.ts`: a member with nothing but `write` starts one with a program nobody had seen). The book hands it its question and carries out what it answers about money, instead of the log asking it directly, because an entry about money has to hold for all it touches or for nothing. Three limits always hold:
 
 - its work is limited, and counted before it runs;
 - its code goes by its hash, and an instance by the hash of the code and of who made it, so nobody can take a name that others expect;

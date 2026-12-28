@@ -39,6 +39,8 @@ def _cbor(value):
         raise ValueError('too large')
     if value is None:
         return b'\xf6'
+    if isinstance(value, bool):
+        return b'\xf5' if value else b'\xf4'
     if isinstance(value, int):
         return head(0, value)
     if isinstance(value, bytes):
@@ -52,6 +54,10 @@ def _cbor(value):
     return head(5, len(entries)) + b''.join(k + v for k, v in entries)
 
 
+def _sha256(data):
+    return hashlib.sha256(data).digest()
+
+
 def payment_id(log_id, domain, payer, body, once):
     """The id (hex) of the one transaction that pays the request with this `body` and `once` out of `payer`'s account."""
     if not isinstance(body, dict) or set(body) != {'to', 'asset', 'amount'}:
@@ -61,20 +67,22 @@ def payment_id(log_id, domain, payer, body, once):
         raise ValueError('not an amount')
     payer, asset, once = _id(payer, 'payer'), _id(body['asset'], 'asset'), _id(once, 'once')
     until = int.from_bytes(once[:4], 'big')
-    transaction = {
-        'asks': [], 'once': {'at': payer, 'id': once}, 'logId': _id(log_id, 'log_id'), 'domainId': domain, 'rules': None,
+    deal = {
+        'asks': [], 'once': {'at': payer, 'id': once}, 'logId': _id(log_id, 'log_id'), 'domainId': domain,
         'validFromMs': None, 'validUntilMs': None if until == 0xffffffff else until * 60_000, 'signers': [payer],
         'rows': [{'kind': 'balance', 'owner': payer, 'resourceId': asset}],
         'takes': [{'row': 0, 'amount': int(amount).to_bytes(32, 'big'), 'by': payer,
                    'to': {'kind': 'one', 'principalId': _id(body['to'], 'to')}, 'laid': None}],
-        'wants': [], 'freezes': [], 'holders': [], 'shows': 0, 'statements': [], 'programs': [], 'admissions': [], 'definitions': [],
+        'wants': [], 'shows': 0, 'statements': [], 'definitions': [],
     }
-    return hashlib.sha256(b'chronolog-ledger/tx/v2' + _cbor(transaction)).hexdigest()
+    # What the ledger's rules decide themselves, beside its money book: nothing here
+    own = {'book': False, 'rules': None, 'freezes': [], 'holders': []}
+    return _sha256(b'chronolog-ledger/tx/v3' + _sha256(_cbor(deal)) + _sha256(_cbor(own))).hex()
 
 
 def _tree(domain, account):
-    """The topic of an account in the state of the log whose ledger stands at `domain`."""
-    return ['tree', ('' if domain == '/' else domain + '/') + 'account/' + account.hex()]
+    """The topic of an account in the state of the log whose ledger stands at `domain`: its money book keeps it."""
+    return ['tree'] + [part for part in domain.split('/') if part] + ['book', 'account', account.hex(), '']
 
 
 def balance_path(domain, account, asset):

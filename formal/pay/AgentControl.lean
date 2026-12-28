@@ -6,7 +6,7 @@ open Ui Ui.Axioms Finality ChronologLedger
 /-!
 # An app for whoever owns an agent's purse (`crates/contracts/agent`, `packages/kit/src/agent.ts`, Spec 22 and 24)
 
-Its commands are the EXACT canonical `IntentBody` bytes of `kit/agent.ts`: put money in, set other limits, let the agent pay nothing for now, let it go on, and
+Its commands are the EXACT canonical `Deal` bytes of `kit/agent.ts`: put money in, set other limits, let the agent pay nothing for now, let it go on, and
 stop it and have back all that isn't promised to somebody who works for it. The last four are the owner's alone.
 
 - `same_effect`: the same words are the same bytes on the ledger.
@@ -18,11 +18,6 @@ stop it and have back all that isn't promised to somebody who works for it. The 
 
 namespace AgentControl
 open Pay (amount amount_inj amount_then after typed)
-
-/-- Where `agent.wasm` has its state (`utf8("agent")`). -/
-def AGENT_KEY : ByteArray := "agent".toUTF8
-/-- `DEFAULT_ASK_FUEL` of the kit. -/
-def ASK_FUEL : Nat := 200
 
 /-- What the owner lets the agent do (`AgentConstitution`). -/
 structure Limits where
@@ -42,6 +37,8 @@ structure State where
   agentName : String
   thing : ByteArray
   program : ByteArray
+  /-- What the program needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
+  work : Nat
   asset : ByteArray
   unitName : String
   frozen : Bool
@@ -90,19 +87,19 @@ def encodeLimits (l : Limits) : CborVal := fields [
 def State.with_ (s : State) (each period : Nat) : Limits := { s.limits with maxPerTx := each, maxEpochDrawdown := period }
 
 /-- What the owner says to the purse. It says so itself, so the entry counts once there, whichever of its owners sent it. -/
-def ownerSays (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) : IntentBody :=
+def ownerSays (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) : Deal :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.thing, once⟩, signers := [s.meKey],
     sources := if paid then [.balance (s.thing, s.asset)] else [],
-    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL, reads := [⟨none, AGENT_KEY⟩],
+    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := s.work + input.size,
                pays := if paid then [⟨s.asset, some s.meKey⟩] else [] }] }
 
-def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
+def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .fund much =>
     if h : much < 2^256 then
       (encodeWish "fund" [("amount", amountBytes much)]).map fun input =>
         { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
           sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none⟩],
-          asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL, reads := [⟨none, AGENT_KEY⟩] }] }
+          asks := [{ thing := some s.thing, program := s.program, input := input, fuel := s.work + input.size }] }
     else none
   -- More than the program can count is no limit that it takes
   | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("constitution", encodeLimits (s.with_ each period))]).map (ownerSays s once · false) else none
@@ -113,7 +110,7 @@ def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
     else (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · false)
 
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray :=
-  (c.body s once).bind fun b => (encodeLedgerCbor (encodeIntentBody b)).toOption
+  (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption
 
 -- ---- Words that can be read
 

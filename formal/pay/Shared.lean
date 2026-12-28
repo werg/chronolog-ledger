@@ -6,7 +6,7 @@ open Ui ChronologLedger Finality
 /-!
 # Money that several people decide about (`crates/contracts/account`, `packages/kit/src/account.ts`, Spec 19 §4)
 
-Its commands are the EXACT canonical `IntentBody` bytes of `kit/account.ts`: propose a payment, agree to one that somebody proposed, take one's word back, and put money
+Its commands are the EXACT canonical `Deal` bytes of `kit/account.ts`: propose a payment, agree to one that somebody proposed, take one's word back, and put money
 in. Whoever is not the last to agree leaves their word in the account, with the whole plan for the others to look at. The one whose word is enough enters the plan itself.
 
 What somebody agrees to is made here of the words on their sheet, and never of bytes that the proposer sent: the account takes a word for just the plan that it has.
@@ -20,10 +20,6 @@ What somebody agrees to is made here of the words on their sheet, and never of b
 namespace Shared
 open Pay (amount typed amount_then)
 
-def RULES_KEY : ByteArray := "rules".toUTF8
-/-- Where what was said to a plan lies (`wordKey`). -/
-def wordKey (word : ByteArray) : ByteArray := "word/".toUTF8 ++ word
-def ASK_FUEL : Nat := 200
 
 /-- Somebody who can be paid out of it. -/
 structure Person where
@@ -43,6 +39,8 @@ structure Waiting where
   word : ByteArray
   /-- The `once` of the plan. -/
   once : ByteArray
+  /-- What it gives the account's program for its work: part of what they all agree to, like the rest. -/
+  fuel : Nat
   to : ByteArray
   much : Nat
   until_ : String
@@ -62,6 +60,8 @@ structure State where
   accountName : String
   thing : ByteArray
   program : ByteArray
+  /-- What the program needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
+  work : Nat
   asset : ByteArray
   unitName : String
   has : Nat
@@ -94,36 +94,38 @@ def State.only (s : State) (p : Person) : Bool := s.people.all fun q => decide (
 -- ---- The bytes, as `packages/kit/src/account.ts` has them
 
 def encode (v : CborVal) : Option ByteArray := (encodeLedgerCbor v).toOption
-/-- What the account is asked for in such a payment: so much of its only row to somebody. -/
-def act (to : ByteArray) (much : Nat) : CborVal := fields [("kind", .text "act"),
+/-- What the account is asked for in such a payment: so much of its only row to somebody. `word`: where the others left their word for it. -/
+def act (word : Option ByteArray) (to : ByteArray) (much : Nat) : CborVal := fields [("kind", .text "act"),
   ("gives", .array [fields [("row", .uint 0), ("amount", amountBytes much), ("to", (Goes.one to).encode), ("laid", .null)]]),
-  ("wants", .array []), ("rights", .array []), ("revokes", .array []), ("notes", .array [])]
-/-- The payment itself. `word`: where the others left theirs. -/
-def State.plan (s : State) (word : Option ByteArray) (once : ByteArray) (to : ByteArray) (much : Nat) (signers : List PrincipalId) : Option IntentBody :=
-  (encode (act to much)).map fun input =>
+  ("wants", .array []), ("rights", .array []), ("revokes", .array []), ("notes", .array []), ("word", nullable .bytes word)]
+/-- What the program is given for this input. -/
+def State.fuel (s : State) (input : ByteArray) : Nat := s.work + input.size
+/-- The payment itself. `fuel`: as it stands in the plan if it waits already. -/
+def State.plan (s : State) (word : Option ByteArray) (fuel : Option Nat) (once : ByteArray) (to : ByteArray) (much : Nat) (signers : List PrincipalId) : Option Deal :=
+  (encode (act word to much)).map fun input =>
     { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.thing, once⟩, signers := signers,
       sources := [.balance (s.thing, s.asset)],
-      asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL,
-                 reads := ⟨none, RULES_KEY⟩ :: (word.map (⟨none, wordKey ·⟩)).toList, pays := [⟨s.asset, some to⟩] }] }
+      asks := [{ thing := some s.thing, program := s.program, input := input, fuel := fuel.getD (s.fuel input),
+                 pays := [⟨s.asset, some to⟩] }] }
 /-- What somebody says to the account about a plan that lies there. -/
-def State.tells (s : State) (once : Digest32) (word input : ByteArray) : IntentBody :=
+def State.tells (s : State) (once : Digest32) (input : ByteArray) : Deal :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := ASK_FUEL, reads := [⟨none, RULES_KEY⟩, ⟨none, wordKey word⟩] }] }
+    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := s.fuel input }] }
 /-- They agree to this plan, and it waits. -/
-def State.says (s : State) (once : Digest32) (word planOnce : ByteArray) (to : ByteArray) (much : Nat) : Option IntentBody :=
-  (untilMinute planOnce).bind fun minute => (s.plan (some word) planOnce to much []).bind fun p => (encode (encodeIntentBody p)).bind fun plan =>
-    (encode (fields [("kind", .text "say"), ("plan", .bytes plan), ("word", .bytes word), ("untilMs", .uint (minute * 60000))])).map (s.tells once word)
+def State.says (s : State) (once : Digest32) (word : ByteArray) (fuel : Option Nat) (planOnce : ByteArray) (to : ByteArray) (much : Nat) : Option Deal :=
+  (untilMinute planOnce).bind fun minute => (s.plan (some word) fuel planOnce to much []).bind fun p => (encode (encodeDealPlan p)).bind fun plan => (encode ({} : Own).encode).bind fun own => (encode (fields [("own", .bytes own), ("plan", .bytes plan)])).bind fun open_ =>
+    (encode (fields [("kind", .text "say"), ("plan", .bytes open_), ("word", .bytes word), ("untilMs", .uint (minute * 60000))])).map (s.tells once)
 
-def Command.body (s : State) (once : Digest32) : Command → Option IntentBody
-  | .pay to much => if much < 2^256 then (if s.lacks = 0 then s.plan none once to much [s.meKey] else s.says once once once to much) else none
+def Command.deal (s : State) (once : Digest32) : Command → Option Deal
+  | .pay to much => if much < 2^256 then (if s.lacks = 0 then s.plan none none once to much [s.meKey] else s.says once once none once to much) else none
   | .agree id => (s.byId id).bind fun w => if w.much < 2^256 then
-      (if w.lacks = 0 then s.plan (some w.word) w.once w.to w.much [s.meKey] else s.says once w.word w.once w.to w.much) else none
-  | .takeBack id => (s.byId id).bind fun w => (encode (fields [("kind", .text "unsay"), ("word", .bytes w.word)])).map (s.tells once w.word)
+      (if w.lacks = 0 then s.plan (some w.word) (some w.fuel) w.once w.to w.much [s.meKey] else s.says once w.word (some w.fuel) w.once w.to w.much) else none
+  | .takeBack id => (s.byId id).bind fun w => (encode (fields [("kind", .text "unsay"), ("word", .bytes w.word)])).map (s.tells once)
   | .putIn much => if h : much < 2^256 then
       some { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
              sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none⟩] }
     else none
-def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.body s once).bind fun b => encode (encodeIntentBody b)
+def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => encode (encodeDeal b)
 
 -- ---- What each command says
 

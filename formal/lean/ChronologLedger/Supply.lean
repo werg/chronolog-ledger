@@ -97,7 +97,7 @@ def RowTake.go (sources : List RowSource) (tx : Digest32) (t : RowTake × Nat) :
   laid := t.1.laid.map (·.resolve tx)
   mints := mintsOf sources t.1.row
   place := t.2
-def IntentBody.gos (b : IntentBody) (tx : Digest32) : List Go := b.takes.zipIdx.map (RowTake.go b.sources tx)
+def Deal.gos (d : Deal) (tx : Digest32) : List Go := d.takes.zipIdx.map (RowTake.go d.sources tx)
 
 /-! ## What a deal leaves of each supply -/
 

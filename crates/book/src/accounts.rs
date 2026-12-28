@@ -44,7 +44,12 @@ pub fn touched(state: &State, uses: &Uses, rows: &[Row], takes: &[Go]) -> Rule<V
 impl Touched {
     /// What a deal that goes through leaves there, and nothing where it only adds. There is never more of an asset than fits.
     pub fn left(&self) -> Rule<Option<Amount>> {
-        let left = |balance: Amount| balance.minus(self.taken_out)?.plus(self.paid_in).filter(Amount::is_u128);
+        let left = |balance: Amount| {
+            if !balance.is_u128() || !self.taken_out.is_u128() || !self.paid_in.is_u128() {
+                return None;
+            }
+            book_strike::settle_balance(balance.low(), self.taken_out.low(), self.paid_in.low()).map(Amount::from_u128)
+        };
         self.balance.map(|n| left(n).ok_or(Stop::Fault(Fault::State("balances")))).transpose()
     }
 }

@@ -1,6 +1,6 @@
-import { codec, compareBytes, concatBytes, equalBytes, fromHex, Gets, Gives, IntentBody, planId, statementType, toHex, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
+import { codec, compareBytes, concatBytes, dealPlan, DealPlan, equalBytes, fromHex, Gets, Gives, Own, ownHash, planId, statementType, toHex, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
 import type { Sum } from './accounts.js'
-import { signStatement, type Asking, type Deal, type IntentPlan, type LedgerId, type Party, type Signer, type Taking, type Thing } from './intent.js'
+import { signStatement, type Asking, type IntentPlan, type LedgerId, type Moves, type Party, type Signable, type Signer, type Taking, type Thing } from './intent.js'
 
 /**
  * An account about which several decide, or one person's with several devices (`crates/contracts/account`). Its members do anything in its name. They give others
@@ -51,18 +51,20 @@ export type NewRight = Of<typeof NewRight>
 const Note = record({ key: raw, value: nullable(raw) })
 export const AccountWish = choice({
   begin: { rules: AccountRules, rights: list(NewRight), notes: list(Note) },
-  act: { gives: list(Gives), wants: list(Gets), rights: list(NewRight), revokes: list(id), notes: list(Note) },
+  act: { gives: list(Gives), wants: list(Gets), rights: list(NewRight), revokes: list(id), notes: list(Note), word: nullable(id) },
   take: { asset: id, right: id, uses: amount, gives: list(Gives) },
   pass: { source: id, right: NewRight },
   end: { above: id, right: id },
   join: { members: list(Member) },
   propose: { rules: AccountRules }, stop: {}, finish: {},
   say: { plan: raw, word: id, untilMs: u64 }, unsay: { word: id },
-  change: { rules: AccountRules, becomes: nullable(id), revokes: list(id) },
+  change: { rules: AccountRules, revokes: list(id) },
 })
 export type AccountWish = Of<typeof AccountWish>
 
-/** What members said to a plan that waits for others. `body`: the plan's `IntentBody`, without signers and statements. */
+/** A plan that waits, whole, so that each of them sees what it is that they agree to: what the ledger's rules are told of it, and the deal without what isn't there yet. */
+const OpenBody = record({ own: raw, plan: raw })
+/** What members said to a plan that waits for others. `body`: an `OpenBody`. */
 export const OpenWord = record({ body: raw, said: list(id), untilMs: u64 })
 export type OpenWord = Of<typeof OpenWord>
 
@@ -82,7 +84,7 @@ const notesOf = (notes: Notes = {}) => Object.entries(notes).map(([name, value])
 /** A new account. Money goes there with a payment to it in the same plan. */
 export const newAccount = (program: Uint8Array, own: AccountRules, more: { readonly rights?: readonly NewRight[]; readonly notes?: Notes } = {}): Asking => {
   const rights = more.rights ?? [], notes = notesOf(more.notes)
-  return { thing: null, program, input: AccountWish.encode({ kind: 'begin', rules: own, rights, notes }), reads: [RULES_KEY, ...rights.map(r => rightKey(r.id)), ...notes.map(n => n.key)] }
+  return { thing: null, program, input: AccountWish.encode({ kind: 'begin', rules: own, rights, notes }) }
 }
 
 /** Who speaks for an account: those who sign now, accounts that are members and themselves agree, and whoever has the unit of a key. */
@@ -91,7 +93,7 @@ export interface Speaking {
   readonly accounts?: readonly Asking[]
   readonly keys?: readonly (Sum & { readonly holder: Uint8Array })[]
 }
-const speak = (at: Thing, by: Speaking, reads: readonly Uint8Array[], input: Asking['input']): Asking => ({ ...at, input, reads, signers: by.signers ?? [], after: by.accounts ?? [],
+const speak = (at: Thing, by: Speaking, input: Asking['input']): Asking => ({ ...at, input, signers: by.signers ?? [], after: by.accounts ?? [],
   shows: (by.keys ?? []).map((k): Taking => ({ from: { owner: k.holder, resourceId: k.resourceId }, amount: 1n, to: k.holder, by: k.holder })) })
 export interface Decided {
   /** The members agree to the plan one after the other, and what they said lies in the account under this id (`openPlan`). */
@@ -100,51 +102,51 @@ export interface Decided {
 /** The account, on the word of its members: pay from it, sell, set aside. Alone in a plan (`asks`) it does what `more` says, or agrees to the entry. */
 export function acting(at: Thing, by: Speaking, more: Decided = {}): Asking {
   const rights = more.rights ?? [], revokes = more.revokes ?? [], notes = notesOf(more.notes)
-  return { ...speak(at, by, [RULES_KEY, ...rights.map(r => rightKey(r.id)), ...revokes.map(rightKey), ...notes.map(n => n.key), ...more.word ? [wordKey(more.word)] : []],
-    ({ gives, wants }: Deal) => AccountWish.encode({ kind: 'act', gives, wants, rights, revokes, notes })), decides: true }
+  return { ...speak(at, by, ({ gives, wants }: Moves) => AccountWish.encode({ kind: 'act', gives, wants, rights, revokes, notes, word: more.word ?? null })), decides: true }
 }
 /**
- * The account, on the word of somebody with a right to take from it. `line`: the right and all that it comes from, the nearest first. `uses`: so much of
+ * The account, on the word of somebody with a right to take from it, `right`. `uses`: so much of
  * something that isn't an asset, for a program that asks an agreement to it.
  */
-export const byRight = (at: Thing, by: Speaking, asset: Uint8Array, line: readonly Uint8Array[], uses = 0n): Asking => speak(at, by, line.map(rightKey), ({ gives, wants }) => {
+export const byRight = (at: Thing, by: Speaking, asset: Uint8Array, right: Uint8Array, uses = 0n): Asking => speak(at, by, ({ gives, wants }) => {
   if (wants.length) throw new TypeError('account: a right wants nothing')
-  return AccountWish.encode({ kind: 'take', asset, right: line[0]!, uses, gives })
+  return AccountWish.encode({ kind: 'take', asset, right, uses, gives })
 })
 /** What its members or helpers decide, and not whoever has a right, or anybody. */
 const DECIDED: readonly AccountWish['kind'][] = ['join', 'propose', 'stop', 'change']
-const alone = (at: Thing, by: Speaking, reads: readonly Uint8Array[], wish: AccountWish, more: IntentPlan = {}): IntentPlan =>
-  ({ asks: [{ ...speak(at, by, reads, AccountWish.encode(wish)), decides: DECIDED.includes(wish.kind) }], ...more })
+const alone = (at: Thing, by: Speaking, wish: AccountWish): IntentPlan => ({ asks: [{ ...speak(at, by, AccountWish.encode(wish)), decides: DECIDED.includes(wish.kind) }] })
 /** Give rights, end some, or keep notes. */
 export const decide = (at: Thing, by: Speaking, what: Decided): IntentPlan => ({ asks: [acting(at, by, what)] })
 /** Pass on part of a right. What is taken by the new one counts for both. */
-export const passOn = (at: Thing, by: Speaking, line: readonly Uint8Array[], right: NewRight): IntentPlan => alone(at, by, [...line, right.id].map(rightKey), { kind: 'pass', source: line[0]!, right })
-/** End a right that came from one's own. `line`: from that right up to one's own. */
-export const endRight = (at: Thing, by: Speaking, line: readonly Uint8Array[], above: Uint8Array): IntentPlan => alone(at, by, line.map(rightKey), { kind: 'end', right: line[0]!, above })
+export const passOn = (at: Thing, by: Speaking, source: Uint8Array, right: NewRight): IntentPlan => alone(at, by, { kind: 'pass', source, right })
+/** End a right that came from one's own, which is `above`. */
+export const endRight = (at: Thing, by: Speaking, right: Uint8Array, above: Uint8Array): IntentPlan => alone(at, by, { kind: 'end', right, above })
 /** More members, at once: a new device. */
-export const join = (at: Thing, by: Speaking, ...members: readonly Member[]): IntentPlan => alone(at, by, [RULES_KEY], { kind: 'join', members })
-const changing = [RULES_KEY, CHANGE_KEY]
-export const propose = (at: Thing, by: Speaking, next: AccountRules): IntentPlan => alone(at, by, changing, { kind: 'propose', rules: next })
-export const stop = (at: Thing, by: Speaking): IntentPlan => alone(at, by, changing, { kind: 'stop' })
+export const join = (at: Thing, by: Speaking, ...members: readonly Member[]): IntentPlan => alone(at, by, { kind: 'join', members })
+export const propose = (at: Thing, by: Speaking, next: AccountRules): IntentPlan => alone(at, by, { kind: 'propose', rules: next })
+export const stop = (at: Thing, by: Speaking): IntentPlan => alone(at, by, { kind: 'stop' })
 /** Anybody may, once its time has come. */
-export const finish = (at: Thing, who: Uint8Array): IntentPlan => alone(at, { signers: [who] }, changing, { kind: 'finish' })
-/** Other rules at once. `program`: another one that it has from now on, in its bytes, with the name they have. */
-export const change = (at: Thing, by: Speaking, next: AccountRules, more: { readonly revokes?: readonly Uint8Array[]; readonly program?: { readonly id: Uint8Array; readonly bytes: Uint8Array } } = {}): IntentPlan => {
-  const revokes = more.revokes ?? []
-  return alone(at, by, [...changing, ...revokes.map(rightKey)], { kind: 'change', rules: next, becomes: more.program?.id ?? null, revokes }, more.program && { programs: [more.program.bytes] })
-}
+export const finish = (at: Thing, who: Uint8Array): IntentPlan => alone(at, { signers: [who] }, { kind: 'finish' })
+/** Other rules at once. */
+export const change = (at: Thing, by: Speaking, next: AccountRules, more: { readonly revokes?: readonly Uint8Array[] } = {}): IntentPlan => alone(at, by, { kind: 'change', rules: next, revokes: more.revokes ?? [] })
 
 /**
  * A plan of an account that its members agree to one after the other, each from their own device and when they like. `plan` acts for the account with a `word`
  * (`acting`) and carries its own `once`. Whoever agrees leaves their word in the account (`say`), with the plan for the others to look at; the one whose word is
  * enough enters the plan itself (`goesIn`). It takes one entry for each of them. Where all of them can be reached at once, `approve` brings their words along in one.
  */
-export interface OpenPlan { readonly word: Uint8Array; readonly body: IntentBody; readonly untilMs: bigint; /** Who agreed so far. */ readonly said: readonly Uint8Array[] }
-/** What such a plan is written down as: nobody signs it yet. */
-const bare = (body: IntentBody): IntentBody => ({ ...body, signers: [], statements: [], shows: 0 })
-export const openPlan = (word: Uint8Array, drawn: IntentBody): OpenPlan => {
-  if (drawn.validUntilMs === null) throw new RangeError('account: a plan that waits for others has an end')
-  return { word, body: bare(drawn), untilMs: drawn.validUntilMs, said: [] }
+export interface OpenPlan {
+  readonly word: Uint8Array
+  /** What everybody signs who still has to, with nobody in it so far. */
+  readonly what: Signable
+  readonly untilMs: bigint
+  /** Who agreed so far. */
+  readonly said: readonly Uint8Array[]
+}
+const nobodyYet = { signers: [], statements: [], shows: 0 }
+export const openPlan = (word: Uint8Array, { deal, own }: Signable): OpenPlan => {
+  if (deal.validUntilMs === null) throw new RangeError('account: a plan that waits for others has an end')
+  return { word, what: { deal: { ...deal, ...nobodyYet }, own }, untilMs: deal.validUntilMs, said: [] }
 }
 /** What waits in an account, from its state. What can't be read as a plan is left out: nobody can enter it either. */
 export const openPlans = (state: ReadonlyMap<string, Uint8Array>): OpenPlan[] => {
@@ -152,24 +154,24 @@ export const openPlans = (state: ReadonlyMap<string, Uint8Array>): OpenPlan[] =>
   return [...state].flatMap(([key, value]) => {
     if (!key.startsWith(prefix)) return []
     try {
-      const { body, said, untilMs } = OpenWord.decode(value)
-      return [{ word: fromHex(key.slice(prefix.length)), body: IntentBody.decode(body), said, untilMs }]
+      const { body, said, untilMs } = OpenWord.decode(value), { own, plan } = OpenBody.decode(body)
+      return [{ word: fromHex(key.slice(prefix.length)), what: { deal: { ...DealPlan.decode(plan), ...nobodyYet }, own: Own.decode(own) }, said, untilMs }]
     } catch { return [] }
   })
 }
 /** One member's word for it, or that of several who sign this. */
-export const say = (at: Thing, by: Speaking, open: OpenPlan): IntentPlan =>
-  alone(at, by, [RULES_KEY, wordKey(open.word)], { kind: 'say', plan: IntentBody.encode(open.body), word: open.word, untilMs: open.untilMs })
+export const say = (at: Thing, by: Speaking, { word, what: { deal, own }, untilMs }: OpenPlan): IntentPlan =>
+  alone(at, by, { kind: 'say', plan: OpenBody.encode({ own: Own.encode(own), plan: DealPlan.encode(dealPlan(deal)) }), word, untilMs })
 /** They don't agree any more. Once its time is over, any member clears it away with this. */
-export const unsay = (at: Thing, by: Speaking, word: Uint8Array): IntentPlan => alone(at, by, [RULES_KEY, wordKey(word)], { kind: 'unsay', word })
+export const unsay = (at: Thing, by: Speaking, word: Uint8Array): IntentPlan => alone(at, by, { kind: 'unsay', word })
 /** The plan itself, signed by whoever still has to agree. */
-export const goesIn = (open: OpenPlan, ...signers: readonly Uint8Array[]): IntentBody => ({ ...open.body, signers: [...signers].sort(compareBytes) })
+export const goesIn = ({ what: { deal, own } }: OpenPlan, ...signers: readonly Uint8Array[]): Signable => ({ deal: { ...deal, signers: [...signers].sort(compareBytes) }, own })
 /** How many votes these people have together. */
 export const votesOf = ({ members }: Group, said: readonly Uint8Array[]): bigint => members.reduce((sum, m) => sum + (said.some(s => equalBytes(s, m.who)) ? m.weight : 0n), 0n)
 
 const APPROVAL = statementType('chronolog-ledger/account/approval/v1'), Approval = record({ plan: id })
 /** A member's word for just this plan, from whoever isn't there when it goes in. It holds whoever else signs. */
-export const approve = (ledger: LedgerId, body: IntentBody, ...signers: readonly Signer[]): SignedStatement => signStatement(ledger, APPROVAL, Approval, { plan: planId(body) }, signers)
+export const approve = (ledger: LedgerId, { deal, own }: Signable, ...signers: readonly Signer[]): SignedStatement => signStatement(ledger, APPROVAL, Approval, { plan: planId(deal, ownHash(own)) }, signers)
 
 export interface EscrowDeal extends Sum { readonly buyer: Uint8Array; readonly seller: Uint8Array; readonly arbiter?: Uint8Array | null; /** From then on it goes back. */ readonly deadlineMs: bigint; readonly document?: Uint8Array }
 /** The names of an escrow's rights: who lets the money go where. */

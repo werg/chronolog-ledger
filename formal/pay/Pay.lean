@@ -109,11 +109,11 @@ structure Where where
 def State.at_ (s : State) : Where := ⟨s.currency.logId, s.currency.domainId, s.currency.asset, s.me.key⟩
 
 /-- The transition that a payment is. There is nothing in it but the payment. -/
-def Payment.body (at_ : Where) (to : PrincipalId) (much : U256) (once : Digest32) : IntentBody :=
+def Payment.deal (at_ : Where) (to : PrincipalId) (much : U256) (once : Digest32) : Deal :=
   { logId := at_.logId, domainId := at_.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨at_.me, once⟩, signers := [at_.me],
     sources := [.balance (at_.me, at_.asset)], takes := [⟨0, much, at_.me, .one to, none⟩] }
 def Payment.bytes (at_ : Where) (p : Payment) (once : Digest32) : Option ByteArray :=
-  if h : p.much < 2^256 then (encodeLedgerCbor (encodeIntentBody (body at_ p.to ⟨p.much, h⟩ once))).toOption else none
+  if h : p.much < 2^256 then (encodeLedgerCbor (encodeDeal (deal at_ p.to ⟨p.much, h⟩ once))).toOption else none
 
 def labelOf (s : State) (to : Person) (much : Nat) : String :=
   "Pay " ++ (amount much ++ " " ++ (s.currency.name ++ (" to " ++ to.shown)))

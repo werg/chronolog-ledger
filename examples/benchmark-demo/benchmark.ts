@@ -150,13 +150,12 @@ export const signZkScoreStatement = (
 const askHub = (
   at: Thing | { readonly thing: null; readonly program: Uint8Array },
   wish: BenchmarkWish,
-  reads: readonly Uint8Array[],
   more: Partial<Asking> = {},
-): Asking => ({ ...at, input: BenchmarkWish.encode(wish), reads, ...more })
+): Asking => ({ ...at, input: BenchmarkWish.encode(wish), ...more })
 
 /** Creates a new benchmark hub thing configured with settlement asset, proof verifier, and Mode B reveal window. */
 export const newBenchmarkHub = (program: Uint8Array, config: BenchmarkHubConfig, by: Uint8Array): IntentPlan => ({
-  asks: [askHub({ thing: null, program }, { kind: 'begin', ...config }, [HUB_KEY])],
+  asks: [askHub({ thing: null, program }, { kind: 'begin', ...config })],
   signers: [by],
 })
 
@@ -194,7 +193,7 @@ export function createBenchmark(hub: Thing, config: BenchmarkHubConfig, p: Creat
     minImprovementPpm: p.minImprovementPpm,
   }
   return {
-    asks: [askHub(hub, wish, [HUB_KEY, benchKey(p.benchId)])],
+    asks: [askHub(hub, wish)],
     takes: [{ from: { owner: sponsor, resourceId: config.asset }, amount: p.bounty, to: hub.thing, by: p.sponsor }],
   }
 }
@@ -224,7 +223,7 @@ export function submitEval(
   }
   const paysFee = benchmark.queryFee > 0n && !equalBytes(p.author, benchmark.sponsor)
   return {
-    asks: [askHub(hub, wish, [HUB_KEY, benchKey(p.benchId), queryKey(p.benchId, p.author), subKey(p.subId)])],
+    asks: [askHub(hub, wish)],
     takes: paysFee
       ? [{ from: { owner: p.author, resourceId: config.asset }, amount: benchmark.queryFee, to: benchmark.sponsor, by: p.author }]
       : [],
@@ -256,7 +255,7 @@ export function recordZkScore(hub: Thing, config: BenchmarkHubConfig, p: RecordZ
     ? { rows: [{ owner: hub.thing, resourceId: config.asset }], pays: [{ of: config.asset, to: p.payoutRecipient }] }
     : {}
   return {
-    asks: [askHub(hub, wish, [HUB_KEY, benchKey(p.benchId), subKey(p.subId)], payout)],
+    asks: [askHub(hub, wish, payout)],
     statements: [p.statement],
     signers: [p.caller],
   }
@@ -273,7 +272,6 @@ export function revealBenchmarkKey(
       askHub(
         hub,
         { kind: 'revealKey', benchId: p.benchId, secretKey: p.secretKey },
-        [HUB_KEY, benchKey(p.benchId)],
         { rows: [{ owner: hub.thing, resourceId: config.asset }], pays: [{ of: config.asset, to: p.winner }] },
       ),
     ],
@@ -287,7 +285,7 @@ export function forfeitUnrevealed(
   p: { readonly benchId: Uint8Array; readonly caller: Uint8Array },
 ): IntentPlan {
   return {
-    asks: [askHub(hub, { kind: 'forfeitUnrevealed', benchId: p.benchId }, [HUB_KEY, benchKey(p.benchId)])],
+    asks: [askHub(hub, { kind: 'forfeitUnrevealed', benchId: p.benchId })],
     signers: [p.caller],
   }
 }
@@ -303,7 +301,6 @@ export function reclaimExpiredBenchmark(
       askHub(
         hub,
         { kind: 'reclaimExpired', benchId: p.benchId },
-        [HUB_KEY, benchKey(p.benchId)],
         { rows: [{ owner: hub.thing, resourceId: config.asset }], pays: [{ of: config.asset, to: p.sponsor }] },
       ),
     ],

@@ -3,10 +3,10 @@ import { admitAs, createLogIdentity, notaryPolicy } from '@chronolog/peer-sessio
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { createLog, generateEpochKey, groupEpoch, LogApplicationSession, LogService } from '@chronolog/peer-session/log-service'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { ESCROW_RIGHTS, keySigner, newOnce, pay, rightKey, signTransition, Wallet, type IntentPlan, type IntentReview } from '@chronolog-ledger/kit'
-import { loadLedgerProgram } from './content.js'
-import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, transitionPayload } from './ledger-session.js'
-import { beginning, enter, genesisOf, purchase } from './testing.js'
+import { ESCROW_RIGHTS, keySigner, newOnce, pay, rightKey, Wallet, type IntentPlan, type IntentReview } from '@chronolog-ledger/kit'
+import { loadLedgerPrograms } from './content.js'
+import { LEDGER_DOMAIN, ledgerSettings, LedgerSession } from './ledger-session.js'
+import { beginning, enter, genesisOf, purchase, signed } from './testing.js'
 
 const open: LogApplicationSession[] = []
 afterEach(async () => { await Promise.all(open.splice(0).map(app => app.close())) })
@@ -26,9 +26,9 @@ async function page(sealed: boolean) {
     return { app, ledger: LedgerSession.on(app) }
   }
   const a = await device(owner), b = await device(member), people = [owner, member].map(keySigner), [mine, theirs] = people
-  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }, p = purchase(ref, mine!, theirs!, { purchases: 2, deadlineMs: BigInt(Date.now() + 3_600_000) })
+  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, p = purchase(ref, mine!, theirs!, { purchases: 2, deadlineMs: BigInt(Date.now() + 3_600_000) })
   const sync = async () => { for (const { app } of [a, b, a]) await app.sync() }
-  return { a, b, p, sync, owner: mine!, member: theirs!, sign: (on: LedgerSession, plan: IntentPlan) => signTransition({ ...ref, author: on.author }, { ...plan, once: { id: newOnce(), ...plan.once } }, people) }
+  return { a, b, p, sync, owner: mine!, member: theirs!, sign: (on: LedgerSession, plan: IntentPlan) => signed(on, { ...plan, once: { id: newOnce(), ...plan.once } }, people) }
 }
 
 describe('the ledger of an app\'s page', () => {
@@ -36,17 +36,17 @@ describe('the ledger of an app\'s page', () => {
     const { a, b, p, sync, sign } = await page(sealed)
     // The page reserved the domain; until its owner makes the ledger there is none
     expect(await a.ledger.refusal()).toBe('LEDGER_UNBOUND')
-    await a.ledger.bind(await loadLedgerProgram(), genesisOf(p.start))
+    await a.ledger.bind({ ...await loadLedgerPrograms(), contracts: p.start.contracts }, genesisOf(p.start))
     await sync()
     expect([await a.ledger.refusal(), await b.ledger.refusal()]).toEqual([null, null])
-    const lock = sign(a.ledger, p.lock(sha256(utf8('Purchase one desk.')))), escrow = beginning(lock)
+    const lock = await sign(a.ledger, p.lock(sha256(utf8('Purchase one desk.')))), escrow = beginning(lock)
     expect((await enter(a.ledger, lock, { commandId: 'fund-1' })).outcome).toBe('accepted')
     await sync()
     expect(await b.ledger.balances(escrow.thing)).toEqual(new Map([[toHex(p.usd.resourceId), 100n]]))
     // The other device enters what the buyer signed
-    const released = await enter(b.ledger, sign(b.ledger, p.release(escrow)), { commandId: 'release-1', keys: [p.buyer.publicKey] })
+    const released = await enter(b.ledger, await sign(b.ledger, p.release(escrow)), { commandId: 'release-1', keys: [p.buyer.publicKey] })
     expect(released.outcome).toBe('accepted')
-    expect((await enter(b.ledger, sign(b.ledger, p.release(escrow)), { commandId: 'release-2', keys: [p.buyer.publicKey] })).outcome).toBe('row:too_little')
+    expect((await enter(b.ledger, await sign(b.ledger, p.release(escrow)), { commandId: 'release-2', keys: [p.buyer.publicKey] })).outcome).toBe('row:too_little')
     await sync()
     expect(await a.ledger.balances(p.seller.principalId)).toEqual(await b.ledger.balances(p.seller.principalId))
     const paid = { kind: 'state', thing: escrow.thing, rowKey: rightKey(ESCROW_RIGHTS.release) } as const
@@ -58,7 +58,7 @@ describe('the ledger of an app\'s page', () => {
 
   it('signs only what its person approved', async () => {
     const { a, b, p, sync, owner, member } = await page(true)
-    await a.ledger.bind(await loadLedgerProgram(), genesisOf(p.start))
+    await a.ledger.bind({ ...await loadLedgerPrograms(), contracts: p.start.contracts }, genesisOf(p.start))
     await sync()
     const shown: IntentReview[] = [], answers = [true, false], wallet = new Wallet(a.ledger, owner, review => { shown.push(review); return answers.shift()! })
     const entry = { resourceId: p.usd.resourceId, amount: 30n }, payment = pay({ from: owner.principalId, to: member.principalId, ...entry })

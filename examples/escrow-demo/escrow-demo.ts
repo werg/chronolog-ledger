@@ -19,11 +19,11 @@
  */
 import { pathToFileURL } from 'node:url'
 import { equalBytes, fromHex, sha256, toHex, utf8, type LogIdentity } from '@chronolog-ledger/core'
-import { ESCROW_RIGHTS, keySigner, newOnce, noteKey, Right, rightKey, signTransition, type IntentPlan, type Thing } from '@chronolog-ledger/kit'
+import { ESCROW_RIGHTS, keySigner, newOnce, noteKey, Right, rightKey, type IntentPlan, type Thing } from '@chronolog-ledger/kit'
 import {
-  admitAs, committeePolicy, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadLedgerProgram, notaryPolicy, openLedger, reconcilePeerSessions, type SettlementPolicy, type SubmitResult,
+  admitAs, committeePolicy, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadLedgerPrograms, notaryPolicy, openLedger, reconcilePeerSessions, type SettlementPolicy, type SubmitResult,
 } from '@chronolog-ledger/runtime'
-import { beginning, enter, genesisOf, give, ManualClock, nextVote, purchase } from '@chronolog-ledger/runtime/testing'
+import { beginning, enter, genesisOf, give, ManualClock, nextVote, purchase, signed } from '@chronolog-ledger/runtime/testing'
 
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -92,14 +92,14 @@ export async function openPurchase(options: PurchaseOptions = {}) {
     ...(ledgerPolicy !== policy ? { ledgerFinality: ledgerPolicy } : {}),
     settings: { collab: { order: policy } },
     initialAuthority: admitAs(bobId.id, 'writer') })
-  const document = utf8(DOCUMENT_SOURCE), program = await loadLedgerProgram()
-  const open = (who: LogIdentity) => openLedger({ genesis, identity: who, now: clock.now, after: clock.after, content: [document, program] })
+  const document = utf8(DOCUMENT_SOURCE), programs = await loadLedgerPrograms()
+  const open = (who: LogIdentity) => openLedger({ genesis, identity: who, now: clock.now, after: clock.after, content: [document] })
   const alice = await open(aliceId), bob = await open(bobId)
   const others = await Promise.all(peers.map(open))
   const replicas = [alice, bob, ...others]
   await give(alice, entries)
-  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }, p = purchase(ref, keySigner(aliceId), keySigner(bobId), { deadlineMs: DEADLINE_MS })
-  await alice.bind(program, genesisOf(p.start))
+  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, p = purchase(ref, keySigner(aliceId), keySigner(bobId), { deadlineMs: DEADLINE_MS })
+  await alice.bind({ ...programs, contracts: p.start.contracts }, genesisOf(p.start))
   const bound = await alice.session.submitAuthority([{ relation: 'bind', topics: [DOCUMENT], module: await alice.putContent(document), exportName: 'default', imports: {}, builtins: {}, initialState: null }])
   ensure(bound.ok, 'document refused')
   /** Every replica exchanges entries and votes with Alice's, then back: peers, no host. */
@@ -155,20 +155,20 @@ export async function draftAgreement(world: Purchase): Promise<{ agreement: Uint
   return { agreement: documentDigest(document), document }
 }
 
-const signed = (world: Purchase, plan: IntentPlan, on: LedgerSession) => signTransition({ ...world.ref, author: on.author }, { ...plan, once: { id: newOnce(undefined, world.clock.t), ...plan.once } }, [world.p.buyer, world.p.seller])
+const agreed = (world: Purchase, plan: IntentPlan, on: LedgerSession) => signed(on, { ...plan, once: { id: newOnce(undefined, world.clock.t), ...plan.once } }, [world.p.buyer, world.p.seller])
 
 /** Lock Alice's money in escrow (on Alice's replica, at 200). */
 export async function fund(world: Purchase, agreement: Uint8Array, authorTimeMs = 200) {
-  const transition = signed(world, world.p.lock(agreement), world.alice)
+  const entry = await agreed(world, world.p.lock(agreement), world.alice)
   world.clock.t = Math.max(world.clock.t, authorTimeMs)
-  const result = await enter(world.alice, transition, { commandId: 'fund-1', authorTimeMs })
-  return { escrow: beginning(transition), result }
+  const result = await enter(world.alice, entry, { commandId: 'fund-1', authorTimeMs })
+  return { escrow: beginning(entry), result }
 }
 
 /** Settle the escrow: Release to Bob, or Refund to Alice from the deadline on. Alice signs either. */
 export async function settleEscrowed({ clock, p, ...world }: Purchase, escrow: Thing, branch: 'Release' | 'Refund', authorTimeMs: number, on: LedgerSession = world.alice): Promise<SubmitResult> {
   clock.t = Math.max(clock.t, authorTimeMs)
-  return enter(on, signed({ clock, p, ...world }, branch === 'Release' ? p.release(escrow) : p.expire(escrow), on), { commandId: branch.toLowerCase() + '-' + authorTimeMs, authorTimeMs })
+  return enter(on, await agreed({ clock, p, ...world }, branch === 'Release' ? p.release(escrow) : p.expire(escrow), on), { commandId: branch.toLowerCase() + '-' + authorTimeMs, authorTimeMs })
 }
 
 /** The row in which an escrow says how much went out by one way. */

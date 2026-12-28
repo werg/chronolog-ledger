@@ -1,0 +1,13 @@
+[package]
+name = "rules-module"
+version = "0.1.0"
+edition = "2021"
+description = "Layer-1 ledger rules as a Chronolog batch program (Spec 11 §2)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+book = { path = "../../book" }
+door = { path = "../../door" }
+rules = { path = ".." }

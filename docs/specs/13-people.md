@@ -215,7 +215,7 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 
 ## 6. Freezing, chosen by each asset
 
-*Built:* `crates/ledger/src/freezing.rs`, `formal/lean/ChronologLedger/Freezing.lean`, and `freeze` and `release` in the kit. The laws are in `FreezingSound.lean`.
+*Built:* `crates/rules/src/freezing.rs`, `formal/lean/ChronologLedger/Freezing.lean`, and `freeze` and `release` in the kit. The laws are in `FreezingSound.lean`.
 
 ### 6.1 Who may
 

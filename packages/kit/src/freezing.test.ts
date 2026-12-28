@@ -1,9 +1,9 @@
-import { onceId, rowId, sha256, txId, unitAsset, utf8 } from '@chronolog-ledger/core'
+import { onceId, rowId, sha256, unitAsset, utf8 } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
 import { acting, group, newAccount, rules } from './account.js'
 import { pay } from './accounts.js'
 import { freeze, release } from './assets.js'
-import { buildIntent, type IntentPlan, type Thing } from './intent.js'
+import { idOf, type IntentPlan, type Thing } from './intent.js'
 import { sell, takeFrom, untilDay } from './rows.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
@@ -13,14 +13,14 @@ const account = program('account'), why = sha256(utf8('An order of 3 May. Object
 
 /** Alice issues notes and tickets. Two of an account's three members can freeze what others have of them. */
 function start() {
-  const signers = [alice, bob, carol, dan], bare = new TestLedger(signers, { programs: [account.bytes] })
+  const signers = [alice, bob, carol, dan], bare = new TestLedger(signers)
   const [board] = bare.apply(newAccountPlan()) as [Uint8Array]
   const note = bare.asset(alice, 'note', { freezer: board }), ticket = bare.asset(alice, 'ticket', { freezer: board, kind: 'non-fungible' }), usd = bare.asset(alice, 'usd'), seat = sha256(utf8('seat 1'))
-  const l = new TestLedger(signers, { programs: [account.bytes], assets: [note, ticket, usd], accounts: [{ owner: B, resourceId: note.resourceId, amount: 100n }, { owner: C, resourceId: usd.resourceId, amount: 100n }, { owner: B, resourceId: ticket.resourceId, unit: seat, amount: 1n }] })
+  const l = new TestLedger(signers, { assets: [note, ticket, usd], accounts: [{ owner: B, resourceId: note.resourceId, amount: 100n }, { owner: C, resourceId: usd.resourceId, amount: 100n }, { owner: B, resourceId: ticket.resourceId, unit: seat, amount: 1n }] })
   expect(l.apply(newAccountPlan())).toEqual([board])
   const at = { thing: board, program: account.id } satisfies Thing, deciding = (...who: Uint8Array[]) => acting(at, { signers: who })
-  const isFrozen = (owner: Uint8Array, resourceId: Uint8Array) => l.state.ask(l.rules, [{ kind: 'frozen', owner, resourceId }])[0]
-  const lay = (plan: IntentPlan) => { const t = l.transaction(plan), id = rowId(txId(t.intent.body), 0); l.submit(t); return { rowId: id, row: l.state.lying(id)! } }
+  const isFrozen = (owner: Uint8Array, resourceId: Uint8Array) => l.state.askRules(l.rules, [{ kind: 'frozen', owner, resourceId }])[0]
+  const lay = (plan: IntentPlan) => { const t = l.sign(plan), id = rowId(idOf(t), 0); l.submit(t); return { rowId: id, row: l.state.lying(id)! } }
   return { l, note, ticket, seat, usd, deciding, isFrozen, lay }
 }
 /** The same account on every ledger that carries this out. */
@@ -30,7 +30,7 @@ it('freezes what somebody has on the word of an account of several people, and r
   const { l, note, deciding, isFrozen } = start(), n = note.resourceId, of = [{ owner: B, resourceId: n, reason: why }], pays = pay({ from: B, to: D, resourceId: n, amount: 10n })
   expect(isFrozen(B, n)).toBeNull()
   expect(l.outcome(freeze(of, A))).toBe('freeze:not_allowed')
-  expect(l.outcome(freeze(of, deciding(A)))).toBe('ask:no(3)')
+  expect(l.outcome(freeze(of, deciding(A)))).toBe('no:3')
   l.apply(pays)
   l.apply(freeze(of, deciding(A, C)))
   expect(isFrozen(B, n)).toMatchObject({ owner: B, resourceId: n, reason: why })
@@ -58,7 +58,7 @@ it('stops an offer that lies there, and freezes one unit alone', () => {
 })
 
 it('says whose a row is only where that matters, and asks for it there', () => {
-  const { l, note, usd } = start(), row = sha256(utf8('row')), from = (resourceId: Uint8Array, owner?: Uint8Array) => buildIntent(l.ref, { takes: [{ from: { rowId: row, resourceId, ...owner && { owner } }, amount: 1n, to: C, by: C }], once: { id: onceId(null, row.slice(4)) } }, C)
+  const { l, note, usd } = start(), row = sha256(utf8('row')), from = (resourceId: Uint8Array, owner?: Uint8Array) => l.draw({ takes: [{ from: { rowId: row, resourceId, ...owner && { owner } }, amount: 1n, to: C, by: C }], once: { id: onceId(null, row.slice(4)) } }).own
   expect(from(note.resourceId, B).holders).toEqual([{ owner: B, resourceId: note.resourceId }])
   expect(() => from(note.resourceId)).toThrow(/whose the row is/u)
   expect(from(usd.resourceId).holders).toEqual([])

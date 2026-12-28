@@ -4,9 +4,9 @@ Somebody hands in a strategy, and it trades with a fund's money. The fund's law 
 
 | | |
 | --- | --- |
-| `fund.ts` | What people can do with a fund: begin one, trade with it, take money out, change its strategy, and with it the laws |
-| [`crates/examples/fund`](../../crates/examples/fund/src/lib.rs) | The owner's part, which stands around every strategy. It lies there because a module's hash depends on where in the build it is |
-| [`crates/examples/fund_exit`](../../crates/examples/fund_exit/src/lib.rs) | The way out, once a strategy is convicted: all but the trading |
+| `fund.ts` | What people can do with a fund: begin one, trade with it, take money out, choose or stop a strategy, and put the fund under another law |
+| [`crates/examples/fund`](../../crates/examples/fund/src/lib.rs) | The fund: a contract that asks its strategy, a topic below its own, and pays. It counts what the checkers signed |
+| [`crates/examples/strategy`](../../crates/examples/strategy/src/lib.rs) | What stands around every strategy, so that it runs there. Both lie in `crates`, because a module's hash depends on where in the build it is |
 | `proved/` | The law in one file, two strategies with their proofs, and what the checker says of them. `build.sh` makes it again |
 | `strategies.ts` | Reads them |
 | `fund.test.ts`, `fund-log.test.ts` | The fund on a ledger in memory, and on one that four members order |

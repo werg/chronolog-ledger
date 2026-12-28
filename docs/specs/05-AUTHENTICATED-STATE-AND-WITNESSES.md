@@ -6,17 +6,25 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 
 **Three rules for names.**
 
-* A **domain id** says where a ledger stands: the name of a topic in the tree of its log, or `/` for the root. It is `/`, or parts of 1 to 64 of `[A-Za-z0-9._-]`, none of them `.` or `..`, with a `/` between them. In all it has at most 86 characters: Chronolog makes no topic with a longer name than 160, and the ledger's longest add 74. The names of the ledger's own topics (§1) follow after it and a `/` in the state of the log, and its program is told them without. This holds wherever a ledger reads one: in an intent, a statement, a definition, an import, a genesis. Anything else does not decode.
+* A **domain id** says where a ledger stands: the name of a topic in the tree of its log, or `/` for the root. It is `/`, or parts of 1 to 64 of `[A-Za-z0-9._-]`, none of them `.` or `..`, with a `/` between them. In all it has at most 256 characters: Chronolog makes no topic with a longer name than 512, and the ledger's longest add some 150. The names of the ledger's own topics (§1) follow after it and a `/` in the state of the log, and its program is told them without. This holds wherever a ledger reads one: in an intent, a statement, a definition, an import, a genesis. Anything else does not decode.
 * **CBOR** means the Strict Ledger CBOR of [Spec 00 §2](00-CHRONOLOG-REFACTORS.md): one spelling for each value.
 * An **amount** is a byte string of 32 bytes, the highest first. A stored balance is the one exception: a number (§1).
 
 ## 1. Topics, tables and rows
 
-**The state is a map from topic names to topics.** A topic that nothing lies in has no entry. Its name is `<kind>/<64 lowercase hex>`, with the kinds `account`, `admitted`, `asset`, `frozen`, `program`, `row` and `supply`.
+**The state is a map from topic names to topics.** A topic that nothing lies in has no entry. Three layers keep one ([07 §8.1](07-DISPUTES.md)), and each writes only its own:
+
+| Layer | Its topics |
+|---|---|
+| the rules | `frozen/<id>` |
+| the money book | `book`, and below it `book/account/<id>`, `book/asset/<id>`, `book/row/<id>`, `book/supply/<id>` |
+| each contract | `book/thing/<id>`, and what it begins below that |
+
+`<id>` is 64 lowercase hex digits. A program is told the names below its own topic, so the book says `account/<id>`. In a topic with a program of its own, Chronolog keeps beside its rows which one that is.
 
 **A topic is a map of its tables.** A table stands under its name and is a map from the row's key to the row. A kind of row of which a topic has just one stands under the table's name itself. So a table can be shown to be empty or emptied in one write, which is why the marks with a time lie in `marks/even` and `marks/odd`.
 
-**A row is a byte string**: the CBOR of its record, or a program's canonical bytes. **A balance is an amount of Chronolog's trees**, a plain number that others may add to without looking. Its name says so in every path (`docs/STATE_TREE.md` §1 there, `crates/ledger/src/paths.rs`), so nothing else ever stands in its place.
+**A row is a byte string**: the CBOR of its record. **A contract has no tables:** its rows stand at the top of its topic, each under its key, and are bytes that only it understands. **A balance is an amount of Chronolog's trees**, a plain number that others may add to without looking. Its name says so in every path (`docs/STATE_TREE.md` §1 there, `crates/book/src/paths.rs`), so nothing else ever stands in its place.
 
 | Table | In | Key | Row |
 |---|---|---|---|
@@ -25,31 +33,28 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `marks` | account, supply | the mark, below | `Marked { txId }` |
 | `marks/even` | account | the same, and under the empty key the number of the period | the same |
 | `marks/odd` | account | the same | the same |
-| `programs` | program | none | the program |
 | `rows` | row | none | `LaidRow`, with the names and the day filled in ([Spec 17 §2](17-LAWS.md)). No row when nothing is left |
-| `state` | account of a thing | what the program chose, 1 to 64 bytes. Under the empty key, which program the thing has | what the program wrote, 1 to 4,096 bytes. A program's id, 32 bytes |
+| none | thing | what the contract chose, 1 to 64 bytes | what the contract wrote, 1 to 4,096 bytes |
 | `supply` | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
-| `admitted` | admitted | none, or 1 and a checker's id | [Spec 17](17-LAWS.md) |
 | `frozen` | frozen | none | `{ atMs, owner, reason, resourceId }`: since when this holder is frozen in this asset, and why ([Spec 13 §6](13-people.md)). No row while they aren't |
+
+**Programs are no rows.** They are content of the log, under their hash, and Chronolog keeps each for as long as a topic goes by it.
 
 **The key of a mark** is one byte for its kind and then its parts: `0 ‖ once id`, `2 ‖ unit`. The byte is there because people choose the ids of what they carry out.
 
 **A mark with a time goes.** The first four bytes of a `once` id are a minute. Its period is that minute divided by 46,080, which is 32 days. Even periods lie in `marks/even`, odd ones in `marks/odd`. Nobody can try anything more than a period ahead, so whenever the first mark of a new period comes, everything in its table is long over, and the table is emptied. An account thus keeps the marks of about two months, however old it is.
 
-**How large, how old, how secret.** *Greatest* is the most bytes a row can have. *Changes* says whether somebody else can change a row that a transaction has named beforehand; together they decide what a step counts for it ([Spec 07 §7.2](07-DISPUTES.md)).
+**Who changes a row, and who can guess that it is there:**
 
-| Table | Greatest | Changes | Can its topic or key be guessed? |
-|---|---:|---|---|
-| `balances` | 18 | Yes: anyone can pay in | **Yes**, by whoever knows a member and an asset |
-| `definitions` | 486 | Never | By whoever knows the asset |
-| `marks` | 40 | Never, once there | Of an intention, no, if its id is random. Of a unit, **yes**, if an issuer numbers them |
-| `frozen` | 141 | Yes: by the asset's freezer | By whoever knows the holder and the asset |
-| `programs` | 262,144 | Never | **Yes**: the kit's contracts are known to all, so this tells which are used |
-| `rows` | 817 | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
-| `state` | 4,099 | Yes, by whatever lets its program change it | Often: whoever knows the thing and its program knows what its rows are called. So names in it are random where they are nobody else's business |
-| `supply` | 138 | Yes: by whoever may make or destroy some | By whoever knows the asset |
-
-A test makes the greatest row of each table and one that is larger by a byte, which the rules refuse.
+| Row | Changes | Can its topic or key be guessed? |
+|---|---|---|
+| `balances` | Yes: anyone can pay in | **Yes**, by whoever knows a member and an asset |
+| `definitions` | Never | By whoever knows the asset |
+| `marks` | Never, once there | Of an intention, no, if its id is random. Of a unit, **yes**, if an issuer numbers them |
+| `frozen` | Yes: by the asset's freezer | By whoever knows the holder and the asset |
+| `rows` | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
+| of a contract | Yes, by whatever lets its program change it | Often: whoever knows the thing and its program knows what its rows are called. So names in it are random where they are nobody else's business |
+| `supply` | Yes: by whoever may make or destroy some | By whoever knows the asset |
 
 **So every `once` id is random** after its first four bytes. The kit makes it so. Where something must be repeatable from another device, its id is made from a secret of the person, never from words alone.
 
@@ -57,7 +62,7 @@ A test makes the greatest row of each table and one that is larger by a byte, wh
 
 * **The maker of a proof has to allow it** (`neighbours: true`), or the module answers with the fault `neighbours`. A caller must not set it as a default: for a member's own device it costs nothing, for an answer to a stranger it is a decision.
 * **Every step shows neighbours**, since it puts in a mark. So whoever hands out the evidence of a step allows them always.
-* **What a private ledger should not answer to strangers:** absence of accounts, balances, units and programs. Absence of a deposit in the other ledger's `claims` is what the way out needs, and its name is 32 random bytes that only the parties know.
+* **What a private ledger should not answer to strangers:** absence of accounts, balances and units, and which program a contract has: the kit's are known to all. Absence of a deposit in the other ledger's `claims` is what the way out needs, and its name is 32 random bytes that only the parties know.
 
 **No list can be asked of the tree.** It keeps no order but that of the hashes. A device follows the topics it cares for with `changes` and keeps a table of its own (§5).
 
@@ -74,7 +79,7 @@ So an answer to another log is one path: topic, row. The root names neither log 
 
 **What a transition writes** is part of the rules, since in a private ledger the root depends on it (Spec 11 §4, "What counts as written"): each row that differs before and after the whole transition, and no other.
 
-**What a way costs.** The way to a topic takes at most 9,300 bytes in the evidence of a step, that to a row 9,030, and then the row. Both are for a tree crowded at each of its 256 levels, so nobody can make a step larger by what they keep beside it (`crates/ledger/src/size.rs`). A step has at most 512 KiB in all.
+**What a way costs.** The way to a topic takes at most 9,300 bytes in the evidence of a step, and that to a row 9,030 and then the row, for a tree crowded at each of its 256 levels. So nobody can make a step larger by what they keep beside it. How that keeps a step within 512 KiB: [Spec 07 §7.2](07-DISPUTES.md).
 
 ## 3. How the tables lie in content nodes
 
@@ -88,12 +93,11 @@ A **genesis** is CBOR with one addition, a **name** in place of a value (below):
 
 ```text
 { accounts:  [ { amount, owner, resourceId, unit } ],
-  things:    [ { program, state: [ { key, value } ] } ],
-  programs:  [ bytes ],
-  resources: [ { issuer, salt, kind, displayDecimals, maxSupply, mintedBy, metadataDigest } ] }
+  things:    [ { program, config, notice, state: [ { key, value } ] } ],
+  resources: [ { issuer, freezer, salt, kind, displayDecimals, maxSupply, mintedBy, metadataDigest } ] }
 ```
 
-The fields mean what they do in Specs 03 and 04. `program` is a program's id, and `value` a CBOR value here and not bytes. What follows from the rest is left out, and the module fills it in, such as an asset's id and origin. This is the one place where a thing gets a state that its program didn't write.
+It is the book's, and the rules hand it down. The fields mean what they do in Specs 03 and 04. `config` and `notice` may be null: then the contract has none, and the notice of the book's config. `program` is a program's id, and `value` a CBOR value here and not bytes. What follows from the rest is left out, and the module fills it in, such as an asset's id and origin. Each thing is begun as a topic with its program, and is given that state to start from. This is the one place where a contract's state isn't its own word. The programs are content of the log, so whoever makes the ledger puts them there first.
 
 **Everything has an id before anything is read.** With `genesis = SHA-256("chronolog-ledger/genesis/v1" ‖ log ‖ framed(domain))`, where `framed` puts the length in 4 bytes, the highest first, before the text:
 
@@ -116,7 +120,7 @@ The fields mean what they do in Specs 03 and 04. `program` is a program's id, an
 
 **The order:** the ids of the things, then those of the resources, then all names, and only then the limits and rules of Specs 03 and 04 are checked on what came out, among them the sizes. In a thing's state nothing is sorted. **Programs and their readers therefore take members and options in any order** and refuse only what is there twice.
 
-**What cannot stand in a genesis:** a hash over something that has a name in it. Nobody can write it down before the log exists. That concerns a watch, whose terms hold the hash of the other ledger's rules, and those name this log. It is opened by a transaction.
+**What cannot stand in a genesis:** a hash over something that has a name in it. Nobody can write it down before the log exists. That concerns a watch, whose terms hold the hash of the other ledger's book, and that names its log. It is opened by a transaction.
 
 `start` is `refused` with the code of the first rule that is broken, or `genesis:malformed`. All devices come to the same.
 
@@ -124,41 +128,49 @@ A genesis has at most 16 MiB. A test starts the same one in many logs, and the k
 
 ## 5. How a ledger is configured and read
 
-**The config** is CBOR, and everything in it holds for as long as the binding does. An intent names the hash of module and config, so a change of either never turns what somebody signed into something else ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §6):
+**The configs** are CBOR, and each holds for as long as its program's binding does. An entry can name the hash of the rules' module and config, so a change of either never turns what somebody signed into something else, where they don't want that ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §6):
 
 ```text
-{ format: "chronolog-ledger/config/1", maxFuel, programs: "open" | "genesis", checkable: null | { home: { logId, domainId } } }
+rules: { format: "chronolog-ledger/rules-config/1", maxFuel, noticeMs, home: null | { logId, domainId, source }, book, bookFrom, bookConfig }
+book:  { format: "chronolog-ledger/book-config/1", maxFuel, noticeMs, checkable }
 ```
 
-`maxFuel` is at least 1, and at most 200,000 if `checkable` is there. It says nothing about the log this ledger is in, its members or their roles, and nothing about other ledgers: whom to believe is up to whoever relies on it ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+- `maxFuel` is what an entry may take, at least 1. The rules' is for all layers together, the book's for itself and what is below it.
+- `noticeMs` is how long an exchange of a program below is announced beforehand.
+- `home` names the ledger whose vaults check this one, and then `checkable` is true: no step may be too large to be shown, and everybody signs the deal itself.
+- `book` is the book's module and `bookConfig` its config, as bytes. `bookFrom` says from when on another book holds, and is null as long as there was only one.
 
-**A payload** is the CBOR of `{ evidence, transaction }`. `transaction` is the bytes of a `Transaction` (Spec 07), and they are what a step commits to. `evidence` is a list of at most 16 byte strings and belongs to no commitment. The bytes that a transition counts (Spec 03 §2.2) are those of `transaction`, and those of the evidence at their own price. This form is offered as `ledger/transaction/1`.
+None says anything about the log this ledger is in, its members or their roles, or what to believe of other ledgers: that is up to whoever relies on it ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
-**`ledger/read/1`.** The question is a list, and the answer a list of the same length, so a screen is one call. Each is about the root that the host chose. `null` means there is none.
+**A payload** is what [Spec 03 §2.1](03-RESOURCES-AND-AUTHORITY.md) says, and is offered as `ledger/transaction/1`.
+
+**Each layer is asked for its own,** with a list of questions, and answers with a list of the same length, so a screen is one call to each. Each is about the root that the host chose. `null` means there is none.
+
+**`ledger/book/1`,** of the book:
 
 | `kind` | Asked by | Answer |
 |---|---|---|
 | `balance` | `owner`, `resourceId` | an amount, 0 without a row. A unit is asked for as the asset it is (Spec 03 §1.2) |
 | `row` | `rowId` | the row, as long as something is left in it |
-| `state` | `thing`, `rowKey` | a row of its state; under the empty key which program it has, and null if there is no such thing |
+| `state` | `thing`, `rowKey` | a row of a contract, as bytes |
 | `resource` | `resourceId` | `{ definition, supply }` |
 | `mark` | `topic`, `mark` | `{ mark, known }`: the mark, or null. `known` is false when marks of its time have made place for later ones: then nobody can tell from the state whether it was carried out |
-| `frozen` | `owner`, `resourceId` | since when and why they are frozen in it, or null. A unit is asked for as the asset it is |
-| `program` | `program`, its id, and `bytes`, whether to send them | the bytes, or true |
-| `limits` | | what a transaction must keep: `maxFuel`, whether programs are `open`, whether the ledger is `checkable`, and the rules' own bounds by name |
+| `limits` | | `maxFuel`, `noticeMs`, and the book's own bounds by name |
+
+**`ledger/rules/1`,** of the rules: `frozen` with `owner` and `resourceId`, since when and why somebody is frozen in an asset, or null (a unit is asked for as the asset it is); and `limits`, that is `maxFuel`, `noticeMs`, whether the ledger is `checkable`, and which `book` it has.
+
+**`ledger/contract/1`,** of each contract: a list of keys, answered with the rows. Which program it has, Chronolog says.
 
 An unknown `kind` is the fault `interface`.
 
-**`ledger/rows/1`** is what `changes` answers in. A row's `value` is the CBOR of `{ key, row }`: `key` is the id in the topic's name, and then the row's key there if it has one (`[owner, resourceId]` for a balance), and `row` the record, or for a program its bytes. It is filed under these labels, each with a list of 32-byte values:
+**`ledger/rows/1`** is what `changes` answers in, on every layer. A row's `value` is the CBOR of `{ key, row }`: `key` is the id in the topic's name, and then the row's key there if it has one (`[owner, resourceId]` for a balance), and `row` the record. A contract gives its key and its row as they are. It is filed under these labels, each with a list of 32-byte values:
 
 | Label | Which rows | Value |
 |---|---|---|
-| `owner` | balances, laid rows | who has it |
-| `thing` | rows of state | whose it is |
-| `program` | the row that says which program a thing has | the program |
-| `asset` | balances, laid rows, definitions, supplies, marks of units | the assets it is of |
+| `owner` | balances, laid rows, freezes | who has it |
+| `asset` | balances, laid rows, definitions, supplies, marks of units, freezes | the assets it is of |
 | `price` | laid rows | what the owner is paid in |
-| `named` | rows of state, laid rows | every 32-byte string in the value; whom the terms name |
+| `named` | contracts' rows, laid rows | every 32-byte string in the value; whom the terms name |
 
 `named` finds what concerns a person or a thing, for any program, also one that nobody here knows. It may find too much, and whoever reads the terms sees that.
 
@@ -166,7 +178,7 @@ An unknown `kind` is the fault `interface`.
 
 **A row** is shown by a witness of the tree for its path. Whoever holds the root reads the row, or that there is none, or that the witness does not show it.
 
-**A step** is shown by the witness of all that it read, the transaction, and in a private ledger the keys of its one edit (Spec 11, `judge`). Whoever holds the root before it runs the rules on that, and gets the outcome and the root after it. Nothing else is needed but what the step shows of its entry ([Spec 07 §3.1.1](07-DISPUTES.md)) and its time.
+**A step** is shown by the witness of all that it read, what the book was asked and given, and in a private ledger the keys of its one edit (Spec 11, `judge`). Whoever holds the root before it runs the book on that, with the contracts it asks, and gets the outcome and the root after it. Nothing else is needed but its time ([Spec 07 §3](07-DISPUTES.md)).
 
 **What an answer is worth.** An edit through a witness gives a root, is `refused`, or finds something `missing`.
 
@@ -202,4 +214,4 @@ A witness of a public ledger discloses the rows it opens, how many rows their to
 | Other cuts into nodes, other cuts into batches, a warm instance and a cold one change nothing | Tests, at random |
 | No row is larger than §1 says; no way costs more than §2 says | Tests |
 | A genesis gives the same ledger, but for the ids, in every log | A test over many log ids |
-| A domain id of 86 characters is read and one of 87 is not, in every place | Vectors |
+| A domain id of 256 characters is read and one of 257 is not, in every place | Vectors |

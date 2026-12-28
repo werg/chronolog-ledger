@@ -12,6 +12,5 @@ import ChronologLedger.Window
 import ChronologLedger.SupplyHistory
 import ChronologLedger.FreezingSound
 import ChronologLedger.ForGood
-import ChronologLedger.SizeSound
-import ChronologLedger.SizeCovers
+import ChronologLedger.StepSize
 import ChronologLedger.BookSound

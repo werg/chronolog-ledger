@@ -1,8 +1,8 @@
 # How a ledger that is in use changes its program
 
-Status: design for review, 23 December 2026. **Built:** a replica runs whatever program its log binds (§2, rule 1), the state goes over as it is (rule 2; `LedgerSession.change`, Spec 00 §3.2) or through the new program's `adopt` (§5, in Chronolog), and changes wait where voters govern (§4). An intent can name the only rules it is good under (§6). Not built: the money book that lets a vault go on (§8), and the proofs of §5.
+Status: design for review, 23 December 2026. **Built:** a replica runs whatever program its log binds (§2, rule 1), the state goes over as it is (rule 2; `LedgerSession.change`, Spec 00 §3.2) or through the new program's `adopt` (§5, in Chronolog), and changes wait where voters govern (§4). A transaction can name the only rules it is good under (§6). A vault goes on through a change of the rules, since it knows only the money book (§8). Not built: the proofs of §5.
 
-It rests on [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md): the ledger's rules are a WebAssembly module, which is content of the log, and its state is a root.
+It rests on [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md): the ledger's rules are a WebAssembly module, which is content of the log, with the money book and the contracts as modules below it, and its state is a root. Each layer changes by itself: the rules by a rebind of the log's authority, the book by an announcement of the rules, and a contract by one too, if the rules give anybody that right ([04 §6](04-PROGRAMS.md)). This page is about the rules, unless it says otherwise.
 
 ## 1. The problem
 
@@ -91,10 +91,10 @@ Lean proves these of its own version of the rules and of the conversion. That th
 
 ## 6. What a transaction was signed for
 
-A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. **By default it stays good after a change all the same:** an accepted change should not undo what somebody signed only because they were not looking. Whoever wants it otherwise says so in what they sign. *Built:* `rules` in `IntentBody` is null, or the hash of the only rules that it is good under.
+A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. **By default it stays good after a change all the same:** an accepted change should not undo what somebody signed only because they were not looking. Whoever wants it otherwise says so in what they sign. *Built:* `rules` in what the rules are told (`Own`, [Spec 03 §2.1](03-RESOURCES-AND-AUTHORITY.md)) is null, or the hash of the only rules that it is good under.
 
-- *The hash* is that of [Spec 07](07-DISPUTES.md) §7, `SHA-256("chronolog-ledger/rules/v1" || CBOR(LedgerRules))`: log, domain, module and config. So another module changes it, and so does any setting. The program computes it from what its host says of the place, and a page gets it from `rules()`.
-- *Null:* the rules in force when it takes effect decide, whichever they are. Its own limits hold as before: what is taken from whom and who gets it stand in its body, and so does until when it is good. What new rules make of those bytes is up to them. That is the price of the default, and the waiting time (§4) is there so that people can look first. What lies in a vault they cannot touch at all, once the book is apart (§8).
+- *The hash* is `SHA-256("chronolog-ledger/rules/v1" || CBOR({ logId, domainId, module, config }))`. So another module changes it, and so does any setting, the book and its config among them, since the rules' config names both. The program computes it from what its host says of the place, and a page gets it from `rules()`.
+- *Null:* the rules in force when it takes effect decide, whichever they are. Its own limits hold as before: what is taken from whom and who gets it stand in its body, and so does until when it is good. What new rules make of those bytes is up to them. That is the price of the default, and the waiting time (§4) is there so that people can look first. What moves and to whom they can't change at all: that is the book's, and they can only say no (Spec 07 §8.2).
 - *Named:* it is accepted under exactly these rules (`only_these_rules`), and refused under all others with `intent:other_rules`, for good and without effect. An approval window says so in words. If the same rules come back later, it is good again as long as its time lasts, so what is to end names a time as well.
 - *The state keeps no list of earlier rules.* Nothing asks for it: an intent names the rules it is good under, and not those that somebody happened to see.
 - *If it was refused for the change,* the device draws it up again and asks its person again.
@@ -106,7 +106,7 @@ A person signs after seeing what a transaction does. Under other rules the same 
 
 **Nobody pays twice by signing again.** If the first was accepted under the old rules after all, a second one would go through as well. So every transaction has a `once` ([14-TOPICS.md](14-TOPICS.md) §3), and the one drawn up again keeps it. Then its mark refuses the second, also across a change of program, since the marks go over with everything else (§5).
 
-Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** A contract is a WebAssembly program, named by the hash of its bytes, and Chronolog's host runs it and counts what it takes. The ledger's version has no part in that. What a new version could change is the question a contract is asked and the price of an ask. So the form of the question stands in the signed intent's version, and a contract asked for under an old price still gets the fuel its asker named.
+Things signed to last, such as an agreement or an offer, rest on contracts. **A new version never changes what a contract that is already there decides.** A contract is a WebAssembly program, named by the hash of its bytes, and Chronolog's host runs it and counts what it takes. The ledger's version has no part in that. What another *book* could change is the question a contract is asked and the price of an ask. A contract asked for under an old price still gets the fuel its asker named.
 
 ## 7. Any program, and what a client says about it
 
@@ -114,7 +114,7 @@ Things signed to last, such as an agreement or an offer, rest on contracts in th
 
 **It cannot harm the device that runs it.** That is what makes this safe to say, and it rests on the limits of [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) alone, never on who wrote the module: all it can import are words about the state of its own topics, so it has no clock, network, files or keys of the device; its work is metered (§5 there) and its memory bounded; and it sees nothing but the state of its own topics and the facts sent to it. In a private ledger it never sees a key. Bad rules can ruin the ledger they are the rules of, and nothing else.
 
-**A client reads and writes through named interfaces.** A program says which it offers, by name and version, such as `ledger/read/1` for balances, rows, things, definitions and requests, and `ledger/transaction/1` for the form of what is signed. The client asks the program (`query`) and never goes into its tables. So it works with every program that offers an interface it speaks, and a new layout or new rules do not touch it. If the program offers none, the client goes on folding, so roots and finality stay right, and says by name what is missing (`LEDGER_INTERFACE_UNKNOWN`, with the names). It refuses nothing for good.
+**A client reads and writes through named interfaces.** A program says which it offers, by name and version, such as `ledger/book/1` for balances, rows and definitions, `ledger/rules/1` for freezes, and `ledger/transaction/1` for the form of what is signed. The client asks the program (`query`) and never goes into its tables. So it works with every program that offers an interface it speaks, and a new layout or new rules do not touch it. If the program offers none, the client goes on folding, so roots and finality stay right, and says by name what is missing (`LEDGER_INTERFACE_UNKNOWN`, with the names). It refuses nothing for good.
 
 **What a person sees before signing comes from the program itself.** The client runs the transaction on the present state (`trial`) and shows what changes for that person, by comparing the roots before and after (`changes`). That is true under any rules. The words a client has for the kit's own contracts come on top.
 
@@ -127,19 +127,19 @@ Things signed to last, such as an agreement or an offer, rest on contracts in th
 
 ## 8. Vaults
 
-A checked vault at home knows the away ledger by its rules ([07-DISPUTES.md](07-DISPUTES.md) §8), and with this spec that means by the module's hash and the config.
+A checked vault at home knows the away ledger by its money book ([07-DISPUTES.md](07-DISPUTES.md) §3.1): by the book's module and config, and by nothing of the rules above it.
 
-- **Judging an old step.** Home has to run the module the away ledger had at that step. The vault names its hash, so the module has to be content of home's log for as long as the vault is open, and whoever opens the vault puts it there. Home's own program then need not contain any other version of the rules, and a home that changes its program loses nothing: the vaults it has go on with the modules they name. That replaces "a home has to keep the old kernel" in §8 there.
+- **Judging an old step.** Home has to run the book that the away ledger had at that step. The vault names its hash, so the module has to be content of home's log for as long as the vault is open, and whoever opens the vault puts it there. A home that changes its own programs loses nothing: the vaults it has go on with the modules they name.
 - **What such a judgment costs, and where it ends.**
-  - *One measure for everybody.* Home runs the shown step alone, in a fresh instance, with 200,000 fuel (`judgeFuel`), and takes all of it from the entry that asks. The away ledger could let no step count more, or it isn't checkable ([Spec 07 §7](07-DISPUTES.md)). So a step that ended there ends here, with the same outcome.
+  - *One measure for everybody.* Home runs the shown step alone, in a fresh instance, and the runner takes what the module may use at most out of the fuel of the ask that brings it. So a step that ended there ends here, with the same outcome.
   - *Past that there is no answer.* The same if the instance runs out of memory or answers nonsense: **it convicts nobody**, and is no refusal of the transaction either ([07-DISPUTES.md](07-DISPUTES.md) §3). Nor is it a fault of the device, or a bad module could stop home.
   - *The entry declares the module* as its `content`, or there is no verdict ([Spec 07 §7](07-DISPUTES.md)).
   - *No judge inside a judge.* A judged module may not ask for another. A checkable ledger holds no checked vaults anyway.
   - *The runner keeps the verdict* by the module and the question, so whoever asks again hears the same.
-  - In Lean the judge is a parameter already. The theorems about vaults then say "by the rules of the module the vault names", whatever they are. That these are a ledger's rules is proved only of our own modules.
-- **When the away ledger changes its rules, its vaults don't notice,** once the money book is a program of its own ([07 §8](07-DISPUTES.md)): a vault then goes by the book and the contracts, and the rules above them can say no but move nothing. *Not built.*
-- **Until then vaults close,** by the last state that stood under the old rules. `LedgerSession.propose` refuses a change that would close a vault, unless the caller says it knows (`VAULT_WOULD_CLOSE`).
-- **What can be claimed under the old rules** stays claimable before the change and after it, for as long as the vault is open: every step up to the last root under the old program, judged by the module the vault named for it.
+  - In Lean the judge is a parameter already. The theorems about vaults then say "by the rules of the module the vault names", whatever they are. That these are a money book is proved only of our own modules.
+- **When the away ledger changes its rules, its vaults don't notice** ([07 §8.4](07-DISPUTES.md)): they go by the book and the contracts, and the rules above them can say no but move nothing.
+- **When it changes its book, they close,** by the last state that stood under the old one. `LedgerSession.propose` refuses such a change, unless the caller says it knows (`VAULT_WOULD_CLOSE`).
+- **What can be claimed under the old book** stays claimable before the change and after it, for as long as the vault is open: every step up to the last root under the old program, judged by the module the vault named for it.
 
 ## 9. What this needs of Chronolog
 

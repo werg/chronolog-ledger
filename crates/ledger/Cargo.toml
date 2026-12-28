@@ -1,9 +1,0 @@
-[package]
-name = "ledger"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-book = { path = "../book" }
-blake3 = { version = "=1.8.9", default-features = false }
-chronolog-tree = { workspace = true }

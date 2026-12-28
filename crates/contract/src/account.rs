@@ -1,5 +1,5 @@
 //! The words by which an account about which several decide is asked (`crates/contracts/account`), for its program and for others that go by what it says.
-use crate::{choice, decode, record, Amount, Gets, Gives, Id, Question};
+use crate::{choice, decode, plan_id, record, sha256, Amount, Gets, Gives, Id, Mine, Question};
 use std::rc::Rc;
 
 record! {
@@ -62,10 +62,24 @@ record! {
 }
 
 record! {
-    /// What members said to a plan that has not gone in yet. It stands under `word/` and an id that the plan names among what the account is to read: so
-    /// the plan is there for each of them to look at, and theirs counts for just that one.
+    /// A plan that waits for its members' word, whole: so each of them sees what it is that they agree to.
+    OpenBody {
+        /// What the rules are told (`Own`), in its bytes.
+        own: Rc<[u8]> = "own",
+        /// The deal without signers, statements and shows (`DealPlan`), in its bytes.
+        plan: Rc<[u8]> = "plan",
+    }
+}
+impl OpenBody {
+    /// The name of the plan, as every contract is told it (`Question::plan`).
+    pub fn id(&self) -> Id {
+        plan_id(&self.plan, &sha256(&self.own))
+    }
+}
+record! {
+    /// What members said to a plan that has not gone in yet. It stands under `word/` and an id of its own, and theirs counts for just that one.
     OpenWord {
-        /// The plan's `IntentBody`, without signers and statements.
+        /// The plan (`OpenBody`), in its bytes.
         body: Rc<[u8]> = "body",
         said: Vec<Id> = "said",
         /// Until then somebody can agree to it.
@@ -76,8 +90,8 @@ record! {
 choice! { Wish {
     /// It begins.
     Begin = "begin" { notes: Vec<Note> = "notes", rules: Rules = "rules", rights: Vec<NewRight> = "rights" },
-    /// Whatever its members decide. With nothing in it: they agree to the entry.
-    Act = "act" { gives: Vec<Gives> = "gives", notes: Vec<Note> = "notes", wants: Vec<Gets> = "wants", rights: Vec<NewRight> = "rights", ends: Vec<Id> = "revokes" },
+    /// Whatever its members decide. With nothing in it: they agree to the entry. `word`: where some of them left theirs for it (`OpenWord`).
+    Act = "act" { word: Option<Id> = "word", gives: Vec<Gives> = "gives", notes: Vec<Note> = "notes", wants: Vec<Gets> = "wants", rights: Vec<NewRight> = "rights", ends: Vec<Id> = "revokes" },
     /// By a right. `uses`: so much of what isn't an asset.
     Take = "take" { uses: Amount = "uses", of: Id = "asset", gives: Vec<Gives> = "gives", right: Id = "right" },
     /// The holder of a right passes on part of it. What is taken by the new one counts for both.
@@ -94,16 +108,15 @@ choice! { Wish {
     Say = "say" { plan: Rc<[u8]> = "plan", word: Id = "word", until_ms: u64 = "untilMs" },
     /// They don't any more. From its time on any of them may, and it is gone.
     Unsay = "unsay" { word: Id = "word" },
-    /// Other rules, and maybe another program, at once.
-    Change = "change" { rules: Rules = "rules", becomes: Option<Id> = "becomes", ends: Vec<Id> = "revokes" },
+    /// Other rules, at once.
+    Change = "change" { rules: Rules = "rules", ends: Vec<Id> = "revokes" },
 } }
 
 /// Whether the account's members agree to the entry in which they are asked so. That somebody takes by a right, or passes one on, is no word of theirs.
 pub fn agrees(input: &[u8]) -> bool {
     matches!(decode::<Wish>(input), Ok(Wish::Act { .. } | Wish::Change { .. }))
 }
-/// Whether somebody agrees to the entry: they sign it, or it asks their account so. What the account is asked, its own program judges, and one that says no
-/// refuses the whole entry.
-pub fn says(q: &Question, who: &Id) -> bool {
-    q.signers.contains(who) || q.asks.iter().any(|a| a.thing == *who && agrees(&a.input))
+/// Whether somebody agrees to the entry: they sign it (visible to this contract in `mine.signers`), or it asks their account so.
+pub fn says(q: &Question, mine: &Mine, who: &Id) -> bool {
+    mine.signers.contains(who) || q.asks.iter().any(|a| a.thing == *who && agrees(&a.input))
 }

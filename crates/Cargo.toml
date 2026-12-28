@@ -1,5 +1,19 @@
 [workspace]
-members = ["book", "contract", "contracts/*", "examples/*", "obedient", "ledger", "ledger/module", "ledger/oracle", "ledger/worlds", "ledger/writer"]
+members = [
+    "book",
+    "book/module",
+    "book/strike",
+    "contract",
+    "contracts/*",
+    "door",
+    "examples/*",
+    "obedient",
+    "rules",
+    "rules/module",
+    "rules/oracle",
+    "rules/worlds",
+    "rules/writer",
+]
 exclude = ["core"]
 resolver = "2"
 

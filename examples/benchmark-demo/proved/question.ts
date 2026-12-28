@@ -19,5 +19,5 @@ export const secretKey = key
 export const whose: LedgerId = { logId: sha256(utf8('test-log')), domainId: 'ledger' }
 export const question: ScoreQuestion = {
   subId: name('the first candidate'), benchId: name('which number is larger'), maxFuel: 2_000_000n, suiteRoot: sha256(tasks), candidateRef: sha256(candidate),
-  evaluatorRef: fromHex('118a391fafb7a4b1d65b2fcce14663b71091debf5ec56e3d1ef9b3feacf20adc'), keyCommitment: keyCommitmentOf(key),
+  evaluatorRef: fromHex('7935e8993f3b66f84ba1d0a94ddaa939627dca79e9a1a4886b1fa8b2627f46da'), keyCommitment: keyCommitmentOf(key),
 }

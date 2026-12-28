@@ -1,7 +1,7 @@
 # 03 — Resources and Authority
 
 **Central question:** *Who has what, who may take it from them, and what does each entry change?*  
-**Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `SupplyRecord`, `Mark`, `RowTerms`, `LaidRow`, `StatementCore`, `SignedStatement`, what the ledger's tables hold ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md) owns their layout), `IntentBody`, `TransitionIntent` and the six stages. `Ask` and what a program says are [Spec 04](04-PROGRAMS.md)'s. Code: `crates/ledger/src`; types in TypeScript: `packages/core/src/transition.ts`; in Lean: `formal/lean/ChronologLedger/{Types,Kernel}.lean`. No format is frozen before the first public release.
+**Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `SupplyRecord`, `Mark`, `RowTerms`, `LaidRow`, `StatementCore`, `SignedStatement`, what the ledger's tables hold ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md) owns their layout), `Payload`, `Deal`, `Own`, what the rules and the book say to each other, and the order of all checks. `Ask` and what a program says are [Spec 04](04-PROGRAMS.md)'s. Code: `crates/rules/src` and `crates/book/src`; types in TypeScript: `packages/core/src/transition.ts`; in Lean: `formal/lean/ChronologLedger/{Types,Kernel}.lean`. No format is frozen before the first public release.
 
 ---
 
@@ -11,12 +11,13 @@
 
 | | What it is | Where it lies |
 |---|---|---|
-| **Asset** | A kind of thing somebody can have: a currency, a share, a collection. Its definition never changes | `asset/<id>`, and how much of it there is under `supply/<id>` |
-| **Row** | So much of an asset that belongs to somebody. **All value lies in rows, and nowhere else.** A balance is a row with nothing attached; one that was laid says how it may leave its owner without them | a balance with its owner, `account/<id>`; a laid row in a topic of its own, `row/<id>` |
-| **Thing** | An account whose word is its program's: a contract, a pool, an account that several share. It has balances like anybody, and a small state that only its program writes | `account/<id>` |
-| **Program** | A function from a question to an answer ([Spec 04](04-PROGRAMS.md)) | `program/<id>` |
+| **Asset** | A kind of thing somebody can have: a currency, a share, a collection. Its definition never changes | `book/asset/<id>`, and how much of it there is in `book/supply/<id>` |
+| **Row** | So much of an asset that belongs to somebody. **All value lies in rows, and nowhere else.** A balance is a row with nothing attached; one that was laid says how it may leave its owner without them | a balance with its owner, `book/account/<id>`; a laid row in a topic of its own, `book/row/<id>` |
+| **Thing** | An account whose word is its program's: a contract, a pool, an account that several share. It has balances like anybody, and a state that only its program writes ([Spec 04](04-PROGRAMS.md)) | its state in a topic of its own, `book/thing/<id>`; its balances in `book/account/<id>` |
 
 And one thing about the past: a **mark** says that something which can happen once has happened (§1.3).
+
+**Two programs have a say in every entry, and each contract in those that ask it.** The *rules* stand at the ledger's own topic: who may enter what, and freezing. They can say no and move nothing. The *book* stands below them, at `book`: all value and all marks. A contract stands below the book, at `book/thing/<id>`. Each has its own state, which no other can write. Why it is cut like this: [Spec 07 §8](07-DISPUTES.md).
 
 An entry names all that it touches, so whoever orders entries knows from their bytes which of them can go side by side ([Spec 14](14-TOPICS.md)). Each ledger is one `(logId, domainId)`; a transition that names another is refused (`intent:wrong_domain`). Value moves between ledgers when a thing acts on a row of another ledger that is shown to it ([Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
@@ -35,7 +36,7 @@ assetPrincipal  = SHA-256("chronolog-ledger/asset-principal/v2" || resourceId)  
 ```
 A key proves itself, since its id is its hash, and needs no directory. The other two are hashes of something else, so nobody has a key for them. A person with several devices, or a group, is a thing under the program `account`.
 
-The binding's config says how much a transition may count (`maxFuel`), whether transitions may add programs (`programs: 'open' | 'genesis'`), and whether steps can be shown elsewhere (`checkable`, [Spec 07](07-DISPUTES.md)). Changing it is an act of the log's authority. Which other ledgers to believe is no matter of the config: whoever relies on one says so in their own state.
+**What a ledger is set to** is the rules' config: how much an entry may take (`maxFuel`), which book stands below them, with its config and the notice it has (`book`, `bookConfig`, `noticeMs`, `bookFrom`), and which ledger is its *home*, if another one checks its steps (`home`, [Spec 07](07-DISPUTES.md)). The book's own config says how much a deal may take, the notice with which every contract begins, and whether others check its steps (`checkable`, which it is just when there is a `home`). Changing the rules' config is an act of the log's authority. Which other ledgers to believe is no matter of any config: whoever relies on one says so in their own state.
 
 #### Assets
 ```ts
@@ -62,17 +63,18 @@ unitAsset  = SHA-256("chronolog-ledger/unit/v1" || resourceId || unit)          
 
 ### 1.3 The state: topics, tables, marks
 
-The state is a tree over topics, each with a tree of its own over the rows of its tables ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). Its root commits to everything in it.
+The state is a tree over topics, each with a tree of its own over the rows of its tables ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). Its root commits to everything in it. All of these are the book's but the first:
 
 | Table | In the topic of | Key | Holds |
 | :--- | :--- | :--- | :--- |
+| `frozen` | a holder and an asset, `frozen/<id>` | its one row | since when they are frozen in it, and why ([Spec 13 §6](13-people.md)). The rules' |
 | `balances` | an account | asset | what its owner has free of it, above zero |
-| `state` | a thing's account | what the program chose; empty for which program it has | what the program wrote |
 | `marks`, `marks/even`, `marks/odd` | an account or a supply | the mark | `{ txId }` |
 | `rows` | a row | its one row | `LaidRow` |
 | `definitions` | an asset | its one row | the descriptor |
 | `supply` | a supply | its one row | `{ totalMinted, totalBurned, circulating }` |
-| `programs` | a program | its one row | its bytes |
+
+A contract's topic has whatever tables its program likes. Which program and config a topic has, and which notice, stands in a row that Chronolog's runner keeps.
 
 #### Marks
 Everything that can happen once has one kind of mark:
@@ -90,10 +92,10 @@ There is nothing to open. An account exists while something lies in it. A person
 * **In:** anybody can pay anybody. That is an *add*: nothing rests on what was there, so payments to one account don't wait for each other.
 * **Out:** only by the owner's word, or for a thing by its program's, in an answer with that very take.
 * What a transition pays in can't be spent in the same one, since every take is from what was there before.
-* When a thing is over, nobody can take out what is left in its account.
+* When a contract is over, nobody can take out what is left in its account.
 
 #### Programs
-A ledger runs only the programs it has: those of its genesis and, if the config says `open`, those a transition brings (`program:closed` otherwise). A thing whose program the ledger lacks can't begin (`ask:unknown_program`).
+A program is content that the entry declares and the log keeps, so everybody who has the entry can get it. Whoever may write in the log may begin a contract with a program that nobody has seen. An entry that asks for one that its content doesn't name is refused by the runner (`program:none`).
 
 ---
 
@@ -104,12 +106,15 @@ A ledger runs only the programs it has: those of its genesis and, if the config 
 The ids of the rows it lays and the things it begins depend on `txId`, so what is signed names them by position and never by id:
 
 ```text
-txId       = SHA-256("chronolog-ledger/tx/v2" || CBOR(IntentBody))
+own        = SHA-256(CBOR(Own))                          of what the rules are told; where that is nothing, the hash of an empty Own
+txId       = SHA-256("chronolog-ledger/tx/v3"   || SHA-256(CBOR(Deal)) || own)
+planId     = SHA-256("chronolog-ledger/plan/v2" || SHA-256(CBOR(Deal without signers, statements and shows)) || own)
 sigPayload = SHA-256("chronolog-ledger/tx-sig/v1" || logId || encodeUtf8LenPrefixed(domainId) || txId)
-planId     = SHA-256("chronolog-ledger/plan/v1" || CBOR(IntentBody without its signers and statements, and with shows 0))
 ```
 
-A statement cannot name the `txId` of a transition that relies on it, since the body names the statement. It can name the `planId`, which programs are shown. So people can agree to one exact transition, each on their own device and before it is known who else will. An `account` counts such approvals like signatures. It counts a word left in it beforehand the same way, by the same `planId` (`say`, Spec 04): that is for people who agree on different days, and a statement for those who bring everything along in one entry.
+So whoever checks the book alone can check every signature, and isn't shown what the rules were told.
+
+A statement cannot name the `txId` of a transition that relies on it, since the deal names the statement. It can name the `planId`, which programs are shown. So people can agree to one exact transition, each on their own device and before it is known who else will. An `account` counts such approvals like signatures. It counts a word left in it beforehand the same way, by the same `planId` (`say`, Spec 04): that is for people who agree on different days, and a statement for those who bring everything along in one entry.
 
 ```ts
 type Named = { kind: 'one'; principalId } | { kind: 'layer' } | { kind: 'ask'; index }   // whoever lays it; the thing that begins with ask `index`
@@ -120,7 +125,12 @@ interface RowTerms {
   from: U64; until: { kind: 'day' | 'days'; number: U64 }   // days: 1 to 36,525, from the one on which it is laid
   bound: boolean                      // whether the owner has to wait for `until` too
 }
-interface Laying { terms: RowTerms; form: RowTerms | null }              // form: how the owner takes what they are paid. null: free
+interface Laying {
+  terms: RowTerms
+  form: RowTerms | null               // how the owner takes what they are paid. null: free
+  lanes: U32 | null                   // laid as so many rows side by side, so that people who take from it don't wait for each other (Spec 17 §2)
+  standing: { nextMs: U64; periodMs: U64; perPeriod: U256 } | null   // others take at most so much in each period, not before `nextMs`
+}
 interface LaidRow { owner: Bytes32; resourceId: Bytes32; amount: U256; laid: Laying }
 
 type SupplyOf  = { resourceId: Bytes32; unit: Bytes32 | null }
@@ -129,31 +139,58 @@ type Goes      = { kind: 'one'; principalId } | { kind: 'ask'; index } | { kind:
 interface RowTake { row: number; amount: U256; by: Bytes32; to: Goes; laid: Laying | null }
 interface RowWant { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }
 
-interface ImportRef { id: Bytes32; ask: number }                         // for the thing that this ask is for (Spec 06)
-interface IntentBody {
+type Definition = ResourceDescriptor                                       // §1.2
+interface Deal {
   once: { at: Bytes32; id: Bytes32 }  // below
   logId: Bytes32; domainId: string
-  rules: Bytes32 | null         // good under these rules alone (Spec 12 §6)
   validFromMs: U64 | null; validUntilMs: U64 | null
   signers: Bytes32[]                  // sorted, unique
   rows: RowSource[]                   // what the takes take from, each once
   takes: RowTake[]                    // what the signers let go
   wants: RowWant[]                    // what somebody has to get from others in all, beside what their rows say
+  asks: Ask[]                         // the things whose word it needs (Spec 04 §2)
+  shows: U32                          // how many bytes of other logs it shows at most (Spec 06 §1). 0 for most
+  statements: Bytes32[]               // by their digests
+  definitions: Definition[]
+}
+interface Own {                       // what the rules are told
+  rules: Bytes32 | null               // good under these rules alone (Spec 12 §6)
   freezes: Freeze[]                   // whom it freezes in an asset or releases (Spec 13 §6)
   holders: Holder[]                   // whose the laid rows are that it takes from, where that can be frozen
-  asks: Ask[]                         // the things whose word it needs (Spec 04 §2)
-  shows: number                       // how many bytes of other logs it shows at most (§2.2, Spec 06 §1). 0 for most
-  admissions: AdmissionAct[]          // letting a program in under a law, or stopping it (Spec 17 §5, §6)
-  statements: Bytes32[]               // by their digests
-  programs: Uint8Array[]; definitions: ResourceDescriptor[]
+  book: boolean                       // announces the book that the rules' config names (Spec 12)
 }
-interface TransitionIntent { body: IntentBody; signatures: (Uint8Array | null)[] }   // one place for each signer, in order
 ```
 
-**One signature where one is enough.** The entry's id covers the log, the domain, the author, the date and the whole transaction, and the author signs it. So if the author is one of `signers`, that signature counts for the body too: their place in `signatures` is `null`, and has to be (`auth:signed_twice`), so there is one way to write it. In any other place `null` is refused (`auth:not_signed`). Whoever signs beside them signs the body. So does whoever lets somebody else enter it, and the one who enters it then need not be a signer.
+**What the entry carries** is the parts, each in its own bytes, and what isn't signed beside them:
+
+```ts
+interface Payload {
+  own: Uint8Array | null              // CBOR(Own). null: the rules are told nothing, which has no other form
+  book: { fuel: U32; input: Uint8Array; other: null | { program: Bytes32; needs: Needs } }
+  signatures: (Uint8Array | null)[]   // one place for each signer, in order
+}
+interface BookInput {                 // `book.input`: what the book reads, and all that home needs of an entry
+  deal: Deal
+  own: Bytes32 | null                 // the hash above. null: they were told nothing
+  brings: Uint8Array[]                // what one contract alone is shown (Spec 04 §2)
+  statements: SignedStatement[]       // in the order in which the deal names them
+  things: Needs[]                     // what each contract that is asked needs, as it said itself
+  changes: Bytes32[]                  // programs that contracts are to go over to, where the rules allow that (Spec 04 §6)
+  freezeAssets: Bytes32[]             // the assets of `own.freezes`, whose definitions the book reads
+}
+interface Needs { uses: TopicUse[]; signers: Bytes32[] }
+```
+
+* **`other` is null in nearly every entry.** Then it is asked of the book that the rules' config names, and they work out for themselves what that needs. Once another book has been announced, and until it takes its place, the config names the new one while the old one still stands. In that time an entry says which one it means and what that said it needs.
+* **What a contract needs isn't signed.** Whoever enters the entry asks each program for it (`bound`) and writes the answer in. A program that is held to too little says no, so a wrong one harms that entry alone.
+
+```
+
+**One signature where one is enough.** The entry's id covers the log, the domain, the author, the date and the whole transaction, and the author signs it. So if the author is one of `signers`, that signature counts for the deal too: their place in `signatures` is `null`, and has to be (`auth:signed_twice`), so there is one way to write it. In any other place `null` is refused (`auth:not_signed`). Whoever signs beside them signs `sigPayload`. So does whoever lets somebody else enter it, and the one who enters it then need not be a signer.
 
 - **Everybody is named by their id, and no key is in a transaction.** The log keeps each key once, and a replica holds an entry only when it has the keys of all who signed something in it. Whoever signs here for the first time brings theirs beside the entry, or under its seal in a private ledger, so that nobody else sees who pays.
-- The kernel asks the host whether a signature is one of this id's, and takes who the author is from it too (Spec 11 §2). In a private domain that is the author inside the envelope. A step that is shown elsewhere shows its entry, from which the judge tells the same ([Spec 07 §3.1.1](07-DISPUTES.md)).
+- The book asks Chronolog's runner whether a signature is one of this id's, and takes who the author is from it too (Spec 11 §2). In a private domain that is the author inside the envelope.
+- **On a ledger whose steps others check, everybody signs the deal,** its author too. A vault elsewhere is shown what the book was told and not the entry around it ([Spec 07](07-DISPUTES.md)).
 - **To enter a transaction that names one as a signer is to agree to it.** The entry says so in a part of its own that names the command (`approved`). So whatever enters entries for a person shows them this one before, as `Wallet.send` does, and puts in nothing but what was shown.
 
 **What is to happen once.** `once` names an intention and the account where its mark lies: one of the signers, or a thing that is asked and *whose answer takes it* (`once:not_by_its_account`), so nobody can use up what somebody else may want to carry out. An id made from a bill's number can be guessed, and whoever has some small right at an account must not be able to block that bill ([Spec 14](14-TOPICS.md) §3). An `account` takes it for what its members or helpers decided, and no other contract of the kit takes any. Where nobody has to sign, such as when anybody closes something that ran out, whoever enters the transaction is named as its signer. Their signature on the entry counts for that, so it costs nothing. A second try is refused (`once:done`), whoever signs it, with whichever statements and other change. The first four bytes of `once.id` are the minute until which it can be tried, or `ff ff ff ff` for ever. With a minute, `validUntilMs` is no later than that (`once:window`), and it lies no further ahead than a period (`once:too_far`).
@@ -161,9 +198,10 @@ interface TransitionIntent { body: IntentBody; signatures: (Uint8Array | null)[]
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
 | rows, takes | 32 each | asks (Spec 04 §2) | 16 |
-| wants, signers, statements | 16 each | definitions | 8 |
-| programs, admissions | 4 each | topics | 512 |
+| wants, signers, statements | 16 each | an ask's input | 16 KiB |
+| definitions | 8 | topics | 512 |
 | a statement's payload | 4,096 bytes | freezes, holders | 8, 32 |
+| keys that are looked at | 64 | told to all contracts together | 960 KiB (Spec 04 §3) |
 
 #### Signed statements
 A statement is something principals signed outside the transaction: an agreement, a vote, a quote.
@@ -177,92 +215,112 @@ typeId = SHA-256("chronolog-ledger/statement-type/v1" || encodeUtf8LenPrefixed(n
 digest = SHA-256("chronolog-ledger/statement/v1" || CBOR(StatementCore))      // signed by every signer
 ```
 
-The entry carries statements and the intent names each by digest, so the transaction's signers commit to them. The kernel verifies log, domain and every signature. What a type means is up to the program that goes by it. A statement is not used up: a program that must count one only once writes that into its state.
+The entry carries statements and the deal names each by digest, so the transaction's signers commit to them. The book verifies log, domain and every signature, and each has at least one. What a type means is up to the program that goes by it. A statement is not used up: a program that must count one only once writes that into its state.
 
-One type has no signer: a **finding** (`chronolog-ledger/finding/v1`), which the ledger establishes itself on evidence that comes beside it (Spec 07 §3).
-
-### 2.2 Whose word is needed, and the six stages
+### 2.2 Whose word is needed, and in which order
 
 #### Nobody is passed over
-Whoever something is taken from has a say, and the kernel derives who that is from the rows. A person says it by signing. A thing says it by its program's answer to an ask, and a take in its name comes from there and from nowhere else. An ask for a thing that isn't needed does no harm: its program can still refuse.
+Whoever something is taken from has a say, and the book derives who that is from the rows. A person says it by signing. A thing says it by its program's answer to an ask, and a take in its name comes from there and from nowhere else. An ask for a thing that isn't needed does no harm: its program can still refuse.
 
-#### The six stages
-`transition(state, intent, call, host)` (`crates/ledger/src/kernel.rs`) is the kernel. The first check that fails decides the code; it is reported with its stage, and the state stays as it was. The kernel knows no module.
+#### Down and up again
+Chronolog's runner asks each layer twice, from the top down (`admit`) and from the bottom up (`settle`); a contract is asked once, in between (`run`). All that they write counts, or nothing does. The first check that fails decides the code. It is reported with its stage and with whose it was (`at`), and the state stays as it was.
 
 ```text
-Stage 0  Bytes
-  no more than maxFuel, before anything is decoded                    bounds:exceeded
-  the intent, the statements, what is shown and the evidence decode   codec:invalid_cbor
-Stage 1  Form
-  in a checkable ledger, nothing of its home that isn't so there, and
-  the size of its step (Spec 07 §7)                                   import:not_checkable | bounds:not_checkable
-  this ledger                                                         intent:wrong_domain
+Rules, going down (crates/rules/src/kernel.rs)
+  the payload, what the rules are told and the book's input decode,
+  each in its one form                                                codec:invalid_cbor
+  what the deal's name says of the rules' part is so                  intent:malformed_inputs
   under the only rules it names, if it names any (Spec 12 §6)         intent:other_rules
-  validFromMs <= time <= validUntilMs                                 bounds:not_yet | bounds:over
-  the time in once.id                                                 once:window | once:too_far
-  counts, and what it counts                                          bounds:exceeded
-  it shows no more of other logs than it says                         bounds:shown
-  lists sorted and unique, a place for each signer's signature        intent:malformed_inputs
-  rows unique, takes and wants above zero and below 2^128, each take
-  from a row that is named and to something that can have it          row:malformed
+  no more than maxFuel                                                bounds:exceeded
+  on a ledger that others check, nothing of its home but rows of a
+  contract's state (Spec 07 §7)                                       import:not_checkable
+  a book is announced only where the config names one                 book:stays
   nobody frozen twice, and no holder named without need               freeze:malformed
-  asks within their bounds, each thing once                           ask:malformed
-  whose balance is named, and with whom the mark lies, signs or is
-  asked                                                               intent:no_say
-  it was not carried out before                                       once:done
-Stage 2  Signatures
-  each signer signed the body or else the entry, and never both       auth:not_signed | auth:signed_twice | auth:invalid_signature
-  each named statement: digest, ledger, shape, and every signature    statement:mismatch | statement:wrong_domain | statement:malformed
-Stage 3  Reads
-  each thing is there and has the program its asker agreed to         ask:absent | ask:other_program
-  new programs and definitions                                        program:closed | program:invalid | resource:*
-  rows that were laid are there; what is taken from or goes to a
-  supply is of that asset                                             row:absent | supply:unknown_resource | supply:wrong_kind |
+Book, going down (crates/book/src/deal.rs)
+  Form and time
+    counts, and what it counts; what the contracts would be told fits;
+    on a ledger that others check, the size of its step (Spec 07 §7)  bounds:exceeded
+    this ledger                                                       intent:wrong_domain
+    validFromMs <= time <= validUntilMs                               bounds:not_yet | bounds:over
+    the time in once.id                                               once:window | once:too_far
+    it shows no more of other logs than it says                       bounds:shown
+    lists sorted and unique, a place for each signer's signature      intent:malformed_inputs
+    rows unique, takes and wants above zero and below 2^128, each take
+    from a row that is named and to something that can have it        row:malformed
+    asks within their bounds, each thing once                         ask:malformed
+    whose balance is named, and with whom the mark lies, signs or is
+    asked                                                             intent:no_say
+    what is brought for one contract is what its ask names            ask:malformed
+    it was not carried out before                                     once:done
+  Signatures
+    each signer signed the deal or else the entry, and never both     auth:not_signed | auth:signed_twice | auth:invalid_signature
+    each named statement: digest, ledger, shape, and every signature  statement:mismatch | statement:wrong_domain | statement:malformed
+  Reads
+    new definitions                                                   resource:*
+    rows that were laid are there; what is taken from or goes to a
+    supply is of that asset                                           row:absent | supply:unknown_resource | supply:wrong_kind |
                                                                       supply:wrong_asset
-  who says each take of the signers', and who issues what is made     row:not_signed | supply:fixed | supply:not_allowed
-Stage 4  What the things answer (Spec 04)
-  every program is known                                              ask:unknown_program
-  each answers, says yes, and keeps to what its ask named             ask:no_answer | ask:no(<number>) | ask:beyond | supply:*
-  a thing with which `once` lies takes it, by its answer              once:not_by_its_account
-Stage 5  The deal: what the signers said and the things answered (§2.3)
-  each take in order: its sayer owns the row and is not bound, or its
-  terms allow it; enough is left                                      row:not_allowed | row:too_little
-  everybody is paid what their rows and wants say                     row:underpaid
-  nothing leaves whoever is frozen in it (Spec 13 §6)                freeze:holder_not_named | asset:frozen
+    who says each take of the signers', and who issues what is made   row:not_signed | supply:fixed | supply:not_allowed
+Contracts, each by itself (Spec 04)
+  each says yes                                                       no:<number>
+Book, going up
+  What the contracts said
+    each answered, and keeps to what its ask named                    ask:no_answer | ask:beyond | ask:exceeded_cap | supply:*
+    a thing with which `once` lies takes it, by its answer            once:not_by_its_account
+  The deal: what the signers said and the things answered (§2.3)
+    each take in order: its sayer owns the row and is not bound, or
+    its terms allow it; enough is left                                row:not_allowed | row:too_little
+    everybody is paid what their rows and wants say                   row:underpaid
+    supplies                                                          supply:too_large
+    programs that others are to take the place of (Spec 04 §6)        program:invalid_change
+  It writes balances, rows, supplies, definitions and marks, and tells the rules what left whom
+Rules, going up (crates/rules/src/freezing.rs)
+  nothing left whoever is frozen in it (Spec 13 §6)                   freeze:holder_not_named | asset:frozen
   who freezes and releases is the asset's freezer                     freeze:not_freezable | freeze:not_allowed | freeze:not_frozen
-  supplies                                                            supply:too_large
-  each finding, by its evidence                                       finding:mismatch | finding:not_found
-Stage 6  What is written: balances, rows, supplies, freezes, definitions, programs, what the things wrote, and the marks
+  They write the freezes
 ```
 
-* Every program of a transition is told the same. There are no calls and no writes, so there is no reentrancy.
-* The kernel reads rows only through what was counted before. A row that was forgotten is a fault, and never a silent read. A fault is no refusal: nothing was decided.
-* What it counts is reported on refusal too.
-* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came in stages 0 to 3 and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`ask:absent`, `ask:other_program`, `row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `bounds:not_checkable`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the programs answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same program and config (`refused_for_good` in Lean, for any programs). So nobody who votes has to wait for it.
+*What the runner itself refuses* comes before the layer that it concerns: a thing that isn't there or has another program than its asker agreed to (`program:other`, `program:none`), one that is there already (`program:begun`), and work beyond what was named (`program:work_limit`).
+
+* **The rules believe the book, and the book believes nobody.** It checks every signature itself, though the rules hand them down. So rules that are wrong, or hostile, can say no and no more ([Spec 07 §8](07-DISPUTES.md)). Proved: `rules_only_refuse`.
+* **No layer waits for another in the middle of its work.** Every contract is told the same deal, none hears another's answer, and none calls anything. So there is no re-entry.
+* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came before any contract was asked and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `supply:wrong_kind`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the contracts answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same programs and config (`refused_for_good` in Lean, for any contracts). So nobody who votes has to wait for it.
 
 #### What a transition counts
-Everything whose size the sender chooses costs replicas work, not only programs. So all of it has a price, in instructions of Chronolog's runner. The sum is told in *fuel*, 10,000 instructions each, rounded up once, and the binding's `maxFuel` bounds it (`crates/ledger/src/work.rs`, `formal/lean/ChronologLedger/Work.lean`):
+Everything whose size the sender chooses costs replicas work, not only programs. So all of it has a price, in instructions of Chronolog's runner. The sum is told in *fuel*, 10,000 instructions each, rounded up, and the rules' `maxFuel` bounds it. (`crates/rules/src/work.rs`, `crates/book/src/work.rs`, `formal/lean/ChronologLedger/Work.lean`.)
 
-| What | Instructions |
+| What the rules take | Fuel |
 |---|---:|
-| An entry, also one that cannot be read | 5,000,000 |
-| Each byte of the intent and the statements, and each byte of other logs that it says it shows (`shows`), once and then once more for each ask. Every signature brings 3,309 of them | 1,000 |
-| Each byte of evidence | 2,000 |
-| Each row, take, want and definition, each row that an ask reads, may pay or may lay, and each that an admission writes | 1,000,000 |
-| Each ask, and each program added | 150,000,000 |
-| Each unit of fuel that an ask names, used or not | 10,000 |
-| Evidence that shows a step or a refusal of another ledger ([Spec 07](07-DISPUTES.md)) | 2,000,000,000 (200,000 fuel) |
+| An entry, also one that cannot be read | 150 |
+| Each byte of the payload, and each byte of other logs that it says it shows (`shows`) | 0.1 |
+| Each freeze and each holder that is named, and a book that is announced | 130 |
 
-* **All of it is known from the bytes** (`fuel_counted`), before anything is looked up. So whoever orders knows it, and keeps the sum in bounds for each batch and each author. That decides when something gets in, and never what comes out. What costs too much by its bytes alone is not read, and what can't be read counts them and the entry. Nothing past stage 1 counts more than the binding allows (`fuel_bounded`).
-* **A shown step always costs the same.** This ledger cannot count a transaction whose form it need not know, and must not believe another program's count.
-* **How much memory it may take** is the same for every entry, and Chronolog's: an instance has 128 MiB, and one that wants more has no outcome but `program:work_limit`. How long each list of an intent may be is said before anything else is read (`fits`).
+| What the book takes | Fuel |
+|---|---:|
+| An entry, with the mark of its `once` | 450 |
+| Each byte that it is told, and each byte of `shows` | 0.1 |
+| Each row that is taken from | 420 |
+| Each take | 300 |
+| Each further lane of a take, each row that an ask may lay, and each row of another contract that it reads | 160 |
+| Each want, each statement and each ask | 130 |
+| Each asset that is defined | 260 |
+| Each account that an ask may pay | 300 |
+| Each key that it looks at | 230 |
+
+| What each contract may take | Fuel |
+|---|---:|
+| What its ask names, used or not | as named |
+| Each byte that the book is told and each byte of `shows`, since every contract is shown the deal | 0.1 |
+
+* **Most of a price is what somebody elsewhere would have to be shown.** Chronolog's runner counts 125 instructions for each byte of evidence that a program's reads and writes would need, on every ledger alike. So a unit of fuel is at most 80 bytes of evidence, and the size of a step follows from the entry alone ([Spec 07 §7](07-DISPUTES.md)).
+* **All of it is known from the bytes** (`fuel_counted`), before anything is looked up. So whoever orders knows it, and keeps the sum in bounds for each batch and each author. That decides when something gets in, and never what comes out. What can't be read counts its bytes and the entry. Nothing that was let in counts more than the ledger allows (`fuel_bounded`).
+* **How much memory it may take** is the same for every entry, and Chronolog's: an instance has 128 MiB, and one that wants more has no outcome but `program:work_limit`. How long each list of a deal may be is said before anything else is read (`fits`).
 * **That the prices cover what is really taken** is measured, not proved: `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, in Chronolog's runner, which counts instructions and words alike and lets none take more than it said.
-* `maxFuel` is at most 200,000 for a checkable ledger.
-* **What it shows of other logs, it names itself.** Those rows lie beside the payload, and every thing that is asked is given all of them. So the body says in `shows` how many bytes that is at most, measured as the program is given them (`shownSize`; `showsOf` tells it of what `showRows` gave). That counts, whether it shows so much or not (`shown_counted`), and what shows more is refused. Thus whoever orders, whoever runs it and whoever judges the step later count the same, though the first and the last don't have the rows from the author. `planId` leaves it out, like the signers and statements.
+* **What it shows of other logs, it names itself.** Those rows lie beside the payload, and every program that is asked is given all of them. So the deal says in `shows` how many bytes that is at most, measured as the program is given them (`shownSize`; `showsOf` tells it of what `showRows` gave). That counts, whether it shows so much or not (`shown_counted`), and what shows more is refused. Thus whoever orders, whoever runs it and whoever judges the step later count the same, though the first and the last don't have the rows from the author. `planId` leaves it out, like the signers and statements.
 
 ### 2.3 Rows, takes and supplies
 
-A deal is a list of takes. All are carried out, or none. [Spec 17 §2](17-LAWS.md) says why it is built like this; the rules are these (`crates/book/src/rows.rs`, `formal/lean/ChronologLedger/Rows.lean`):
+A deal is a list of takes. All are carried out, or none. [Spec 17 §2](17-LAWS.md) says why it is built like this; the rules are these (`crates/book/src/rows.rs`, its arithmetic `crates/book/strike`; `formal/lean/ChronologLedger/Rows.lean`):
 
 1. **Whose word it is.** A signer's, a thing's by its answer, or the asset's, by its issuer's word, for what is made of it (`row:not_signed`).
 2. **Whether they may.** The owner may take from a row at any time, or once `until` has come if it is `bound`. Anybody else only as its terms say: `by`, `only`, from the day `from` on and before `until`. Only the owner attaches something to what they take. Whoever is named in `by` may also hand it back. A balance has no terms, so nobody but its owner takes from it (`row:not_allowed`).
@@ -293,6 +351,13 @@ Value once lay in objects too, and each kind of thing had rules of its own. Ever
 | `supplyPolicy`, an asset's program | `mintedBy` and `maxSupply`; the issuer can be a thing, whose program decides |
 | `consumed`, `units`, `requests`, `receipts` | marks. Which entry or time it was stands in the log, by `txId` |
 | `commandId`, `requestKey`, a mark for each plan | `once` |
+| One program with six stages, `IntentBody`, `TransitionIntent` | rules, book and contracts; `Deal`, `Own`, `Payload` |
+| The slots `program` and `laws` of a thing; its rows kept, called and exchanged by the kernel | a topic with a program, which Chronolog's runner keeps, asks and exchanges |
+| Findings, and statements that nobody signed | the contract `watch` asks the runner for a verdict ([Spec 07 §3](07-DISPUTES.md)) |
+| Laws, and who was let in under them | Chronolog's, for apps and contracts alike ([Spec 17 §5](17-LAWS.md)) |
+| The count of rows that a step reads | the size of a step follows from its topics and its fuel ([Spec 07 §7.2](07-DISPUTES.md)) |
+| Another program for a pool, or for an `account` | gone on purpose: nobody changes the program of a pool that others have money in ([Spec 04 §6](04-PROGRAMS.md)) |
+| Programs and what they were let in under, as rows of the ledger | content of the log; which program a contract has is a row that the runner keeps |
 | `declaredBounds`, `authorityCutMs` | `validFromMs` and `validUntilMs`. The rest are limits of the ledger. A key that is lost or stolen is taken out of its `account` |
 | `sources` in the config, ledgers whose word counts | whoever relies on a ledger names whom they believe in their own state |
 | Release of effects by `chronolog/effects` | what a thing has written, in the final state |
@@ -397,15 +462,15 @@ A program that has no key, such as one in a Chronolog OS, asks a person to pay: 
 
 ### 6.1 What the theorems speak of
 
-Lean 4.36, no Mathlib. The model is the kernel's six stages with the same order of checks and the same refusals (`Kernel.lean`), written from this page. On scenarios, bad transactions, random ones and every run of the kit's tests it is compared with the Rust rules in outcome, stage, count and root, and in what each program was asked (`conformance/transition-parity.test.ts`, `kit-parity.test.ts`). The proofs are about that model, whatever a program answers: in Lean a program is a given function. "Proved" means Lean checked it without `sorry`. `CheckAxioms.lean` goes through everything in the library and fails if anything uses more than `propext`, `Classical.choice` and `Quot.sound`, or if a main theorem is gone. A theorem can also be true and say nothing, because nothing meets what it assumes. So `formal/lean/Checks` applies each main theorem to an example with real hashes that meets all it asks for.
+Lean 4.36, no Mathlib. The model is rules and book in one function, with the same order of checks and the same refusals (`Kernel.lean`), written from this page. On scenarios, bad transactions, random ones and every run of the kit's tests it is compared with the Rust, run by Chronolog's runner, in outcome, stage, count and root, and in what each contract was asked (`conformance/transition-parity.test.ts`, `kit-parity.test.ts`). The proofs are about that model, whatever a program answers: in Lean a program is a given function. "Proved" means Lean checked it without `sorry`. `CheckAxioms.lean` goes through everything in the library and fails if anything uses more than `propext`, `Classical.choice` and `Quot.sound`, or if a main theorem is gone. A theorem can also be true and say nothing, because nothing meets what it assumes. So `formal/lean/Checks` applies each main theorem to an example with real hashes that meets all it asks for.
 
 What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPORAL-SEMANTICS.md), [Spec 09](09-LEAST-WORK.md), [Spec 10](10-MEMBER-CONSENSUS.md)).
 
 ### 6.2 What is not proved yet
 
 * **The contracts**, but for the bases of those that pool or choose ([Spec 04 §7](04-PROGRAMS.md)).
-* **That a finding is true** (`Findings.holds` is given in Lean, Spec 07).
-* **The Rust rules themselves.** They are compared with the model, not proved equal to it.
+* **The Rust of rules and book**, but for how a deal's takes are struck. That runs in a small crate of its own (`crates/book/strike`), and Lean proves of its very source that it lets the same takes through as the model, leaves the same in each row and reckons the same prices (`strike_is`, `price_is`). All else is compared with the model.
+* **That the five sentences of [Spec 07 §8.2](07-DISPUTES.md) hold of a book that runs by itself elsewhere.** Lean has them of the model.
 
 ### 6.3 What is proved
 
@@ -417,13 +482,15 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 | In a deal nothing is made; nobody gets less than their rows say, each row its own price; whoever is not named loses nothing; the owner can always leave, at once or from the day they wrote themselves; only the owner attaches terms; the order of takes makes no difference; pieces cost what the whole costs, and lanes are rows | `Rows.nothing_is_made`, `nobody_loses`, `each_row_is_paid`, `untouched`, `always_leave`, `only_owner_binds`, `no_order`, `never_both`, `price_covers`, `lanes_are_rows` |
 | There is never more than `maxSupply` of an asset; what nobody may mint changes only downwards after its definition; a definition never changes | `never_too_much`, `fixed_in_run`, `definition_stays` |
 | **Once.** No intention is carried out twice, marks stay | `carried_out_once`, `once_until`, `marks_stay` |
-| **Leave.** Every signer signed the body or the entry and never both; every statement was signed by all it names. A mark lies only with a signer, or with a thing whose program took it | `signers_signed`, `author_unsigned`, `statements_signed`, `once_by_leave` |
+| **Leave.** Every signer signed the deal or the entry and never both; every statement was signed by all it names. A mark lies only with a signer, or with a thing whose program took it | `signers_signed`, `statements_signed`, `once_by_leave` |
 | Everybody in whose name something is taken gave leave for that very take, by signing or by an answer that has it. A balance falls only by its owner's leave | `takes_by_leave`, `account_by_owner`, `balance_falls_by_leave` |
 | **What was shown.** No more leaves somebody in a transaction than the approval window showed, and over any history no more than it showed in all they said yes to, each once, beside what they agreed to pay for entries of their own ([Spec 18](18-END-TO-END.md)) | `Review.no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, `Window.never_more_than_shown` |
 | Nothing is made of an asset but as its definition lets it be, and by its issuer's leave; nobody defines one in another's name; how much there is changes only by a take | `made_by_leave`, `defined_by_leave`, `issuer_decides_supply`, `supply_moved` |
 | **Freezing.** What a frozen account has doesn't get less, and what is taken from any row of theirs that isn't bound comes back to them free; only the asset's freezer freezes and releases; an asset whose id says that nobody can freeze it is never frozen for anybody | `frozen_keeps`, `frozen_stays`, `frozen_by_freezer`, `frozen_is_marked`, `canFreeze_marked` |
-| **Things.** What counted as a thing's word is what the program it has answered to a question about this very transition. There is one exception (`WayOut`): once that program is convicted under the thing's laws, what the way out answered that these laws name ([17](17-LAWS.md) §6). What it has written, and which program it has, changes by that word alone. What it goes over to was let in under the laws it is under from then on, which the entry names, and no thing gets rid of its laws ([17](17-LAWS.md) §8) | `answered_by_its_program`, `state_by_its_word`, `goes_over_to_what_was_let_in`, `laws_stay` |
-| **Bounds.** Nothing counts more than its bound, nor past stage 1 more than the ledger allows | `fuel_counted`, `fuel_bounded`, `bound_holds` |
+| **Things.** What counted as a thing's word is what the program it has answered to a question about this very transition. A contract's own state is no part of this model: that only its program writes it is the runner's, and stands in Chronolog's models | `answered_by_its_program`, `balance_falls_by_leave` |
+| **Layers.** Whatever the rules say, the book is afterwards as it was or as it comes to by itself. Whoever has the book and what the contracts said comes to the same book without the rules. Whoever signed nothing keeps what they have, and so does a contract that nobody asked | `rules_only_refuse`, `by_the_book`, `untouched_balance` |
+| **A step elsewhere.** Its evidence is never more than follows from its topics and its fuel, and one that a checkable ledger accepts is small enough to be shown | `step_evidence_covers`, `accepted_step_evidence_within_cap` |
+| **Bounds.** What an entry counts follows from its bytes, and nothing that was let in counts more than the ledger allows | `fuel_counted`, `fuel_bounded` |
 | **States.** Every genesis that is accepted gives a state that meets what the theorems over runs ask for, and each transition keeps that; a refusal changes nothing; a transition is for one ledger | `start_sound`, `good_run`, `refused_unchanged`, `transition_stays_home` |
 | **The tree.** What a witness shows is what the state holds; an edit through one gives the root the whole state would get; one root, one state; a private state is the public one with a blind over each part | `StateTree.*` ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md)) |
 

@@ -6,6 +6,3 @@ description = "Example evaluator of a private benchmark (Spec 25): scores a cand
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-
-[dependencies]
-contract = { path = "../../contract" }

@@ -1,54 +1,59 @@
 import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
-import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u32, u64, type Codec, type Of } from './codec.js'
-import { AdmittedRecord, Definition, Frozen, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
+import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u64, type Codec, type Of } from './codec.js'
+import { Definition, Frozen, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
 
-/** What a ledger's program answers about a state, whichever replica holds it (`crates/ledger/src/query.rs`). Whoever asks brings the topics it is about; the program says which one is lacking. */
-export const LEDGER_QUESTIONS = 'ledger/read/1'
+/** Layer-2 money book read queries and row indexing (`crates/book/src/query.rs`). */
+export const BOOK_QUESTIONS = 'ledger/book/1'
+export const BOOK_ROWS = 'ledger/rows/1'
 
-export const Question = choice({
+/** Layer-1 rules read queries and row indexing (`crates/rules/src/query.rs`). */
+export const RULES_QUESTIONS = 'ledger/rules/1'
+export const RULES_ROWS = 'ledger/rows/1'
+
+export const BookQuestion = choice({
   balance: { owner: id, resourceId: id },
   resource: { resourceId: id },
-  /** Whether something has happened in a topic, given by its name: that of an account or of a supply. */
   mark: { mark: Mark, topic: str },
-  /** Whether the ledger has a program, or with `bytes` the program itself. */
-  program: { program: id, bytes: flag },
-  /** What stands in a thing's state, or under an empty key which program it has. */
   state: { thing: id, rowKey: raw },
   row: { rowId: id },
-  /** Whether somebody is frozen in an asset, or in what a unit of a collection is in rows (`unitAsset`). */
-  frozen: { owner: id, resourceId: id },
-  /** Permanent admission record for `(laws, module)`, if admitted. */
-  admitted: { laws: id, module: id },
   limits: {},
 })
-export type Question = Of<typeof Question>
+export type BookQuestion = Of<typeof BookQuestion>
 
-const Answers = {
+export const RulesQuestion = choice({
+  frozen: { owner: id, resourceId: id },
+  limits: {},
+})
+export type RulesQuestion = Of<typeof RulesQuestion>
+
+const BookAnswers = {
   balance: amount,
   resource: nullable(record({ definition: Definition, supply: SupplyRecord })),
-  /**
-   * Without a mark, `known` says whether the state can still tell: true for "it has not happened", false when the marks of that time are gone.
-   * Then only the log's history can.
-   */
   mark: record({ mark: nullable(Marked), known: flag }),
   state: nullable(raw),
-  /** One that was laid, as long as something is left in it. */
   row: nullable(LaidRow),
-  frozen: nullable(Frozen),
-  /** Permanent admission record for `(laws, module)`, if admitted. */
-  admitted: nullable(AdmittedRecord),
-  /** What a ledger allows, by its config and by its program. */
-  limits: record({ maxFuel: u64, open: flag, checkable: flag, bounds: asRecordOf(u64) }),
+  limits: record({ maxFuel: u64, noticeMs: u64, bounds: asRecordOf(u64) }),
 }
-export type LedgerLimits = Of<typeof Answers.limits>
-export type Answer<Q extends Question> = Q extends { readonly kind: 'program'; readonly bytes: true } ? Uint8Array | null : Q extends { readonly kind: 'program'; readonly bytes: false } ? boolean
-  : Q['kind'] extends keyof typeof Answers ? Of<(typeof Answers)[Q['kind']]> : never
-const answerOf = (q: Question): Codec<unknown> => (q.kind === 'program' ? q.bytes ? nullable(raw) : flag : Answers[q.kind]) as Codec<unknown>
+export type BookLimits = Of<typeof BookAnswers.limits>
+export type BookAnswer<Q extends BookQuestion> = Q['kind'] extends keyof typeof BookAnswers ? Of<(typeof BookAnswers)[Q['kind']]> : never
 
-export const encodeQuestions = (questions: readonly Question[]): Uint8Array => list(Question).encode(questions)
-/** The answers in the order of the questions. */
-export function decodeAnswers<const Q extends readonly Question[]>(questions: Q, bytes: Uint8Array): { -readonly [I in keyof Q]: Answer<Q[I]> } {
+const RulesAnswers = {
+  frozen: nullable(Frozen),
+  limits: record({ maxFuel: u64, noticeMs: u64, checkable: flag, book: id }),
+}
+export type RulesLimits = Of<typeof RulesAnswers.limits>
+export type RulesAnswer<Q extends RulesQuestion> = Q['kind'] extends keyof typeof RulesAnswers ? Of<(typeof RulesAnswers)[Q['kind']]> : never
+
+export const encodeBookQuestions = (questions: readonly BookQuestion[]): Uint8Array => list(BookQuestion).encode(questions)
+export function decodeBookAnswers<const Q extends readonly BookQuestion[]>(questions: Q, bytes: Uint8Array): { -readonly [I in keyof Q]: BookAnswer<Q[I]> } {
   const { items } = expectTag(decodeLedgerCbor(bytes, MAX_CBOR_BYTES), 'array')
-  if (items.length !== questions.length) throw new TypeError('answers')
-  return questions.map((q, i) => answerOf(q).read(items[i]!)) as never
+  if (items.length !== questions.length) throw new TypeError('book answers')
+  return questions.map((q, i) => (BookAnswers[q.kind] as Codec<unknown>).read(items[i]!)) as never
+}
+
+export const encodeRulesQuestions = (questions: readonly RulesQuestion[]): Uint8Array => list(RulesQuestion).encode(questions)
+export function decodeRulesAnswers<const Q extends readonly RulesQuestion[]>(questions: Q, bytes: Uint8Array): { -readonly [I in keyof Q]: RulesAnswer<Q[I]> } {
+  const { items } = expectTag(decodeLedgerCbor(bytes, MAX_CBOR_BYTES), 'array')
+  if (items.length !== questions.length) throw new TypeError('rules answers')
+  return questions.map((q, i) => (RulesAnswers[q.kind] as Codec<unknown>).read(items[i]!)) as never
 }

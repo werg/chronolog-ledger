@@ -1,0 +1,8 @@
+[package]
+name = "rules"
+version = "0.1.0"
+edition = "2021"
+description = "Layer-1 ledger rules: freezing, entry framing, and book dispatch (Spec 11 §2)"
+
+[dependencies]
+book = { path = "../book" }

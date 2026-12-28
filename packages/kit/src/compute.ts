@@ -397,7 +397,6 @@ const marketAsk = (
 ): Asking => ({
   ...at,
   input: ComputeWish.encode(wish),
-  reads: [MARKET_KEY, ...more.reads ?? []],
   ...more,
 })
 
@@ -424,7 +423,6 @@ export function registerProvider(
   const who = accountOf(provider)
   const auth = partyAuth(provider)
   const ask = marketAsk(at, { kind: 'registerProvider', provider: who, longestMs: offer.longestMs, leastPer1k: offer.leastPer1k, bondDeposit }, {
-    reads: [MARKET_KEY, providerKey(who)],
     signers: bondDeposit === 0n ? auth.signers : [],
     after: auth.after,
   })
@@ -447,7 +445,6 @@ export function withdrawBond(
   const auth = partyAuth(provider)
   return {
     asks: [marketAsk(at, { kind: 'withdrawBond', provider: who, amount: amountValue }, {
-      reads: [MARKET_KEY, providerKey(who)],
       rows: [{ owner: at.thing, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: who }],
       signers: auth.signers,
@@ -493,7 +490,6 @@ export function openComputeJob(
     slaMs: params.slaMs,
     penaltyBps: params.penaltyBps,
   }, {
-    reads: [MARKET_KEY, buyerKey(buyerId), jobKey(computeJobId(at.thing, buyerId, params.number)), providerKey(params.provider)],
     after: auth.after,
   })
   return {
@@ -522,7 +518,6 @@ export function settleTier1Job(
       tokensUsed: params.tokensUsed,
       outputCommitment: params.outputCommitment,
     }, {
-      reads: [MARKET_KEY, jobKey(params.jobId), providerKey(job.provider)],
       rows: [{ owner: at.thing, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: job.provider }, { of: cfg.asset, to: job.buyer }],
     })],
@@ -557,7 +552,6 @@ export function deliverJob(
       tokensUsed: params.tokensUsed,
       outputCommitment: params.outputCommitment,
     }, {
-      reads: [MARKET_KEY, jobKey(params.jobId), ...(instantSettle ? [providerKey(job.provider)] : [])],
       ...(instantSettle ? {
         rows: [{ owner: at.thing, resourceId: cfg.asset }],
         pays: [{ of: cfg.asset, to: job.provider }, { of: cfg.asset, to: job.buyer }],
@@ -579,7 +573,6 @@ export function finalizeJob(
 ): IntentPlan {
   return {
     asks: [marketAsk(at, { kind: 'finalize', jobId }, {
-      reads: [MARKET_KEY, jobKey(jobId), providerKey(job.provider)],
       rows: [{ owner: at.thing, resourceId: cfg.asset }],
       pays: [job.provider, job.buyer, ...(job.challenger ? [job.challenger] : [])].map(to => ({ of: cfg.asset, to })),
     })],
@@ -605,7 +598,6 @@ export function challengeJob(
       jobId: params.jobId,
       challenger: challengerId,
     }, {
-      reads: [MARKET_KEY, jobKey(params.jobId)],
       after: auth.after,
     })],
     takes: [{ from: { owner: challengerId, resourceId: cfg.asset }, amount: bondRequired(job.escrow, cfg.challengeBondBps), to: at.thing, by: params.challenger }],
@@ -636,7 +628,6 @@ export function resolveComputeDispute(
       jobId: params.jobId,
       providerCheated: params.providerCheated,
     }, {
-      reads: [MARKET_KEY, jobKey(params.jobId), providerKey(job.provider)],
       rows: [{ owner: at.thing, resourceId: cfg.asset }],
       pays,
     })],
@@ -661,7 +652,6 @@ export function recordFingerprintAudit(
       provider: params.provider,
       passed: params.passed,
     }, {
-      reads: [MARKET_KEY, providerKey(params.provider)],
     })],
     statements: [params.audit],
     signers: params.submitter ? [params.submitter] : [],
@@ -678,7 +668,6 @@ export function refundExpiredJob(
 ): IntentPlan {
   return {
     asks: [marketAsk(at, { kind: 'refundExpired', jobId }, {
-      reads: [MARKET_KEY, jobKey(jobId), ...(job.bondLocked > 0n ? [providerKey(job.provider)] : [])],
       rows: [{ owner: at.thing, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: job.buyer }],
     })],

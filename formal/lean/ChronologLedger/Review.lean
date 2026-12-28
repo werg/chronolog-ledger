@@ -148,11 +148,11 @@ theorem resourceOf_assetOf {r : ResourceId} (size : r.size = 32) : resourceOf (a
   simp only [placeOf, resourceOf, assetOf, fromBigEndian_bigEndian, Nat.mod_eq_of_lt this]
 
 section
-variable {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Carried c s tx a)
+variable {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
 include h
 
 /-- The rows that the kernel loads are of what the window shows. -/
-theorem same_asset {look : Look} (honest : Honest look s.laid) {g : Go} {l : Line} (hl : line look tx.body.sources g = some l) :
+theorem same_asset {look : Look} (honest : Honest look s.laid) {g : Go} {l : Line} (hl : line look tx.deal.sources g = some l) :
     ∃ r, a.loaded.rows[g.row]? = some r ∧ resourceOf r.what = l.from_.what := by
   obtain ⟨x, hx, ho, _⟩ := line_is hl
   obtain ⟨r, hr, load⟩ := (carried_deals h).rests.row hx
@@ -179,12 +179,12 @@ theorem same_asset {look : Look} (honest : Honest look s.laid) {g : Go} {l : Lin
     rw [← ho]; exact resourceOf_assetOf sized
 
 /-- All that is taken is what the signers wrote, then what the things answered. -/
-theorem takes_split : a.settled.takes = tx.body.gos a.prepared.id ++ a.heard.flatMap (·.takes) := by
+theorem takes_split : a.settled.takes = tx.deal.gos a.prepared.id ++ a.heard.flatMap (·.takes) := by
   rw [h.takes, ← h.reads.takes]
 
 /-- What the things answered takes nothing from somebody whom none of them speaks for. -/
 theorem nothing_by_things {who : PrincipalId} (key : who ∉ a.loaded.things.map (·.id)) (r : ResourceId) :
-    takenOut tx.body.sources (a.heard.flatMap (·.takes)) (who, r) = 0 := by
+    takenOut tx.deal.sources (a.heard.flatMap (·.takes)) (who, r) = 0 := by
   refine Rows.sum_zero fun p hp => ite_eq_right fun e => ?_
   obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
   unfold Go.drawn at hp
@@ -203,13 +203,13 @@ theorem nothing_by_things {who : PrincipalId} (key : who ∉ a.loaded.things.map
 
 /-- **Whatever the programs answer, no more leaves somebody than what they were shown**, and they get at least the free amounts shown. `ls` is worked out from
     the transition's bytes alone. The one condition is that they are nobody whom a program speaks for: a key's name is never that of a thing that is asked. -/
-theorem no_more_leaves (good : Good s) {look : Look} (honest : Honest look s.laid) {ls : List Line} (shown : lines look tx.body.sources (tx.body.gos a.prepared.id) = some ls)
+theorem no_more_leaves (good : Good s) {look : Look} (honest : Honest look s.laid) {ls : List Line} (shown : lines look tx.deal.sources (tx.deal.gos a.prepared.id) = some ls)
     {who : PrincipalId} (key : who ∉ a.loaded.things.map (·.id)) (r : ResourceId) :
     balanceOf s.accounts (who, r) + arrives (who, r) ls ≤ balanceOf a.next.accounts (who, r) + leaves (who, r) ls := by
   have exact_ := (accounts_exact h good (who, r)).1
   rw [takes_split h] at exact_
   have out := nothing_by_things h key r
-  have both : ∀ gs hs k, takenOut tx.body.sources (gs ++ hs) k = takenOut tx.body.sources gs k + takenOut tx.body.sources hs k := by
+  have both : ∀ gs hs k, takenOut tx.deal.sources (gs ++ hs) k = takenOut tx.deal.sources gs k + takenOut tx.deal.sources hs k := by
     intro gs hs k; simp only [takenOut, List.flatMap_append, paidInto_append]
   have both' : ∀ gs hs k, paidIn a.loaded.rows (gs ++ hs) k = paidIn a.loaded.rows gs k + paidIn a.loaded.rows hs k := by
     intro gs hs k; simp only [paidIn, List.flatMap_append, paidInto_append]
@@ -219,8 +219,8 @@ theorem no_more_leaves (good : Good s) {look : Look} (honest : Honest look s.lai
 
 /-- **Where the things that are asked keep to what the window read from their asks, what was shown is just what happens**: to everybody, and to the unit. `ms` are the
     lines of what they let go. -/
-theorem just_what_was_shown (good : Good s) {look : Look} (honest : Honest look s.laid) {ls ms : List Line} (shown : lines look tx.body.sources (tx.body.gos a.prepared.id) = some ls)
-    (keeps : lines look tx.body.sources (a.heard.flatMap (·.takes)) = some ms) (k : AccountKey) :
+theorem just_what_was_shown (good : Good s) {look : Look} (honest : Honest look s.laid) {ls ms : List Line} (shown : lines look tx.deal.sources (tx.deal.gos a.prepared.id) = some ls)
+    (keeps : lines look tx.deal.sources (a.heard.flatMap (·.takes)) = some ms) (k : AccountKey) :
     balanceOf s.accounts k + arrives k (ls ++ ms) = balanceOf a.next.accounts k + leaves k (ls ++ ms) := by
   have exact_ := (accounts_exact h good k).1
   have all := lines_append shown keeps
@@ -230,10 +230,10 @@ theorem just_what_was_shown (good : Good s) {look : Look} (honest : Honest look 
 
 omit h in
 /-- **Nothing that goes from one to another is left out**, whoever the other is: also a thing that is asked in the same transition. -/
-theorem nothing_hidden {look : Look} {ls : List Line} (shown : lines look tx.body.sources a.settled.takes = some ls) {g : Go} (hg : g ∈ a.settled.takes)
-    {k : AccountKey} (from_ : tx.body.sources[g.row]? = some (.balance k)) (away : g.to_ ≠ .one k.1) :
+theorem nothing_hidden {look : Look} {ls : List Line} (shown : lines look tx.deal.sources a.settled.takes = some ls) {g : Go} (hg : g ∈ a.settled.takes)
+    {k : AccountKey} (from_ : tx.deal.sources[g.row]? = some (.balance k)) (away : g.to_ ≠ .one k.1) :
     ∃ l ∈ goesOut k.1 ls, l.from_ = .free k ∧ l.amount = g.amount.val ∧ l.to_ = g.to_ := by
-  have : ∀ {gs : List Go} {ls : List Line}, lines look tx.body.sources gs = some ls → g ∈ gs → ∃ l ∈ ls, line look tx.body.sources g = some l := by
+  have : ∀ {gs : List Go} {ls : List Line}, lines look tx.deal.sources gs = some ls → g ∈ gs → ∃ l ∈ ls, line look tx.deal.sources g = some l := by
     intro gs
     induction gs with
     | nil => intro _ _ m; cases m
@@ -257,7 +257,7 @@ theorem ask_gives_bounded_step {x : Heard} (hx : x ∈ a.heard) {caps : List Giv
     (hc : x.thing.ask.maxGives = some caps) (asset : Rows.Asset) :
     askMoved a.loaded.rows x.takes asset ≤ capOf caps asset := by
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
-  obtain ⟨t, _, _, _, hears⟩ := (ask_ok h).2.2 i x hi
+  obtain ⟨t, _, _, _, hears⟩ := (ask_ok h).2 i x hi
   have hmg := hears.maxGives
   rw [← hears.thing, hc] at hmg
   exact ask_gives_bounded hmg asset

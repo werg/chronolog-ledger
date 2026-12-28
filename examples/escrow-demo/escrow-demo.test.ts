@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { toHex } from '@chronolog-ledger/core'
-import { newOnce, pay, signTransition } from '@chronolog-ledger/kit'
-import { installLedgerCheckpoint, loadLedgerProgram, openLedger, reconcilePeerSessions, type LedgerSession } from '@chronolog-ledger/runtime'
-import { enter, LedgerNetwork, ManualClock } from '@chronolog-ledger/runtime/testing'
+import { newOnce, pay } from '@chronolog-ledger/kit'
+import { installLedgerCheckpoint, loadLedgerPrograms, openLedger, reconcilePeerSessions, type LedgerSession } from '@chronolog-ledger/runtime'
+import { enter, LedgerNetwork, ManualClock, signed } from '@chronolog-ledger/runtime/testing'
 import {
   aliceId, bobId, documentDigest, draftAgreement, edit, fund, identity, ledgerRoot, notaryId, openPurchase, ownersPolicy, paidTo, payout, readDocument, runEscrowDemo, settleEscrowed, type Purchase,
 } from './escrow-demo.js'
@@ -48,7 +48,7 @@ describe('escrow on a hostless page log', () => {
     const { agreement } = await draftAgreement(world)
     const { escrow, result } = await fund(world, agreement), rows = () => world.alice.read(payout(escrow, 'Release'), payout(escrow, 'Refund')), before = await rows(), at = async (branch: 'Release' | 'Refund', ms: number) => (await settleEscrowed(world, escrow, branch, ms)).outcome
     expect(result.outcome).toBe('accepted')
-    expect([await at('Refund', 499), await at('Release', 500)]).toEqual(['ask:no(4)', 'ask:no(4)'])
+    expect([await at('Refund', 499), await at('Release', 500)]).toEqual(['no:4', 'no:4'])
     // The log's history lists both, and the escrow knows nothing of them
     expect(await rows()).toEqual(before)
     expect(await at('Refund', 500)).toBe('accepted')
@@ -116,7 +116,7 @@ describe('checkpoints', () => {
     expect(await carol.readFinal(asked)).toEqual(await alice.readFinal(asked))
     // Later entries reach it peer to peer
     world.clock.t += 10
-    const back = signTransition({ ...world.ref, author: alice.author }, { ...pay({ from: p.seller.principalId, to: p.buyer.principalId, resourceId: p.usd.resourceId, amount: 30n }), once: { id: newOnce(undefined, world.clock.t) } }, [p.seller])
+    const back = await signed(alice, { ...pay({ from: p.seller.principalId, to: p.buyer.principalId, resourceId: p.usd.resourceId, amount: 30n }), once: { id: newOnce(undefined, world.clock.t) } }, [p.seller])
     expect((await enter(alice, back, { commandId: 'back' })).outcome).toBe('accepted')
     await reconcilePeerSessions(alice.session, carol.session)
     expect(ledgerRoot(carol)).toEqual(ledgerRoot(alice))
@@ -128,9 +128,9 @@ describe('checkpoints', () => {
 describe('the ledger on a sovereign domain', () => {
   /** Every ledger read and write of `r` refuses; none falls back to something nobody bound. */
   async function failsClosed(r: LedgerSession, world: Purchase) {
-    const code = 'LEDGER_UNBOUND', transition = signTransition(world.ref, { once: { at: world.p.buyer.principalId, id: newOnce(undefined, world.clock.t) } }, [])
+    const code = 'LEDGER_UNBOUND', entry = await signed(world.alice, { once: { at: world.p.buyer.principalId, id: newOnce(undefined, world.clock.t) } })
     expect(await r.refusal()).toBe(code)
-    for (const ask of [() => r.terms(), () => r.things(), () => r.balances(world.p.buyer.principalId), () => r.readFinal({ kind: 'limits' }), () => r.submit(transition, { commandId: 'x' })])
+    for (const ask of [() => r.terms(), () => r.things(), () => r.balances(world.p.buyer.principalId), () => r.readFinal({ kind: 'limits' }), () => r.submit(entry, { commandId: 'x' })])
       await expect(ask()).rejects.toThrow(code)
   }
 
@@ -158,7 +158,7 @@ describe('the ledger on a sovereign domain', () => {
     await world.sync()
     for (const r of world.replicas) expect((await r.terms()).maxFuel).toBe(500_000n)
     const other = await openLedger({ genesis: world.genesis, identity: bobId, now: () => clock.t })
-    await expect(other.bind(await loadLedgerProgram())).rejects.toMatchObject({ code: 'AUTHORITY_UNAUTHORIZED' })
+    await expect(other.bind(await loadLedgerPrograms())).rejects.toMatchObject({ code: 'AUTHORITY_UNAUTHORIZED' })
   })
 })
 

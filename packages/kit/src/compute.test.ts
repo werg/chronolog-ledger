@@ -30,15 +30,15 @@ const compute = program('compute')
 
 const digest = (label: string): Uint8Array => sha256(utf8(label))
 
-const NOT_AUTHORIZED = 'ask:no(3)'
-const NOT_FOUND = 'ask:no(4)'
-const INSUFFICIENT_BOND = 'ask:no(6)'
-const WRONG_STATE = 'ask:no(7)'
-const TOO_EARLY = 'ask:no(8)'
-const TOO_LATE = 'ask:no(9)'
-const BILLING_INVALID = 'ask:no(10)'
-const NOT_OFFERED = 'ask:no(11)'
-const OUT_OF_TURN = 'ask:no(12)'
+const NOT_AUTHORIZED = 'no:3'
+const NOT_FOUND = 'no:4'
+const INSUFFICIENT_BOND = 'no:6'
+const WRONG_STATE = 'no:7'
+const TOO_EARLY = 'no:8'
+const TOO_LATE = 'no:9'
+const BILLING_INVALID = 'no:10'
+const NOT_OFFERED = 'no:11'
+const OUT_OF_TURN = 'no:12'
 const offer: ProviderOffer = { longestMs: 1_000_000n, leastPer1k: 0n }
 
 function start(overrides: Partial<ComputeMarketConfig> = {}) {
@@ -47,7 +47,6 @@ function start(overrides: Partial<ComputeMarketConfig> = {}) {
   const l = new TestLedger(
     [buyer, provider, challenger, arbitrator],
     {
-      programs: [compute.bytes],
       assets: [usd],
       accounts: [
         { owner: B, resourceId: usd.resourceId, amount: 100_000n },

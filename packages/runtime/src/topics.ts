@@ -1,17 +1,21 @@
 import type { TopicOptions } from '@chronolog/peer-session'
+import { topicIn } from '@chronolog-ledger/core'
 
 /** Where a ledger stands in the tree of its log when nothing else is said: at the topic of this name. */
 export const LEDGER_DOMAIN = 'ledger'
 
-/** The kinds of topics that the ledger's program has, each `<kind>/<id>`: one for each account, admitted module, asset, member of the log, program, row that was laid, and supply. */
-const KINDS = ['account', 'admitted', 'asset', 'member', 'program', 'row', 'supply'] as const
-
-/** What the program of the ledger at `domain` is bound to: everything below it. At the root of a log that has other topics too, that is each kind by itself. */
-export const ledgerTopics = (domain = LEDGER_DOMAIN): string[] => domain === '/' ? KINDS.map(kind => `${kind}/*`) : [`${domain}/*/*`]
+/**
+ * What the rules of the ledger at `domain` are bound to (Spec 05 §1): `frozen/<id>`, which is theirs, and the money book at `book` with all below it: `book/<kind>/<id>`, and
+ * `book/thing/<id>/<place>/<name>` for the parts of a contract. The first stands for the rules, wherever one topic has to: it isn't in the book.
+ */
+export const ledgerTopics = (domain = LEDGER_DOMAIN): string[] =>
+  domain === '/' ? ['frozen/*', 'book', 'book/*/*', 'book/*/*/*/*'] : [1, 2, 3, 5].map(parts => domain + '/*'.repeat(parts))
+/** The money book of the ledger at `domain`, by its name in the log. Each entry stands there. */
+export const bookOf = (domain: string): string => topicIn(domain, 'book')
 
 /**
  * The work one entry may count that a log allows where a ledger stands (`TopicSettings.limits`): the most that Chronolog's runner gives one, at 10,000 instructions
- * each (`BATCH_LIMITS.maxGuard`). How much a transaction may count is the ledger's own rule (`LedgerConfig.maxFuel`).
+ * each (`BATCH_LIMITS.maxGuard`). How much a transaction may count is the ledger's own rule (`RulesConfig.maxFuel`).
  */
 export const LEDGER_FACT_FUEL = 858_993
 

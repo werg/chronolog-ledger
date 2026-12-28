@@ -1,14 +1,16 @@
 //! Rows of another log that Chronolog checked before this program ran (`docs/SHOWN.md`).
 //!
 //! Chronolog verifies the other log's steps, votes, source rule (`setSource`), Merkle proofs, and once-marks
-//! (`taker`) before calling the ledger. Here are only the checked values handed to the rules and to contracts,
-//! plus helpers for reading a ledger's rows under `["tree", <topic>, <table>, <key>]`. A topic has its whole name there, from the root of its log on.
+//! (`taker`) before calling the ledger. Here are only the checked values handed to rules and contracts,
+//! plus helpers for reading a book's rows under:
+//! - full domain tree: `["tree", ...domain_segments, "book", ...topic_segments, "", ...table_and_key]`
+//! - book branch root: `[...topic_segments, "", ...table_and_key]`
 use crate::cbor::{all_of, encode, ensure, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use crate::ids::{Amount, DomainId, Id};
 use crate::maps::{Fields, Map};
-use crate::state::{name_below, Balance, Table, Topic};
+use crate::state::{Balance, Table, Topic};
 use crate::{choice, record};
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{rc::Rc, string::String, vec::Vec};
 
 choice! {
     /// Whose word for the root Chronolog checked.
@@ -120,7 +122,7 @@ fn write_path(path: &[PathStep], out: &mut Vec<u8>) {
     }
 }
 
-/// Reads Chronolog's `shown` field on a fact in `run`/`judge` (`batch-messages.ts`).
+/// Reads Chronolog's `shown` field on a fact in `admit`/`run`/`settle`/`judge` (`batch-messages.ts`).
 pub fn read_shown_parts(f: &mut Fields<'_>) -> Read<Vec<ShownPart>> {
     f.maps("shown", read_part)
 }
@@ -172,7 +174,6 @@ fn read_part(s: &mut Fields<'_>) -> Read<ShownPart> {
         let value = if !found {
             None
         } else {
-            // Of a byte string its bytes, and all else as it is written
             Some(all_of(val_raw, |r| if r.kind() == Some(2) { r.bytes() } else { r.any() })?.into())
         };
         let taken_raw = row.raw("taken").ok_or(Malformed)?;
@@ -182,7 +183,7 @@ fn read_part(s: &mut Fields<'_>) -> Read<ShownPart> {
     Ok(ShownPart { of, root, through_ms, rows })
 }
 
-/// Writes `shown` parts in Chronolog's `batch-messages.ts` format (for `judge_message` and test hosts).
+/// Writes `shown` parts in Chronolog's `batch-messages.ts` format.
 pub fn write_shown_parts(parts: &[ShownPart], out: &mut Vec<u8>) {
     head(out, 4, parts.len() as u64);
     for p in parts {
@@ -227,28 +228,69 @@ fn write_part(of: &ShownFrom, root: &Id, through_ms: Option<u64>, rows: &[ShownE
     .write(out);
 }
 
-/// The place of a row of the ledger that stands at `place`, by its path in the state of its log: `["tree", "<place>/<topic>", <table>]`, and then its key where its table
-/// can have several.
-pub fn parse_tree_row<'a>(place: &str, path: &'a [PathStep]) -> Option<(Topic, Table, &'a [u8])> {
-    let [PathStep::Text { value: top }, PathStep::Text { value: topic }, at @ ..] = path else {
-        return None;
-    };
-    let topic = Topic::read(name_below(place, topic).filter(|_| &**top == "tree")?)?;
+/// Parse `[...topic_segments, "", ...table_and_key]` relative to the `book` branch root.
+pub fn parse_branch_row<'a>(path: &'a [PathStep]) -> Option<(Topic, Table, &'a [u8])> {
+    let sep = path.iter().position(|s| matches!(s, PathStep::Text { value } if value.is_empty()))?;
+    let mut name = String::new();
+    for (i, step) in path[..sep].iter().enumerate() {
+        let PathStep::Text { value } = step else { return None };
+        if i > 0 {
+            name.push('/');
+        }
+        name.push_str(value);
+    }
+    let topic = Topic::read(&name)?;
+    let at = &path[sep + 1..];
+    if matches!(topic, Topic::Thing(_)) {
+        let [PathStep::Bytes { value: key }] = at else { return None };
+        return Some((topic, Table::State, key));
+    }
     let (table, key): (_, &[u8]) = match at {
         [PathStep::Text { value: table }] => (Table::read(table).filter(|t| t.is_row())?, &[]),
-        [PathStep::Text { value: table }, PathStep::Bytes { value: key }] => (Table::read(table).filter(|t| !t.is_row() && *t != Table::Balances)?, key),
-        [PathStep::Amounts { step: StepKey::Text { value: table } }, PathStep::Amount { step: StepKey::Bytes { value: key } }] => (Table::read(table).filter(|t| *t == Table::Balances)?, key),
+        [PathStep::Text { value: table }, PathStep::Bytes { value: key }] => {
+            (Table::read(table).filter(|t| !t.is_row() && *t != Table::Balances && *t != Table::State)?, key)
+        }
+        [PathStep::Amounts { step: StepKey::Text { value: table } }, PathStep::Amount { step: StepKey::Bytes { value: key } }] => {
+            (Table::read(table).filter(|t| *t == Table::Balances)?, key)
+        }
         _ => return None,
     };
     Some((topic, table, key))
 }
 
-/// Whether this is the path of that row of a thing's state.
-pub fn is_state_row(place: &str, path: &[PathStep], thing: &Id, key: &[u8]) -> bool {
-    matches!(parse_tree_row(place, path), Some((Topic::Account(id), Table::State, k)) if id == *thing && k == key)
+/// Parse a hierarchical domain-tree path `["tree", ...place_segments, "book", ...topic_segments, "", ...table_and_key]`
+/// (or a `book` branch-root path when `place` is `""` and `path` does not start with `"tree"`).
+pub fn parse_tree_row<'a>(place: &str, path: &'a [PathStep]) -> Option<(Topic, Table, &'a [u8])> {
+    let rest = match path.first() {
+        Some(PathStep::Text { value }) if &**value == "tree" => {
+            let mut slice = &path[1..];
+            if !place.is_empty() && place != "/" {
+                for seg in place.split('/').filter(|s| !s.is_empty()) {
+                    let Some(PathStep::Text { value }) = slice.first() else { return None };
+                    if &**value != seg {
+                        return None;
+                    }
+                    slice = &slice[1..];
+                }
+            }
+            // The book lives at `<place>/book`
+            let Some(PathStep::Text { value }) = slice.first() else { return None };
+            if &**value != "book" {
+                return None;
+            }
+            &slice[1..]
+        }
+        _ => path,
+    };
+    parse_branch_row(rest)
 }
 
-/// What `principal` has of `asset`, if this row says that.
+/// Whether this is the path of that row of a contract's state (`book/thing/<thing>`).
+pub fn is_state_row(place: &str, path: &[PathStep], thing: &Id, key: &[u8]) -> bool {
+    matches!(parse_tree_row(place, path), Some((Topic::Thing(id), Table::State, k)) if id == *thing && k == key)
+}
+
+/// What `principal` has of `asset`, if this row says that (`book/account/<principal>`).
 pub fn parse_balance_row(place: &str, row: &ShownEntryRow, principal: &Id, asset: &Id) -> Option<Amount> {
     match parse_tree_row(place, &row.path) {
         Some((Topic::Account(id), Table::Balances, k)) if id == *principal && k == asset => {
@@ -258,10 +300,10 @@ pub fn parse_balance_row(place: &str, row: &ShownEntryRow, principal: &Id, asset
     }
 }
 
-/// Extracts `(thing, key)` if `path` is a state row of an account of the ledger at `place`.
+/// Extracts `(thing, key)` if `path` is a state row of a contract under `book/thing/<id>`.
 pub fn state_row_at(place: &str, path: &[PathStep]) -> Option<(Id, Rc<[u8]>)> {
     match parse_tree_row(place, path) {
-        Some((Topic::Account(id), Table::State, k)) => Some((id, k.into())),
+        Some((Topic::Thing(id), Table::State, k)) => Some((id, k.into())),
         _ => None,
     }
 }

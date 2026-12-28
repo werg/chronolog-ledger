@@ -2,12 +2,15 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  AdmissionPolicy, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, SignedStatement, suppliedAsset, thingId, toCbor, toHex, toPathSteps, TransitionIntent, txId,
-  unitAsset, utf8, u256ToBytes, type Once, type ShownEntryRow, type ShownPart,
+  bookConfig, BookConfig, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, laidPlace, LaidRow, onceId, Payload, principalId, rowId, rulesConfig, Said, sha256, SignedStatement, suppliedAsset, toCbor, toHex, toPathSteps, unitAsset, utf8,
+  type Deal, type Once, type Own, type RulesConfig, type ShownPart,
 } from '@chronolog-ledger/core'
-import { asset, buildIntent, DAY_MS, signIntent, type Asking, type AssetTerms, type IntentPlan, type LedgerId, type Party, type RowTo, type Signer, type Taking } from '@chronolog-ledger/kit'
+import {
+  asset, begun, bookAsked, contentOf, DAY_MS, drawUp, entryPayload, idOf, signDrawn,
+  type AskBelow, type Asking, type AssetTerms, type Drawn, type IntentPlan, type LedgerId, type LedgerTerms, type Needs, type Party, type RowTo, type SignedEntry, type Signer, type Taking,
+} from '@chronolog-ledger/kit'
 import { program, startRows, testSigner, type Start } from '@chronolog-ledger/kit/testing'
-import { balanceKey, MODULE, rowKey, stateKey, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
+import { balanceKey, BOOK_MODULE, bookRow, host, MODULE, needsOf, ProgramRow, rowKey, stateKey, topic, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import { given, LEAN_COMMANDS, Ledger, rust } from './rust-oracle.js'
 
 /**
@@ -48,17 +51,17 @@ export interface Of { readonly resourceId: Uint8Array }
 /** An asset with whose word makes more of it. */
 export interface Coin extends Of { readonly issuer: Uint8Array }
 type Somebody = Uint8Array | Pick<Signer, 'principalId'>
-const idOf = (who: Somebody): Uint8Array => who instanceof Uint8Array ? who : who.principalId
+const personOf = (who: Somebody): Uint8Array => who instanceof Uint8Array ? who : who.principalId
 const placed = (to: Somebody | RowTo): RowTo => 'principalId' in to ? to.principalId : to
 /** Whose word it is, and whose account: a signer, or a thing that is asked. */
-const partyOf = (who: Somebody | Asking): Party => 'program' in who ? who : idOf(who)
-const accountOf = (who: Somebody | Asking): Uint8Array => 'program' in who ? who.thing! : idOf(who)
+const partyOf = (who: Somebody | Asking): Party => 'program' in who ? who : personOf(who)
+const accountOf = (who: Somebody | Asking): Uint8Array => 'program' in who ? who.thing! : personOf(who)
 
 export const coin = (issuer: Somebody, name: string, more: Partial<AssetTerms> = {}) => {
-  const { definition, resourceId } = asset(LEDGER, idOf(issuer), { name, ...more })
-  return { definition, resourceId, issuer: idOf(issuer) }
+  const { definition, resourceId } = asset(LEDGER, personOf(issuer), { name, ...more })
+  return { definition, resourceId, issuer: personOf(issuer) }
 }
-export const by = (...signers: Somebody[]) => ({ signers: signers.map(idOf) })
+export const by = (...signers: Somebody[]) => ({ signers: signers.map(personOf) })
 export const give = (from: Somebody | Asking, of: Of, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
   ({ from: { owner: accountOf(from), resourceId: of.resourceId }, amount, to: placed(to), by: partyOf(from), ...more })
 export const make = (of: Coin, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
@@ -70,18 +73,21 @@ const supplied = (of: Of, n: number) => ({ supply: of.resourceId, unit: unitId(n
 export const makeUnit = (of: Coin, n: number, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking => ({ from: supplied(of, n), amount: 1n, to: placed(to), by: of.issuer, ...more })
 export const destroyUnit = (from: Somebody | Asking, of: Of, n: number, more: Partial<Taking> = {}): Taking => give(from, unit(of, n), 1n, supplied(of, n), more)
 /** What somebody has to start with. */
-export const has = (who: Somebody, of: Of, amount: bigint) => ({ owner: idOf(who), resourceId: of.resourceId, amount })
+export const has = (who: Somebody, of: Of, amount: bigint) => ({ owner: personOf(who), resourceId: of.resourceId, amount })
 export type Holding = ReturnType<typeof has>
 
 // ---- Things -----------------------------------------------------------------------------------
-/** The program that answers whatever its input is (`crates/obedient`), so that a scenario writes the answers itself. */
+/** The contract that says whatever its input is (`crates/obedient`), so that a scenario writes the answers itself. */
 export const obedient = program('obedient')
-export type Yes = codec.Of<typeof ProgramAnswer> & { kind: 'yes' }
-export const YES: Yes = { kind: 'yes', once: false, over: false, state: [], takes: [], wants: [], becomes: null, laws: null }
-export const answer = (a: Partial<Yes> | { readonly no: number }): Uint8Array => ProgramAnswer.encode('no' in a ? { kind: 'no', number: a.no } : { ...YES, ...a })
+export const YES: Said = { once: false, takes: [], wants: [] }
+/** What it writes in its own state, or drops. */
+export type Keeps = readonly (readonly [key: Uint8Array, value: Uint8Array | null])[]
+/** Its input: what it says, a no with its number, or nothing however long one waits (null); and what it keeps. */
+export const answer = (a: Partial<Said> | { readonly no: number } | null, keeps: Keeps = []): Uint8Array =>
+  encodeLedgerCbor({ tag: 'array', items: [a === null ? toCbor(null) : 'no' in a ? toCbor(a.no) : Said.write({ ...YES, ...a }), toCbor(keeps.map(([key, value]) => ({ key, value })))] })
 /** Asks a thing that obeys: it lets go what the plan says on its word, and answers `yes` beside that. */
-export const tell = (thing: Uint8Array | null, yes: Partial<Yes> = {}, more: Partial<Asking> = {}): Asking =>
-  ({ thing, program: obedient.id, input: deal => answer({ takes: deal.gives, wants: deal.wants, ...yes }), ...more })
+export const tell = (thing: Uint8Array | null, yes: Partial<Said> = {}, { keeps = [], ...more }: Partial<Asking> & { readonly keeps?: Keeps } = {}): Asking =>
+  ({ thing, program: obedient.id, input: deal => answer({ takes: deal.gives, wants: deal.wants, ...yes }, keeps), ...more })
 
 /** Rows of another log, as Chronolog gives them to the program once it has checked them: `n` of them with `size` bytes each. */
 export const shownRows = (n: number, size: number, from = 0): ShownPart => ({
@@ -90,43 +96,46 @@ export const shownRows = (n: number, size: number, from = 0): ShownPart => ({
 })
 
 // ---- Scenarios --------------------------------------------------------------------------------
-/** What a ledger's rules say beside its state, as far as a transition can tell. */
-export interface Binding { readonly programs: 'open' | 'genesis'; readonly maxFuel: bigint; readonly admission?: AdmissionPolicy | null }
-const BINDING: Binding = { programs: 'genesis', maxFuel: 200_000n, admission: null }
+/** What a ledger's rules say beside its state, as far as an entry can tell. `bookMaxFuel` is the book's, and so one for the whole ledger. */
+export interface Binding { readonly maxFuel: bigint; readonly bookMaxFuel: bigint; readonly bookFrom: bigint | null }
+const BINDING: Binding = { maxFuel: 800_000n, bookMaxFuel: 800_000n, bookFrom: null }
+/** Home of a ledger that others check, as the oracles have it. */
+export const HOME = { logId: new Uint8Array(32), domainId: LEDGER.domainId, source: null }
+export const configOf = (b: Binding, checkable = false): RulesConfig => rulesConfig({ book: BOOK_MODULE, ...b, home: checkable ? HOME : null })
 
 type Mutable<T> = T extends Uint8Array ? T : T extends readonly (infer X)[] ? Mutable<X>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
-/** A body that a test may change before it is signed. */
-export type Draft = Mutable<IntentBody>
+/** A deal that a test may change before it is signed. */
+export type Draft = Mutable<Deal>
 /** What this carries out at most once; by default something new for each step. */
 export type Plan = Omit<IntentPlan, 'once'> & { readonly once?: Partial<Once> }
 
 export interface StepOptions {
-  /** The fact's author time; `Scenario.now` when absent. */
+  /** The entry's author time; `Scenario.now` when absent. */
   time?: bigint
-  /** The ledger rebound for this transition only. */
-  binding?: Partial<Binding>
-  /** Who signed the entry; nobody that counts when absent. */
+  /** The ledger's rules rebound for this entry only. */
+  binding?: Partial<Omit<Binding, 'bookMaxFuel'>>
+  /** Who wrote the entry; nobody that counts when absent. */
   author?: Uint8Array
-  /** Statements the fact carries in place of those the plan names. */
+  /** Statements the entry carries in place of those the plan names, also some that are none. */
   statements?: readonly (SignedStatement | Uint8Array)[]
-  /** Checked rows of other logs Chronolog passes to this fact. */
+  /** Checked rows of other logs Chronolog passes to this entry. */
   shown?: readonly ShownPart[]
-  /** What is to show the findings among the statements. */
-  evidence?: readonly Uint8Array[]
-  /** Change the body before it is signed. */
-  edit?: (body: Draft) => void
-  /** Change the signed transition. */
-  tamper?: (intent: TransitionIntent) => TransitionIntent
+  /** Change the deal, and the rules' part, before they are signed. */
+  edit?: (deal: Draft, own: Mutable<Own>) => void
+  /** Change what was signed. */
+  tamper?: (entry: SignedEntry) => SignedEntry
+  /** Change the payload. */
+  wraps?: (payload: Payload) => Payload
+  /** The entry says which money book it means and what that needs, as while another one is announced. */
+  says?: boolean
 }
 export interface Step {
   name: string
-  /** `accepted`, or `<code>@<stage>`; stage 0 is a transition that does not decode. Null in a generated scenario. */
+  /** `accepted`, or `<code>@<stage>`. Null in a generated scenario. */
   expected: string | null
-  /** The transition's canonical bytes. */
-  intent: Uint8Array
-  /** All that the fact brings but evidence. */
-  transaction: Uint8Array
-  evidence: readonly Uint8Array[]
+  payload: Uint8Array
+  /** The programs that the entry declares. */
+  content: readonly Uint8Array[]
   shown: readonly ShownPart[]
   time: bigint
   factId: Uint8Array
@@ -135,21 +144,13 @@ export interface Step {
 }
 export interface Row { code: string; root: string; fuel: bigint }
 
-/** What a step brings beside evidence. */
-export const bytesOf = (step: Step) => step.transaction.length
-
-const cat = (...parts: readonly Uint8Array[]) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); parts.reduce((at, p) => { out.set(p, at); return at + p.length }, 0); return out }
-const listOf = (items: readonly Uint8Array[]) => cat(items.length < 24 ? Uint8Array.of(0x80 | items.length) : Uint8Array.of(0x99, items.length >> 8, items.length & 255), ...items)
-/** A transaction of parts that need be none: what is written is what its author made of it. */
-export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Array[]) =>
-  cat(Uint8Array.of(0xa2), encode('intent'), intent, encode('statements'), listOf(statements))
-const written = <T extends object>(all: readonly (T | Uint8Array)[], of: codec.Codec<T>) => all.map(x => x instanceof Uint8Array ? x : of.encode(x))
-
-export const payloadOf = ({ evidence, transaction }: Step): Uint8Array => Payload.encode({ evidence, transaction })
-const stepOf = (step: Step) => { const { time, factId, author, binding: b, shown } = step; return [
-  payloadOf(step), time, factId, author, b.programs === 'open', b.maxFuel, shown,
-  ...(b.admission ? [b.admission] : []),
-] }
+const stepOf = ({ payload, author, time, factId, binding: { maxFuel, bookFrom }, shown }: Step) => [payload, author, time, factId, maxFuel, bookFrom, shown]
+/** `input` with these statements in place of none, whatever they are. */
+function carrying(input: Uint8Array, statements: readonly Uint8Array[]): Uint8Array {
+  const hex = toHex(input), none = toHex(encode('statements')) + '80', at = hex.lastIndexOf(none)
+  if (at < 0 || statements.length > 23) throw new TypeError('fixture: no place for statements')
+  return fromHex(hex.slice(0, at + none.length - 2) + (0x80 | statements.length).toString(16) + statements.map(toHex).join('') + hex.slice(at + none.length))
+}
 /** What came of a plan: the things that began, by the places of the asks, and the row of each of the plan's takes that lays one. */
 export interface Done { readonly things: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
 
@@ -168,12 +169,13 @@ export class Scenario {
     for (const { owner, resourceId, unit = null } of genesis.accounts ?? []) this.touch(owner, suppliedAsset({ resourceId, unit }))
   }
   private touch(owner: Uint8Array, resourceId: Uint8Array) { this.touched.set(toHex(owner) + toHex(resourceId), { owner, resourceId, amount: 0n }) }
-  rows(): StateRow[] {
+  /** All that stands in it at first, also which program its book is and each of its things. */
+  rows(checkable = false): StateRow[] {
     const is = ([t, n, k]: StateRow, [u, m, l]: StateRow) => t === u && n === m && equalBytes(k, l)
-    return [...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
+    return [bookRow(configOf(this.binding, checkable)), ...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
   }
   /** The ledger with the steps so far; without them, what it starts from. `checkable`: whether others check its steps. */
-  request(steps: readonly Step[] = this.steps, checkable = false): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, MODULE, checkable, this.rows(), steps.map(stepOf)]) }
+  request(steps: readonly Step[] = this.steps, checkable = false): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, MODULE, checkable, this.rows(checkable), steps.map(stepOf)]) }
   /** The ledger after the steps so far. */
   private state(): Ledger {
     if (!this.ledger) {
@@ -183,8 +185,10 @@ export class Scenario {
     return this.ledger
   }
   row(at: RowKey): Uint8Array | null { return this.state().row(...at) }
-  /** What stands in a thing's state; under no key, which program it has. */
-  said(thing: Uint8Array, key: Uint8Array = new Uint8Array()): Uint8Array | null { return this.row(stateKey(thing, key)) }
+  /** What stands in a thing's state. */
+  said(thing: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(thing, key)) }
+  /** Which program it has. */
+  programOf(thing: Uint8Array): Uint8Array | null { const row = this.row([topic('thing', thing), 'program', new Uint8Array()]); return row && ProgramRow.decode(row).program }
   /** Every account that is not empty, by its key. */
   accounts(): Holding[] {
     return [...this.touched].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([, a]) => {
@@ -200,27 +204,43 @@ export class Scenario {
     for (const a of this.touched.values()) s.touch(a.owner, a.resourceId)
     return s
   }
-  /** The body of a plan. Each is one of its own, unless the plan says of which it is another try. */
-  body(plan: Plan, edit?: StepOptions['edit']): IntentBody {
-    const body = buildIntent(LEDGER, { ...plan, once: { id: onceId(null, sha256(utf8('once ' + this.name + ' ' + this.steps.length)).slice(4)), ...plan.once } }, alice.principalId)
-    edit?.(body as Draft)
-    return body
+  private terms(author: Uint8Array | null = null): LedgerTerms {
+    const { maxFuel, bookMaxFuel } = this.binding
+    return { ...LEDGER, maxFuel, author, book: { program: BOOK_MODULE, config: BookConfig.encode(bookConfig({ maxFuel: bookMaxFuel })) } }
   }
-  signed(plan: Plan, o: StepOptions = {}): TransitionIntent {
-    const intent = signIntent(this.body(plan, o.edit), SIGNERS, o.author)
-    return o.tamper ? o.tamper(intent) : intent
+  /** What a program says that it needs. For one that is none here, what most do. */
+  private needs(below: AskBelow): Needs { return host.program!(toHex(below.program)) ? needsOf(LEDGER, below) : { fuel: 1_500, uses: [{ how: 'write', name: '' }], signers: [] } }
+  /** The deal of a plan. Each is one of its own, unless the plan says of which it is another try. */
+  drawn(plan: Plan, edit?: StepOptions['edit']): Drawn {
+    const once = { id: onceId(null, sha256(utf8('once ' + this.name + ' ' + this.steps.length)).slice(4)), ...plan.once }
+    const drawn = drawUp(this.terms(), { ...plan, once }, below => this.needs(below), alice.principalId)
+    if (!edit) return drawn
+    edit(drawn.deal as Draft, drawn.own as Mutable<Own>)
+    // What contracts need follows from the deal as it is then, but how much they may take is what it says
+    const things = drawn.deal.asks.map(({ program, input }) => this.needs({ program, input, config: new Uint8Array() }))
+    return { ...drawn, things: things.map(({ uses, signers }) => ({ uses: [...uses], signers: [...signers] })) }
   }
-  /** Add a transition and run it. Nothing began and nothing was laid when it is refused. */
+  signed(plan: Plan, o: StepOptions = {}): SignedEntry {
+    const entry = signDrawn(this.terms(o.author), this.drawn(plan, o.edit), SIGNERS)
+    return o.tamper ? o.tamper(entry) : entry
+  }
+  payloadOf(entry: SignedEntry, { statements, wraps, says = false }: StepOptions = {}): Uint8Array {
+    const asked = bookAsked(this.terms(), statements ? { ...entry, statements: [] } : entry)
+    const book = statements ? { ...asked, input: carrying(asked.input, statements.map(x => x instanceof Uint8Array ? x : SignedStatement.encode(x))) } : asked
+    const payload = entryPayload({ changing: says }, entry, book, this.needs(book))
+    return wraps ? Payload.encode(wraps(Payload.decode(payload))) : payload
+  }
+  /** Add an entry and run it. Nothing began and nothing was laid when it is refused. */
   run(name: string, plan: Plan, expected: string | null = 'accepted', o: StepOptions = {}): Done {
-    const intent = this.signed(plan, o)
-    this.add(name, TransitionIntent.encode(intent), expected, { statements: plan.statements ?? [], shown: plan.shown ?? [], ...o })
+    const entry = this.signed(plan, o)
+    this.add(name, this.payloadOf(entry, o), expected, { shown: plan.shown ?? [], ...o }, contentOf(this.terms(), entry))
     if (this.last!.code !== 'accepted') return { things: [], rows: [] }
-    const { body } = intent, tx = txId(body), things = body.asks.flatMap((a, i) => a.thing ? [] : [thingId(tx, i)]), counts = new Map<number, number>()
+    const { asks } = entry.deal, tx = idOf(entry), things = begun(entry).flatMap(x => x ? [x] : []), counts = new Map<number, number>()
     let signed = 0
     // Signers' takes keep their order, and each thing's rows are counted by themselves
     const rows = (plan.takes ?? []).map(t => {
       if (t.by instanceof Uint8Array) return rowId(tx, signed++)
-      const { thing } = t.by, i = body.asks.findIndex(a => a.thing && thing ? equalBytes(a.thing, thing) : a.thing === thing), j = counts.get(i) ?? 0
+      const { thing } = t.by, i = asks.findIndex(a => a.thing && thing ? equalBytes(a.thing, thing) : a.thing === thing), j = counts.get(i) ?? 0
       if (t.laid) counts.set(i, j + 1)
       return rowId(tx, laidPlace(i, j))
     })
@@ -231,11 +251,10 @@ export class Scenario {
     }
     return { things, rows }
   }
-  /** Add a transition from its bytes. */
-  add(name: string, intent: Uint8Array, expected: string | null, o: StepOptions = {}): void {
-    const time = o.time ?? this.now, id = this.name + ' ' + this.steps.length
-    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], shown: o.shown ?? [], time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
-      transaction: transactionOf(intent, written(o.statements ?? [], SignedStatement)) }
+  /** Add an entry from its bytes. */
+  add(name: string, payload: Uint8Array, expected: string | null, o: StepOptions = {}, content: readonly Uint8Array[] = [BOOK_MODULE]): void {
+    const time = o.time ?? this.now, factId = sha256(utf8(this.name + ' ' + this.steps.length))
+    const step: Step = { name, expected, payload, content, shown: o.shown ?? [], time, factId, author: o.author ?? null, binding: { ...this.binding, ...o.binding } }
     this.last = rowOf(this.state().step(encode(stepOf(step))) as RustRow)
     this.steps.push(step)
     if (this.last.code === 'accepted') { if (time >= this.now) this.now = time + 1n; return }
@@ -258,8 +277,8 @@ export const rowsOf = (answers: readonly unknown[]) => (answers as RustRow[][]).
 
 export const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/ledger-oracle', import.meta.url))
 /**
- * Run the Lean oracle; every line it prints is JSON. `requests` go to its standard input, a line for each. The rules in Rust get the same and must give the same
- * answer, but for a review, which is TypeScript's here. Lean gets whose signatures hold, what programs said and which findings hold from Rust, and must ask for just the same.
+ * Run the Lean oracle; every line it prints is JSON. `requests` go to its standard input, a line for each. The ledger in Rust gets the same and must give the same
+ * answer, but for a review, which is TypeScript's here. Lean gets whose signatures hold and what contracts said and wrote from Rust, and must ask for just the same.
  */
 export function oracle(command: typeof LEAN_COMMANDS[number] | 'review', requests: readonly Uint8Array[]): unknown[] {
   const lean = execFileSync(ORACLE_BIN, [command], { encoding: 'utf8', maxBuffer: 256 << 20, input: requests.map(r => toHex(command === 'run' ? given(r) : r) + '\n').join('') }).trimEnd().split('\n')

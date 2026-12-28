@@ -1,11 +1,14 @@
-//! Spec 03's types that the money book knows: assets, marks, statements, and what it is told to do.
+//! Canonical types of the money book (Spec 03 §2.1 and §2.2).
 use crate::ask::Ask;
-use crate::cbor::{encode, Canonical};
-use crate::ids::{marked, prefixed, Amount, DomainId, Id, Signature};
+use crate::cbor::{encode, ensure, head, write_text, Canonical, Cbor, Read, Reader};
+use crate::ids::{marked, plan_id as hash_plan_id, prefixed, tx_id as hash_tx_id, Amount, DomainId, Id, Signature, NOTHING_TOLD};
 use crate::rows::{Source, Take, Want};
-use crate::state::{Table, Topic};
+use crate::state::Table;
 use crate::{choice, names, record};
 use alloc::{rc::Rc, vec::Vec};
+
+/// Default notice period for book and contract program exchanges: 4 days (Spec 04 §6).
+pub const DEFAULT_NOTICE_MS: u64 = 4 * 86_400_000;
 
 names! { ResourceKind { Fungible = "fungible", NonFungible = "non-fungible", } }
 names! {
@@ -44,8 +47,7 @@ record! { SupplyRecord {
 } }
 
 record! {
-    /// What is carried out at most once, whoever signs it and however often: an intention, and the account where its mark lies. That is one of
-    /// the signers, or a thing that is asked here.
+    /// What is carried out at most once, whoever signs it and however often.
     Once { at: Id = "at", id: Id = "id", }
 }
 impl Once {
@@ -53,32 +55,28 @@ impl Once {
     pub fn until(&self) -> Option<u32> {
         until(&self.id)
     }
-    pub fn mark(&self) -> (Topic, Mark) {
-        (Topic::Account(self.at), Mark::Once { id: self.id })
+    pub fn mark(&self) -> (crate::state::Topic, Mark) {
+        (crate::state::Topic::Account(self.at), Mark::Once { id: self.id })
     }
 }
 fn until([a, b, c, d, ..]: &Id) -> Option<u32> {
     Some(u32::from_be_bytes([*a, *b, *c, *d])).filter(|n| *n != u32::MAX)
 }
-/// A length of time that marks of what was carried out lie together for, in minutes: 32 days. Nothing can be tried for longer.
+/// A length of time that marks of what was carried out lie together for, in minutes: 32 days.
 pub const ONCE_PERIOD: u32 = 32 * 24 * 60;
 
 choice! {
     /// Something that can happen once in a topic, and has.
     Mark {
-        /// An intention was carried out in the name of this account.
         Once = "once" { id: Id = "onceId" },
-        /// This unit of the collection was made. It can be destroyed, and is never made again.
         Unit = "unit" { unit: Id = "unit" },
     }
 }
 impl Mark {
-    /// Where its row is, and which period that table is for, if the mark goes some time.
     pub fn table(&self) -> (Table, Option<u32>) {
         let period = if let Self::Once { id } = self { until(id).map(|n| n / ONCE_PERIOD) } else { None };
         (period.map_or(Table::Marks, |n| if n % 2 == 0 { Table::MarksEven } else { Table::MarksOdd }), period)
     }
-    /// The first byte says what of the two it is, since people choose the ids of what they carry out.
     pub fn key(&self) -> Vec<u8> {
         match self {
             Self::Once { id } => [&[0], &id[..]].concat(),
@@ -87,13 +85,10 @@ impl Mark {
     }
     pub const UNIT: u8 = 2;
 }
+record! { Marked { tx_id: Id = "txId", } }
+
 record! {
-    /// By which transaction.
-    Marked { tx_id: Id = "txId", }
-}
-record! {
-    /// Something principals signed outside the transition: an agreement, a vote, a quote. `type_id` is the
-    /// hash of the type's name; `payload` is canonical CBOR the type defines.
+    /// Something principals signed outside the transition: an agreement, a vote, a quote.
     StatementCore {
         log_id: Id = "logId",
         type_id: Id = "typeId",
@@ -102,35 +97,207 @@ record! {
         domain_id: DomainId = "domainId",
     }
 }
-
 impl StatementCore {
     pub fn digest(&self) -> Id {
         prefixed("chronolog-ledger/statement/v1", &encode(self))
     }
 }
-
 record! { SignedStatement { core: StatementCore = "core", signatures: Vec<Signature> = "signatures", } }
 
-/// All of a transition that the money book is told. What else its signers signed is between them and the rules.
-#[derive(Clone, Copy)]
-pub struct Order<'a> {
-    pub asks: &'a [Ask],
-    pub once: &'a Once,
-    pub rows: &'a [Source],
-    pub takes: &'a [Take],
-    pub wants: &'a [Want],
-    pub definitions: &'a [Definition],
-    pub programs: &'a [Rc<[u8]>],
-    pub signers: &'a [Id],
-    /// The statements it relies on, by their digests.
-    pub statements: &'a [Id],
-    pub valid_from_ms: Option<u64>,
-    pub valid_until_ms: Option<u64>,
-    pub log_id: &'a Id,
-    pub domain_id: &'a DomainId,
+// ---- Spec 03 §2.1: The entry in layers ----
+
+/// What a program below uses, as it said itself: `[name, how]` or `[name, how, turn]`, as the runner writes it (`needs`), and handed on to it like that. Nobody signs
+/// it: the runner checks it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopicUse {
+    pub name: Rc<str>,
+    pub how: Rc<str>,
+    /// 0: the first.
+    pub turn: u64,
 }
-impl Order<'_> {
+impl Cbor for TopicUse {
+    fn read(r: &mut Reader) -> Read<Self> {
+        let n = r.array()?;
+        ensure(n == 2 || n == 3)?;
+        let (name, how) = (Cbor::read(r)?, Cbor::read(r)?);
+        let turn = if n == 3 { r.uint()? } else { 0 };
+        ensure((n == 3) == (turn > 0))?;
+        Ok(Self { name, how, turn })
+    }
+    fn write(&self, out: &mut Vec<u8>) {
+        head(out, 4, 2 + u64::from(self.turn > 0));
+        write_text(out, &self.name);
+        write_text(out, &self.how);
+        if self.turn > 0 {
+            head(out, 0, self.turn);
+        }
+    }
+}
+impl TopicUse {
+    /// In the order of their names, each once.
+    pub fn in_order(uses: &[TopicUse]) -> Vec<&TopicUse> {
+        let mut all: Vec<_> = uses.iter().collect();
+        all.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+        all.dedup_by(|a, b| a.name == b.name);
+        all
+    }
+}
+record! {
+    /// What a program below said of itself that Chronolog's runner has to know before it is asked.
+    #[derive(Default)]
+    NeedsBelow { uses: Vec<TopicUse> = "uses", signers: Vec<Id> = "signers", }
+}
+record! {
+    /// What a transition's signers agree to about money and contracts (Spec 03 §2.1).
+    Deal {
+        asks: Vec<Ask> = "asks",
+        once: Once = "once",
+        rows: Vec<Source> = "rows",
+        log_id: Id = "logId",
+        shows: u32 = "shows",
+        takes: Vec<Take> = "takes",
+        wants: Vec<Want> = "wants",
+        signers: Vec<Id> = "signers",
+        domain_id: DomainId = "domainId",
+        statements: Vec<Id> = "statements",
+        definitions: Vec<Definition> = "definitions",
+        valid_from_ms: Option<u64> = "validFromMs",
+        valid_until_ms: Option<u64> = "validUntilMs",
+    }
+}
+record! {
+    /// The plan part of a `Deal`: everything except `signers`, `statements`, and `shows` (Spec 03 §2.1).
+    DealPlan {
+        asks: Vec<Ask> = "asks",
+        once: Once = "once",
+        rows: Vec<Source> = "rows",
+        log_id: Id = "logId",
+        takes: Vec<Take> = "takes",
+        wants: Vec<Want> = "wants",
+        domain_id: DomainId = "domainId",
+        definitions: Vec<Definition> = "definitions",
+        valid_from_ms: Option<u64> = "validFromMs",
+        valid_until_ms: Option<u64> = "validUntilMs",
+    }
+}
+impl Deal {
     pub fn signed_by(&self, id: &Id) -> bool {
         self.signers.contains(id)
+    }
+    /// `SHA-256("chronolog-ledger/tx/v3" || SHA-256(CBOR(deal)) || own)`.
+    pub fn tx_id(&self, own: &Id) -> Id {
+        hash_tx_id(&encode(self), own)
+    }
+    /// All of it but who signs, what they say and what is shown.
+    pub fn plan(&self) -> DealPlan {
+        DealPlan {
+            asks: self.asks.clone(),
+            once: self.once.clone(),
+            rows: self.rows.clone(),
+            log_id: self.log_id,
+            takes: self.takes.clone(),
+            wants: self.wants.clone(),
+            domain_id: self.domain_id.clone(),
+            definitions: self.definitions.clone(),
+            valid_from_ms: self.valid_from_ms,
+            valid_until_ms: self.valid_until_ms,
+        }
+    }
+    /// `SHA-256("chronolog-ledger/plan/v2" || SHA-256(CBOR(plan)) || own)`.
+    pub fn plan_id(&self, own: &Id) -> Id {
+        hash_plan_id(&encode(&self.plan()), own)
+    }
+}
+
+record! {
+    /// The input handed to `book` (layer 2) by `rules` (layer 1) or by a vault's `judge` (Spec 03 §2.1, Spec 07 §3.1).
+    BookInput {
+        /// The hash of the rules' part. None: they were told nothing (`NOTHING_TOLD`).
+        own: Option<Id> = "own",
+        deal: Deal = "deal",
+        brings: Vec<Rc<[u8]>> = "brings",
+        things: Vec<NeedsBelow> = "things",
+        changes: Vec<Id> = "changes",
+        statements: Vec<SignedStatement> = "statements",
+        freeze_assets: Vec<Id> = "freezeAssets",
+    }
+}
+impl BookInput {
+    /// What the deal's name says of the rules' part.
+    pub fn told(&self) -> Id {
+        self.own.unwrap_or(NOTHING_TOLD)
+    }
+}
+
+// ---- Spec 03 §2.2: What passes between rules (layer 1) and book (layer 2) ----
+
+choice! {
+    /// A program-exchange instruction passed down by non-stock rules (e.g. `crates/obedient`, §2.6).
+    /// Chronolog's runner enforces the topic's full notice period before applying any change.
+    ProgramChange {
+        Next = "next" {
+            stops: Option<bool> = "stops",
+            topic: Rc<str> = "topic",
+            config: Option<Rc<[u8]>> = "config",
+            from_ms: u64 = "fromMs",
+            notice: Option<u64> = "notice",
+            program: Option<Id> = "program"
+        },
+        Notice = "notice" { topic: Rc<str> = "topic", notice: u64 = "notice" },
+        Stays = "stays" { topic: Rc<str> = "topic" },
+    }
+}
+record! {
+    /// Asset freeze authorization check requested by `rules` from `book` (book reads `asset/<id>` and checks `decides(&freezer)`).
+    CheckFreeze { unit: Option<Id> = "unit", resource_id: Id = "resourceId", }
+}
+record! {
+    /// Handed down from `rules` (`admit`) to `book` (`given.each`), Spec 03 §2.2.
+    RulesToBook {
+        changes: Vec<ProgramChange> = "changes",
+        /// One for each signer, in their order. None: they wrote the entry (`signed::authenticate`).
+        signatures: Vec<Option<Signature>> = "signatures",
+        check_freezes: Vec<CheckFreeze> = "checkFreezes",
+    }
+}
+record! {
+    /// A holder whose freezable asset left them in this deal without returning free (Spec 03 §2.2).
+    LeftHolder { asset: Id = "asset", owner: Id = "owner", }
+}
+/// Per-freeze verdict code returned in `BookToRules.freezes`.
+pub const FREEZE_OK: u8 = 0;
+pub const FREEZE_NOT_FREEZABLE: u8 = 1;
+pub const FREEZE_NOT_ALLOWED: u8 = 2;
+pub const FREEZE_UNKNOWN_RESOURCE: u8 = 3;
+pub const FREEZE_WRONG_KIND: u8 = 4;
+
+record! {
+    /// Handed up from `book` (`settle`) to `rules` (`below[0].up`), Spec 03 §2.2.
+    BookToRules {
+        left: Vec<LeftHolder> = "left",
+        /// For each `CheckFreeze`: `FREEZE_*` code above, packed one byte per request.
+        freezes: Rc<[u8]> = "freezes",
+    }
+}
+
+// ---- Book configuration ----
+
+names! { BookConfigFormat { V1 = "chronolog-ledger/book-config/1", } }
+record! {
+    /// Configuration of the money book module (Spec 05 §5, Spec 07 §3.1).
+    BookConfig {
+        format: BookConfigFormat = "format",
+        max_fuel: u64 = "maxFuel",
+        /// Default notice period in ms for every thing begun under this book (>= 4 days for vaults).
+        notice_ms: u64 = "noticeMs",
+        /// Others check each of its steps, so none may be too large to be shown (`work::MAX_STEP_BYTES`).
+        checkable: bool = "checkable",
+    }
+}
+impl BookConfig {
+    pub fn of(bytes: &[u8]) -> Read<Self> {
+        let c: Self = crate::cbor::decode(bytes)?;
+        ensure(c.max_fuel >= 1)?;
+        Ok(c)
     }
 }

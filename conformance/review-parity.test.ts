@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { array, bytes, encodeLedgerCbor, equalBytes, fromHex, Gives, IntentBody, toCbor, toHex, txId, type LaidRow } from '@chronolog-ledger/core'
-import { acting, asset, forDays, group, newAccount, ownerOf, pay, reviewIntent, rules, sell, setAside, sheet, takeFrom, type IntentPlan, type IntentReview, type Line, type Taking } from '@chronolog-ledger/kit'
+import { array, bytes, encodeLedgerCbor, equalBytes, Deal, fromHex, Gives, ownHash, toCbor, toHex, type LaidRow } from '@chronolog-ledger/core'
+import { acting, asset, forDays, group, idOf, newAccount, ownerOf, pay, reviewIntent, rules, sell, setAside, sheet, takeFrom, type IntentPlan, type IntentReview, type Line, type Signable, type Taking } from '@chronolog-ledger/kit'
 import { program, TestLedger, TEST_LEDGER, testSigner } from '@chronolog-ledger/kit/testing'
 import { encode, oracle, random } from './ledger-fixtures.js'
 
 /**
- * What somebody is shown before they sign (`packages/kit/src/review.ts`), held against two others: what the program of a replica then does to everybody's accounts, and
+ * What somebody is shown before they sign (`packages/kit/src/review.ts`), held against two others: what the programs of a replica then do to everybody's accounts, and
  * the same sum in Lean, about which it is proved that no more leaves anybody than it says (`formal/lean/ChronologLedger/Review.lean`).
  */
 const people = ['alice', 'bob', 'mallory'].map(testSigner), [alice, bob, mallory] = people.map(p => p.principalId) as [Uint8Array, Uint8Array, Uint8Array], account = program('account')
 const assets = ['usd', 'gold'].map(name => asset(TEST_LEDGER, alice, { name }))
-interface Seen { readonly body: IntentBody; readonly rows: ReadonlyMap<string, LaidRow>; readonly review: IntentReview }
+interface Seen { readonly entry: Signable; readonly rows: ReadonlyMap<string, LaidRow>; readonly review: IntentReview }
 
-/** Some 60 transactions of three people, an account of two of them and one of the third's. */
+/** Some 60 deals of three people, an account of two of them and one of the third's. */
 function world(seed: number) {
-  const r = random(seed), l = new TestLedger(people, { programs: [account.bytes], assets, accounts: people.flatMap(p => assets.map(a => ({ owner: p.principalId, resourceId: a.resourceId, amount: 1_000n }))) })
+  const r = random(seed), l = new TestLedger(people, { assets, accounts: people.flatMap(p => assets.map(a => ({ owner: p.principalId, resourceId: a.resourceId, amount: 1_000n }))) })
   const open = (...who: Uint8Array[]) => ({ thing: l.apply({ asks: [newAccount(account.id, rules(group(1, ...who)))], signers: [who[0]!] })[0]!, program: account.id, who })
   const accounts = [open(mallory, alice), open(bob)], everybody = [...people.map(p => p.principalId), ...accounts.map(a => a.thing)]
   for (const a of accounts) l.apply({ takes: assets.flatMap(x => pay({ from: a.who[0]!, to: a.thing, resourceId: x.resourceId, amount: 300n }).takes!) })
@@ -31,11 +31,11 @@ function world(seed: number) {
       else if (r.chance(0.3)) takes.push(...sell({ from: party, sum: sum(), price: sum(), until: forDays(3) }).takes!)
       else takes.push(...pay({ from: party, to: r.pick(everybody), ...sum() }).takes!)
     }
-    const plan: IntentPlan = { takes, asks: asked }, { transaction } = l.sign(plan), { body } = transaction.intent, before = l.state
-    const rows = new Map(body.rows.flatMap(x => { const row = x.kind === 'row' && before.lying(x.rowId); return row ? [[toHex(x.rowId), row] as const] : [] }))
-    const review = reviewIntent(body, alice, { row: id => rows.get(toHex(id)), isAccount: p => equalBytes(p, account.id) })
-    seen.push({ body, rows, review })
-    const done = l.run(transaction)
+    const plan: IntentPlan = { takes, asks: asked }, entry = l.sign(plan), before = l.state
+    const rows = new Map(entry.deal.rows.flatMap(x => { const row = x.kind === 'row' && before.lying(x.rowId); return row ? [[toHex(x.rowId), row] as const] : [] }))
+    const review = reviewIntent(entry, alice, { row: id => rows.get(toHex(id)), isAccount: p => equalBytes(p, account.id) })
+    seen.push({ entry, rows, review })
+    const done = l.run(entry)
     if (!done.ok) continue
     counts.accepted++
     l.state = done.state
@@ -45,7 +45,7 @@ function world(seed: number) {
     }
     // Whoever loses something to another is told of just that, also where the other is asked too
     for (const x of review.lines) if (x.to && ownerOf(x) && !equalBytes(ownerOf(x)!, x.to)) {
-      const mine = reviewIntent(body, ownerOf(x)!, { row: id => rows.get(toHex(id)), isAccount: () => true })
+      const mine = reviewIntent(entry, ownerOf(x)!, { row: id => rows.get(toHex(id)), isAccount: () => true })
       expect(mine.pays.some(p => equalBytes(p.to, x.to!) && equalBytes(p.resourceId, x.resourceId) && p.amount === x.amount)).toBe(true)
       if (asked.some(a => equalBytes(a.thing!, x.to!))) counts.hiddenBefore++
       if (x.laid) counts.lent++
@@ -68,7 +68,7 @@ describe('what somebody is shown before they sign', () => {
     expect(counts.accepted).toBeGreaterThan(20)
     expect(Math.min(counts.hiddenBefore, counts.lent)).toBeGreaterThan(2)
     const keys = [alice, bob, mallory].flatMap(p => assets.map(a => [p, a.resourceId] as const))
-    const said = oracle('review', seen.map(({ body, rows, review }) => encodeLedgerCbor(array([bytes(IntentBody.encode(body)), toCbor([...rows].map(([id, row]) => [fromHex(id), [row.owner, row.resourceId]])),
+    const said = oracle('review', seen.map(({ entry: { deal, own }, rows, review }) => encodeLedgerCbor(array([bytes(Deal.encode(deal)), bytes(ownHash(own)), toCbor([...rows].map(([id, row]) => [fromHex(id), [row.owner, row.resourceId]])),
       array(review.asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : []).map(Gives.write)), toCbor(keys)]))))
     expect(said).toEqual(seen.map(({ review: { lines } }) => ({
       code: 'shown',
@@ -79,8 +79,8 @@ describe('what somebody is shown before they sign', () => {
   it('is nothing where a row isn\'t known', () => {
     const l = new TestLedger(people, { assets, accounts: [{ owner: alice, resourceId: assets[0]!.resourceId, amount: 9n }] })
     const row = { owner: bob, resourceId: assets[0]!.resourceId, amount: 3n, laid: { terms: { by: null, of: assets[1]!.resourceId, least: 0n, per: 1n, only: null, from: 0n, until: { kind: 'day', number: 9n }, bound: false }, form: null, lanes: null, standing: null } } as LaidRow
-    const { transaction: { intent: { body } } } = l.sign(takeFrom({ rowId: txId(l.sign({ signers: [alice] }).transaction.intent.body), row }, 1n, alice)), review = reviewIntent(body, alice, { row: () => null, isAccount: () => false })
+    const entry = l.sign(takeFrom({ rowId: idOf(l.sign({ signers: [alice] })), row }, 1n, alice)), review = reviewIntent(entry, alice, { row: () => null, isAccount: () => false })
     expect([review.lines, review.concerns.map(c => c.kind), sheet(review.lines, [alice])]).toEqual([[], ['unknown-row'], { gives: [], receives: [] }])
-    expect(oracle('review', [encode([IntentBody.encode(body), [], [], []])])).toEqual([{ code: 'unexplained' }])
+    expect(oracle('review', [encode([Deal.encode(entry.deal), ownHash(entry.own), [], [], []])])).toEqual([{ code: 'unexplained' }])
   })
 })

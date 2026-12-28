@@ -1,18 +1,18 @@
 # What is left to build
 
-Status: design of 27 December 2026, asked for by the owner. **Nothing on this page is built** unless a line says so. It rests on Chronolog 0.11.0 and was written from the code of both repositories. Nobody but its author has looked at it yet.
+Status: design of 27 December 2026, asked for by the owner. **Nothing on this page is built** unless a line says so. Steps 1 to 3 of §10 are, and have moved to the specs that own them. It was written from the code of both repositories.
 
 This page has one design for everything that the other specs still leave open, in the order in which it gets built. **It is meant to become empty.** What is built moves into the spec that owns it, in the same commit, and goes from here. Where this page and another one differ about something unbuilt, this one holds. §12 lists where it decides something anew.
 
-> **Owns,** until they are built: the entry in layers, `Deal`, `Said` (§2); the share of a person (§5); the rows of `hidden` (§6).
+> **Owns,** until they are built: the share of a person (§5); the rows of `hidden` (§6).
 
 ## 1. In short
 
 | | Today | Then | § |
 |---|---|---|---|
-| **Rules, book, contracts** | one module with everything in it. Contracts' code and state are rows that it keeps, calls and exchanges by ways of its own | three layers of topics, each with its own program and state. Chronolog runs, begins, exchanges and shows them all alike | 2 |
-| **Vaults** | close when the other ledger changes any rule | judge the book and the contracts alone. No change of the rules reaches them | 3 |
-| **Laws** | one flat bundle for a thing, let in by a table of the ledger's | each belongs to a power, goes down the tree, is proved or tested, and is Chronolog's | 4 |
+| **Rules, book, contracts** | *built:* three layers of topics, each with its own program and state | | 2 |
+| **Vaults** | judge the book and the contracts alone (*built*). A request can still be stopped by the away ledger's rules | nothing that the rules say reaches them, modelled and proved | 3 |
+| **Laws** | Chronolog's, for whole programs (*built*) | each belongs to a power, goes down the tree, and is proved or tested | 4 |
 | **What somebody may write** | nothing holds anybody back but the right to write | a share for each person, that gets smaller when it is busy | 5 |
 | **Hidden payments** | a design with open ends | a contract, `hidden`, below the book like any other | 6 |
 | **Persons known only by a name** | a design | Chronolog's people. A name in a ledger is a person like any other | 7 |
@@ -26,162 +26,38 @@ This page has one design for everything that the other specs still leave open, i
 
 ## 2. Rules, book and contracts are topics
 
-### 2.1 The tree
-
-Below the topic that the log binds, such as `money`:
-
-| Name | Whose state | What is in it |
-|---|---|---|
-| `''` | rules | nothing but which program and config stand here |
-| `frozen/<id>` | rules | one holder, frozen in one asset ([13 §6](13-people.md)) |
-| `book` | book | which program, config and notice it has |
-| `book/account/<id>` | book | balances, marks of `once` |
-| `book/row/<id>`, `book/asset/<id>`, `book/supply/<id>` | book | as today ([14 §2](14-TOPICS.md)) |
-| `book/thing/<id>` | **the contract** | which program it has, and its own state in whatever form it likes |
-| `book/thing/<id>/<place>/<name>` | a part of the contract | the same, one layer further down |
-
-- **A thing and its money have one id.** Its balance is in `book/account/<id>`, so money is paid to a contract as to anybody.
-- **`program/<hash>` goes.** A program is content that the entry declares, and each thing's own row names it.
-- **`admitted/<id>` goes** with the laws (§4).
-- *Four layers are all that Chronolog allows,* so a contract can have parts, and these have none.
-
-### 2.2 What each layer does
-
-Chronolog calls `admit` from the top down, then `run`, then `settle` from the bottom up (its `docs/BATCH_PROGRAMS.md`, "Programs below a program"). All of it counts or nothing does, but for what `admit` wrote. Here no `admit` writes anything.
-
-| | Before the contracts | After them |
-|---|---|---|
-| **Rules** | `admit`: the form of its own part; that the book's part belongs to it; hands on the signatures | `settle`: nothing leaves a frozen holder; writes the freezes. Can say no, and moves nothing |
-| **Book** | `admit`: form, place and time; signatures; that `once` is new; that the rows are there and hold what is taken. Hands every contract the deal | `settle`: hears what the contracts said, strikes the deal, writes balances, rows, supplies and the mark |
-| **Contract** | (`admit`, if it has parts) | `run`: reads and writes its own state, and says what it lets go and must get. One with parts has `settle` in its place |
-
-So nobody has others run programs before everything is checked that can be checked without them.
-
-### 2.3 The entry
-
-```text
-Payload    { book: Below, own: bytes }                     what the log carries. The signatures are the entry's seal
-Below      { program: Id, fuel: U32, uses: [Use], signers: [Id], input: bytes }
-Own        { freezes: [Freeze], holders: [Holder], rules: null | Id }
-
-BookInput  { deal: Deal, own: Id, things: [Below without program, fuel and input], brings: [bytes], statements: [SignedStatement] }
-Deal       { logId, domainId, signers, once, validFromMs, validUntilMs, rows, takes, wants, definitions, statements: [Id], shows, asks: [Ask] }
-Ask        { thing: null | Id, program: Id, fuel: U32, input: bytes, brings: null | Id, reads: [{ at: Id, key: bytes }], lays, pays, maxGives, forSigners }
-
-tx    = SHA-256("chronolog-ledger/tx/v3"   ‖ SHA-256(CBOR(deal)) ‖ own)        own = SHA-256(CBOR(Own))
-plan  = SHA-256("chronolog-ledger/plan/v2" ‖ SHA-256(CBOR(deal without signers, statements, shows)) ‖ own)
-```
-
-- **What was signed is the deal and the hash of the rules' part.** So whoever judges the book alone can check every signature, and doesn't get to see what the rules were told.
-- **`uses` isn't signed.** Whoever enters it asks each program for its `bound` and writes the answer in. A program that is held to too little says no, so a wrong one harms only that entry.
-- **Everybody signs the deal in one way.** The case "whoever signed the entry leaves their place empty" goes. An entry whose signature is the payer's own needs no other (§9, C4), so a plain payment has one signature and not two.
-- **`brings`** is for what only one contract needs and nobody else should have to read, such as the evidence for a watch. The deal has its hash.
-- **The ids of things that begin** are `thing_id(tx, place)` as today. They follow from what was signed, never from the entry around it.
-
-### 2.4 What passes between the layers
-
-```text
-rules → book        { signatures, changes: [Change] }
-book → contracts    all:  { tx, plan, atMs, log, domain, asks: [{ thing, program, input }], rows, takes, wants, defined, statements, shown }
-                    each: { begins: bool, signers: [Id], reads: [{ at, key, value }], brings: null | bytes }
-contract → book     Said { once: bool, takes: [Gives], wants: [Gets] }        or a no with a number of its own
-book → rules        { left: [{ owner, asset }] }                               who let go of something that can be frozen, and didn't get it back
-```
-
-- **The book believes nothing that the rules hand it.** It checks the signatures. A change is only passed on, and Chronolog's runner takes none that wasn't announced for long enough. So rules that are wrong or hostile can say no, and no more.
-- **A contract hears no other's answer.** What it wants to see of another one's state is named in `reads`, and the book reads it.
-- *`Said` has no state any more:* a contract writes its own. It has no `becomes`, `laws` and `over` either (§2.6).
-- *A no* is the outcome's code, `no:<number>`, and `at` says whose it was.
-- *What fits:* 1 MiB from the book to all contracts together and 64 KiB for each answer. A test makes the largest entry that the form allows and shows that both are enough.
-
-### 2.5 What a contract is written in
-
-```rust
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs                                                   // the fuel and the rows of its own that it will look for
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No>          // get, has, list, set, drop, add
-```
-
-- **The words are a thin shell.** What decides stays plain Rust without them, so Aeneas translates it as now and its laws stay proved over that very source.
-- **What a contract reads is paid by its fuel,** the evidence that somebody elsewhere would need included. *Built in Chronolog, on a branch:* 125 instructions a byte, so a unit of fuel is at most 80 bytes. Before, a contract could cheaply make a step that is too large to be shown, and whoever posted it honestly would have lost their bond.
-- **The size of a step then follows from two numbers** that every entry has: 9,300 bytes for each topic and 80 for each unit of fuel, beside its own bytes. The limit of 512 KiB is checked by that. The ledger's own count of rows (`size.rs`, `Size.lean`, `SizeCovers.lean`) goes.
-
-### 2.6 A contract's program
-
-- **No contract can change its program, and the stock rules can't either.** They have no word for it. A ledger whose members want that binds rules that hand down `changes`, by the process that a change of the rules takes, and everybody sees it coming ([04 §10](04-PROGRAMS.md)).
-- **The book knows the word from the start,** since it hardly ever changes itself. A test runs it under rules of the suites alone (`crates/obedient`) that hand down whatever they like.
-- **Every thing begins with the book's notice,** at least `askMs + includeMs` of what vaults may ask for (four days by default). The book itself is under the rules with the same one.
-- **A contract that is over** drops its state and says no from then on. Its row stays, so its name is never given again. That takes no word of the kernel's.
-
-### 2.7 Contracts that others extend
-
-A contract with a place for parts does for them what the book does for it: it hands down a question, hears what they say and answers for all of it. So the slot for a handed-in program that the kernel has today goes.
-
-- **The fund** ([examples/fund](../../examples/fund/README.md)) is the first: its owner's part is the program at `thing/<fund>`, strategies stand at `strategies/<name>`. If a strategy is convicted, the fund no longer asks it. That is the way out, and it needs nothing of the kernel.
-- *Who may put a part there, and what it has to keep,* is §4.
-
-### 2.8 Findings leave the kernel
-
-A finding is what a ledger works out by itself about another one's step ([07](07-DISPUTES.md)). Today the kernel has a stage for it, and statements that nobody signed.
-
-**The watch asks Chronolog itself.** A program below can ask another module for its verdict, with the evidence from `brings`. So `findings.rs`, `judge.rs`, the stage and the exception for unsigned statements go from the kernel, and what is left of them belongs to `crates/contracts/watch`. On a ledger that others check there is no verdict, as now.
-
-### 2.9 What goes, and where each ability went
-
-| Goes | Its ability |
-|---|---|
-| `Topic::Program`, `Table::Programs`, `programs` in the body | content that the entry declares |
-| the slots `program` and `laws` of a thing, `thing_meta` | the thing's own row, which Chronolog's runner keeps |
-| `state` in the answer, `Puts`, `reads` of one's own rows | the contract's own words |
-| `Host::ask`, `Judges`, the module's use of `ask` | the runner calls the layers |
-| `becomes` | the rules' `changes`, if members want them |
-| `over` | §2.6 |
-| `instead`, `nextLaws`, `laws`, `admission.rs`, `AdmissionAct` | §4 |
-| `limit.changer`, `proposeProgram`, `carryProgram` of the market; `becomes` in `account` | gone on purpose: *nobody* changes the program of a pool that others have money in. Its owner opens another, and people move over when they like |
-| `findings.rs`, `judge.rs`, the last stage | §2.8 |
-| `size.rs` | §2.5 |
-| the empty place among the signatures | §2.3 |
-| `IntentBody`, `TransitionIntent` | `Deal`, `Own` |
-
-**What stays:** rows and their terms, the deal, supplies, `once`, `maxGives`, `forSigners`, the kit's builders. `crates/ledger` becomes `crates/rules`.
-
-### 2.10 Proofs and comparisons
-
-The kernel in Lean stays, written from the specs and not from the Rust.
+*Built.* Where it stands now:
 
 | | |
 |---|---|
-| **The book** | all that is proved today of value, leave, once, supply and what was shown ([03 §6.3](03-RESOURCES-AND-AUTHORITY.md)), with the rules as an unknown that answers anything. The five sentences of [07 §8.2](07-DISPUTES.md) are the main theorems |
-| **The rules** | the laws of freezing; and `rules_only_refuse`: whatever they say, the book's state after is the one before or the one that the book alone would come to |
-| **Contracts** | the laws of the bases, as now. `state_by_its_word` and `untouched_state` become the runner's, and stand in Chronolog's models (`WritePhases`, `ProgramTable`) |
-| **The step's size** | one theorem in place of `SizeCovers`: evidence is at most `9,300 · topics + 80 · fuel`, over the state tree that is there in Lean |
-| **The book's Rust** | its deal (`deal.rs`, without the state) goes through Charon and Aeneas like a contract's base and is proved equal to Lean's `strike`. The book is where a proof is worth most, and today it is only compared |
-| **Compared** | outcome, code, topics' roots and each question, on all scenarios, bad entries and random ones, as today |
+| The tree of topics | [05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md) |
+| The entry, what is signed, the order of the checks, prices, where each earlier form went | [03 §2](03-RESOURCES-AND-AUTHORITY.md) |
+| What a contract is asked and answers, how it is written, its parts, why its program stays | [04](04-PROGRAMS.md) |
+| The messages of each layer | [11 §2](11-BATCH-PROGRAMS.md) |
+| How large a step is | [07 §7.2](07-DISPUTES.md) |
+| What is proved | [03 §6](03-RESOURCES-AND-AUTHORITY.md), [07 §8.5](07-DISPUTES.md) |
 
-### 2.11 What has to be measured
+**What came out otherwise than it was planned:**
 
-With the test program a contract alone took 0.03 ms, with one layer above it 0.21 and with two 0.44 (median, 27 December). To be measured with the real ones, on the same day as today's module: a plain payment, one out of an account of several, a swap; time, fuel, the entry's bytes, the step's evidence.
+- *What isn't told isn't written.* Rules that are told nothing get null and not an empty record, and an entry names the book's program and needs only while two books are announced. A plain payment is no larger than before because of it.
+- *What the book tells the contracts is at most 960 KiB,* not 1 MiB, since the runner's own words lie beside it. The largest entry that the form allows is tested against it.
+- *All of the book's own checks that can fail come before a contract's work is taken for good.* It settles what is its own before the rules hear of it.
+- *A module starts with 320 KiB of memory* (`crates/door`). Clearing Rust's usual 1 MiB took longer than most entries reckon.
+- *The laws on parts of a contract* aren't there yet (§4.2, part 2). Until then the fund counts by itself what its checkers signed. That goes with step 6.
 
-**The bar:** a plain payment is no larger than today, and takes at most a fifth more time. If it doesn't hold, the cut between the layers is wrong and is looked at again before this lands.
+**The bar was:** a plain payment no larger than before, and at most a fifth more time. It is a byte smaller and faster ([COSTS.md](COSTS.md)).
 
 ## 3. A vault checks the money book alone
 
 ### 3.1 What it goes by
 
-```text
-BookOf   { logId, domainId, program: Id, config: Id }          in place of LedgerRules
-Step     { input: Id, given: Id, atMs, after: Id }              after: the root of `book` with all below it
-```
-
-- **A step is what the book did with one input,** and only entries that the book counted have one. What the rules refused changed nothing in the book, so nobody has to show it.
-- **Home judges it with Chronolog's `judge` for one layer** (`given`): the book's module on `input`, with the contracts below. The row that says which program the book has is part of the evidence, and with another one there is no verdict.
-- **The root is that of the branch.** A state has one hash for a topic and everything below it (§9, C2). So what else the log or the rules change doesn't show in it.
+*Built:* [07 §3](07-DISPUTES.md). A step is what the book did with one input. Home judges it with Chronolog's `judge` for one layer, and the root is that of `book` with all below it.
 
 ### 3.2 An exit that home was asked for
 
 An exit can be asked for at home. A post then has to carry it out, or show that the **book**, or a contract that it asks, says no. That the rules said no is no answer.
 
-**So the stock rules let it through, whatever they would say otherwise.** If they didn't, no honest post could exist, and *one* frozen person could close a vault for everybody by asking. A ledger that others check names its home in its config, and its rules refuse nothing that is shown to stand there as a request.
+*Not built.* **The stock rules have to let it through, whatever they would say otherwise.** If they didn't, no honest post could exist, and *one* frozen person could close a vault for everybody by asking. A ledger that others check names its home in its config, and its rules refuse nothing that is shown to stand there as a request.
 
 - **A freeze away doesn't hold up an exit.** Whoever has to be able to stop money that has its home elsewhere freezes it there: the exit is then paid into a frozen account. This changes [13 §6.4](13-people.md).
 - **The share of §5 must not hold it up either.** Any member can enter it, and `includeMs` is at least three windows.
@@ -195,7 +71,7 @@ An exit can be asked for at home. A post then has to carry it out, or show that 
 | A contract's program | goes on, if the change stood in the state for the whole notice. Else that step is false |
 | The book | doesn't follow. By default it closes by the last state under the old one, which has to have been posted with its data and no open question. Its terms may name the next module, after a notice of at least `askMs + includeMs` |
 
-`strandsVault`, `closesVault` and `VAULT_WOULD_CLOSE` ask only whether the book changes. The reader for each release and the rules' hash in a claim go.
+*Built,* but for terms that name the next book: `strandsVault`, `closesVault` and `VAULT_WOULD_CLOSE` ask only whether the book changes, and no claim names the rules.
 
 ### 3.4 Before real money
 
@@ -224,12 +100,12 @@ kind    { place, who, atMost, laws: [law], tested: bool, sends: [command], below
 
 | | What | Replaces |
 |---|---|---|
-| **1. Shown** | One way to let code in: *run the checker here, or take so many claims of so many people*. Claims are counted at the entry's place, for good. A hash is said first and shown later, so that nobody copies. `L + 1` can convict | `admission.rs`, the letting in of `release.ts`, `laws.ts` of the kit |
+| **1. Shown.** *Built* | One way to let code in: *run the checker here, or take so many claims of so many people*. Claims are counted at the entry's place, for good. A hash is said first and shown later, so that nobody copies. `L + 1` can convict | `admission.rs`, the letting in of `release.ts`, `laws.ts` of the kit |
 | **2. Kinds** | A topic says what it takes below itself, and under which laws. The runner compares rows when something begins or is exchanged, and never at an ordinary write | the ledger's `programs: open \| genesis`, the fund's shell |
 | **3. Tested** | Where `tested` is yes, the topic above runs the law on each answer and takes a no as a refusal. The entry pays | – |
 | **4. TypeScript** | LemmaScript writes a program out for Lean, and the statement comes from the law and never from comments in the file | Dafny (§8) |
 
-- **A way out** belongs to the thing that needs one, is named when it begins, and stands in its row. It answers once the program is convicted. A contract that asks its parts needs none (§2.7).
+- **A way out** belongs to the thing that needs one, is named when it begins, and stands in its row. It answers once the program is convicted. A contract that asks its parts needs none ([04 §6.1](04-PROGRAMS.md)).
 - **A program that rests on a law** names the power, and the power can't drop that law while it does. It counts only what began since the law was there.
 - **Part 4** needs `Uint8Array` in LemmaScript's Lean output, as an array of bytes whose reads are shown to be within it. The way from Lean's text to terms that the small checkers read takes all of Lean, so it is a pinned derivation that claims vouch for. The first program is the fund's strategy, in TypeScript beside the one in Rattle.
 
@@ -386,13 +262,12 @@ The design is Chronolog's `PROOFS_BY_DESIGN.md` §10, and nearly all of it is Ch
 | [00 §5.1](00-CHRONOLOG-REFACTORS.md) | Replacing a lost voting key by its account | a condition on the person's row: any device asks, any other can stop it, then it holds | C |
 | | Vector instructions for contracts | let in those that give the same bits everywhere, if a contract needs them | C |
 | | Votes by tag on ordinary pages | only if measured to matter | C |
-| [00 §6](00-CHRONOLOG-REFACTORS.md) | Which parts of the domain's record may change once it holds value | all, by the rules' process and its notice. What people rely on is said by that process (§2.6) | L |
+| [00 §6](00-CHRONOLOG-REFACTORS.md) | Which parts of the domain's record may change once it holds value | all, by the rules' process and its notice. What people rely on is said by that process ([04 §6](04-PROGRAMS.md)) | L |
 | | A market for fees, rollups, one public main net | off. The first is answered by §5, and nobody asked for the others | – |
-| [03 §6.2](03-RESOURCES-AND-AUTHORITY.md) | The Rust rules aren't proved | the book's deal is (§2.10). The rest stays compared | L |
+| [03 §6.2](03-RESOURCES-AND-AUTHORITY.md) | The Rust rules aren't proved | how the book strikes a deal is ([03 §6.2](03-RESOURCES-AND-AUTHORITY.md)). The rest stays compared | L |
 | [04 §7](04-PROGRAMS.md) | Checkers of a result drawn from all who are there | the same letting in as §4.2, part 1, over a drawn group. `ResultChecker` and its fixed list go | C, L |
-| | Shells around the bases aren't proved | they get smaller with §2.5. What is left is tested | L |
+| | Shells around the bases aren't proved | they got smaller with step 3. What is left is tested | L |
 | [06 §2.5](06-COMPOSITION-AND-MINIMAL-CORE.md) | When the other log changes its signers by a step | built with that step (row 10 §11), by the rules that are there and modelled (`ClaimWaits`) | L |
-| [07 §7.2](07-DISPUTES.md) | The honest witness is never larger than its count | §2.10 | L |
 | [09](09-LEAST-WORK.md) | One sequence for authority and payments; each payment run once; signatures dropped after a time; proofs of a batch | Chronolog can order the rules like any domain since 0.11.0, and a ledger with a committee uses that. Then a payment is run once it is ordered, with its amount held before. Dropping signatures after that. A proof of a batch waits for a prover of such steps | C, L |
 | [10 §6](10-MEMBER-CONSENSUS.md) | A root for readers outside, by a sample | built once a ledger with hundreds of members wants a vault | C |
 | | A home for an account | not before it is measured how often entries go over two groups | – |
@@ -415,28 +290,22 @@ The design is Chronolog's `PROOFS_BY_DESIGN.md` §10, and nearly all of it is Ch
 | [25 §5](25-ZK-AUTO-RESEARCH.md) | A proof that has others in it | off. An example, and several checked proofs do the same | – |
 | [26 §4](26-CONFIDENTIAL-MARKETS-AND-SOLVERS.md) | Several solvers for one job | off, until somebody asks: whoever wants it splits the job | – |
 | [27 §2.2](27-FLAT-SEALED-ENTRIES.md) | Sealed offers in one step | needs a key that the members hold in parts, which nobody has for ML-KEM. The two steps stay | – |
-| [NATIVE](../NATIVE.md) 1 | A page calls `setUp` | the genesis declares the ledger, with C1 | T |
+| [NATIVE](../NATIVE.md) 1 | A page calls `setUp` | the genesis declares the ledger, which a log can since 0.12.0 | T |
 | 2 | 14 calls of its own for a page | live queries over named rows, in the page's own tables. Each program names its rows itself, contracts too | C, T |
 | 5 | A seat in a browser | Chronolog's module, with frames through the page's connection | C, T |
 | 6 | Two lists, who orders and who governs | one vote an account, a set in Chronolog's rules | C |
-| 8 | A payment is signed twice | §2.3 | C, L |
-| [CORE](../CORE.md) | A person's account as a stock program | settled by §2: a bare key needs none, and several devices are the contract `account` | – |
 | Tools | Dafny | its three files get their laws in Lean with §4.2, part 4, and it goes. Left are Lean, TLA+ and Rattle | L |
 
 **What a person has to do, and no program can:** the reviews from outside (vaults, hidden payments); who runs a relay that hides addresses; a lawyer on payments nobody can see; an amount from which on an app advises against a name.
 
 ## 9. What Chronolog has to have
 
+*Built:* logs that begin with programs below programs (C1), a hash for a topic and all below it (C2), evidence that is paid (C3), queries of a program below by its topic (C7), longer names (C8), and laws that are shown of a program (the first part of C5).
+
 | | What | For | There |
 |---|---|---|---|
-| **C1** | **A log can begin with programs below programs.** `start` of the top one says which topics begin below it, with what program, config, notice and genesis, and each gets its own `start` | §2: genesis assets, balances and things lie in the book. Today `start` refuses to begin anything below | no |
-| **C2** | **A hash for a topic and all below it,** in the state's tree, in checkpoints and in what is signed. The other session has settled on one tree by names, before the ledger's next format | §3 | no |
-| **C3** | Evidence is paid | §2.5 | on a branch |
-| **C4** | **An entry whose signature is its payload's own,** taken by the log, with the seal handed to the programs. The runner knows such entries; I found nothing that lets a log take one | §2.3 | in part |
-| **C5** | `law`, `shown`, `kind`, as in §4 | §4, §6.3 | no |
+| **C5** | `kind`, and laws that are tested, as in §4 | §4, §6.3 | no |
 | **C6** | The share for each person | §5 | no |
-| **C7** | Queries and named rows of a program below, by its topic | reading contracts | to be checked |
-| **C8** | Longer names. A part's name with two ids has some 150 bytes, and 160 are allowed with the names above it | §2.7 | no |
 | **C9** | People: names, seats in two halves, one vote an account | §6, §7 | no |
 
 ## 10. The order
@@ -445,18 +314,16 @@ Each step lands on main whole, with its specs, proofs and tests, and with what i
 
 | | Step | Waits for | Done when |
 |---|---|---|---|
-| **1** | C1, C2, C3, C4, C7, C8 | the release of 0.11.0 | each has its test in Chronolog, and C1 and C2 a model or an existing one that covers them |
-| **2** | Laws, part 1 (§4.2) | – | an app and a contract are let in by the same call, and `admission.rs` has nobody left who needs it |
-| **3** | **Rules, book, contracts** (§2) | 1, 2 | no name of §2.9 is left; `check:all`; the bar of §2.11 |
-| **4** | **Vaults** (§3) | 3 | the model, the five theorems, `false_claim`; a vault goes on through a change of the rules on two real logs |
+| **1–3** | *Built:* what Chronolog lacked for it, laws part 1, rules, book and contracts | – | – |
+| **4** | **Vaults** (§3) | – | the model, the five theorems, `false_claim`; a vault goes on through a change of the rules on two real logs |
 | **5** | **The share** (§5) | 0.11.0 | the model and the simulation; the old limits are gone. *Side by side with 1 to 4.* |
-| **6** | Laws, parts 2 and 3; the fund on them | 3 | a strategy that nobody proved runs tested, one that is proved runs without |
+| **6** | Laws, parts 2 and 3; the fund on them, which then no longer counts its checkers itself | – | a strategy that nobody proved runs tested, one that is proved runs without |
 | **7** | Running a log together moves up; one vote an account | 1 | the ledger has no `voters.ts`, `record.ts`, `notice.ts` |
 | **8** | TypeScript in Lean (§4.2, part 4) | 2 | the fund's strategy in TypeScript is let in by its proof; Dafny is gone |
 | **9** | Seats and names in Chronolog; `hidden` | 3, 5, and 2 for proofs | §6.6 but for the review. Stays off |
 | **10** | The rest of §8 that is marked L, C or T | as it says there | each by its line |
 
-*Why in this order:* 3 is what most else stands on, and every format changes with it once. 5 is needed before strangers are let into any ledger. 9 comes last, since it can't be used before a review anyway.
+*Why in this order:* 5 is needed before strangers are let into any ledger. 9 comes last, since it can't be used before a review anyway.
 
 ## 11. Attacks this design was held against
 
@@ -467,7 +334,7 @@ By its author, by reasoning. Each gets a test or a place in a model with its ste
 | Rules hand the book a false signature, or a change of the watch's program | It checks signatures itself. A change stands announced for the notice, and vaults see it |
 | Rules leave out an entry that somebody needs to get out | §3.2 |
 | Somebody frozen asks for an exit to close the vault | the rules let it through, so an honest post can carry it |
-| A contract reads so much that nobody can show the step | it pays 125 instructions for each byte that could be needed |
+| A contract reads so much that nobody can show the step | it pays 125 instructions for each byte that could be needed (tested, `work.test.ts`) |
 | Somebody claims too few topics in `uses` to slip past an order | the program is held to it and says no |
 | A contract that begins finds rows of an earlier one | a name is never given twice |
 | A part answers as if it were the contract | it speaks only to the one above it, and the runner says who spoke |
@@ -480,10 +347,10 @@ By its author, by reasoning. Each gets a test or a place in a model with its ste
 
 ## 12. What is decided here, for the owner to look at
 
-None of it is built, so each can still go the other way.
+Only the second is built. Each can still go the other way.
 
 1. **A freeze on the other ledger doesn't hold up an exit** (§3.2). *The other way:* freezing moves into the book. Then vaults see it, and the book is larger and has a power over people's money in it.
-2. **No pool can be given another program,** not even by whoever its owner named (§2.9). It follows from what you decided about contracts on 27 December. *The other way:* the ledger's rules hand such a right down.
+2. **No pool can be given another program,** not even by whoever its owner named ([04 §6](04-PROGRAMS.md)). It follows from what you decided about contracts on 27 December. *The other way:* the ledger's rules hand such a right down.
 3. **Confidential rows and private messages between logs go,** and hidden coins do their work (§6.5).
 4. **No combining of proofs** (§6.3). So a member who checks hidden payments fetches gigabytes a day, as computed, and phones don't check.
 5. **Strangers together have one share** (§5.3).

@@ -8,7 +8,7 @@
 import { pathToFileURL } from 'node:url'
 import { fromHex, toHex, type LogIdentity } from '@chronolog-ledger/core'
 import { asset, keySigner, pay, Wallet } from '@chronolog-ledger/kit'
-import { admitAs, committeePolicy, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, openLedger, reconcilePeerSessions, runMember, type LedgerSession } from '@chronolog-ledger/runtime'
+import { admitAs, committeePolicy, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerPrograms, openLedger, reconcilePeerSessions, runMember, type LedgerSession } from '@chronolog-ledger/runtime'
 import { genesisOf, give } from '@chronolog-ledger/runtime/testing'
 
 const HAVE = 1_000_000n
@@ -18,11 +18,11 @@ export async function openShared() {
   const { genesis, entries } = createLedgerLog({ creator: alice, createdAtMs: Date.now(), finality: committeePolicy([alice.publicKeyHex, bob.publicKeyHex], 'all', { quietMs: 200, intervalMs: 0 }), initialAuthority: admitAs(bob.id, 'writer') })
   const ledger = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, coin = asset(ledger, keySigner(alice).principalId, { name: 'coin', supply: 'fixed' })
 
-  const program = await loadLedgerProgram(), problems: unknown[] = []
-  const open = (identity: LogIdentity) => openLedger({ genesis, identity, content: [program] })
+  const programs = await loadLedgerPrograms(), problems: unknown[] = []
+  const open = (identity: LogIdentity) => openLedger({ genesis, identity })
   const [a, b, s] = [await open(alice), await open(bob), await open(sam)]
   await give(a, entries)
-  await a.bind(program, genesisOf({ assets: [coin], accounts: [alice, bob, sam].map(who => ({ owner: keySigner(who).principalId, resourceId: coin.resourceId, amount: HAVE })) }))
+  await a.bind(programs, genesisOf({ assets: [coin], accounts: [alice, bob, sam].map(who => ({ owner: keySigner(who).principalId, resourceId: coin.resourceId, amount: HAVE })) }))
 
   const stops = [a, b, s].map(on => runMember(on, { onError: error => problems.push(error) }))
   /** The replicas pass on what they have, all the time. */

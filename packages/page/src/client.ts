@@ -2,7 +2,7 @@
  * What a page's own code needs of the ledger in its Worker: the calls, and the kit to draw up plans
  * and read what things say with. Types only come from the Worker's side, never its code.
  */
-import { askedPayment, drawUp, newOnce, type IntentPlan, type IntentReview, type LedgerTerms, type PaymentRequest } from '@chronolog-ledger/kit'
+import { askedPayment, draw, newOnce, type IntentPlan, type IntentReview, type PaymentRequest } from '@chronolog-ledger/kit'
 import { toHex } from '@chronolog-ledger/core'
 import type { SubmitResult } from '@chronolog-ledger/runtime/page'
 export type { LaidRow } from '@chronolog-ledger/core'
@@ -20,12 +20,12 @@ export interface PageSession {
   readonly extensions: { call(name: string, args: readonly unknown[]): Promise<unknown> }
 }
 export interface LedgerClient extends Omit<LedgerCalls, 'propose'> {
-  /** Draw up a plan as an intent and review it. `accounts` are other principals that are this person, such as the account their devices share. */
+  /** Draw up a plan as a deal and review it. `accounts` are other principals that are this person, such as the account their devices share. */
   propose(plan: IntentPlan, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Propose a plan, show its review with `ask`, and submit it if the person agrees; null when they do not. */
   send(plan: IntentPlan, ask: (review: IntentReview, proposal: Proposal) => boolean | Promise<boolean>): Promise<SubmitResult | null>
   /**
-   * Have the person's own key sign a proposal in the approval window, and submit it. What entering it costs is that key's to pay, too (not `Proposal.cost`). That is the way for whatever is above what the page may spend: the window is on another
+   * Have the person's own key sign a proposal in the approval window, and submit it. That is the way for whatever is above what the page may spend: the window is on another
    * origin, shows the transaction from its bytes and takes a passkey, so nothing in this page can do it by itself. Open it in the click, before the proposal is made
    * (`openApproval`). It rejects if they decline.
    */
@@ -33,17 +33,16 @@ export interface LedgerClient extends Omit<LedgerCalls, 'propose'> {
 }
 /** An open approval window (`openApproval` of `@chronolog/peer-session/approval`). */
 export interface ApprovalAsker { request(kind: string, of: unknown): Promise<unknown> }
-const CALLS = ['status', 'setUp', 'assets', 'balances', 'things', 'state', 'rows', 'row', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute', 'rules'] as const satisfies readonly (keyof LedgerCalls)[]
+const CALLS = ['status', 'setUp', 'assets', 'balances', 'things', 'state', 'rows', 'row', 'needs', 'bring', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute', 'rules'] as const satisfies readonly (keyof LedgerCalls)[]
 
 export function ledgerClient(session: PageSession): LedgerClient {
   const calls = Object.fromEntries(CALLS.map(name => [name, (...args: unknown[]) => session.extensions.call('ledger.' + name, args)])) as unknown as LedgerCalls
-  // Which ledger it is and whose device this is never changes
-  let terms: LedgerTerms | null = null
   const propose: LedgerClient['propose'] = async (plan, accounts) => {
-    terms ??= (await calls.status()).ref
+    // Which ledger it is and whose device this is never changes, but its rules and its money book can
+    const terms = (await calls.status()).ref
     if (!terms) throw Object.assign(new Error('This page has no ledger yet'), { code: 'LEDGER_UNBOUND' })
     // Here and not in the Worker: what a plan asks of an account is made of the rest of it, by code that can't be sent there
-    return calls.propose(drawUp(terms, { ...plan, once: { id: newOnce(), ...plan.once } }), accounts)
+    return calls.propose(await draw(terms, { ...plan, once: { id: newOnce(), ...plan.once } }, below => calls.needs(below)), accounts)
   }
   return { ...calls, propose, async send(plan, ask) {
     const proposal = await propose(plan)

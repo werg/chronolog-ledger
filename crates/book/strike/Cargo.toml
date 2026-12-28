@@ -1,0 +1,5 @@
+[package]
+name = "book_strike"
+version = "0.1.0"
+edition = "2021"
+description = "Pure state-free deal striking base for the money book, proved equal to Lean's strike via Charon and Aeneas (Spec 03 §6)"

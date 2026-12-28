@@ -14,15 +14,15 @@
  * has no part in it.
  */
 import { pathToFileURL } from 'node:url'
-import { fromHex, sha256, toHex, utf8, type GenesisForm, type LogIdentity } from '@chronolog-ledger/core'
+import { fromHex, sha256, utf8, type GenesisForm, type LogIdentity } from '@chronolog-ledger/core'
 import {
   answerFor, asset, beginClaims, claimAsset, claimBalancePath, CLAIMS_KEY, ClaimsBook, closeVault, deposit, depositRowPath, enterClaims, exitRowPath, isBridge, keySigner, leaveClaims,
-  newOnce, newVault, pay, payExit, peerOf, showState, signTransition, sourceBy, takeClaim, VAULT_KEY, VaultBook, type IntentPlan, type LedgerTerms, type Thing,
+  newOnce, newVault, pay, payExit, peerOf, showState, sourceBy, takeClaim, VAULT_KEY, VaultBook, type IntentPlan, type LedgerId, type Thing,
 } from '@chronolog-ledger/kit'
 import {
-  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadContract, loadLedgerProgram, openLedger, members as validatedBy, reconcilePeerSessions, showsOf, type SettlementPolicy,
+  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadContract, loadLedgerPrograms, openLedger, members as validatedBy, reconcilePeerSessions, showsOf, type SettlementPolicy,
 } from '@chronolog-ledger/runtime'
-import { beginning, enter, genesisOf, give } from '@chronolog-ledger/runtime/testing'
+import { beginning, enter, genesisOf, give, signed } from '@chronolog-ledger/runtime/testing'
 import type { LogSession } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 type ShowRow = Parameters<LogSession['showRows']>[2][number]
@@ -40,26 +40,26 @@ async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[],
   const windows = { quietMs: QUIET_MS, intervalMs: 0 }, preset = validatedBy({ committee: members.map(m => ({ key: m.publicKeyHex })) })
   const within = (policy: typeof preset.ledgerFinality) => ({ ...policy as SettlementPolicy & object, ...windows })
   const { genesis, entries } = createLedgerLog({ creator: owner!, createdAtMs: clock.t, finality: within(preset.finality), ledgerFinality: within(preset.ledgerFinality), initialAuthority: others.flatMap(o => admitAs(o.id, 'writer')) })
-  const program = await loadLedgerProgram()
-  const replicas = await Promise.all([...parties, ...members].map(who => openLedger({ genesis, identity: who, now: () => clock.t, content: [program] })))
+  const programs = await loadLedgerPrograms()
+  const replicas = await Promise.all([...parties, ...members].map(who => openLedger({ genesis, identity: who, now: () => clock.t })))
   const [first] = replicas as [LedgerSession]
   await give(first, entries)
-  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
+  const ref: LedgerId = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
   const sync = async (among = replicas) => {
     for (let round = 0; round < 2; round++) for (const r of among.slice(1)) await reconcilePeerSessions(first.session, r.session)
   }
   return {
     clock, ref, first, replicas, members, sync,
-    bind: async (start: GenesisForm) => {
-      await first.bind(program, start)
+    bind: async (start: GenesisForm, contract: Uint8Array) => {
+      await first.bind({ ...programs, contracts: [contract] }, start)
       await sync()
     },
     async write(who: LogIdentity, plan: IntentPlan, commandId: string, others: readonly LogIdentity[] = [], shown?: ShownWithKeys) {
-      const on = replicas[parties.indexOf(who)]!, transition = signTransition({ ...ref, author: on.author }, { ...plan, ...(shown ? { shows: showsOf(shown) } : {}), once: { id: newOnce(undefined, clock.t), ...plan.once } }, [who, ...others].map(keySigner))
+      const on = replicas[parties.indexOf(who)]!, entry = await signed(on, { ...plan, ...(shown ? { shows: showsOf(shown) } : {}), once: { id: newOnce(undefined, clock.t), ...plan.once } }, [who, ...others].map(keySigner))
       clock.t += 10
-      const { outcome } = await enter(on, transition, { commandId, authorTimeMs: clock.t, keys: others.map(o => o.publicKey), ...(shown ? { shown } : {}) })
+      const { outcome } = await enter(on, entry, { commandId, authorTimeMs: clock.t, keys: others.map(o => o.publicKey), ...(shown ? { shown } : {}) })
       await sync(replicas.slice(0, parties.length))
-      return { outcome, begun: () => beginning(transition) }
+      return { outcome, begun: () => beginning(entry) }
     },
     async state({ thing }: Thing, key: Uint8Array): Promise<Uint8Array> {
       const value = await first.state(thing, key)
@@ -105,8 +105,8 @@ export async function runBridgeDemo() {
 
   // Two ledgers that are running, and neither knows of the other. Home has the money
   const usd = asset(home.ref, a, { name: 'usd', supply: 'fixed' })
-  await home.bind(genesisOf({ programs: [vaults.bytes], assets: [usd], accounts: [{ owner: a, resourceId: usd.resourceId, amount: 1000n }] }))
-  await away.bind(genesisOf({ programs: [claims.bytes] }))
+  await home.bind(genesisOf({ assets: [usd], accounts: [{ owner: a, resourceId: usd.resourceId, amount: 1000n }] }), vaults.bytes)
+  await away.bind(genesisOf({}), claims.bytes)
   // Each ledger configures the other as a Chronolog source (defaulting stronger: 'stop')
   await home.first.setSource('away', { logId: away.first.session.logId, domain: LEDGER_DOMAIN })
   await away.first.setSource('home', { logId: home.first.session.logId, domain: LEDGER_DOMAIN })
@@ -122,14 +122,14 @@ export async function runBridgeDemo() {
 
   // Alice sends 100 to Bob on the other ledger; Bob carries the Chronolog shown proof there and has them at once
   await accepted(home, alice, deposit(vault, await book(), { name: name('one'), from: a, to: b, amount: 100n }))
-  const arrival = await home.show([{ path: depositRowPath(LEDGER_DOMAIN, vault.thing, name('one')), taker: ['tree', `${LEDGER_DOMAIN}/account/${toHex(there.thing)}`] }], 'home')
+  const arrival = await home.show([{ path: depositRowPath(LEDGER_DOMAIN, vault.thing, name('one')), taker: null }], 'home')
   await accepted(away, bob, enterClaims(there, await claimBook(), name('one'), b), [], arrival)
   const again = await away.write(alice, enterClaims(there, await claimBook(), name('one'), b), 'again', [], arrival)
 
   // Bob pays Alice 40 there; she sends them home and is paid out of the vault
   await accepted(away, bob, pay({ from: b, to: a, resourceId: claim, amount: 40n }))
   await accepted(away, alice, leaveClaims(there, await claimBook(), { name: name('two'), from: a, to: a, amount: 40n }))
-  const back = await away.show([{ path: exitRowPath(LEDGER_DOMAIN, there.thing, name('two')), taker: ['tree', `${LEDGER_DOMAIN}/account/${toHex(vault.thing)}`] }], 'away')
+  const back = await away.show([{ path: exitRowPath(LEDGER_DOMAIN, there.thing, name('two')), taker: null }], 'away')
   await accepted(home, alice, payExit(vault, await book(), name('two'), a), [], back)
   const kept = await home.balance(vault.thing, usd.resourceId), held = await away.balance(b, claim)
 

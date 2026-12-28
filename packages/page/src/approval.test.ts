@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { rowId, toHex, txId, type Definition, type LaidRow } from '@chronolog-ledger/core'
-import { acting, asideTerms, asset, byRight, change, decide, defineAsset, forDays, freeze, group, join, newAccount, pay, payAll, release, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan } from '@chronolog-ledger/kit'
-import { draft, program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { codec, rowId, toHex, type Definition, type LaidRow } from '@chronolog-ledger/core'
+import { acting, asideTerms, asset, byRight, change, decide, defineAsset, drawUp, forDays, freeze, group, idOf, join, newAccount, pay, payAll, release, right, rules, sell, setAside, signStatement, takeFrom, unitOf, type IntentPlan, type LedgerId } from '@chronolog-ledger/kit'
+import { program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { describe as words, type Lookup } from './approval.js'
 
 const [me, bob, page] = ['me', 'bob', 'page'].map(n => testSigner(n).principalId) as [Uint8Array, Uint8Array, Uint8Array], account = program('account')
 const usd = asset(TEST_LEDGER, bob, { name: 'usd', decimals: 2 }), art = asset(TEST_LEDGER, bob, { name: 'art', kind: 'non-fungible' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
+const draft = (ledger: LedgerId, plan: IntentPlan) => drawUp(ledger, { once: { id: new Uint8Array(32) }, ...plan }, () => ({ fuel: 1000, uses: [], signers: [] }))
 const at = { thing: new Uint8Array(32).fill(5), program: account.id }, unit = new Uint8Array(32).fill(1)
 function shown(plan: IntentPlan, { who = me, rows = {}, names = { usd: 'usd', art: 'art' } }: { who?: Uint8Array; rows?: Record<string, LaidRow>; names?: Partial<Record<'usd' | 'art', string>> } = {}) {
   const known = new Map<string, { definition: Definition; unit?: Uint8Array; name?: string }>([
@@ -51,6 +52,12 @@ describe('a transaction in the approval window', () => {
     expect(w.all.find(x => x.startsWith('Asset [1]'))).toMatch(/you can freeze what others have of it$/iu)
     expect(says(release([{ owner: page, resourceId: note.resourceId, reason: why }], me)).all.find(x => x.startsWith('Releases'))).toContain(toHex(page))
   })
+  it('says what the rules of the ledger are told beside the deal: another money book, and which rules it is good under', () => {
+    const w = shown({ signers: [me], book: true, rules: unit })
+    expect([w.title, w.yes]).toEqual(['Sign this transaction?', 'Sign this transaction'])
+    expect(w.all).toEqual(expect.arrayContaining([expect.stringMatching(/^Announces: the money book that the rules of the ledger name/u), 'If the rules of the ledger change: this counts no more']))
+    expect(shown({ signers: [me] }).all.some(x => x.startsWith('Announces'))).toBe(false)
+  })
   it('warns of everybody who could then empty the account without this window', () => {
     const own = rules(group(1, me, page)), warned = [`${toHex(page)} can empty this account`]
     for (const plan of [{ asks: [newAccount(account.id, own)], signers: [me] }, change(at, { signers: [me] }, own), join(at, { signers: [me] }, { who: page, weight: 1n })]) {
@@ -62,9 +69,9 @@ describe('a transaction in the approval window', () => {
     expect(shown(change(at, { signers: [me] }, rules(group(1, page)))).warnings).toHaveLength(2)
   })
   it('says the terms of what is set aside, sold and taken', () => {
-    const l = new TestLedger([testSigner('me'), testSigner('bob')], { programs: [account.bytes] })
+    const l = new TestLedger([testSigner('me'), testSigner('bob')], {})
     l.apply(defineAsset(art, bob, [{ to: bob, unit }]))
-    const up = sell({ from: bob, sum: unitOf(art.resourceId, unit), price: $(6000n), until: forDays(1) }), t = l.transaction(up), id = rowId(txId(t.intent.body), 0)
+    const up = sell({ from: bob, sum: unitOf(art.resourceId, unit), price: $(6000n), until: forDays(1) }), t = l.sign(up), id = rowId(idOf(t), 0)
     l.submit(t)
     const row = l.state.lying(id)!, buy = takeFrom({ rowId: id, row }, 1n, me)
     expect(shown(buy, { rows: { [toHex(id)]: row } }).all).toEqual(expect.arrayContaining(['You give: 60 “usd” [1]', 'You get: one unit of “art” [2]']))
@@ -79,7 +86,7 @@ describe('a transaction in the approval window', () => {
   it('says what goes into an account that is asked, which can be a stranger\'s', () => {
     // Mallory's account, which counts Alice among its members so that her signature is enough. The page asks it to keep a note, and puts a payment beside that
     const [alice, mallory] = [testSigner('me'), testSigner('mallory')], coin = asset(TEST_LEDGER, mallory.principalId, { name: 'usd', decimals: 2 }), all = { resourceId: coin.resourceId, amount: 100_000n }
-    const l = new TestLedger([alice, mallory], { programs: [account.bytes], assets: [coin], accounts: [{ owner: me, ...all }] })
+    const l = new TestLedger([alice, mallory], { assets: [coin], accounts: [{ owner: me, ...all }] })
     const [theirs] = l.apply({ asks: [newAccount(account.id, rules(group(1, me, mallory.principalId)))], signers: [mallory.principalId] }), trap = { thing: theirs!, program: account.id }
     const plan: IntentPlan = { ...pay({ from: me, to: theirs!, ...all }), asks: [acting(trap, { signers: [me] }, { notes: { hello: new Uint8Array([72, 105]) } })] }
     const w = words(draft(TEST_LEDGER, plan), me, [account.id], { asset: () => ({ definition: coin.definition, name: 'usd' }), row: () => { throw new Error('no row') } })
@@ -96,22 +103,18 @@ describe('a transaction in the approval window', () => {
     expect(w.all.filter(x => x.startsWith('You get'))).toEqual([])
   })
   it('asks nobody about what it can\'t explain', () => {
-    expect(() => shown({ signers: [me], admissions: [{ kind: 'commit', laws: unit, module: unit, checker: me, commitment: unit }] })).toThrow('can\'t show')
     expect(() => shown({ asks: [{ thing: null, program: account.id, input: new Uint8Array([1]) }], signers: [me] })).toThrow('a program that this window doesn\'t know')
-    // An account that begins under laws can be stopped by whoever proves that its program broke them
-    expect(() => shown({ asks: [{ ...newAccount(account.id, rules(group(1, me))), laws: unit }], signers: [me] })).toThrow('can\'t show')
-    expect(() => shown(decide({ ...at, instead: { program: unit, rest: unit } }, { signers: [me] }, {}))).toThrow('can\'t show')
     expect(() => shown(decide({ thing: me, program: account.id }, { signers: [me] }, {}))).toThrow('can\'t be read')
     const other = { thing: at.thing, program: new Uint8Array(32).fill(3) }
     expect(() => shown({ asks: [{ ...other, input: new Uint8Array() }], signers: [me] })).toThrow('a program that this window doesn\'t know')
     expect(() => shown(pay({ from: bob, to: me, ...$(1n) }))).toThrow('doesn\'t need your signature')
-    expect(() => shown({ ...pay({ from: me, to: bob, ...$(1n) }), programs: [new Uint8Array(8)] })).toThrow('can\'t show')
-    expect(() => shown({ asks: [byRight(at, { signers: [me] }, usd.resourceId, [unit], 5n)] })).toThrow('uses a right for something')
+    expect(() => shown({ ...pay({ from: me, to: bob, ...$(1n) }), statements: [signStatement(TEST_LEDGER, unit, codec.id, unit, [testSigner('bob')])] })).toThrow('can\'t show')
+    expect(() => shown({ asks: [byRight(at, { signers: [me] }, usd.resourceId, unit, 5n)] })).toThrow('uses a right for something')
   })
   it('enforces per-ask signature scoping via forSigners (Spec 18 §6)', () => {
     const [alice, mallory] = [testSigner('me'), testSigner('mallory')]
     const coin = asset(TEST_LEDGER, mallory.principalId, { name: 'usd', decimals: 2 }), sum = { resourceId: coin.resourceId, amount: 500n }
-    const l = new TestLedger([alice, mallory], { programs: [account.bytes], assets: [coin], accounts: [{ owner: me, resourceId: coin.resourceId, amount: 1000n }] })
+    const l = new TestLedger([alice, mallory], { assets: [coin], accounts: [{ owner: me, resourceId: coin.resourceId, amount: 1000n }] })
     const [theirs] = l.apply({ asks: [newAccount(account.id, rules(group(1, me, mallory.principalId)))], signers: [mallory.principalId] }), trap = { thing: theirs!, program: account.id }
     // Mallory's ask is scoped to `forSigners: [mallory]` (excluding `me`), so `me`'s signature never speaks to it:
     // even if Mallory's ask has an unknown program, `approval.ts` can safely explain `me`'s payment without trusting Mallory's contract!
@@ -126,7 +129,7 @@ describe('a transaction in the approval window', () => {
     const scopedRefusal = l.run(l.sign({
       ...pay({ from: me, to: mallory.principalId, ...sum }),
       asks: [{ ...acting(trap, { signers: [me] }, { notes: { n: new Uint8Array([1]) } }), forSigners: [] }],
-    }).transaction)
+    }))
     expect(scopedRefusal.ok).toBe(false)
   })
 })

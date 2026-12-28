@@ -1,0 +1,13 @@
+[package]
+name = "rules-worlds"
+version = "0.1.0"
+edition = "2021"
+description = "The oracle as a WASM module for JS conformance suites"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+book = { path = "../../book" }
+rules-oracle = { path = "../oracle" }

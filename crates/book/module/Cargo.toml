@@ -1,0 +1,12 @@
+[package]
+name = "book-module"
+version = "0.1.0"
+edition = "2021"
+description = "The money book as a Chronolog batch program (Spec 11 §2)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+book = { path = ".." }
+door = { path = "../../door" }

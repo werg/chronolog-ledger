@@ -74,7 +74,7 @@ const a = await open(payer), b = await open(payee), o = await open(orderer, orde
 const others = Array.from({ length: Number(args.accounts) }, (_, i) => sha256(utf8('account ' + i)))
 const { me } = await a.ledger.status(), ref = { logId: Uint8Array.from(Buffer.from(genesis.logId, 'hex')), domainId: page.LEDGER_DOMAIN }
 const coin = page.asset(ref, me.principalId, { name: 'coin', supply: 'fixed' }), id = page.toHex(coin.resourceId)
-await a.ledger.setUp(files['ledger.wasm'], genesisOf({ assets: [coin], accounts: [me.principalId, ...others].map(owner => ({ owner, resourceId: coin.resourceId, amount: 1_000_000n })) }))
+await a.ledger.setUp({ rules: files['rules.wasm'], book: files['book.wasm'] }, genesisOf({ assets: [coin], accounts: [me.principalId, ...others].map(owner => ({ owner, resourceId: coin.resourceId, amount: 1_000_000n })) }))
 const to = (await b.ledger.status()).me.principalId
 /** Until everybody has all of it, and it is final. */
 async function settle(factId: string) {

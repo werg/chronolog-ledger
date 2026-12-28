@@ -1,44 +1,40 @@
 import {
-  assetPrincipal, canFreeze, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
-  type AdmissionAct, type Ask, type Definition, type Freeze, type Gets, type Gives, type GivesCap, type Goes, type Instead, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StandingSpec, type StatementCore, type SupplyOf, type TransitionIntent,
+  assetPrincipal, BookConfig, BookInput, canFreeze, codec, compareBytes, equalBytes, onceUntil, Own, ownHash, ownPart, Payload, principalId, sha256, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, txId,
+  type Ask, type Below, type BookOf, type NeedsBelow, type Deal, type Definition, type Freeze, type Gets, type Gives, type GivesCap, type Goes, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StandingSpec, type StateKey, type StatementCore, type SupplyOf,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
 export interface LedgerTerms extends LedgerId {
   /** The most fuel one transition of it may count (`WalletLedger.bound`), by the binding in force. */
   readonly maxFuel: bigint
-  /**
-   * The principal who signs the entries of this device, where that signature counts for what an entry holds. Left out
-   * where it does not: the entry goes in for somebody else.
-   */
+  /** The money book that its rules ask, by the binding in force. */
+  readonly book: Pick<BookOf, 'program' | 'config'>
+  /** Another money book is announced and this one stands until then, so that an entry has to say which it means. */
+  readonly changing?: boolean
+  /** Whoever enters it, for a plan that nobody signs and no thing decides about. */
   readonly author?: Uint8Array | null
 }
 
 /** A thing by its account, with the program that its asker has agreed to: one that has another by then refuses. */
-/** `instead`: its own program was convicted, and `program` is the way out that its laws name (`wayOut`). */
-export interface Thing { readonly thing: Uint8Array; readonly program: Uint8Array; readonly instead?: Instead }
+export interface Thing { readonly thing: Uint8Array; readonly program: Uint8Array }
 /** What a thing lets go and must get, as the plan it stands in has it. */
-export interface Deal { readonly gives: readonly Gives[]; readonly wants: readonly Gets[] }
+export interface Moves { readonly gives: readonly Gives[]; readonly wants: readonly Gets[] }
 /** A thing that is asked in a plan. Every place that names the same one means one question. */
 export interface Asking {
   /** Null: a new one, which begins here. */
   readonly thing: Uint8Array | null
   readonly program: Uint8Array
-  /** Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). */
-  readonly laws?: Uint8Array | null
-  /** Laws that it may go over to here, by its own word (Spec 17 §8). */
-  readonly nextLaws?: Uint8Array | null
-  /** Its own program was convicted, and `program` is the way out that its laws name (`wayOut`). */
-  readonly instead?: Instead | null
   /** What is wanted of it, in its program's words. For a program that is told what to let go, made of that. */
-  readonly input: Uint8Array | ((deal: Deal) => Uint8Array)
-  /** The rows of state that it is shown and may write: its own by their key, or somebody else's. */
-  readonly reads?: readonly (Uint8Array | { readonly at: Uint8Array; readonly key: Uint8Array })[]
-  /** Who signs for this. */
+  readonly input: Uint8Array | ((moves: Moves) => Uint8Array)
+  /** Bytes that it alone is shown. The deal has just their hash. */
+  readonly brings?: Uint8Array | null
+  /** Rows of other things that it is shown. Its own it reads itself. */
+  readonly reads?: readonly StateKey[]
+  /** Who signs for this (added to `Deal.signers`). */
   readonly signers?: readonly Uint8Array[]
   /** Optional per-asset spend ceiling (Spec 18 §6): caps the total outgoing gives of this ask per asset. */
   readonly maxGives?: readonly GivesCap[] | null
-  /** Optional explicit signer scope (Spec 18 §6): restrict `Question.signers` for this ask to these signers alone. */
+  /** Optional explicit signer scope (Spec 18 §6): restrict `Mine.signers` for this ask to these signers alone. */
   readonly forSigners?: readonly Uint8Array[] | null
   /** Other things that are asked before it, since it goes by their word. */
   readonly after?: readonly Asking[]
@@ -50,7 +46,8 @@ export interface Asking {
   readonly rows?: readonly RowFrom[]
   readonly pays?: readonly Pays[]
   readonly lays?: number
-  readonly fuel?: number
+  /** Programs that it asks in turn, such as those of its parts, or that judge what it is shown. Whoever enters it declares them. */
+  readonly content?: readonly Uint8Array[]
 }
 /** Whose word something is on: that of a key, which signs, or of a thing, which is asked. */
 export type Party = Uint8Array | Asking
@@ -68,8 +65,7 @@ export type LayingInput = Pick<Laying, 'terms' | 'form'> & { readonly lanes?: nu
 export interface Taking { readonly from: RowFrom; readonly amount: bigint; readonly to: RowTo; readonly by: Party; readonly laid?: LayingInput | null }
 /** What `by` must get from others in all, beside what their rows say. */
 export interface Wanting { readonly by: Party; readonly of: Uint8Array; readonly amount: bigint; readonly form?: RowTerms | null }
-/** A finding and what convinces a ledger of it. */
-export interface Shown { readonly finding: Finding; readonly evidence: Evidence }
+
 export interface IntentPlan {
   /** All carried out or none. */
   readonly takes?: readonly Taking[]
@@ -79,39 +75,31 @@ export interface IntentPlan {
   /** Who signs beside those on whose word something is. */
   readonly signers?: readonly Uint8Array[]
   readonly statements?: readonly SignedStatement[]
-  /** What the ledger is to find itself, with what shows it (Spec 07). */
-  readonly findings?: readonly Shown[]
   /** What Chronolog checked of other logs for this entry (used by `TestLedger` and local plans; on a live log Chronolog supplies it from `shown/<n>`). */
   readonly shown?: readonly ShownPart[]
   /** How many bytes it shows at most, where `shown` doesn't say it: on a live log `showsOf` tells it of what `showRows` gave. */
   readonly shows?: number
-  readonly programs?: readonly Uint8Array[]
-  /** On-log law-governed program admission commits, reveals, and convictions (Spec 17 §5-6). */
-  readonly admissions?: readonly AdmissionAct[]
   readonly definitions?: readonly Definition[]
   /** Whom it freezes in an asset or releases, on the word of the asset's freezer. */
   readonly freezes?: readonly Freeze[]
   /**
    * What this carries out at most once, and until when it can be tried (`onceId`). The wallet makes one up for a plan that has none. Its mark lies with
-   * `at`: somebody who signs, or a thing whose program takes it. By default the first thing that does (`decides`), so that it happens once whoever of its members
-   * enters it, or else the first who signs, or whoever enters it.
+   * `at`: somebody who signs, or a thing whose program takes it. By default the first thing that does (`decides`), or else the first who signs, or whoever enters it.
    */
   readonly once?: { readonly id?: Uint8Array; readonly at?: Uint8Array }
   readonly validFromMs?: bigint | null
   readonly validUntilMs?: bigint | null
   /** Good under these rules of the ledger alone, such as `rulesHash(ledger.rules)`, the ones in force. Otherwise a change of the rules leaves it good. */
   readonly rules?: Uint8Array | null
+  /** It announces the money book that the rules name (`Own.book`). */
+  readonly book?: boolean
 }
-/** As much as most programs need. */
-export const DEFAULT_ASK_FUEL = 200
-
-/** The statements of a plan: those people signed, then its findings, which nobody signs. */
-const allStatements = (ledger: LedgerId, plan: IntentPlan): readonly SignedStatement[] => [...plan.statements ?? [],
-  ...(plan.findings ?? []).map(({ finding }) => ({ core: { logId: ledger.logId, domainId: ledger.domainId, typeId: FINDING, signers: [], payload: Finding.encode(finding) }, signatures: [] }))]
-/** What a transition brings with it, besides keys. */
-export interface Carried { readonly statements: readonly SignedStatement[]; readonly evidence: readonly Uint8Array[] }
-export const carriedBy = (ledger: LedgerId, plan: IntentPlan): Carried => ({ statements: allStatements(ledger, plan),
-  evidence: (plan.findings ?? []).map(x => Evidence.encode(x.evidence)) })
+/** A program that is asked, and what. */
+export interface AskBelow { readonly program: Uint8Array; readonly config: Uint8Array; readonly input: Uint8Array }
+/** What it says itself that it needs for that, all it asks in turn included, as Chronolog tells it (`LogSession.boundBelow`). An ask that gives less is refused. */
+export type Needs = Pick<Below, 'fuel'> & NeedsBelow
+export type NeedsOf = (below: AskBelow) => Needs
+const asksNobody: NeedsOf = () => { throw new TypeError('intent: nothing says what the programs need that it asks') }
 
 const supplyOf = ({ supply, unit }: Supplied): { kind: 'supply' } & SupplyOf => ({ kind: 'supply', resourceId: supply, unit: unit ?? null })
 const sourceOf = (from: RowFrom): RowSource => 'supply' in from ? supplyOf(from) : 'rowId' in from ? { kind: 'row', rowId: from.rowId } : { kind: 'balance', owner: from.owner, resourceId: from.resourceId }
@@ -124,8 +112,50 @@ const unique = <T>(all: readonly T[], name: (x: T) => string): T[] => [...new Ma
 /** The same question, however often a plan names it. A new thing is the very object that names it. */
 const same = (a: Asking, b: Asking) => a === b || !!a.thing && !!b.thing && equalBytes(a.thing, b.thing)
 
-/** The canonical intent of a plan: who signs, which things are asked what, and rows by their places. The kernel decides; this only arranges. `enters`: who signs what needs nobody's word. */
-export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan: IntentPlan, enters = ledger.author): IntentBody {
+/** What people sign: the deal, and what the ledger's rules add to it, such as whom it freezes. The money book is told just the hash of the second. */
+export interface Signable { readonly deal: Deal; readonly own: Own }
+export const idOf = ({ deal, own }: Signable): Uint8Array => txId(deal, ownHash(own))
+
+/** A plan as it is signed. With it goes what nobody signs but the deal has the hash of, and what each contract needs. */
+export interface Drawn extends Signable {
+  readonly brings: readonly Uint8Array[]
+  /** The programs that it asks, all below them included. */
+  readonly content: readonly Uint8Array[]
+  readonly things: BookInput['things']
+  readonly statements: readonly SignedStatement[]
+}
+
+/**
+ * What somebody signs for a plan. `needs` tells what the contracts need that it asks, so a plan that asks none does without. Whoever can only wait for that has `draw`.
+ */
+export function drawUp(ledger: LedgerId & { readonly author?: Uint8Array | null }, plan: IntentPlan, needs: NeedsOf = asksNobody, enters = ledger.author): Drawn {
+  const sketch = sketched(ledger, plan, enters)
+  return complete(sketch, sketch.deal.asks.map(a => needs(belowOf(a))))
+}
+export async function draw(ledger: LedgerId & { readonly author?: Uint8Array | null }, plan: IntentPlan, needs: (below: AskBelow) => Promise<Needs>, enters = ledger.author): Promise<Drawn> {
+  const sketch = sketched(ledger, plan, enters)
+  return complete(sketch, await Promise.all(sketch.deal.asks.map(a => needs(belowOf(a)))))
+}
+/** A contract has no config: what it goes by stands in its state. */
+const belowOf = ({ program, input }: Ask): AskBelow => ({ program, input, config: new Uint8Array() })
+const complete = (sketch: Omit<Drawn, 'things'>, needs: readonly Needs[]): Drawn => ({
+  ...sketch,
+  deal: { ...sketch.deal, asks: sketch.deal.asks.map((a, i) => ({ ...a, fuel: needs[i]!.fuel })) },
+  things: needs.map(({ uses, signers }) => ({ uses: [...uses], signers: [...signers] })),
+})
+
+/**
+ * A deal that was drawn up elsewhere, such as by an app that is proved in Lean or by whoever proposed it, with all that its entry has beside it. It has to say everything itself:
+ * what it only has the hash of, nobody here could add.
+ */
+export async function drawnFrom({ deal, own }: Signable, needs: (below: AskBelow) => Promise<Needs>): Promise<Drawn> {
+  if (deal.statements.length > 0 || deal.asks.some(a => a.brings !== null)) throw new TypeError('intent: it relies on something that it only has the hash of')
+  const each = await Promise.all(deal.asks.map(a => needs(belowOf(a))))
+  return { deal, own, brings: [], statements: [], content: unique(deal.asks.map(a => a.program), toHex), things: each.map(({ uses, signers }) => ({ uses: [...uses], signers: [...signers] })) }
+}
+
+/** All of it but what the contracts need. */
+function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null | undefined): Omit<Drawn, 'things'> {
   const asked: Asking[] = []
   const ask = (a: Asking): void => {
     if (asked.some(b => same(a, b))) return
@@ -142,6 +172,8 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
   const goesTo = (to: RowTo): Goes => to instanceof Uint8Array ? { kind: 'one', principalId: to } : 'supply' in to ? supplyOf(to) : { kind: 'ask', index: placeOf(to) }
   const normalizeLaid = (l: LayingInput | null | undefined): Laying | null =>
     l == null ? null : { terms: l.terms, form: l.form, lanes: l.lanes ?? null, standing: l.standing ?? null }
+
+  const brings: Uint8Array[] = []
   const asks = asked.map((a): Ask => {
     const mine = all.filter(t => !isKey(t.by) && same(t.by, a)), laid = mine.filter(t => t.laid)
     const gives = mine.map(t => ({ row: place(t.from), amount: t.amount, to: goesTo(t.to), laid: normalizeLaid(t.laid) }))
@@ -154,56 +186,107 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     })
     const maxGives = a.maxGives == null ? null : [...a.maxGives].sort((x, y) => compareBytes(x.of, y.of))
     const forSigners = a.forSigners == null ? null : unique(a.forSigners, toHex).sort(compareBytes)
-    return { thing: a.thing, program: a.program, laws: a.laws ?? null, nextLaws: a.nextLaws ?? null, instead: a.instead ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
-      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), fuel: a.fuel ?? DEFAULT_ASK_FUEL, maxGives, forSigners }
+    let bringsHash: Uint8Array | null = null
+    if (a.brings != null) {
+      bringsHash = sha256(a.brings)
+      brings.push(a.brings)
+    }
+    return {
+      thing: a.thing,
+      program: a.program,
+      input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }),
+      brings: bringsHash,
+      reads: [...a.reads ?? []],
+      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')),
+      lays: laid.length + (a.lays ?? 0),
+      fuel: 0,
+      maxGives,
+      forSigners,
+    }
   })
+
   const at = plan.once?.at ?? asked.find(a => a.decides)?.thing ?? signers[0] ?? enters
   if (!plan.once?.id || !at) throw new TypeError('intent: nothing says what it carries out once')
   if (!signers.length && enters && equalBytes(at, enters)) signers.push(enters)
   const once: Once = { at, id: plan.once.id }, until = onceUntil(once.id)
-  return {
-    asks, once, logId: ledger.logId, domainId: ledger.domainId, rules: plan.rules ?? null, validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n),
-    signers: signers.sort(compareBytes), rows: unique(from, nameOf).map(sourceOf),
+  const statements = [...plan.statements ?? []]
+  const deal: Deal = {
+    asks,
+    once,
+    logId: ledger.logId,
+    domainId: ledger.domainId,
+    validFromMs: plan.validFromMs ?? null,
+    validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n),
+    signers: signers.sort(compareBytes),
+    rows: unique(from, nameOf).map(sourceOf),
     takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: normalizeLaid(t.laid) }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
-    freezes: [...plan.freezes ?? []], holders: unique(from.flatMap(f => 'rowId' in f && canFreeze(f.resourceId) ? [holderOf(f)] : []), h => toHex(h.owner) + toHex(h.resourceId)),
     shows: plan.shows ?? shownSize(plan.shown ?? []),
-    statements: allStatements(ledger, plan).map(s => statementDigest(s.core)),
-    programs: [...plan.programs ?? []], admissions: [...plan.admissions ?? []], definitions: [...plan.definitions ?? []],
+    statements: statements.map(s => statementDigest(s.core)),
+    definitions: [...plan.definitions ?? []],
   }
+  const own: Own = {
+    book: plan.book ?? false,
+    rules: plan.rules ?? null,
+    freezes: [...plan.freezes ?? []],
+    holders: unique(from.flatMap(f => 'rowId' in f && canFreeze(f.resourceId) ? [holderOf(f)] : []), h => toHex(h.owner) + toHex(h.resourceId)),
+  }
+  return { deal, own, brings, statements, content: unique(asked.flatMap(a => [a.program, ...a.content ?? []]), toHex) }
 }
-/** A plan as the intent it makes and what that brings: nothing but values, so another place can sign it, such as a page's Worker. */
-export interface Drawn extends Carried { readonly body: IntentBody }
-export const drawUp = (ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan: IntentPlan, enters = ledger.author): Drawn => ({ body: buildIntent(ledger, plan, enters), ...carriedBy(ledger, plan) })
-/** The things that begin with an intent, by the places of their asks; null for one that was there. */
-export const begun = (body: IntentBody): (Uint8Array | null)[] => body.asks.map((a, i) => a.thing ? null : thingId(txId(body), i))
+
+/** The things that begin with a drawn entry, by the places of their asks; null for one that was there. */
+export const begun = (drawn: Signable): (Uint8Array | null)[] => {
+  const tx = idOf(drawn)
+  return drawn.deal.asks.map((a, i) => a.thing ? null : thingId(tx, i))
+}
 
 /** Who signs, by the key their principal id is the hash of. */
 export interface Principal { readonly principalId: Uint8Array; readonly publicKey: Uint8Array }
 /** Signs a 32-byte digest for one principal. */
 export interface Signer extends Principal { sign(digest: Uint8Array): Uint8Array }
-/** The signer of an ML-DSA-65 key pair, such as a page-log identity: one key signs facts and intents. */
-export const keySigner = (key: { publicKey: Uint8Array; signingSeed: Uint8Array }): Signer => ({ publicKey: key.publicKey,
-  principalId: principalId(key.publicKey), sign: digest => signMLDSA65Sync(key.signingSeed, digest) })
+/** The signer of an ML-DSA-65 key pair, such as a page-log identity: one key signs facts and deals. */
+export const keySigner = (key: { publicKey: Uint8Array; signingSeed: Uint8Array }): Signer => ({
+  publicKey: key.publicKey,
+  principalId: principalId(key.publicKey),
+  sign: digest => signMLDSA65Sync(key.signingSeed, digest),
+})
 const signerFor = (signers: readonly Signer[], who: Uint8Array) => {
   const s = signers.find(x => equalBytes(x.principalId, who))
   if (!s) throw new TypeError('intent: missing signer')
   return s
 }
-const is = (a: Uint8Array | null | undefined, b: Uint8Array) => !!a && equalBytes(a, b)
-/** `author` signs the entry, and with it the body: their place stays empty. */
-export function signIntent(body: IntentBody, signers: readonly Signer[], author?: Uint8Array | null): TransitionIntent {
-  const payload = sigPayload(body.logId, body.domainId, txId(body))
-  return { body, signatures: body.signers.map(who => is(author, who) ? null : signerFor(signers, who).sign(payload)) }
+
+/** `signatures`: one place for each signer, null for whoever writes the entry (`writes`). */
+export interface SignedEntry extends Drawn { readonly signatures: readonly (Uint8Array | null)[] }
+
+/** Everybody who signs signs this. */
+export const toSign = (what: Signable): Uint8Array => sigPayload(what.deal.logId, what.deal.domainId, idOf(what))
+/** Whose signature on the entry is their word for the deal in it. Nobody's where others check the ledger's steps, who can't see who wrote an entry. */
+const writes = ({ author, book }: Pick<LedgerTerms, 'author' | 'book'>): Uint8Array | null => author && !BookConfig.decode(book.config).checkable ? author : null
+const signedBy = (terms: Pick<LedgerTerms, 'author' | 'book'>, { deal }: Pick<Drawn, 'deal'>, sign: (who: Uint8Array) => Uint8Array) => {
+  const writer = writes(terms)
+  return deal.signers.map(who => writer && equalBytes(who, writer) ? null : sign(who))
 }
-/** A signed transition ready to submit: the intent and what it brings. `body`: the plan's, if it was made and looked at before. */
-export const signTransition = (ledger: LedgerTerms, plan: IntentPlan, signers: readonly Signer[], body = buildIntent(ledger, plan)) => signDrawn(ledger, { body, ...carriedBy(ledger, plan) }, signers)
-export function signDrawn(ledger: Pick<LedgerTerms, 'author'>, { body, ...carried }: Drawn, signers: readonly Signer[]) { return { intent: signIntent(body, signers, ledger.author), ...carried } }
-/** The bytes of the entry that a plan makes, with room for everybody's signature: what is still missing then is as long as this. */
-export function unsignedPayload(ledger: Pick<LedgerTerms, 'author'>, { body, evidence, ...carried }: Drawn): Uint8Array {
-  const intent = { body, signatures: body.signers.map(who => is(ledger.author, who) ? null : new Uint8Array(3309)) }
-  return Payload.encode({ transaction: Transaction.encode({ intent, ...carried }), evidence })
+export const signDrawn = (terms: Pick<LedgerTerms, 'author' | 'book'>, drawn: Drawn, signers: readonly Signer[]): SignedEntry => {
+  const payload = toSign(drawn)
+  return { ...drawn, signatures: signedBy(terms, drawn, who => signerFor(signers, who).sign(payload)) }
 }
+
+/** What the money book is told of it. `changes`: things whose program the rules change with it. */
+export const bookInput = ({ deal, own, brings, things, statements }: Drawn, changes: readonly Uint8Array[] = []): Uint8Array => BookInput.encode({
+  own: ownPart(own) && ownHash(own), deal, brings: [...brings], things: [...things], changes: [...changes], statements: [...statements], freezeAssets: unique(own.freezes.map(f => f.resourceId), toHex).sort(compareBytes),
+})
+/** What the rules ask the book for it. */
+export const bookAsked = ({ book }: Pick<LedgerTerms, 'book'>, drawn: Drawn): AskBelow => ({ ...book, input: bookInput(drawn) })
+/** What the log's entry declares: a program that it doesn't name it can't ask. */
+export const contentOf = ({ book }: Pick<LedgerTerms, 'book'>, { content }: Pick<Drawn, 'content'>): Uint8Array[] => unique([book.program, ...content], toHex)
+/** The payload of the log's entry. `book`: what is asked of it (`bookAsked`), and `needs` what it says that it needs for that. */
+export const entryPayload = ({ changing = false }: Pick<LedgerTerms, 'changing'>, { own, signatures }: Pick<SignedEntry, 'own' | 'signatures'>, { program, input }: AskBelow, { fuel, uses, signers }: Needs): Uint8Array =>
+  Payload.encode({ own: ownPart(own), book: { fuel, input, other: changing ? { program, needs: { uses: [...uses], signers: [...signers] } } : null }, signatures: [...signatures] })
+/** What an entry is before anybody signs it, of the size that it has then: what it counts is known before. */
+export const unsigned = (terms: Pick<LedgerTerms, 'author' | 'book'>, drawn: Drawn): SignedEntry => ({ ...drawn, signatures: signedBy(terms, drawn, () => new Uint8Array(SIGNATURE_BYTES)) })
+const SIGNATURE_BYTES = 3309
+
 /** `payload`: in the form that the type defines. */
 export function signStatement<T>(ledger: LedgerId, typeId: Uint8Array, form: codec.Codec<T>, payload: T, signers: readonly Signer[]): SignedStatement {
   const core: StatementCore = { logId: ledger.logId, domainId: ledger.domainId, typeId, payload: form.encode(payload), signers: signers.map(s => s.principalId).sort(compareBytes) }

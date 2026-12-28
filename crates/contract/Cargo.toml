@@ -6,3 +6,4 @@ description = "What the program of a thing needs: its question, its answer, and 
 
 [dependencies]
 book = { path = "../book" }
+door = { path = "../door" }

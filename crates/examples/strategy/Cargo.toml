@@ -1,0 +1,11 @@
+[package]
+name = "strategy"
+version = "0.1.0"
+edition = "2021"
+description = "A strategy for the example's fund: what stands around the program that is proved to keep the fund's law"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+book = { path = "../../book" }

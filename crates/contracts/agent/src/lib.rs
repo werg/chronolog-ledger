@@ -1,17 +1,6 @@
-//! A purse that somebody else spends from, within limits that its owner set (Spec 22). `runway` has the arithmetic.
-//!
-//! 1. What the agent spends leaves the reserve untouched, and is bounded for each payment and for each epoch.
-//! 2. Only the named providers are paid out of the lane for computation, which may draw on the reserve.
-//! 3. The agent may promise a worker so much for a task. It is paid once one of the named verifiers says that the task is done, and is free again after the task's
-//!    deadline, which is never further away than the constitution allows.
-//! 4. The owner can stop the agent at any time and take back what isn't promised. What is promised stays for the worker until the deadline, so the longest task is
-//!    also how long the last of the money may take to come back.
-//!
-//! 5. The owner can set other limits at any time. What counts as spent stays spent, and what is promised stays promised.
-//!
-//! Tasks are counted and a count never comes again, so a verdict pays for one task only.
+//! A purse that somebody else spends from, within limits that its owner set (Spec 22). `runway` has the proved arithmetic.
 use contract::account::says;
-use contract::{choice, decode, record, statement_type, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
+use contract::{choice, decode, record, statement_type, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Said, SaidExt, State, MALFORMED};
 use runway::{amended, check_compute_spend, check_economic_spend, epoch_of, kill_switch_payout, Constitution, Usage};
 
 const NOT_ALLOWED: No = No(3);
@@ -37,7 +26,6 @@ fn named_twice(of: &[Id]) -> bool {
 }
 
 record! {
-    /// Constitutional limits stored inside the agent treasury state.
     AgentConstitution {
         epoch_ms: u64 = "epochMs",
         max_per_tx: Amount = "maxPerTx",
@@ -47,15 +35,12 @@ record! {
         max_compute_per_epoch: Amount = "maxComputePerEpoch",
     }
 }
-
 record! {
-    /// Treasury state stored under key `b"agent"`.
     AgentState {
         agent: Id = "agent",
         asset: Id = "asset",
         epoch: u64 = "epoch",
         owner: Id = "owner",
-        /// How many tasks there have been: the next one's number.
         tasks: u64 = "tasks",
         frozen: bool = "frozen",
         verifiers: Vec<Id> = "verifiers",
@@ -66,9 +51,7 @@ record! {
         compute_providers: Vec<Id> = "computeProviders",
     }
 }
-
 record! {
-    /// Stands at `task/` and the task's number until it is paid or taken back.
     Subtask {
         budget: Amount = "budget",
         worker: Id = "worker",
@@ -76,9 +59,7 @@ record! {
         deadline_ms: u64 = "deadlineMs",
     }
 }
-
 record! {
-    /// Payload of a `chronolog-ledger/agent/subtask-verdict/v1` statement signed by `verifier`.
     SubtaskVerdict {
         agent: Id = "agent",
         subtask: u64 = "subtask",
@@ -87,7 +68,6 @@ record! {
 }
 
 choice! { Wish {
-    /// Initialize the agent treasury. Signed or agreed by `owner`.
     Begin = "begin" {
         agent: Id = "agent",
         asset: Id = "asset",
@@ -101,13 +81,9 @@ choice! { Wish {
         min_runway_reserve: Amount = "minRunwayReserve",
         max_compute_per_epoch: Amount = "maxComputePerEpoch"
     },
-    /// Deposit `amount` of the treasury's asset from anyone.
     Fund = "fund" { amount: Amount = "amount" },
-    /// Non-compute economic spend authorized by `agent`, subject to constitution and runway reserve.
     Spend = "spend" { to: Id = "payee", amount: Amount = "amount" },
-    /// Dedicated compute-lane payment authorized by `agent` to an allowlisted provider.
     RefillCompute = "refillCompute" { amount: Amount = "amount", provider: Id = "provider" },
-    /// Encumber `budget` for a proof-gated subtask, counted against economic drawdown and runway reserve.
     PostSubtask = "postSubtask" {
         budget: Amount = "budget",
         worker: Id = "worker",
@@ -115,15 +91,10 @@ choice! { Wish {
         verifier: Id = "verifier",
         deadline_ms: u64 = "deadlineMs"
     },
-    /// Release a subtask's encumbered bounty to `worker` on `verifier`'s signature or signed verdict statement.
     SettleSubtask = "settleSubtask" { number: u64 = "subtask", artifact_hash: Id = "artifactHash" },
-    /// Reclaim an expired subtask's encumbrance at or after `deadline_ms` by `agent` or `owner`.
     ReclaimSubtask = "reclaimSubtask" { number: u64 = "subtask" },
-    /// Freeze or unfreeze agent spending. Authorized unconditionally by `owner`.
     SetFrozen = "setFrozen" { frozen: bool = "frozen" },
-    /// Other limits from now on. Authorized by `owner`.
     Amend = "amend" { constitution: AgentConstitution = "constitution" },
-    /// Unconditional owner kill-switch: freezes the agent and drains all unencumbered funds to `to`.
     KillSwitch = "killSwitch" { to: Id = "payee" },
 } }
 
@@ -132,7 +103,6 @@ impl AgentConstitution {
         [self.min_runway_reserve, self.max_per_tx, self.max_epoch_drawdown, self.max_compute_per_epoch].iter().all(|a| a.is_u128())
     }
 }
-
 impl AgentState {
     fn constitution_values(&self) -> Constitution {
         Constitution {
@@ -143,15 +113,9 @@ impl AgentState {
             epoch_ms: self.constitution.epoch_ms,
         }
     }
-
     fn usage(&self) -> Usage {
-        Usage {
-            epoch: self.epoch,
-            economic_spent: self.economic_spent.low(),
-            compute_spent: self.compute_spent.low(),
-        }
+        Usage { epoch: self.epoch, economic_spent: self.economic_spent.low(), compute_spent: self.compute_spent.low() }
     }
-
     fn apply_usage(&mut self, next: Usage) {
         self.epoch = next.epoch;
         self.economic_spent = Amount::from_u128(next.economic_spent);
@@ -159,8 +123,8 @@ impl AgentState {
     }
 }
 
-fn verdict_given(q: &Question, verifier: &Id, subtask: u64, artifact_hash: &Id) -> bool {
-    if says(q, verifier) {
+fn verdict_given(q: &Question, mine: &Mine, verifier: &Id, subtask: u64, artifact_hash: &Id) -> bool {
+    if says(q, mine, verifier) {
         return true;
     }
     let kind = statement_type(VERDICT_STATEMENT);
@@ -168,57 +132,41 @@ fn verdict_given(q: &Question, verifier: &Id, subtask: u64, artifact_hash: &Id) 
         st.core.type_id == kind
             && st.core.signers.contains(verifier)
             && decode::<SubtaskVerdict>(&st.core.payload)
-                .is_ok_and(|v| v.agent == q.me && v.subtask == subtask && v.artifact_hash == *artifact_hash)
+                .is_ok_and(|v| v.agent == mine.me && v.subtask == subtask && v.artifact_hash == *artifact_hash)
     })
 }
 
-contract::program!(answer);
-fn answer(q: &Question) -> Result<Yes, No> {
-    let wish: Wish = decode(q.input()).map_err(|_| MALFORMED)?;
-    let (at, existing) = q.own::<AgentState>(AGENT_KEY)?;
-    let mut yes = Yes::default();
+contract::program!(needs, run);
+fn needs(input: &[u8]) -> Needs {
+    Needs::of(600, input)
+}
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+    let existing = state.get::<AgentState>(AGENT_KEY)?;
+    let mut said = yes();
 
     let (wish, mut s) = match (wish, existing) {
         (
             Wish::Begin {
-                agent,
-                asset,
-                owner,
-                epoch_ms,
-                max_per_tx,
-                verifiers,
-                longest_task_ms,
-                compute_providers,
-                max_epoch_drawdown,
-                min_runway_reserve,
-                max_compute_per_epoch,
+                agent, asset, owner, epoch_ms, max_per_tx, verifiers, longest_task_ms, compute_providers,
+                max_epoch_drawdown, min_runway_reserve, max_compute_per_epoch,
             },
             None,
         ) => {
-            if !says(q, &owner) {
+            if !says(q, mine, &owner) {
                 return Err(NOT_ALLOWED);
             }
             let constitution = AgentConstitution { epoch_ms, max_per_tx, longest_task_ms, max_epoch_drawdown, min_runway_reserve, max_compute_per_epoch };
             if !constitution.fits() || named_twice(&compute_providers) || named_twice(&verifiers) {
                 return Err(MALFORMED);
             }
-            let state = AgentState {
-                agent,
-                asset,
-                epoch: epoch_of(epoch_ms, q.at_ms),
-                owner,
-                tasks: 0,
-                frozen: false,
-                verifiers,
-                encumbered: Amount::ZERO,
-                compute_spent: Amount::ZERO,
-                constitution,
-                economic_spent: Amount::ZERO,
-                compute_providers,
+            let st = AgentState {
+                agent, asset, epoch: epoch_of(epoch_ms, q.at_ms), owner, tasks: 0, frozen: false, verifiers,
+                encumbered: Amount::ZERO, compute_spent: Amount::ZERO, constitution, economic_spent: Amount::ZERO, compute_providers,
             };
-            yes.once = true;
-            yes.put(at, &state);
-            return Ok(yes);
+            said.once = true;
+            state.set(AGENT_KEY, &st)?;
+            return Ok(said);
         }
         (Wish::Begin { .. }, Some(_)) => return Err(THERE_ALREADY),
         (_, None) => return Err(MALFORMED),
@@ -231,163 +179,98 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if amount == Amount::ZERO || !amount.is_u128() {
                 return Err(MALFORMED);
             }
-            yes.want(s.asset, amount.low());
-            return Ok(yes);
+            said.want(s.asset, amount.low());
+            return Ok(said);
         }
         Wish::Spend { to, amount } => {
-            if !says(q, &s.agent) {
-                return Err(NOT_ALLOWED);
-            }
-            if s.frozen {
-                return Err(FROZEN);
-            }
-            if amount == Amount::ZERO || !amount.is_u128() {
-                return Err(MALFORMED);
-            }
-            let row = q.mine(&s.asset)?;
+            if !says(q, mine, &s.agent) { return Err(NOT_ALLOWED); }
+            if s.frozen { return Err(FROZEN); }
+            if amount == Amount::ZERO || !amount.is_u128() { return Err(MALFORMED); }
+            let row = q.mine(&mine.me, &s.asset)?;
             let balance = q.rows[row as usize].amount.low();
-            let next = check_economic_spend(
-                &s.constitution_values(),
-                &s.usage(),
-                balance,
-                s.encumbered.low(),
-                q.at_ms,
-                amount.low(),
-            )
-            .ok_or(OVER_LIMIT)?;
+            let next = check_economic_spend(&s.constitution_values(), &s.usage(), balance, s.encumbered.low(), q.at_ms, amount.low()).ok_or(OVER_LIMIT)?;
             s.apply_usage(next);
-            yes.give(row, amount.low(), Goes::One { id: to });
-            yes.put(at, &s);
+            said.give(row, amount.low(), Goes::One { id: to });
+            state.set(AGENT_KEY, &s)?;
         }
         Wish::RefillCompute { amount, provider } => {
-            if !says(q, &s.agent) {
-                return Err(NOT_ALLOWED);
-            }
-            if s.frozen {
-                return Err(FROZEN);
-            }
-            if !s.compute_providers.contains(&provider) {
-                return Err(UNKNOWN_PROVIDER);
-            }
-            if amount == Amount::ZERO || !amount.is_u128() {
-                return Err(MALFORMED);
-            }
-            let row = q.mine(&s.asset)?;
+            if !says(q, mine, &s.agent) { return Err(NOT_ALLOWED); }
+            if s.frozen { return Err(FROZEN); }
+            if !s.compute_providers.contains(&provider) { return Err(UNKNOWN_PROVIDER); }
+            if amount == Amount::ZERO || !amount.is_u128() { return Err(MALFORMED); }
+            let row = q.mine(&mine.me, &s.asset)?;
             let balance = q.rows[row as usize].amount.low();
-            let next = check_compute_spend(
-                &s.constitution_values(),
-                &s.usage(),
-                balance,
-                s.encumbered.low(),
-                q.at_ms,
-                amount.low(),
-            )
-            .ok_or(OVER_LIMIT)?;
+            let next = check_compute_spend(&s.constitution_values(), &s.usage(), balance, s.encumbered.low(), q.at_ms, amount.low()).ok_or(OVER_LIMIT)?;
             s.apply_usage(next);
-            yes.give(row, amount.low(), Goes::One { id: provider });
-            yes.put(at, &s);
+            said.give(row, amount.low(), Goes::One { id: provider });
+            state.set(AGENT_KEY, &s)?;
         }
         Wish::PostSubtask { budget, worker, number, verifier, deadline_ms } => {
-            if !says(q, &s.agent) {
-                return Err(NOT_ALLOWED);
-            }
-            if s.frozen {
-                return Err(FROZEN);
-            }
-            if budget == Amount::ZERO || !budget.is_u128() || deadline_ms <= q.at_ms {
-                return Err(MALFORMED);
-            }
-            if !s.verifiers.contains(&verifier) {
-                return Err(UNKNOWN_VERIFIER);
-            }
-            if deadline_ms - q.at_ms > s.constitution.longest_task_ms {
-                return Err(OVER_LIMIT);
-            }
-            if number != s.tasks {
-                return Err(OUT_OF_TURN);
-            }
+            if !says(q, mine, &s.agent) { return Err(NOT_ALLOWED); }
+            if s.frozen { return Err(FROZEN); }
+            if budget == Amount::ZERO || !budget.is_u128() || deadline_ms <= q.at_ms { return Err(MALFORMED); }
+            if !s.verifiers.contains(&verifier) { return Err(UNKNOWN_VERIFIER); }
+            if deadline_ms - q.at_ms > s.constitution.longest_task_ms { return Err(OVER_LIMIT); }
+            if number != s.tasks { return Err(OUT_OF_TURN); }
             s.tasks = number.checked_add(1).ok_or(MALFORMED)?;
-            let (task_at, None) = q.own::<Subtask>(&task_key(number))? else {
-                return Err(TASK_EXISTS);
-            };
-            let row = q.mine(&s.asset)?;
+            let key = task_key(number);
+            if state.has(&key) { return Err(TASK_EXISTS); }
+            let row = q.mine(&mine.me, &s.asset)?;
             let balance = q.rows[row as usize].amount.low();
-            let next = check_economic_spend(
-                &s.constitution_values(),
-                &s.usage(),
-                balance,
-                s.encumbered.low(),
-                q.at_ms,
-                budget.low(),
-            )
-            .ok_or(OVER_LIMIT)?;
+            let next = check_economic_spend(&s.constitution_values(), &s.usage(), balance, s.encumbered.low(), q.at_ms, budget.low()).ok_or(OVER_LIMIT)?;
             let next_encumbered = s.encumbered.low().checked_add(budget.low()).ok_or(OVER_LIMIT)?;
             s.apply_usage(next);
             s.encumbered = Amount::from_u128(next_encumbered);
-            yes.put(task_at, &Subtask { budget, worker, verifier, deadline_ms });
-            yes.put(at, &s);
+            state.set(&key, &Subtask { budget, worker, verifier, deadline_ms })?;
+            state.set(AGENT_KEY, &s)?;
         }
         Wish::SettleSubtask { number, artifact_hash } => {
-            let (task_at, existing_task) = q.own::<Subtask>(&task_key(number))?;
-            let task = existing_task.ok_or(NO_TASK)?;
-            if !verdict_given(q, &task.verifier, number, &artifact_hash) {
-                return Err(NOT_ALLOWED);
-            }
-            let row = q.mine(&s.asset)?;
+            let key = task_key(number);
+            let task = state.get::<Subtask>(&key)?.ok_or(NO_TASK)?;
+            if !verdict_given(q, mine, &task.verifier, number, &artifact_hash) { return Err(NOT_ALLOWED); }
+            let row = q.mine(&mine.me, &s.asset)?;
             let next_encumbered = s.encumbered.low().checked_sub(task.budget.low()).ok_or(MALFORMED)?;
             s.encumbered = Amount::from_u128(next_encumbered);
-            yes.give(row, task.budget.low(), Goes::One { id: task.worker });
-            yes.drop(task_at);
-            yes.put(at, &s);
+            said.give(row, task.budget.low(), Goes::One { id: task.worker });
+            state.drop(&key);
+            state.set(AGENT_KEY, &s)?;
         }
         Wish::ReclaimSubtask { number } => {
-            let (task_at, existing_task) = q.own::<Subtask>(&task_key(number))?;
-            let task = existing_task.ok_or(NO_TASK)?;
-            if !says(q, &s.agent) && !says(q, &s.owner) {
-                return Err(NOT_ALLOWED);
-            }
-            if q.at_ms < task.deadline_ms {
-                return Err(NOT_EXPIRED);
-            }
+            let key = task_key(number);
+            let task = state.get::<Subtask>(&key)?.ok_or(NO_TASK)?;
+            if !says(q, mine, &s.agent) && !says(q, mine, &s.owner) { return Err(NOT_ALLOWED); }
+            if q.at_ms < task.deadline_ms { return Err(NOT_EXPIRED); }
             let next_encumbered = s.encumbered.low().checked_sub(task.budget.low()).ok_or(MALFORMED)?;
             s.encumbered = Amount::from_u128(next_encumbered);
-            yes.drop(task_at);
-            yes.put(at, &s);
+            state.drop(&key);
+            state.set(AGENT_KEY, &s)?;
         }
         Wish::SetFrozen { frozen } => {
-            if !says(q, &s.owner) {
-                return Err(NOT_ALLOWED);
-            }
+            if !says(q, mine, &s.owner) { return Err(NOT_ALLOWED); }
             s.frozen = frozen;
-            yes.once = true;
-            yes.put(at, &s);
+            said.once = true;
+            state.set(AGENT_KEY, &s)?;
         }
         Wish::Amend { constitution } => {
-            if !says(q, &s.owner) {
-                return Err(NOT_ALLOWED);
-            }
-            if !constitution.fits() {
-                return Err(MALFORMED);
-            }
+            if !says(q, mine, &s.owner) { return Err(NOT_ALLOWED); }
+            if !constitution.fits() { return Err(MALFORMED); }
             let spent = amended(s.constitution.epoch_ms, constitution.epoch_ms, &s.usage(), q.at_ms);
             s.apply_usage(spent);
             s.constitution = constitution;
-            yes.once = true;
-            yes.put(at, &s);
+            said.once = true;
+            state.set(AGENT_KEY, &s)?;
         }
         Wish::KillSwitch { to } => {
-            if !says(q, &s.owner) {
-                return Err(NOT_ALLOWED);
-            }
-            let row = q.mine(&s.asset)?;
+            if !says(q, mine, &s.owner) { return Err(NOT_ALLOWED); }
+            let row = q.mine(&mine.me, &s.asset)?;
             let balance = q.rows[row as usize].amount.low();
             let payout = kill_switch_payout(balance, s.encumbered.low());
             s.frozen = true;
-            yes.once = true;
-            yes.give(row, payout, Goes::One { id: to });
-            yes.put(at, &s);
+            said.once = true;
+            said.give(row, payout, Goes::One { id: to });
+            state.set(AGENT_KEY, &s)?;
         }
     }
 
-    Ok(yes)
+    Ok(said)
 }

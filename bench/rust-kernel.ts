@@ -12,12 +12,13 @@
  */
 import { availableParallelism, cpus, loadavg } from 'node:os'
 import { parseArgs } from 'node:util'
-import { Payload, rowId, sha256, Transaction, txId, utf8 } from '@chronolog-ledger/core'
+import { rowId, sha256, utf8 } from '@chronolog-ledger/core'
 import {
   acting,
   BOOK_KEY,
   forDays,
   group,
+  idOf,
   newAccount,
   newPool,
   openPool,
@@ -67,13 +68,11 @@ function measureWorkload(
 
   for (let i = 0; i < warm + count; i++) {
     const plan = nextPlan(i)
-    const { transaction, evidence, shown } = ledger.sign(plan)
-    const encodedTx = Transaction.encode(transaction)
-    const payload = Payload.encode({ transaction: encodedTx, evidence })
-    const b = boundOf(ledger.rules, payload)
+    const entry = ledger.sign(plan)
+    const b = boundOf(ledger.rules, entry.payload)
 
     const t0 = process.cpuUsage()
-    const result = ledger.run(transaction, evidence, false, shown)
+    const result = ledger.run(entry)
     const { user, system } = process.cpuUsage(t0)
 
     if (!result.ok) {
@@ -86,7 +85,7 @@ function measureWorkload(
       cpuMs.push((user + system) / 1000)
       boundFuel = b.fuel
       runFuel = result.fuel
-      payloadBytes = payload.length
+      payloadBytes = entry.payload.length
     }
   }
 
@@ -123,7 +122,6 @@ const usd = seedLedger.asset(alice, 'usd')
 const art = seedLedger.asset(alice, 'art')
 
 const baseLedger = new TestLedger([alice, bob, carol, dan], {
-  programs: [accountProgram.bytes, marketProgram.bytes],
   assets: [usd, art],
   accounts: [A, B, C, D].flatMap(owner => [
     { owner, resourceId: usd.resourceId, amount: 100_000_000n },
@@ -146,7 +144,7 @@ const rowLedger = new TestLedger([alice, bob, carol, dan], {
 })
 const laidRows: Uint8Array[] = []
 for (let r = 0; r < 4; r++) {
-  const offer = rowLedger.transaction(
+  const offer = rowLedger.sign(
     sell({
       from: A,
       sum: { resourceId: art.resourceId, amount: 1_000_000n },
@@ -156,7 +154,7 @@ for (let r = 0; r < 4; r++) {
     }),
   )
   rowLedger.submit(offer)
-  laidRows.push(rowId(txId(offer.intent.body), 0))
+  laidRows.push(rowId(idOf(offer), 0))
 }
 const multiRow = measureWorkload('multi-row take (4 rows)', rowLedger, () => ({
   takes: [
@@ -167,7 +165,6 @@ const multiRow = measureWorkload('multi-row take (4 rows)', rowLedger, () => ({
 
 // 3. Account contract payment (2-of-3 multisig via account.wasm)
 const accountLedger = new TestLedger([alice, bob, carol, dan], {
-  programs: [accountProgram.bytes],
   assets: [usd],
   accounts: [{ owner: A, resourceId: usd.resourceId, amount: 100_000_000n }],
 })
@@ -191,7 +188,6 @@ const accountRow = measureWorkload('account contract payment', accountLedger, i 
 
 // 4. Pool swap (market.wasm constant-product swap, alternating sides to keep reserves balanced)
 const poolLedger = new TestLedger([alice, bob, carol, dan], {
-  programs: [marketProgram.bytes],
   assets: [usd, art],
   accounts: [A, B].flatMap(owner => [
     { owner, resourceId: usd.resourceId, amount: 100_000_000n },

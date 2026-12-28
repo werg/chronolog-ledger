@@ -73,9 +73,9 @@ def ShownPart.encode (p : ShownPart) : CborVal :=
     ("rows", .array (p.rows.map (·.encode))),
     ("throughMs", nullable .uint p.throughMs)]
 
-/-- What a fact brings: an intent and the signed statements it relies on. -/
-structure Transaction where
-  intent : TransitionIntent
+/-- What a book input carries: a `BookTx` and the signed statements it relies on. -/
+structure BookMessage where
+  tx : BookTx
   statements : List SignedStatement
 
 end ChronologLedger

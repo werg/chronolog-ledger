@@ -1,17 +1,17 @@
 import {
-  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, lawsId, ledgerConfig, onceId, rulesHash, sha256, shownSize, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
-  type AdmissionPolicy, type Freeze, type IntentBody, type RowTerms, type SignedStatement,
+  assetPrincipal, BookInput, codec, compareBytes, EMPTY_OWN_BYTES, equalBytes, fromHex, onceId, Own, ownOf, Payload, rulesHash, sha256, shownSize, statementDigest, statementType, thingId, toCbor, toHex, txId, utf8,
+  type Definition, type Freeze, type RowTerms, type Said, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { rulesOf } from '@chronolog-ledger/ledger-program/world'
-import { admitLawModule, commitLawCheck, convictLawModule, signLawClaim, signLawRefutation, signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
+import { signStatement, type Asking, type Signer, type SignedEntry, type Taking } from '@chronolog-ledger/kit'
 import {
-  alice, answer, bob, by, bySort, bytesOf, carol, coin, dave, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, shownRows, SIGNERS, tell, times, unit, unitId, YES,
-  type Draft, type Holding, type Plan, type Random, type Start, type StepOptions,
+  alice, answer, bob, by, bySort, carol, coin, configOf, dave, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, shownRows, SIGNERS, tell, times, unit, unitId,
+  type Draft, type Holding, type Keeps, type Plan, type Random, type Start, type StepOptions,
 } from './ledger-fixtures.js'
 
 /**
- * What the kernel decides, one reason at a time: each refusal beside a transition that differs from it in one thing and is accepted. Rows and their
- * terms are in `row-scenarios.ts`. What the programs of `crates/contracts` answer is theirs, and tested where they are; here a thing answers what a
+ * What a ledger's rules and its money book decide, one reason at a time: each refusal beside an entry that differs from it in one thing and is accepted. Rows and their
+ * terms are in `row-scenarios.ts`. What the contracts of `crates/contracts` answer is theirs, and tested where they are; here a thing answers what a
  * scenario tells it to (`tell`).
  */
 export const U64_MAX = 2n ** 64n - 1n
@@ -20,8 +20,8 @@ const NOTE = statementType('chronolog-ledger/conformance/note/v1')
 /** Things that are there from the start: one with money, one with nothing. */
 export const CHEST = fixed(41), SHELF = fixed(42)
 const [NAME, OTHER] = [utf8('name'), utf8('other')]
-/** A module that can do nothing, and so answers nothing. */
-export const EMPTY_MODULE = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
+/** The name of a program that nobody has. */
+export const NO_PROGRAM = fixed(8)
 
 /**
  * Alice issues usd, art and something of which there may be 50. She has 100 usd and two pieces of art, Carol 20 usd, Bob 7 gold, of which there will
@@ -29,7 +29,7 @@ export const EMPTY_MODULE = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
  */
 export function world() {
   const usd = coin(alice, 'usd'), art = coin(alice, 'art', { kind: 'non-fungible' }), capped = coin(alice, 'capped', { supply: 50n }), gold = coin(bob, 'gold', { supply: 'fixed' }), points = coin(CHEST, 'points')
-  const genesis = { programs: [obedient.bytes], assets: [usd, art, capped, gold, points], things: [{ thing: CHEST, program: obedient.id, state: [[NAME, encode('chest')]] }, { thing: SHELF, program: obedient.id }],
+  const genesis = { assets: [usd, art, capped, gold, points], things: [{ thing: CHEST, program: obedient.id, state: [[NAME, encode('chest')]] }, { thing: SHELF, program: obedient.id }],
     accounts: [has(alice, usd, 100n), has(carol, usd, 20n), has(bob, gold, 7n), has(CHEST, usd, 9n), has(CHEST, gold, 4n), ...[1, 2].map(n => ({ ...has(alice, art, 1n), unit: unitId(n) }))] } satisfies Start
   return { usd, art, capped, gold, points, genesis }
 }
@@ -40,26 +40,33 @@ const pay = (w: World, ...amounts: bigint[]): Plan => ({ takes: amounts.map(n =>
 export const nothing: Plan = by(alice)
 const some = (n: number) => times(n, i => sha256(utf8('some ' + i))).sort(bySort)
 const statement = (payload: unknown, signers: readonly Signer[], more: Partial<typeof LEDGER> = {}) => signStatement({ ...LEDGER, ...more }, NOTE, codec.value, toCbor(payload), signers)
-const once = (n: number, until: number | null = null) => ({ id: onceId(until, new Uint8Array(28).fill(n)) })
+const onceOf = (n: number, until: number | null = null) => ({ id: onceId(until, new Uint8Array(28).fill(n)) })
 const flip = (x: Uint8Array) => Uint8Array.from(x, (v, i) => i === 5 ? v ^ 1 : v)
 
-/** Stages 0 and 1: decoding, and the intent's shape and bounds. */
+/** Stage 1: decoding, and the shape and bounds of a deal. */
 export function syntax(): Scenario[] {
   const w = world(), s = new Scenario('syntax', w.genesis), good = pay(w, 100n), asking: Plan = { asks: [tell(CHEST)], ...by(alice) }
-  const bad = (name: string, code: string, edit: (b: Draft) => void, plan: Plan = good) => s.run(name, plan, code, { edit })
+  const bad = (name: string, code: string, edit: NonNullable<StepOptions['edit']>, plan: Plan = good) => s.run(name, plan, code, { edit })
   const raw = s.branch('bytes')
-  raw.run('a whole transition out of its window', { ...good, validUntilMs: 1n }, 'bounds:over@1')
-  const whole = raw.steps[0]!.intent, unread = 'codec:invalid_cbor@0'
+  raw.run('a whole entry out of its window', { ...good, validUntilMs: 1n }, 'bounds:over@1')
+  const whole = raw.steps[0]!.payload, unread = 'codec:invalid_cbor@1'
   raw.add('cut short', whole.slice(0, -1), unread)
   raw.add('with a byte more', Uint8Array.from([...whole, 0]), unread)
   raw.add('empty', new Uint8Array(), unread)
-  raw.add('another value', encode({ body: 1n }), unread)
+  raw.add('another value', encode({ own: 1n }), unread)
   raw.run('a statement that is none', good, unread, { statements: [encode([])] })
+  // What was signed names the rules' part by its hash
+  raw.run('beside what the rules were told of another deal', good, 'intent:malformed_inputs@1', { wraps: p => ({ ...p, own: Own.encode({ ...ownOf(p.own), rules: fixed(3) }) }) })
+  // One thing has one form. Which book is meant and what that needs can be said, as while another one is announced
+  raw.run('that writes out that the rules are told nothing', good, unread, { wraps: p => ({ ...p, own: EMPTY_OWN_BYTES }) })
+  raw.run('that says itself which book it means, and what that needs', good, 'accepted', { says: true })
+  raw.run('beside what the rules can\'t read', good, unread, { wraps: p => ({ ...p, own: encode([]) }) })
+  raw.run('a new book, where the rules name none', { ...good, book: true }, 'book:stays@1')
 
   bad('another log', 'intent:wrong_domain@1', b => { b.logId = fixed(2) })
   bad('another domain', 'intent:wrong_domain@1', b => { b.domainId = 'other' })
   // Good under these rules alone, or also under later ones
-  const these = rulesHash(rulesOf(LEDGER, ledgerConfig({ checkable: null, ...s.binding })))
+  const these = rulesHash(rulesOf(LEDGER, configOf(s.binding)))
   s.run('signed for just these rules', { ...nothing, rules: these })
   s.run('signed for other rules alone', { ...good, rules: fixed(3) }, 'intent:other_rules@1')
   s.run('signed for these rules, under others', { ...good, rules: these }, 'intent:other_rules@1', { binding: { maxFuel: s.binding.maxFuel - 1n } })
@@ -69,9 +76,8 @@ export function syntax(): Scenario[] {
   const over = 'bounds:exceeded@1', shape = 'intent:malformed_inputs@1'
   bad('17 statements', over, b => { b.statements = some(17) })
   bad('9 definitions', over, b => { b.definitions = times(9, i => coin(alice, 'd' + i).definition) })
-  bad('5 programs', over, b => { b.programs = times(5, i => Uint8Array.from([...EMPTY_MODULE, i])) })
-  s.run('17 signers', good, over, { tamper: i => ({ body: { ...i.body, signers: some(17) }, signatures: times(17, () => i.signatures[0]!) }) })
-  bad('more work than the ledger lets one ask for', over, b => { b.asks[0]!.fuel = Number(s.binding.maxFuel) }, asking)
+  s.run('17 signers', good, over, { tamper: e => ({ ...e, deal: { ...e.deal, signers: some(17) }, signatures: times(17, () => e.signatures[0]!) }) })
+  bad('more work than the ledger lets one ask for', over, b => { b.asks[0]!.fuel = Number(s.binding.bookMaxFuel) }, asking)
   bad('as much as there are numbers for, twice', over, b => { for (const x of b.asks) x.fuel = 0xffff_ffff }, { ...asking, asks: [tell(CHEST), tell(SHELF)] })
 
   // What it shows of another log it names, as many bytes as the program is given of it
@@ -84,8 +90,8 @@ export function syntax(): Scenario[] {
   const both = by(alice, bob)
   bad('signers out of order', shape, b => { b.signers.reverse() }, both)
   bad('a signer twice', shape, b => { b.signers = [alice.principalId, alice.principalId] })
-  s.run('a signature too many', good, shape, { tamper: i => ({ ...i, signatures: [...i.signatures, ...i.signatures] }) })
-  s.run('no signature', good, shape, { tamper: i => ({ ...i, signatures: [] }) })
+  s.run('a signature too many', good, shape, { tamper: e => ({ ...e, signatures: [...e.signatures, ...e.signatures] }) })
+  s.run('no signature', good, shape, { tamper: e => ({ ...e, signatures: [] }) })
   bad('a statement twice', shape, b => { b.statements = [fixed(3), fixed(3)] })
   s.run('in its window', { ...good, validFromMs: s.now, validUntilMs: s.now + 10n })
   return [raw, s]
@@ -94,10 +100,10 @@ export function syntax(): Scenario[] {
 /** Stage 2: every signature. */
 export function signatures(): Scenario {
   const w = world(), a = new Scenario('signatures', w.genesis), good = pay(w, 100n), both = by(alice, bob), invalid = 'auth:invalid_signature@2'
-  a.run('a changed signature', good, invalid, { tamper: i => ({ ...i, signatures: i.signatures.map(x => flip(x!)) }) })
-  a.run('the signature of another transition', good, invalid, { tamper: i => ({ ...i, signatures: a.signed(pay(w, 99n)).signatures }) })
-  // Who signed the entry has signed what it holds. Everybody else signs the body
-  const empty = (i: TransitionIntent) => ({ ...i, signatures: i.signatures.map(() => null) })
+  a.run('a changed signature', good, invalid, { tamper: e => ({ ...e, signatures: e.signatures.map(x => flip(x!)) }) })
+  a.run('the signature of another deal', good, invalid, { tamper: e => ({ ...e, signatures: a.signed(pay(w, 99n)).signatures }) })
+  // Whoever wrote the entry has signed what it holds. Everybody else signs the deal
+  const empty = (e: SignedEntry) => ({ ...e, signatures: e.signatures.map(() => null) })
   a.run('entered by its signer', nothing, 'accepted', { author: alice.principalId })
   a.run('entered by one of its signers', both, 'accepted', { author: bob.principalId })
   a.run('entered by somebody else', nothing, 'accepted', { author: bob.principalId })
@@ -122,12 +128,6 @@ export function signatures(): Scenario {
   says('a statement with its signers out of order', malformed, turned)
   says('a statement with a changed signature', invalid, { ...st, signatures: st.signatures.map(flip) })
 
-  const found = (signers: Signer[] = []) => signStatement(LEDGER, FINDING, Finding, { kind: 'carried', input: fixed(1) }, signers), proof = encode({ _unit: true })
-  const finds = (name: string, code: string, x: SignedStatement, evidence: Uint8Array[]) => a.run(name, { ...good, statements: [x] }, code, { evidence })
-  finds('a finding somebody signs', malformed, found([alice]), [proof])
-  finds('a finding with nothing to show it', 'finding:mismatch@5', found(), [])
-  finds('evidence for nothing', 'finding:mismatch@5', st, [proof])
-  finds('a finding that its evidence does not show', 'finding:not_found@5', found(), [proof])
   a.run('two statements', { ...good, statements: [st, statement(['before'], [carol])] })
   return a
 }
@@ -135,25 +135,25 @@ export function signatures(): Scenario {
 /** Once and no more, in whose name, and for how long it can be tried (Spec 14 §3). */
 export function marks(): Scenario[] {
   const w = world(), s = new Scenario('once', w.genesis), done = 'once:done@1', other = 'once:not_by_its_account@4'
-  const first: Plan = { ...pay(w, 10n), once: once(77) }
+  const first: Plan = { ...pay(w, 10n), once: onceOf(77) }
   s.run('a payment', first)
   s.run('the same again', first, done)
-  s.run('another under its id', { ...pay(w, 11n), once: once(77) }, done)
-  s.run('with one signer more', { ...first, signers: [bob.principalId], once: { ...once(77), at: alice.principalId } }, done)
-  s.run('the same id of another signer', { ...by(bob), once: once(77) })
+  s.run('another under its id', { ...pay(w, 11n), once: onceOf(77) }, done)
+  s.run('with one signer more', { ...first, signers: [bob.principalId], once: { ...onceOf(77), at: alice.principalId } }, done)
+  s.run('the same id of another signer', { ...by(bob), once: onceOf(77) })
   s.run('in the name of who does not sign', { ...nothing, once: { at: bob.principalId } }, 'intent:no_say@1')
   s.run('of a thing that is not asked', { ...nothing, once: { at: CHEST } }, 'intent:no_say@1')
-  const asked: Plan = { asks: [tell(CHEST, { once: true })], once: { ...once(78), at: CHEST } }
+  const asked: Plan = { asks: [tell(CHEST, { once: true })], once: { ...onceOf(78), at: CHEST } }
   s.run('of a thing that is asked, and does not take it', { ...asked, asks: [tell(CHEST)] }, other)
   s.run('nor for another one that does', { ...asked, asks: [tell(CHEST), tell(SHELF, { once: true })] }, other)
   s.run('of a thing that takes it, and nobody signs', asked)
   s.run('that again', asked, done)
   s.run('that again by somebody', { ...asked, ...by(alice) }, done)
-  s.run('of a signer beside it', { ...asked, ...by(alice), once: { ...once(78), at: alice.principalId } })
-  s.run('of a thing that begins here', { ...nothing, asks: [tell(null)] }, 'intent:no_say@1', { edit: b => { b.once.at = thingId(txId(b as IntentBody), 0) } })
+  s.run('of a signer beside it', { ...asked, ...by(alice), once: { ...onceOf(78), at: alice.principalId } })
+  s.run('of a thing that begins here', { ...nothing, asks: [tell(null)] }, 'intent:no_say@1', { edit: b => { b.once.at = thingId(txId(b), 0) } })
 
   const t = new Scenario('marks', w.genesis), PERIOD = 32 * 24 * 60, ms = (minute: number) => BigInt(minute) * MINUTE
-  const one = (until: number, n: number, more: Partial<Plan> = {}): Plan => ({ ...nothing, once: once(n, until), validUntilMs: ms(until), ...more })
+  const one = (until: number, n: number, more: Partial<Plan> = {}): Plan => ({ ...nothing, once: onceOf(n, until), validUntilMs: ms(until), ...more })
   t.now = ms(10)
   t.run('with no end of its own', one(20, 1), 'once:window@1', { edit: b => { b.validUntilMs = null } })
   t.run('with an end after that of its id', one(20, 1), 'once:window@1', { edit: b => { b.validUntilMs = ms(20) + 1n } })
@@ -171,18 +171,18 @@ export function marks(): Scenario[] {
   t.run('one of the period after, where the first were', one(2 * PERIOD + 1, 4))
   t.run('that again', one(2 * PERIOD + 1, 4), done)
   t.run('the one before it is still known', one(PERIOD + 10, 3), done)
-  t.run('one for good', { ...nothing, once: once(5) })
+  t.run('one for good', { ...nothing, once: onceOf(5) })
   t.now = ms(9 * PERIOD)
-  t.run('long after', { ...nothing, once: once(5) }, done)
+  t.run('long after', { ...nothing, once: onceOf(5) }, done)
   t.run('and one of that time', one(9 * PERIOD + 5, 1))
   t.run('that again', one(9 * PERIOD + 5, 1), done)
   return [s, t]
 }
 
-/** What a transition adds: assets and programs. */
+/** Assets that an entry adds. */
 export function definitions(): Scenario[] {
   const w = world(), s = new Scenario('definitions', w.genesis), euro = coin(bob, 'euro'), invalid = 'resource:invalid_descriptor@3', twice = 'resource:already_defined@3'
-  const define = (name: string, code: string, d: IntentBody['definitions'][number], who: Signer = bob) => s.run(name, { ...by(who), definitions: [d] }, code)
+  const define = (name: string, code: string, d: Definition, who: Signer = bob) => s.run(name, { ...by(who), definitions: [d] }, code)
   define('units with decimals', invalid, { ...euro.definition, kind: 'non-fungible', displayDecimals: 2 })
   define('of another log', invalid, { ...euro.definition, originLogId: fixed(2) })
   define('of another domain', invalid, { ...euro.definition, originDomainId: 'other' })
@@ -190,7 +190,7 @@ export function definitions(): Scenario[] {
   define('defined before', twice, w.usd.definition, alice)
   s.run('defined twice', { ...by(bob), definitions: [euro.definition, euro.definition] }, twice)
   s.run('with its first supply', { ...by(bob), definitions: [euro.definition], takes: [make(euro, 5n, bob)] })
-  define('defined by the transition before', twice, euro.definition)
+  define('defined by the entry before', twice, euro.definition)
   s.run('more of it later', { takes: [make(euro, 5n, carol)] })
   const rare = coin(dave, 'rare', { supply: 'fixed' }), few = coin(dave, 'few', { supply: 3n })
   s.run('more than there may be', { ...by(dave), definitions: [few.definition], takes: [make(few, 4n, dave)] }, 'supply:too_large@5')
@@ -198,19 +198,7 @@ export function definitions(): Scenario[] {
   s.run('one more', { takes: [make(rare, 1n, dave)] }, 'supply:fixed@3')
   s.run('of a thing that is not asked', { ...nothing, definitions: [coin(CHEST, 'shares').definition] }, 'resource:issuer_unsigned@3')
   s.run('of a thing that is asked', { ...nothing, asks: [tell(CHEST)], definitions: [coin(CHEST, 'shares').definition] })
-
-  const small = EMPTY_MODULE, closed = new Scenario('closed to programs', w.genesis)
-  closed.run('a program', { ...nothing, programs: [small] }, 'program:closed@3')
-  const open = new Scenario('open to programs', { ...w.genesis, programs: [], things: [] }, { programs: 'open' })
-  open.run('no program', { ...nothing, programs: [encode('x')] }, 'program:invalid@3')
-  open.run('one of 256 KiB and a byte', { ...nothing, programs: [Uint8Array.from([...small, ...new Uint8Array((256 << 10) - 7)])] }, 'program:invalid@3')
-  open.run('one of 256 KiB', { ...nothing, programs: [Uint8Array.from([...small, ...new Uint8Array((256 << 10) - 8)])] })
-  open.run('a thing of a program the ledger lacks', { ...nothing, asks: [tell(null)] }, 'ask:unknown_program@4')
-  open.run('one that can do nothing, asked', { ...nothing, asks: [{ thing: null, program: contentRef(small), input: small }], programs: [small] }, 'ask:no_answer@4')
-  const [thing] = open.run('a program and a thing that has it', { ...nothing, asks: [tell(null)], programs: [obedient.bytes] }).things
-  open.run('the program once more', { ...nothing, programs: [obedient.bytes] })
-  open.run('and the thing asked', { asks: [tell(thing!)] })
-  return [s, closed, open]
+  return [s]
 }
 
 /** Making and destroying. */
@@ -292,25 +280,25 @@ const free = (of: { resourceId: Uint8Array }, more: Partial<RowTerms> = {}): Row
 export function things(): Scenario[] {
   const w = world(), s = new Scenario('things', w.genesis), shape = 'ask:malformed@1', beyond = 'ask:beyond@4', none = 'ask:no_answer@4', chest = tell(CHEST)
   const bad = (name: string, code: string, edit: (b: Draft) => void, a: Asking = chest) => s.run(name, { asks: [a] }, code, { edit })
-  const state = (at: number, value: Uint8Array | null) => ({ at, value }), reads = [NAME, OTHER]
+  const limit = 'program:work_limit@4', other = 'program:other@4', reads = [{ at: SHELF, key: NAME }, { at: SHELF, key: OTHER }]
   bad('asked twice', shape, b => { b.asks.push(b.asks[0]!) })
   bad('17 of them', 'bounds:exceeded@1', b => { for (let i = 0; i < 16; i++) b.asks.push({ ...b.asks[0]!, thing: fixed(60 + i) }) })
   bad('told 16 KiB and a byte', shape, b => { b.asks[0]!.input = new Uint8Array((16 << 10) + 1) })
-  bad('a row under no key', shape, b => { b.asks[0]!.reads = [{ at: null, key: new Uint8Array() }] })
-  bad('a key of 65 bytes', shape, b => { b.asks[0]!.reads = [{ at: null, key: new Uint8Array(65) }] })
-  bad('a row twice', shape, b => { b.asks[0]!.reads = times(2, () => ({ at: null, key: NAME })) })
-  bad('its own row as somebody else\'s', shape, b => { b.asks[0]!.reads = [{ at: CHEST, key: NAME }] })
-  bad('17 rows', shape, b => { b.asks[0]!.reads = times(17, i => ({ at: null, key: Uint8Array.of(i) })) })
+  bad('a row under no key', shape, b => { b.asks[0]!.reads = [{ at: SHELF, key: new Uint8Array() }] })
+  bad('a key of 65 bytes', shape, b => { b.asks[0]!.reads = [{ at: SHELF, key: new Uint8Array(65) }] })
+  bad('a row twice', shape, b => { b.asks[0]!.reads = times(2, () => ({ at: SHELF, key: NAME })) })
+  bad('a row of its own, which it reads itself', shape, b => { b.asks[0]!.reads = [{ at: CHEST, key: NAME }] })
+  bad('17 rows', shape, b => { b.asks[0]!.reads = times(17, i => ({ at: SHELF, key: Uint8Array.of(i) })) })
   bad('17 that it may pay', shape, b => { b.asks[0]!.pays = times(17, i => ({ of: w.usd.resourceId, to: fixed(i) })) })
   bad('17 rows to lay', shape, b => { b.asks[0]!.lays = 17 })
   s.run('65 rows for all of them', { asks: [chest, tell(SHELF), ...times(3, () => tell(null))] }, shape, { edit: b => { b.asks.forEach((a, i) => { a.lays = i === 4 ? 1 : 16 }) } })
-  s.run('something that is no thing', { asks: [tell(alice.principalId)] }, 'ask:absent@3')
-  s.run('one that has another program', { asks: [{ ...chest, program: fixed(8) }] }, 'ask:other_program@3')
-  s.run('a new one of a program that is none here', { ...nothing, asks: [{ ...tell(null), program: fixed(8) }] }, 'ask:unknown_program@4')
-  s.run('it says no, with its number', { asks: [tell(CHEST, {}, { input: answer({ no: 1505 }) })] }, 'ask:no(1505)@4')
-  s.run('two of them, and the second says no', { asks: [chest, tell(SHELF, {}, { input: answer({ no: 2 }) })] }, 'ask:no(2)@4')
-  s.run('it says nothing that is an answer', { asks: [tell(CHEST, {}, { input: encode('yes') })] }, none)
-  s.run('it has no time to answer', { asks: [tell(CHEST, {}, { fuel: 1 })] }, none)
+  s.run('something that is no thing', { asks: [tell(alice.principalId)] }, other)
+  s.run('one that has another program', { asks: [{ ...chest, program: NO_PROGRAM }] }, other)
+  s.run('a new one of a program that nobody has', { ...nothing, asks: [{ ...tell(null), program: NO_PROGRAM }] }, 'program:none@4')
+  s.run('it says no, with its number', { asks: [tell(CHEST, {}, { input: answer({ no: 1505 }) })] }, 'no:1505@4')
+  s.run('two of them, and the second says no', { asks: [chest, tell(SHELF, {}, { input: answer({ no: 2 }) })] }, 'no:2@4')
+  s.run('it can\'t read what it is asked', { asks: [tell(CHEST, {}, { input: encode('yes') })] }, 'no:1@4')
+  s.run('it never answers', { asks: [tell(CHEST, {}, { input: answer(null) })] }, limit)
   s.run('it says yes to nothing', { asks: [chest] })
 
   // What it lets go
@@ -319,7 +307,7 @@ export function things(): Scenario[] {
   s.run('to somebody the entry does not name', pays(1n, bob), beyond, { edit: b => { b.asks[0]!.pays[0]!.to = carol.principalId } })
   s.run('in something the entry does not name', pays(1n, bob), beyond, { edit: b => { b.asks[0]!.pays[0]!.of = w.gold.resourceId } })
   s.run('more than maxGives allows', pays(2n, bob), 'ask:exceeded_cap@4', { edit: b => { b.asks[0]!.maxGives = [{ of: w.usd.resourceId, max: 1n }] } })
-  const rows = (a: Partial<typeof YES>, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, {}, { input: answer(a), pays: [{ of: w.usd.resourceId, to: bob.principalId }], ...more })] })
+  const rows = (a: Partial<Said>, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, {}, { input: answer(a), pays: [{ of: w.usd.resourceId, to: bob.principalId }], ...more })] })
   const own = { owner: CHEST, resourceId: w.usd.resourceId }, gives = (more: object = {}) => ({ row: 0, amount: 1n, to: { kind: 'one' as const, principalId: bob.principalId }, laid: null, ...more })
   s.run('from a row the entry does not name', rows({ takes: [gives({ row: 1 })] }, { rows: [own] }), beyond)
   s.run('what is Alice\'s', rows({ takes: [gives()] }, { rows: [{ ...own, owner: alice.principalId }] }), 'row:not_allowed@5')
@@ -355,39 +343,28 @@ export function things(): Scenario[] {
     { edit: b => { b.rows = [{ kind: 'balance', owner: CHEST, resourceId: w.gold.resourceId }, { kind: 'supply', resourceId: w.usd.resourceId, unit: null }]; b.takes[0]!.row = 1; b.takes[0]!.amount = 1n; b.takes[0]!.by = assetPrincipal(w.usd.resourceId) } })
   s.run('one row made into a supply', rows({ takes: [gives({ to: { kind: 'supply', resourceId: w.points.resourceId, unit: null } })] }, { rows: [point] }), beyond)
 
-  // Its state
-  const writes = (all: ReturnType<typeof state>[], more: Partial<Asking> = {}, yes: Partial<typeof YES> = {}): Plan => ({ asks: [tell(CHEST, { state: all, ...yes }, { reads, ...more })] })
-  s.run('a value of nothing', writes([state(0, new Uint8Array())]), none)
-  s.run('a value of 4,097 bytes', writes([state(0, new Uint8Array(4097))]), none)
-  s.run('the same row twice', writes([state(0, NAME), state(0, null)]), none)
-  s.run('rows out of order', writes([state(1, NAME), state(0, null)]), none)
-  s.run('a row it did not ask for', writes([state(2, NAME)]), beyond)
-  s.run('somebody else\'s row', writes([state(1, NAME)], { reads: [NAME, { at: SHELF, key: NAME }] }), beyond)
-  s.run('two rows, one of 4,096 bytes', writes([state(0, null), state(1, new Uint8Array(4096))]))
+  // Its state, which it writes itself. What it was told of others it has from the book
+  const keeps = (keeps: Keeps, yes: Partial<Said> = {}, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, yes, { keeps, ...more })] })
+  s.run('a value of 4,097 bytes', keeps([[NAME, new Uint8Array(4097)]]), 'no:2@4')
+  s.run('it keeps something, and then says no', { asks: [tell(CHEST, {}, { input: answer({ no: 3 }, [[NAME, NAME]]) })] }, 'no:3@4')
+  s.run('it keeps something, and the deal comes to nothing', keeps([[NAME, NAME]], { wants: [{ of: w.gold.resourceId, amount: 5n, form: null }] }), 'row:underpaid@5')
+  if (!equalBytes(s.said(CHEST, NAME)!, encode('chest'))) throw new Error('written by a deal that is none')
+  s.run('two rows, one of 4,096 bytes', keeps([[NAME, null], [OTHER, new Uint8Array(4096)]]))
   if (s.said(CHEST, NAME) || s.said(CHEST, OTHER)?.length !== 4096) throw new Error('not written')
-  s.run('a row that is not there, away', writes([state(0, null)]))
-
-  // It begins, changes its program and ends
-  const [born] = s.run('one that begins with a state', { ...nothing, asks: [tell(null, { state: [state(0, NAME)] }, { reads: [NAME] })] }).things
-  if (!equalBytes(s.said(born!)!, obedient.id) || !equalBytes(s.said(born!, NAME)!, NAME)) throw new Error('not begun')
-  s.run('it becomes something that is no program', { asks: [tell(born!, { becomes: fixed(8) })] }, beyond)
-  s.run('it becomes a program that the entry does not bring', { asks: [tell(born!, { becomes: obedient.id })] }, beyond)
-  s.run('over, and becomes something', { asks: [tell(born!, { over: true, becomes: obedient.id })] }, none)
-  s.run('it is over', { asks: [tell(born!, { over: true, state: [state(0, null)] }, { reads: [NAME] })] })
-  s.run('and asked again', { asks: [tell(born!)] }, 'ask:absent@3')
-
-  const open = new Scenario('a thing with another program', w.genesis, { programs: 'open' }), next = Uint8Array.from([...obedient.bytes, 0, 2, 1, 120]), program = contentRef(next)
-  const changes: Plan = { asks: [tell(CHEST, { becomes: program })], programs: [next] }
-  open.run('it changes', changes)
-  if (equalBytes(program, obedient.id) || !equalBytes(open.said(CHEST)!, program)) throw new Error('not changed')
-  open.run('asked as what it was', { asks: [chest] }, 'ask:other_program@3')
-  open.run('asked as what it is', { takes: [give({ ...chest, program }, w.usd, 9n, bob)] })
-  return [s, open]
+  s.run('a row that is not there, away', keeps([[NAME, null]]))
+  s.run('the same row twice', keeps([[NAME, NAME], [NAME, OTHER]]))
+  s.run('told of rows of another one, of which none is there', { asks: [tell(CHEST, {}, { reads })] })
+  s.run('and what the other one writes in the same entry', { asks: [tell(CHEST, {}, { reads }), tell(SHELF, {}, { keeps: [[NAME, NAME]] })] })
+  s.run('told of that', { asks: [tell(CHEST, {}, { reads })] })
+  const [born] = s.run('one that begins with a state', { ...nothing, asks: [tell(null, {}, { keeps: [[NAME, NAME]] })] }).things
+  if (!equalBytes(s.programOf(born!)!, obedient.id) || !equalBytes(s.said(born!, NAME)!, NAME)) throw new Error('not begun')
+  s.run('and is asked', { asks: [tell(born!, {}, { keeps: [[NAME, null]] })] })
+  return [s]
 }
 
 /** A statement whose payload is these bytes, written by hand: nothing but the reader looks at what is in it. */
 export function encodings(): Scenario {
-  const w = world(), s = new Scenario('encodings', w.genesis), refused = 'codec:invalid_cbor@0'
+  const w = world(), s = new Scenario('encodings', w.genesis), refused = 'codec:invalid_cbor@1'
   // A statement as it is written, but that its payload may be anything
   const { id, str, raw, list, record, signature } = codec, Loose = record({ core: record({ logId: id, domainId: str, typeId: id, signers: list(id), payload: raw }), signatures: list(signature) })
   for (const [name, code, hex] of [
@@ -403,172 +380,47 @@ export function encodings(): Scenario {
 }
 
 /**
- * What a transition counts before it is run (Spec 03 §2.2), each at the least the ledger's limit may be for it and at one
- * less. The prices are written out here, so that a wrong one shows even if every engine has it.
+ * What an entry counts before it is run (Spec 03 §2.2), each at the least that the limit of the rules may be for it and that of the book, and at one less. The prices are written out here,
+ * so that a wrong one shows even if every engine has it.
  */
 export function counted(): Scenario[] {
-  const w = world(), s = new Scenario('work', w.genesis), out: Scenario[] = [], over = 'bounds:exceeded@1'
+  const w = world(), out: Scenario[] = [], over = 'bounds:exceeded@1'
   /** In instructions, of which a unit of fuel is 10,000. */
-  const FUEL = 10_000n, ENTRY = 5_000_000n, BYTE = 1_000n, EVIDENCE = 2_000n, ROW = 1_000_000n, ASK = 150_000_000n, fuel = (n: bigint) => (n + FUEL - 1n) / FUEL
-  const at = (name: string, plan: Plan, o: StepOptions, least: (bytes: bigint) => bigint, [under, enough]: readonly [string, string] = [over, 'accepted']) => {
-    const b = s.branch(name), probe = s.branch(name)
-    probe.run(name, plan, null, o)
-    const most = fuel(ENTRY + least(BigInt(bytesOf(probe.steps.at(-1)!))))
-    b.run('one less than it counts', plan, under, { ...o, binding: { ...o.binding, maxFuel: most - 1n } })
-    b.run('exactly what it counts', plan, enough, { ...o, binding: { ...o.binding, maxFuel: most } })
-    out.push(b)
+  const UNIT = 10_000n, BYTE = 1_000n, fuel = (n: bigint) => (n + UNIT - 1n) / UNIT
+  const PRICES = { rows: 420n, takes: 300n, parts: 130n, laid: 160n, definitions: 260n, pays: 300n, signers: 230n } as const
+  /** `of`: how many there are of each. A contract counts what the deal names for it, and being told of the deal. */
+  const at = (name: string, plan: Plan, of: Partial<Record<keyof typeof PRICES, bigint>>, { shown = 0n, own = 0n, ...o }: Counts = {}) => {
+    const probe = new Scenario(name, w.genesis)
+    probe.run(name, plan, 'accepted', o)
+    const { payload } = probe.steps[0]!, { book: { input, fuel: named } } = Payload.decode(payload), bytes = BigInt(input.length), { asks } = BookInput.decode(input).deal
+    // The rules count what the entry lets the book take, and that is what Chronolog said it needs
+    const units = (Object.keys(PRICES) as (keyof typeof PRICES)[]).reduce((n, x) => n + PRICES[x] * (of[x] ?? 0n), 450n)
+    const book = fuel(units * UNIT + BYTE * (bytes + shown)) + asks.reduce((n, x) => n + BigInt(x.fuel) + fuel(BYTE * (bytes + shown)), 0n), all = fuel((150n + 130n * own) * UNIT + BYTE * (BigInt(payload.length) + shown)) + BigInt(named)
+    for (const [where, less, enough] of [['the book', { bookMaxFuel: book - 1n }, { bookMaxFuel: book }], ['the rules', { maxFuel: all - 1n }, { maxFuel: all }]] as const) {
+      const low = new Scenario(`${name}, one less than it counts for ${where}`, w.genesis, less), high = new Scenario(`${name}, just what it counts for ${where}`, w.genesis, enough)
+      low.run(name, plan, over, o)
+      high.run(name, plan, 'accepted', o)
+      out.push(low, high)
+    }
   }
-  at('two payments out of one account', pay(w, 60n, 40n), {}, bytes => BYTE * bytes + ROW * (1n + 2n))
-  at('two wants and a definition', { ...nothing, takes: [give(bob, w.gold, 5n, alice)], wants: [1n, 2n].map(amount => ({ by: alice.principalId, of: w.gold.resourceId, amount })), definitions: [coin(alice, 'more').definition] }, {},
-    bytes => BYTE * bytes + ROW * (1n + 1n + 2n + 1n))
-  at('a program', { ...nothing, programs: [EMPTY_MODULE] }, { binding: { programs: 'open' } }, bytes => BYTE * bytes + ASK)
-  at('a thing that pays two and lays a row', { takes: [give(tell(CHEST, {}, { fuel: 350, reads: [NAME, OTHER] }), w.usd, 1n, bob), give(tell(CHEST), w.usd, 1n, carol), give(tell(CHEST), w.usd, 1n, CHEST, { laid: { terms: free(w.gold), form: null } })] }, {},
-    bytes => 2n * BYTE * bytes + ROW * 1n + ASK + 350n * FUEL + ROW * (2n + 2n + 1n))
-  const told = [shownRows(3, 200), shownRows(0, 0)], shown = BigInt(shownSize(told))
-  at('rows of another log that nobody is told', { ...nothing, shown: told }, {}, bytes => BYTE * (bytes + shown))
-  at('rows of another log for two things', { ...nothing, asks: [tell(CHEST), tell(SHELF)], shown: told }, {}, bytes => 3n * BYTE * (bytes + shown) + 2n * (ASK + 200n * FUEL))
-  at('room for rows that never came', { ...nothing, asks: [tell(CHEST)], shows: 70_000 }, {}, bytes => 2n * BYTE * (bytes + 70_000n) + ASK + 200n * FUEL)
-  at('no more than its bytes', nothing, {}, bytes => BYTE * bytes, ['bounds:exceeded@0', 'accepted'])
-  const finding: SignedStatement = { core: { ...LEDGER, typeId: FINDING, signers: [], payload: Finding.encode({ kind: 'carried', input: fixed(1) }) }, signatures: [] }
-  // What costs too much by its bytes alone is not even read
-  const shows = (name: string, evidence: Uint8Array, shown: bigint) => at(name, { ...nothing, statements: [finding] }, { evidence: [evidence] },
-    bytes => BYTE * bytes + EVIDENCE * BigInt(evidence.length) + shown, [shown ? over : 'bounds:exceeded@0', 'finding:not_found@5'])
-  // Whatever a step says of itself: reading that would be work before anything is counted
-  const worth = 200_000n * FUEL, small = Transaction.encode({ intent: s.signed(nothing), statements: [] })
-  shows('evidence that is nothing', encode(new Uint8Array(1000)), 0n)
-  shows('a step shown', encode({ kind: 'step', input: encode({ transaction: small }) }), worth)
-  shows('a refusal shown', encode({ kind: 'refused', transaction: small }), worth)
-  shows('another kind of evidence that carries one', encode({ kind: 'carried', transaction: small }), 0n)
-  shows('a step without its input', encode({ kind: 'step', transaction: small }), worth)
-  // What cannot be read counts as an entry of its bytes, and nothing of what they may say
-  const broken = s.branch('unreadable'), intent = TransitionIntent.encode(s.signed(nothing)).slice(0, -1)
-  broken.add('a byte short', intent, 'codec:invalid_cbor@0')
-  const size = fuel(ENTRY + BYTE * BigInt(bytesOf(broken.steps[0]!)))
-  broken.add('at the limit', intent, 'codec:invalid_cbor@0', { binding: { maxFuel: size } })
-  broken.add('over the limit', intent, 'bounds:exceeded@0', { binding: { maxFuel: size - 1n } })
-  return [...out, broken]
+  const chest = tell(CHEST), shelf = tell(SHELF)
+  at('no more than its bytes', nothing, { signers: 1n })
+  at('two payments out of one account', pay(w, 60n, 40n), { rows: 1n, takes: 2n, signers: 1n })
+  at('two wants and a definition', { ...nothing, takes: [give(bob, w.gold, 5n, alice)], wants: [1n, 2n].map(amount => ({ by: alice.principalId, of: w.gold.resourceId, amount })), definitions: [coin(alice, 'more').definition] },
+    { rows: 1n, takes: 1n, parts: 2n, definitions: 1n, signers: 2n })
+  at('a statement of somebody else', { ...nothing, statements: [statement(['yes'], [alice, bob])] }, { parts: 1n, signers: 2n })
+  at('a row laid in four lanes', { takes: [give(alice, w.usd, 10n, alice, { laid: { terms: free(w.gold), form: null, lanes: 4 } })] }, { rows: 1n, takes: 1n, laid: 3n, signers: 1n })
+  const pays = [bob, carol].map(who => ({ of: w.usd.resourceId, to: who.principalId }))
+  at('a thing that may pay two and lay a row, and is told of two', { ...nothing, asks: [tell(CHEST, {}, { reads: [NAME, OTHER].map(key => ({ at: SHELF, key })), pays, lays: 1 })] }, { parts: 1n, pays: 2n, laid: 3n, signers: 1n })
+  const seen = [shownRows(3, 200), shownRows(0, 0)], size = BigInt(shownSize(seen))
+  at('rows of another log that nobody is told', { ...nothing, shown: seen }, { signers: 1n }, { shown: size })
+  at('rows of another log for two things', { ...nothing, asks: [chest, shelf], shown: seen }, { parts: 2n, signers: 1n }, { shown: size })
+  at('room for rows that never came', { ...nothing, asks: [chest], shows: 70_000 }, { parts: 1n, signers: 1n }, { shown: 70_000n })
+  const note = coin(alice, 'note', { freezer: alice.principalId })
+  at('somebody frozen', { ...nothing, definitions: [note.definition], freezes: [{ owner: bob.principalId, resourceId: note.resourceId, unit: null, freeze: true, reason: fixed(77) }] }, { definitions: 1n, signers: 1n }, { own: 1n })
+  return out
 }
-
-/** On-log admission by L + 1 checker claims, law-governed asks, and conviction (Spec 17 §5–§6). */
-export function admissions(): Scenario[] {
-  const w = world()
-  const checkers = [alice, bob, carol].sort((a, b) => compareBytes(a.principalId, b.principalId)) as [Signer, Signer, Signer]
-  const [c1, c2, c3] = checkers
-  const policy: AdmissionPolicy = { liars: 1, checkers: checkers.map(c => c.principalId) }
-  // The way out that the laws name: the same program with a section more, so with another id
-  const exitBytes = Uint8Array.from([...obedient.bytes, 0, 2, 1, 121]), exit = contentRef(exitBytes), rest = sha256(utf8('conformance-laws-v1'))
-  const laws = lawsId(exit, rest), otherLaws = sha256(utf8('conformance-laws-v2'))
-  const mod = obedient.id, proof = sha256(utf8('conformance-proof-v1'))
-  const m1 = sha256(utf8('marks')), badMarks = sha256(utf8('marks-wrong'))
-  const bundle = { laws, module: mod, proof }
-  const claim1 = { checker: c1.principalId, marks: m1, statement: signLawClaim(LEDGER, c1, { ...bundle, marks: m1 }) }
-  const claim2 = { checker: c2.principalId, marks: m1, statement: signLawClaim(LEDGER, c2, { ...bundle, marks: m1 }) }
-  const lazy = { checker: c3.principalId, marks: badMarks, statement: signLawClaim(LEDGER, c3, { ...bundle, marks: badMarks }) }
-  const badClaim2 = { checker: c2.principalId, marks: badMarks, statement: signLawClaim(LEDGER, c2, { ...bundle, marks: badMarks }) }
-
-  const disabled = new Scenario('admissions disabled', w.genesis)
-  disabled.run('commit when admission is off', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }), 'admit:disabled@3')
-
-  const s = new Scenario('admissions', w.genesis, { admission: policy, programs: 'open' })
-  const lawAsk = (thing: Uint8Array | null, askLaws: Uint8Array | null = laws, more: Partial<Asking> = {}) =>
-    tell(thing, { state: [{ at: 0, value: encode('kept') }] }, { reads: [NAME], laws: askLaws, ...more })
-
-  // Refusals before admission
-  s.run('duplicate target in one intent', {
-    ...by(c1),
-    admissions: [
-      { kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, m1) },
-      { kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, badMarks) },
-    ],
-  }, 'admit:malformed@1')
-  s.run('commit by somebody not enrolled', commitLawCheck(dave.principalId, { ...bundle, marks: m1 }), 'admit:not_checker@3')
-  s.run('commit not signed by its checker', {
-    ...by(c2),
-    admissions: [{ kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, m1) }],
-  }, 'admit:not_signed@3')
-  s.run('ask before admission', { ...by(alice), asks: [lawAsk(null)] }, 'program:not_admitted@3')
-  s.run('non-law thing asked with laws', { ...by(alice), asks: [lawAsk(CHEST)] }, 'ask:other_laws@3')
-  s.run('admit with too few claims', admitLawModule(bundle, [claim1], { submitter: alice.principalId }), 'admit:too_few_claims@3')
-  s.run('convict before admission', convictLawModule({ laws, module: mod }, signLawRefutation(LEDGER, [c1, c2], { ...bundle, reason: 'bad' }), { submitter: alice.principalId }), 'admit:not_admitted@3')
-
-  // Phase 1: commit by c1, check uncommitted & duplicate commit
-  s.run('first checker commits', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }))
-  s.run('same checker commits twice', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }), 'admit:already_done@3')
-  s.run('admit before second checker commits', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }), 'admit:uncommitted@3')
-  s.run('second checker commits', commitLawCheck(c2.principalId, { ...bundle, marks: m1 }))
-  s.run('admit with mismatched marks', admitLawModule(bundle, [claim1, badClaim2], { submitter: alice.principalId }), 'admit:other_marks@3')
-  const both = [claim1, { ...badClaim2, marks: m1 }]
-  s.run('admit with a claim that signs other marks', admitLawModule(bundle, both, { submitter: alice.principalId }), 'admit:invalid_claim@3')
-  s.run('somebody commits marks of no run', commitLawCheck(c3.principalId, { ...bundle, marks: badMarks }))
-  s.run('and lets nothing in with them', admitLawModule(bundle, [claim1, lazy], { submitter: alice.principalId }), 'admit:other_marks@3')
-
-  // Phase 2: admit by L + 1 = 2 claims
-  s.run('admit by L + 1 claims', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }))
-  s.run('admit again', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }), 'admit:already_done@3')
-
-  // Law-governed thing creation, asking, and wrong-laws refusal
-  const [thing] = s.run('start a law-governed thing', { ...by(alice), asks: [lawAsk(null)] }).things
-  s.run('ask the law-governed thing', { ...by(alice), asks: [lawAsk(thing!)] })
-  s.run('ask it without its laws', { ...by(alice), asks: [lawAsk(thing!, null)] }, 'ask:other_laws@3')
-  s.run('ask it under other laws', { ...by(alice), asks: [lawAsk(thing!, otherLaws)] }, 'ask:other_laws@3')
-
-  // Conviction stops the module permanently
-  const refutation = signLawRefutation(LEDGER, [c2, c3], { ...bundle, reason: 'proof failed' })
-  s.run('convict by L + 1 checkers', convictLawModule({ laws, module: mod }, refutation, { submitter: alice.principalId }))
-  s.run('convict twice', convictLawModule({ laws, module: mod }, refutation, { submitter: alice.principalId }), 'admit:already_done@3')
-  s.run('ask after conviction', { ...by(alice), asks: [lawAsk(thing!)] }, 'program:convicted@3')
-
-  // Then the way out answers that the laws have named, and nothing else does
-  const out = (own: Uint8Array = mod, more: Partial<Asking> = {}, of: Uint8Array = rest) => lawAsk(thing!, laws, { program: exit, instead: { program: own, rest: of }, ...more })
-  s.run('the way out before the ledger has it', { ...by(alice), asks: [out()] }, 'ask:unknown_program@4')
-  s.run('one that the laws don\'t name', { ...by(alice), asks: [out(mod, { program: mod })] }, 'ask:malformed@1')
-  s.run('other laws beside it', { ...by(alice), asks: [out(mod, {}, proof)] }, 'ask:malformed@1')
-  s.run('a way out under no laws', { ...by(alice), asks: [out(mod, { laws: null })] }, 'ask:malformed@1')
-  s.run('a way out of a new thing', { ...by(alice), asks: [out(mod, { thing: null })] }, 'ask:malformed@1')
-  s.run('of a program that the thing hasn\'t', { ...by(alice), asks: [out(exit)] }, 'ask:other_program@3')
-  s.run('of a thing without laws', { ...by(alice), asks: [out(mod, { thing: CHEST })] }, 'ask:other_laws@3')
-  s.run('the way out as itself', { ...by(alice), asks: [lawAsk(thing!, laws, { program: exit })] }, 'ask:other_program@3')
-  s.run('the way out answers', { ...by(alice), asks: [out()], programs: [exitBytes] })
-  s.run('and the thing keeps its program', { ...by(alice), asks: [lawAsk(thing!)] }, 'program:convicted@3')
-  s.run('it puts in one that was convicted', { ...by(alice), asks: [lawAsk(thing!, laws, { program: exit, instead: { program: mod, rest }, input: answer({ becomes: mod }) })], programs: [obedient.bytes] }, 'program:convicted@4')
-
-  // Before anybody is convicted there is no way out
-  const t = new Scenario('no way out of what was not convicted', w.genesis, { admission: policy })
-  t.run('first commits', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }))
-  t.run('second commits', commitLawCheck(c2.principalId, { ...bundle, marks: m1 }))
-  t.run('admitted', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }))
-  const [kept] = t.run('begun', { ...by(alice), asks: [lawAsk(null)] }).things
-  t.run('the way out', { ...by(alice), asks: [out(mod, { thing: kept! })] }, 'program:not_convicted@3')
-
-  // Going over to other laws (Spec 17 §8): by the thing's own word, to those that the entry names, with a program that was let in under them
-  const g = new Scenario('going over to other laws', w.genesis, { admission: policy, programs: 'open' })
-  const admit = (under: Uint8Array) => {
-    const it = { laws: under, module: mod, proof }
-    for (const c of [c1, c2]) g.run('commits', commitLawCheck(c.principalId, { ...it, marks: m1 }))
-    g.run('admitted', admitLawModule(it, [c1, c2].map(c => ({ checker: c.principalId, marks: m1, statement: signLawClaim(LEDGER, c, { ...it, marks: m1 }) })), { submitter: alice.principalId }))
-  }
-  const over = (thing: Uint8Array | null, to: Uint8Array | null, says: Uint8Array | null = to, more: Partial<Asking> = {}, yes: Parameters<typeof answer>[0] = {}) => lawAsk(thing, laws, { nextLaws: to, input: answer({ laws: says, ...yes }), ...more })
-  admit(laws)
-  const [goes] = g.run('begun', { ...by(alice), asks: [lawAsk(null)] }).things as [Uint8Array]
-  g.run('to laws that its program was not let in under', { ...by(alice), asks: [over(goes, otherLaws)] }, 'program:not_admitted@4')
-  admit(otherLaws)
-  g.run('to some that the entry doesn\'t name', { ...by(alice), asks: [over(goes, null, otherLaws)] }, 'ask:beyond@4')
-  g.run('to others than it names', { ...by(alice), asks: [over(goes, otherLaws, rest)] }, 'ask:beyond@4')
-  g.run('to those that it has', { ...by(alice), asks: [over(goes, laws)] }, 'ask:malformed@1')
-  g.run('as it begins', { ...by(alice), asks: [over(null, otherLaws)] }, 'ask:malformed@1')
-  g.run('as it ends', { ...by(alice), asks: [over(goes, otherLaws, otherLaws, {}, { over: true })] }, 'ask:no_answer@4')
-  g.run('named, and it says nothing of them', { ...by(alice), asks: [over(goes, otherLaws, null)] })
-  g.run('with a program that was not let in', { ...by(alice), asks: [over(goes, otherLaws, otherLaws, {}, { becomes: exit })], programs: [exitBytes] }, 'program:not_admitted@4')
-  g.run('it goes over', { ...by(alice), asks: [over(goes, otherLaws)] })
-  g.run('and is under the others alone', { ...by(alice), asks: [lawAsk(goes)] }, 'ask:other_laws@3')
-  g.run('where it goes on', { ...by(alice), asks: [lawAsk(goes, otherLaws)] })
-  g.run('convicted under the first', convictLawModule({ laws, module: mod }, signLawRefutation(LEDGER, [c2, c3], { ...bundle, reason: 'proof failed' }), { submitter: alice.principalId }))
-  g.run('which doesn\'t stop it', { ...by(alice), asks: [lawAsk(goes, otherLaws)] })
-  g.run('but bars the way back', { ...by(alice), asks: [lawAsk(goes, otherLaws, { nextLaws: laws, input: answer({ laws }) })] }, 'program:convicted@4')
-  g.run('one without laws takes some', { ...by(alice), asks: [lawAsk(CHEST, null, { nextLaws: otherLaws, input: answer({ laws: otherLaws }) })] })
-  g.run('and has them from then on', { ...by(alice), asks: [lawAsk(CHEST, null)] }, 'ask:other_laws@3')
-  return [disabled, s, t, g]
-}
+type Counts = Omit<StepOptions, 'shown'> & { readonly shown?: bigint; readonly own?: bigint }
 
 /** Who can be frozen in what, by whom, and what still goes on then (Spec 13 §6). */
 export function freezes(): Scenario[] {
@@ -588,10 +440,10 @@ export function freezes(): Scenario[] {
   const terms = (more: Partial<RowTerms>): RowTerms => ({ by: null, only: null, of: w.usd.resourceId, per: null, least: 0n, from: 0n, until: { kind: 'day', number: 1000n }, bound: false, ...more }), lay = (more: Partial<RowTerms>) => ({ laid: { terms: terms(more), form: null } })
   const [open, bound] = s.run('rows laid while nobody is frozen', { takes: [give(bob, note, 5n, bob, lay({})), give(bob, note, 6n, bob, lay({ by: { kind: 'one', principalId: carol.principalId }, bound: true, until: { kind: 'day', number: 2n } }))] }).rows as [Uint8Array, Uint8Array]
   const from = (rowId: Uint8Array, amount: bigint, who: Signer, to: Signer, owner = bob): Taking => ({ from: { rowId, resourceId: note.resourceId, owner: owner.principalId }, amount, to: to.principalId, by: who.principalId })
-  s.run('a row whose holder is not named', { takes: [from(open, 1n, carol, carol)] }, 'freeze:holder_not_named@5', { edit: b => { b.holders = [] } })
+  s.run('a row whose holder is not named', { takes: [from(open, 1n, carol, carol)] }, 'freeze:holder_not_named@5', { edit: (_, own) => { own.holders = [] } })
   s.run('a row that is said to be of another', { takes: [from(open, 1n, carol, carol, dave)] }, 'freeze:holder_not_named@5')
-  s.run('a holder named twice', { takes: [from(open, 1n, carol, carol)] }, 'freeze:malformed@1', { edit: b => { b.holders.push(b.holders[0]!) } })
-  s.run('a holder of what nobody can freeze', nothing, 'freeze:malformed@1', { edit: b => { b.holders = [{ owner: bob.principalId, resourceId: w.usd.resourceId }] } })
+  s.run('a holder named twice', { takes: [from(open, 1n, carol, carol)] }, 'freeze:malformed@1', { edit: (_, own) => { own.holders.push(own.holders[0]!) } })
+  s.run('a holder of what nobody can freeze', nothing, 'freeze:malformed@1', { edit: (_, own) => { own.holders = [{ owner: bob.principalId, resourceId: w.usd.resourceId }] } })
   s.run('taken from a row, with its holder named', { takes: [from(open, 1n, carol, carol)] })
   s.run('frozen in the entry in which they pay', { takes: [give(bob, note, 1n, carol)], freezes: [ofBob], ...by(dave) })
 
@@ -600,6 +452,9 @@ export function freezes(): Scenario[] {
   s.run('a row laid by who is frozen', { takes: [give(bob, note, 1n, bob, lay({}))] }, frozen)
   s.run('destroyed by who is frozen', { takes: [destroy(bob, note, 1n)] }, frozen)
   s.run('one of two holders is frozen', { takes: [give(carol, note, 1n, alice), give(bob, note, 1n, alice)] }, frozen)
+  // The book settles all that is its own before the rules hear of it, so its no is the one that is heard
+  const few = coin(dave, 'few', { supply: 3n })
+  s.run('and more made of another asset than there may be', { ...by(dave), definitions: [few.definition], takes: [make(few, 4n, dave), give(bob, note, 1n, carol)] }, 'supply:too_large@5')
   s.run('taken from their open row', { takes: [from(open, 1n, carol, carol)] }, frozen)
   s.run('their open row, back to them', { takes: [from(open, 1n, bob, bob)] })
   s.run('from their account to themselves', { takes: [give(bob, note, 2n, bob)] })
@@ -627,25 +482,23 @@ export function freezes(): Scenario[] {
 }
 
 /** Every scenario with an expected outcome for each step. */
-export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted(), ...admissions(), ...freezes()]
+export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted(), ...freezes()]
 
-// ---- Generated transitions --------------------------------------------------------------------
+// ---- Generated entries ------------------------------------------------------------------------
 
-/** A ledger and `length` transitions on it that mostly make sense, each changed a little now and then. */
+/** A ledger and `length` entries on it that mostly make sense, each changed a little now and then. */
 export function generated(seed: number, length: number): Scenario {
   const r = random(seed), known = world(), note = coin(alice, 'note', { freezer: alice.principalId }), w = { ...known, note, genesis: { ...known.genesis, assets: [...known.genesis.assets, note] } }, entering = random(seed + 0x20000)
-  const s = new Scenario('generated ' + seed, { ...w.genesis, accounts: [...w.genesis.accounts.map(a => ({ ...a, amount: 'unit' in a ? 1n : a.amount * 5n })), ...[carol, dave].map(who => has(who, w.gold, 30n)), ...[bob, carol, dave, CHEST].map(who => has(who, note, 40n))] }, { programs: r.chance(0.5) ? 'open' : 'genesis' })
+  const s = new Scenario('generated ' + seed, { ...w.genesis, accounts: [...w.genesis.accounts.map(a => ({ ...a, amount: 'unit' in a ? 1n : a.amount * 5n })), ...[carol, dave].map(who => has(who, w.gold, 30n)), ...[bob, carol, dave, CHEST].map(who => has(who, note, 40n))] })
   const things: Uint8Array[] = [CHEST, SHELF], minted = { unit: 10 }, past: Plan[] = []
   for (let i = 0; i < length; i++) {
-    // What a thing that is over still had is nobody's
-    const live = things.filter(t => s.said(t))
-    const plan = past.length && r.chance(0.04) ? r.pick(past) : generatedPlan(r, w, live, s.accounts().filter(x => [...live, ...SIGNERS.map(p => p.principalId)].some(id => equalBytes(id, x.owner))), minted), edit = r.chance(0.12) ? change(r) : undefined
+    const plan = past.length && r.chance(0.04) ? r.pick(past) : generatedPlan(r, w, things, s.accounts().filter(x => [...things, ...SIGNERS.map(p => p.principalId)].some(id => equalBytes(id, x.owner))), minted), edit = r.chance(0.12) ? change(r) : undefined
     s.now += BigInt(r.below(300))
-    const signs = s.body(plan).signers
+    const signs = s.drawn(plan).deal.signers
     // Mostly somebody who signs it enters it, and now and then a signature is there that should not be, or none where one should
     const author = entering.chance(0.2) ? undefined : (entering.chance(0.9) && SIGNERS.find(x => signs.some(id => equalBytes(id, x.principalId))) || entering.pick(SIGNERS)).principalId
     const slip = entering.chance(0.05) ? entering.pick([(x: Uint8Array | null) => x && null, (x: Uint8Array | null) => x ?? new Uint8Array(3309)]) : undefined
-    const done = s.run('step', plan, null, { ...(edit ? { edit } : {}), ...(author ? { author } : {}), ...(slip ? { tamper: (i: TransitionIntent) => ({ ...i, signatures: i.signatures.map(slip) }) } : {}) })
+    const done = s.run('step', plan, null, { ...(edit ? { edit } : {}), ...(author ? { author } : {}), ...(slip ? { tamper: (e: SignedEntry) => ({ ...e, signatures: e.signatures.map(slip) }) } : {}) })
     if (s.last?.code !== 'accepted') continue
     if (!edit) past.push(plan)
     things.push(...done.things)
@@ -658,8 +511,8 @@ function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof 
   const ask = (id: Uint8Array): Asking => {
     const known = asked.get(toHex(id))
     if (known) return known
-    const says = !r.chance(0.3) ? {} : { state: [{ at: 0, value: r.chance(0.7) ? encode(r.below(5)) : null }], ...(r.chance(0.1) ? { over: true } : {}) }, no = r.chance(0.04)
-    const a = tell(id, says, { reads: [NAME], fuel: r.chance(0.03) ? 1 : 200, ...(no ? { input: () => answer({ no: 7 }) } : {}) })
+    const keeps: Keeps = !r.chance(0.3) ? [] : [[NAME, r.chance(0.7) ? encode(r.below(5)) : null]], no = r.chance(0.04) ? { no: 7 } : r.chance(0.02) ? null : undefined, from = r.pick(things)
+    const a = tell(id, {}, { keeps, reads: r.chance(0.3) && !equalBytes(from, id) ? [{ at: from, key: NAME }] : [], ...(no === undefined ? {} : { input: () => answer(no) }) })
     asked.set(toHex(id), a)
     return a
   }
@@ -679,19 +532,19 @@ function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof 
   }
   const asks = things.length && r.chance(0.3) ? [ask(r.pick(things))] : [], definitions = r.chance(0.05) ? [coin(alice, 'made ' + r.below(4)).definition] : []
   if (r.chance(0.12)) {
-    const begins = tell(null, { state: [{ at: 0, value: encode('new') }] }, { reads: [NAME] })
+    const begins = tell(null, {}, { keeps: [[NAME, encode('new')]] })
     asks.push(begins)
     const from = held.find(x => !thing(x.owner))
     if (from && r.chance(0.7)) takes.push(give({ principalId: from.owner }, from, 1n, begins))
   }
   const wants = r.chance(0.15) ? [{ by: r.pick(SIGNERS).principalId, of: r.pick([w.usd, w.gold]).resourceId, amount: BigInt(1 + r.below(20)) }] : []
   const freezes = r.chance(0.12) ? [{ owner: somebody(), resourceId: r.chance(0.95) ? w.note.resourceId : w.gold.resourceId, unit: null, freeze: r.chance(0.6), reason: fixed(77) }] : []
-  return { takes, wants, asks, definitions, freezes, programs: r.chance(0.05) ? [r.chance(0.8) ? EMPTY_MODULE : encode('x')] : [],
+  return { takes, wants, asks, definitions, freezes,
     // Somebody signs in any case, so that there is an account to keep the mark
-    signers: [...(definitions.length || freezes.length && r.chance(0.9) || r.chance(0.3) || !takes.length ? [alice.principalId] : []), ...(r.chance(0.1) ? [r.pick(SIGNERS).principalId] : []), r.pick(SIGNERS).principalId], ...(r.chance(0.2) ? { once: once(200 + r.below(20)) } : {}) }
+    signers: [...(definitions.length || freezes.length && r.chance(0.9) || r.chance(0.3) || !takes.length ? [alice.principalId] : []), ...(r.chance(0.1) ? [r.pick(SIGNERS).principalId] : []), r.pick(SIGNERS).principalId], ...(r.chance(0.2) ? { once: onceOf(200 + r.below(20)) } : {}) }
 }
-/** One change to a body that a wallet would not make. */
-const change = (r: Random): ((b: Draft) => void) => r.pick<(b: Draft) => void>([
+/** One change to a deal that a wallet would not make. */
+const change = (r: Random) => r.pick<NonNullable<StepOptions['edit']>>([
   b => { const t = b.takes[0]; if (t) t.amount += 1n },
   b => { b.takes.pop() },
   b => { for (const t of b.takes) t.amount = 0n },
@@ -710,7 +563,7 @@ const change = (r: Random): ((b: Draft) => void) => r.pick<(b: Draft) => void>([
   b => { b.wants.push({ to: r.pick(SIGNERS).principalId, of: fixed(9), amount: 1n, form: null }) },
   b => { b.once.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },
   b => { b.definitions = [] },
-  b => { b.freezes.push(...b.freezes) },
-  b => { b.holders.push({ owner: r.pick(SIGNERS).principalId, resourceId: r.pick([fixed(9), fixed(8)]) }) },
+  (_, own) => { own.freezes.push(...own.freezes) },
+  (_, own) => { own.holders.push({ owner: r.pick(SIGNERS).principalId, resourceId: r.pick([fixed(9), fixed(8)]) }) },
   b => { b.validUntilMs = BigInt(r.below(4000)) },
 ])

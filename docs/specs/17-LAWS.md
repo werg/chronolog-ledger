@@ -1,6 +1,6 @@
 # Rows, programs and laws
 
-Status: rows (§2), programs (§3) and contracts with proofs for those that pool or choose (§4) are built: [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md). So is letting somebody's code in under a law, and stopping it again (§5, §6; `crates/ledger/src/admission.rs`, `packages/kit/src/laws.ts`). So are lanes and limits for each period (§2; `lanes` and `standing` of a laid row, `takeAcross` and `standingPurse` in `packages/kit/src/rows.ts`). So are the three means against a hole that nobody has found yet, and the wait before a pool gets another program (§8, §9; `crates/contracts/leaving`, the market's `limit`). So is going over to other laws (§8; `nextLaws` of an ask). The builds of §5 and §7 on the log itself are design. Where a trial is named (`experiments/`, a7236), it lies on the branch `laws-trials`. What is marked *proved* here is proved in Lean about a model and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`, `16bbf7f`). What is proved about the running rules is listed in Spec 03 §6.3, and about the contracts in Spec 04 §7. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
+Status: rows (§2), programs (§3) and contracts with proofs for those that pool or choose (§4) are built: [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md). Letting somebody's code in under a law, and stopping it again (§5, §6), is Chronolog's now, for apps and contracts alike (its `docs/AUTHORITY_MODEL.md`, `Law`); a contract that takes parts under a law of its own does it itself, as the [fund](../../examples/fund/README.md) shows. So are lanes and limits for each period (§2; `lanes` and `standing` of a laid row, `takeAcross` and `standingPurse` in `packages/kit/src/rows.ts`). So are the three means against a hole that nobody has found yet, and the wait before a pool gets another program (§8, §9; `crates/contracts/leaving`, the market's `limit`). The builds of §5 and §7 on the log itself are design. Where a trial is named (`experiments/`, a7236), it lies on the branch `laws-trials`. What is marked *proved* here is proved in Lean about a model and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`, `16bbf7f`). What is proved about the running rules is listed in Spec 03 §6.3, and about the contracts in Spec 04 §7. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
 
 It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md). Spec 16 (being written) says who may change code and laws. How builds run on the log is Chronolog's (`docs/DERIVATIONS.md`).
 
@@ -229,16 +229,14 @@ proof ────────────────────────�
 - *In Rattle* the published theorem of the WebAssembly backend is of this kind (`module_meets_claim`). It starts from the compiler's intermediate form, so laws about the code itself speak of that form and not of the text. How such a module becomes a contract: [RATTLE.md](../RATTLE.md).
 - *In Rust with Lean* the proof speaks of a translation of the source. There the translator and the compiler have to be trusted, and both belong among the pinned programs. **That is a difference that counts when choosing.**
 
-**What a resource's row holds** is two hashes:
+**A law is one description,** Chronolog's `Law`: `{ checker, asks, shell, of }`. It names the checker with its limits, in whose memory the law and its library lie, and what the owner puts around every program. Its hash is its name. So whoever goes by a law names its checker, and another checker is another law. Whoever wants to check gets the law as one file and makes the checker of it and of the general one, bit for bit ([RATTLE.md](../RATTLE.md)). There is no list of approved checkers. A client can have a label for those it knows.
 
-| | |
-|---|---|
-| `laws` | the way out (section 6), what the owner puts around every program, the exact statement to be proved with a gap for the program's bytes, and the checker with its limits, in whose memory the law and its library lie (`LawsSpec` in `packages/kit/src/laws.ts`) |
-| `code` | the module with the resource's own operations. It gets in by the same door |
+**Being let in is a row that is written once,** for a law and a program. Two places have one:
 
-So a resource names its checker by its laws, and another checker is a change of the laws. Whoever wants to check gets the law as one file and makes the checker of it and of the general one, bit for bit ([RATTLE.md](../RATTLE.md)). There is no list of approved checkers. A client can have a label for those it knows.
+- *the log's authority* (`law_show`), for what is bound under a law;
+- *a contract with parts,* in its own state, for what may stand below it. The fund keeps which strategy it goes by, and which were stopped.
 
-**Being admitted is a row that is written once,** `admitted/<hash of laws and module>`. All resources with the same laws share it. An entry that asks such a program names that topic as read, which makes nobody wait, since it never changes. If it is not there, the entry is refused (`program:not_admitted`). That one look is all it costs at each step.
+Whoever asks such a program is told no if the row isn't there, and that one look is all it costs at each step. *Not built:* that a topic declares which kinds it takes below itself, and under which laws (§13). Then a contract need not do it itself.
 
 **Whoever submits a program never writes what it is judged by.** The statement comes from the laws, and the build itself writes the line that joins the resource's code with the submitted one. Rattle's own documents say that it does not defend against hostile source, build files or libraries. So:
 
@@ -259,21 +257,20 @@ So a resource names its checker by its laws, and another checker is a change of 
 
 A check of a whole strategy takes 5 to 8 seconds and some 550 MB on a laptop, a large one 42 seconds and 730 MB, and its checker is a module of 106 MB (measured, [RATTLE.md](../RATTLE.md)). Not every device can repeat that, and none in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
 
-- Whoever wants a program admitted enters source, module and proof, and pays for the check from an allowance.
+- Whoever wants a program let in brings source, module and proof.
 - Members who have run it sign a claim, the kind Chronolog has for every derivation. Nobody has to be drawn for it.
 - **The claims of *L* + 1 enrolled members admit it.** At most *L* lie, so one of them is honest and has run it. That is the assumption the whole ledger rests on already ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)). With *L* = 10 that is 11 claims, about 36 KB, once for each program.
 - The outcome follows from the entry's bytes, alike on every device. It holds for good, also when those members leave later.
-- *Somebody who only copies others* is the danger here. So each first enters a hash that covers their own name and the marks of their run, and shows it when enough have done so. The marks stand for all that the run used and left in memory. Everybody who ran it has the same, so the entry that admits is refused if two differ (`admit:other_marks`).
-- **Everybody may repeat it,** and a careful person's device does so before it relies on a program. A claim that turns out false convicts whoever signed it. The program is stopped: nobody can ask it any more (`program:convicted`), its owner included. What was final stays.
+- *Somebody who only copies others* is the danger here. So each first enters a hash that covers their own name and the marks of their run (Chronolog's `law_commit`), and shows it when enough have done so. The marks stand for all that the run used and left in memory. Everybody who ran it has the same, so the act that lets the program in is refused if two differ. *The fund does without the first step:* its checkers sign one statement that holds the marks.
+- **Everybody may repeat it,** and a careful person's device does so before it relies on a program. A claim that turns out false convicts the program: nobody can ask it any more under that law, its owner included. What was final stays.
 - **What a conviction needs** is a signed refutation by *L* + 1 enrolled checkers. At most *L* lie, so one of them is honest and has seen the check fail. One checker, or *L* who agree among themselves, stops nothing.
 
-**After that the way out answers.** The laws name one contract as the `exit`. Its hash is part of the laws' own hash, beside the hash of all the rest, so an entry's bytes show which one a thing agreed to when it began (`Instead` in the ask, `wayOut` in the kit).
+**After that the way out answers.** It belongs to whoever needs one:
 
-- *The kernel lets it answer for a thing in one case alone:* the thing's own program is convicted under the thing's laws, and these laws name this very contract. Whoever asks chooses nothing, so nobody brings in a stand-in of their own, not even one that was let in under the same laws.
-- It is the owner's contract like any other, and does what they wrote. That of the [example](../../examples/fund/README.md) (`fund_exit`) shares its source with the fund's own part and does all of it but trade: the owner takes money out, or puts in another strategy that was let in.
-- It needs no checkers, also when none can be found any more. It isn't checked against the laws either, so **who puts money under a law reads its way out** as they read the law.
-- The thing keeps its program, and with it the conviction, until the way out says what it becomes.
-- Laws without a way out are possible (`exit: null`). Then what lies in a thing whose program is convicted stays there.
+- *A contract that asks its parts needs none of its own.* The fund is the contract, and the strategy a part below it that is only asked for a price. Once the strategy is stopped the fund goes on without: its owner takes money out, or puts in another that was found to keep the law. No program stands in for another, so nobody has to say who may.
+- *It needs no checkers,* also when none can be found any more. What a contract does without its part is in its own program, and **who puts money under a law reads that** as they read the law.
+
+*Before,* a law named a contract that answered in place of a convicted one, and the ledger's kernel saw to it. That went with the kernel's part in laws.
 
 *A small proof of the run,* which any phone could check, is not worth it now. The Lean check of Chronolog's core takes 2.0 billion units, and by the times measured for its prover that would be one to three weeks on one computer (calculated).
 
@@ -305,26 +302,23 @@ How large proofs of such programs get, and what checking them costs, is not meas
 
 ## 8. When laws change
 
-**Laws never change; a thing goes over to others.** A law is named by its hash, so another word in it is another law, and whatever was let in under the first stays let in there. *So nobody's program stops because somebody else wants another law.* What can change is which laws one thing is under. That takes three things, in one entry:
+**Laws never change; whoever goes by one goes over to another.** A law is named by its hash, so another word in it is another law, and whatever was let in under the first stays let in there. *So nobody's program stops because somebody else wants another law.* What can change is which law something is under:
 
-1. **The thing's own word.** Its program answers with `laws`. That answer is written by the owner's part around the program that was handed in, which the laws name (`shell`), so whoever wrote a strategy has no say in it. Once the program is convicted, the way out has that word: if the checker had a fault, the thing gets away from it like this.
-2. **The entry names them** (`nextLaws` in the ask). Whoever signs it has them before their eyes, and its bytes show which admissions are read.
-3. **Its program was let in under them,** the one it has or another that comes with the entry. Otherwise the entry is refused, and the thing stays as it was.
-
-Laws can be exchanged for others but not dropped, and a thing that had none can take some. That it is so is proved for whatever a program answers (`goes_over_to_what_was_let_in`, `laws_stay`), and Rust and Lean decide the same on every way of it (`conformance`, *going over to other laws*). The [fund](../../examples/fund/README.md) shows it with real strategies.
+- *What the log's authority bound* goes over by a rebind that names the other laws, and is refused unless the program was shown under all of them (`AUTHORITY_LAW_NOT_SHOWN`).
+- *A contract with parts* says itself who may name another. In the [fund](../../examples/fund/README.md) it is the owner (`putUnder`), and no strategy trades until one is chosen that was found to keep the new law. Whoever wrote a strategy has no say in it.
 
 **How a program comes to be let in under new laws** is the same as under the first: `L + 1` checkers run its proof (§6). For whoever makes that proof there are three ways, and *the log need not know which it was,* since each ends in a whole proof about one program's bytes:
 
 - *One proof for all.* Whoever wants the new laws proves that what keeps the old ones keeps the new ones. With that lemma, the proof that each program has already becomes one for the new laws, without its author.
-- *The old interface as a layer.* The new laws name an owner's part that puts the old question to the program and makes the new answer of the old one (proved for functions, `through_a_layer`). Programs go on as they are written.
+- *The old interface as a layer.* The new laws name an owner's part that puts the old question to the program and makes the new answer of the old one (proved for functions, on the branch `laws-trials`). Programs go on as they are written.
 - *A new proof for one program,* from anybody, such as an agent. A proof needs no trust in whoever wrote it.
 
-An own kind of entry for the first way would save the checkers the runs for each program, a few seconds each. It isn't built, and §13 says how it becomes the same door as any other.
+The first way is built in the log's authority: a program shown under one law is shown under another by a lemma that was itself shown (`by: "lemma"`), without a run for each program.
 
 **How long it waits is for the owner's part to say,** as with another program:
 
 - *Where nobody else's money is pooled,* it counts at once. That goes for the fund, whose money is its owner's, and whoever trades with it names the least they want. It goes for every thing that only answers for rows too: they keep their own conditions.
-- *Where people have pooled money,* it waits as long as leaving takes at the most, and `noticeMs` on top. **Built for a pool's own program** (`limit.changer` of the market, `proposeProgram` and `carryProgram` in `packages/kit/src/market.ts`). Whoever opens a pool names who may give it another program, or nobody, and then it keeps its own for good. A change also waits until everybody who has left has what is theirs, which anybody can bring about by collecting it for them. So nobody's way out is decided by a program they did not know. Whoever does nothing stays in, and nothing of theirs lapses. A pool without a limit can't be given another program, since its way out has no longest time. *The market is under no laws,* since its program is its owner's own and proved as Rust. A pool for which strangers' programs trade would hold its next laws in the same place as its next program.
+- *Where people have pooled money,* it waits as long as leaving takes at the most, and `noticeMs` on top. **A pool of the kit keeps its program for good,** since nobody can give a contract another one unless the ledger's rules give somebody that right, and the stock rules give it to nobody ([04 §6](04-PROGRAMS.md)). So nobody's way out is decided by a program they did not know. A better pool is a new one, and whoever likes it goes over. If rules give such a right, a pool has to show that everybody who has left has what is theirs before it holds. *The market is under no laws,* since its program is its owner's own and proved as Rust. A pool for which strangers' programs trade would hold its next laws in the same place as its next program.
 
 **The checker had a fault:** then `L + 1` checkers convict what it let in wrongly, and section 9 bounds the loss until then. The base laws hold in any case, so a faulty checker endangers what lies in things that rely on it, and no person's account.
 
@@ -372,7 +366,7 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 
 > How it gets built, in four parts: [28 §4](28-WHAT-IS-LEFT-TO-BUILD.md).
 
-*Decided by the owner on 2026-12-27. Not built. The setting, what it adds up to and the letting in are Chronolog's to build, for the programs of apps and contracts alike; the ledger's own (`crates/ledger/src/admission.rs`) goes then.*
+*Decided by the owner on 2026-12-27. Built in Chronolog: the letting in, one for the programs of apps and contracts alike; the ledger's own is gone. Not built: laws at the powers that a topic gives to what is below it.*
 
 **What a topic is made of** (decided by the owner on 2026-12-27, Chronolog's to build) has three parts:
 
@@ -382,7 +376,7 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 
 So a law always stands at a power, and one law holds for all powers: nobody passes on more than they have. What is *used* has to count for whoever passed it on as well, all the way up, as with the rights of an account (`crates/contracts/account`): else somebody with 100 a day passes on 100 a day to each of two, and all three together take 300. And an entry names the row of the power it goes by, so that nothing is searched and the size of a step still follows from its bytes ([07 §7.2](07-DISPUTES.md)).
 
-Today laws lie flat. A thing names one bundle of them or none, a ledger can't say "whatever is in here keeps at least this", and the proof is about the whole bundle, so nothing can be added to it.
+Today laws lie flat. A topic names the laws of its own program, a ledger can't say "whatever is in here keeps at least this", and the proof is about the whole bundle, so nothing can be added to it.
 
 **A law belongs to a power, and whoever has the power keeps the law.** A topic says for each power that it gives to what is below it which laws that takes: "whoever sends `trade` to the fund keeps this one". There are two kinds of power, to send the topic a certain command and to begin something at a place, so a law for everything below is the one for beginning there. Further down laws can be added, and none is taken away, as limits already go down in Chronolog. What a law may look like stays as in §4, and it never changes (§8).
 
@@ -433,7 +427,7 @@ It is the same law each time, word for word, so whoever rests on it need not kno
 - *It may count on this much and no more:* a child keeps its laws, or answers by its way out. A way out isn't checked against the laws (section 6). So for that case a proof has only the base laws, which hold for everybody.
 - *Resting goes one way, down.* What is below may rely on the base laws of the kernel (section 2), never on a law of the program above that relies on it in turn. Otherwise each could be right only because the other is. Down a tree there is no circle, so nothing has to be checked for that. What goes sideways, whose rows one reads and on whose way out one relies, still has to be (section 12).
 
-**A law about a branch belongs to the program at its top.** "No more than 1,000 a day leaves all of these together" is nothing that one of them can keep. The topic above keeps it with its gate ([04 §10](04-PROGRAMS.md)), and the law is about that program.
+**A law about a branch belongs to the program at its top.** "No more than 1,000 a day leaves all of these together" is nothing that one of them can keep. The topic above keeps it with its gate ([04 §6](04-PROGRAMS.md)), and the law is about that program.
 
 **More laws from above stop nobody.** They hold for whatever begins later, and for the next program of what is there. A thing that runs goes on under those it began with, and everybody sees which ones it hasn't. Whoever sets a law can have it hold for all from a day on: then what isn't proved by then is tested at each step, and if the law can't be tested, it answers only by its way out. That is said where the law is set, waits as every change of the rules does ([12 §4](12-CHANGING-THE-PROGRAM.md)), and never is the default.
 

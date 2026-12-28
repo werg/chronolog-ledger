@@ -1,9 +1,9 @@
 /** One replica of the benchmark's ledger, in a thread of its own: a member of the committee, or someone who only reads. */
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { fromHex, sha256, utf8, type LogIdentity } from '@chronolog-ledger/core'
-import { asset, keySigner, newOnce, pay, payAll, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
-import { historyOf, LEDGER_DOMAIN, loadLedgerProgram, openLedger, runMember, takeHistory, takeSeat, type DomainHistory, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
-import { genesisOf, give, tellNews } from '@chronolog-ledger/runtime/testing'
+import { asset, keySigner, newOnce, pay, payAll, type IntentPlan, type SignedEntry, type Signer } from '@chronolog-ledger/kit'
+import { historyOf, LEDGER_DOMAIN, loadLedgerPrograms, openLedger, runMember, takeHistory, takeSeat, type DomainHistory, type DomainLogGenesis, type LedgerSession } from '@chronolog-ledger/runtime'
+import { genesisOf, give, signed as signedBy, tellNews } from '@chronolog-ledger/runtime/testing'
 import { createLogIdentity, isSequencePolicy } from '@chronolog/peer-session'
 import { PeerFactLink } from '@chronolog/peer-session/testing'
 import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
@@ -39,14 +39,14 @@ export interface Status { readonly bound: boolean; readonly height: number; read
 
 const { genesis, authority, identity, orders, payers } = workerData as ReplicaData
 /** What outlasts the process: the replica, and what the member signed. */
-const store = new MemoryBytesStore(), signed = new MemoryBytesStore(), program = await loadLedgerProgram()
-const open = async (first: boolean) => openLedger({ genesis, identity, store, content: [program], ...(orders && { orderingKey: orders,
+const store = new MemoryBytesStore(), signed = new MemoryBytesStore(), programs = await loadLedgerPrograms()
+const open = async (first: boolean) => openLedger({ genesis, identity, store, content: [programs.rules, programs.book], ...(orders && { orderingKey: orders,
   signing: await ProtocolStepJournal.open({ store: signed, logId: genesis.logId, signer: orders.publicKeyHex, owner: 'bench', ...(first && { create: true as const }) }) }) })
 let ledger = await open(true)
 await give(ledger, authority)
-const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
+const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
 const signers = payers.map(keySigner), keys = signers.map(s => s.publicKey), coin = asset(ref, sha256(utf8('issuer')), { name: 'coin', supply: 'fixed' })
-const sign = (plan: IntentPlan, by: Signer) => signTransition(ref, { ...plan, once: { id: newOnce(), ...plan.once } }, [by])
+const sign = (plan: IntentPlan, by: Signer) => signedBy(ledger, { ...plan, once: { id: newOnce(), ...plan.once } }, [by])
 const stranger = (i: number) => sha256(utf8('account ' + i))
 const problem = (error: unknown) => { parentPort!.postMessage({ problem: String((error as Error)?.stack ?? error) }) }
 const now = () => performance.timeOrigin + performance.now()
@@ -100,7 +100,7 @@ async function serve() {
 }
 let leave: (() => Promise<void>) | undefined
 
-let ahead: LedgerTransition[] = [], written = 0
+let ahead: SignedEntry[] = [], written = 0
 const commands = {
   async link({ peer, port }: Extract<Command, { do: 'link' }>) {
     links.get(peer)?.abort()
@@ -129,7 +129,7 @@ const commands = {
   },
   async bind({ accounts }: Extract<Command, { do: 'bind' }>): Promise<DomainHistory> {
     const { resourceId } = coin
-    await ledger.bind(program, genesisOf({ assets: [coin], accounts: [
+    await ledger.bind(programs, genesisOf({ assets: [coin], accounts: [
       ...signers.map(s => ({ owner: s.principalId, resourceId, amount: 1_000_000n })),
       ...Array.from({ length: accounts - signers.length }, (_, i) => ({ owner: stranger(i), resourceId, amount: 1n }))] }))
     return (await historyOf(ledger.session, 'authority'))!
@@ -140,7 +140,7 @@ const commands = {
   async fill({ from, to }: Extract<Command, { do: 'fill' }>) {
     for (let i = from; i < to; i += 32) {
       const by = signers[i / 32 % signers.length | 0]!
-      const { factId, outcome } = await ledger.submit(sign(payAll(by.principalId, Array.from({ length: Math.min(32, to - i) }, (_, j) =>
+      const { factId, outcome } = await ledger.submit(await sign(payAll(by.principalId, Array.from({ length: Math.min(32, to - i) }, (_, j) =>
         ({ to: stranger(i + j), resourceId: coin.resourceId, amount: 1n }))), by), { commandId: 'fill-' + i, keys })
       if (outcome !== 'accepted') throw new Error('filling refused: ' + outcome)
       look([factId])
@@ -151,19 +151,20 @@ const commands = {
   /** Payments this replica will write, signed ahead: people sign on devices of their own. Returns what one took. */
   async sign({ from, count, step }: Extract<Command, { do: 'sign' }>) {
     const start = now()
-    ahead = Array.from({ length: count }, (_, i) => {
+    ahead = []
+    for (let i = 0; i < count; i++) {
       const n = from + i * step, by = signers[n % signers.length]!
-      return sign(pay({ from: by.principalId, to: stranger(n), resourceId: coin.resourceId, amount: 1n }), by)
-    })
+      ahead.push(await sign(pay({ from: by.principalId, to: stranger(n), resourceId: coin.resourceId, amount: 1n }), by))
+    }
     return (now() - start) / count
   },
   /** Write them, one each `everyMs` from `start` on, or with 0 one after another; returns once all are final here. */
   async pay({ start, everyMs }: Extract<Command, { do: 'pay' }>): Promise<Paid[]> {
     const paid: Paid[] = []
-    for (const [i, transition] of ahead.entries()) {
+    for (const [i, entry] of ahead.entries()) {
       const due = everyMs ? start + i * everyMs : Math.max(start, now())
       if (due > now()) await new Promise(resolve => setTimeout(resolve, due - now()))
-      const { factId, outcome } = await ledger.submit(transition, { commandId: `pay-${written++}`, keys })
+      const { factId, outcome } = await ledger.submit(entry, { commandId: `pay-${written++}`, keys })
       if (outcome !== 'accepted') throw new Error('payment refused: ' + outcome)
       paid.push({ factId, due, accepted: now() })
       look([factId])

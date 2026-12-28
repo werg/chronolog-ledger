@@ -4,35 +4,40 @@
  */
 import { AUTHORITY_DOMAIN, type WholeKey } from '@chronolog/peer-session'
 import { PeerFactLink } from '@chronolog/peer-session/testing'
-import { thingId, txId, type Bytes32, type GenesisForm } from '@chronolog-ledger/core'
-import { asset, byRight, escrow, ESCROW_RIGHTS, pay, type Asset, type IntentPlan, type LedgerId, type Signer, type Thing } from '@chronolog-ledger/kit'
+import type { Bytes32, GenesisForm } from '@chronolog-ledger/core'
+import { asset, begun, byRight, draw, escrow, ESCROW_RIGHTS, idOf, pay, signDrawn, type Asset, type IntentPlan, type LedgerId, type SignedEntry, type Signer, type Thing } from '@chronolog-ledger/kit'
 import { program } from '@chronolog-ledger/kit/testing'
 import { takeSeat, type Seat, type SeatOptions } from './committee.js'
-import type { LedgerSession, LedgerTransition, Write } from './ledger-session.js'
+import type { LedgerSession, Write } from './ledger-session.js'
 
+/** The deal of a plan, drawn up and signed for this ledger. `signers`: whoever else has to sign it. */
+export const signed = async (on: LedgerSession, plan: IntentPlan, signers: readonly Signer[] = []): Promise<SignedEntry> => {
+  const terms = await on.terms()
+  return signDrawn(terms, await draw(terms, plan, below => on.needs(below)), signers)
+}
 /** Enter what whoever has this replica agreed to unseen, as tests, demos and measurements do. An app shows it to them first (`Wallet`). */
-export const enter = (on: LedgerSession, transition: LedgerTransition, write: Omit<Write, 'approved'>) => on.submit(transition, { ...write, approved: txId(transition.intent.body) })
-/** The thing that begins with ask `i` of a transition. */
-export const beginning = ({ intent: { body } }: LedgerTransition, i = 0): Thing => ({ thing: thingId(txId(body), i), program: body.asks[i]!.program })
+export const enter = (on: LedgerSession, entry: SignedEntry, write: Omit<Write, 'approved'>) => on.submit(entry, { ...write, approved: idOf(entry) })
+/** The thing that begins with ask `i` of an entry. */
+export const beginning = (entry: SignedEntry, i = 0): Thing => ({ thing: begun(entry)[i]!, program: entry.deal.asks[i]!.program })
 
-/** What a test's ledger starts from, as a genesis. */
+/** What a test's ledger starts from. The programs that its people use go along with it: `bind({ ...programs, contracts }, genesisOf(start))`. */
 export interface Start {
-  readonly programs?: readonly Uint8Array[]
+  readonly contracts?: readonly Uint8Array[]
   readonly assets?: readonly Asset[]
   readonly accounts?: NonNullable<GenesisForm['accounts']>
 }
 /** What a genesis says of an asset; its id follows from this and the log. */
 const inGenesis = ({ definition: { issuerPrincipalId, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } }: Asset): NonNullable<GenesisForm['resources']>[number] =>
   ({ issuer: issuerPrincipalId, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest })
-export const genesisOf = ({ programs = [], assets = [], accounts = [] }: Start): GenesisForm => ({ programs, resources: assets.map(inGenesis), accounts })
+export const genesisOf = ({ assets = [], accounts = [] }: Start): GenesisForm => ({ resources: assets.map(inGenesis), accounts })
 
 /** The buyer's dollars, for so many purchases at 100, and what the two do with one: its money lies in an escrow (`escrow`) that knows the hash of what they agreed on. */
 export function purchase(ledger: LedgerId, buyer: Signer, seller: Signer, { purchases = 1, deadlineMs }: { readonly purchases?: number; readonly deadlineMs: bigint }) {
   const usd = asset(ledger, buyer.principalId, { name: 'TEST_USD', supply: 'fixed' }), price = { resourceId: usd.resourceId, amount: 100n }, account = program('account')
-  const paid = (at: Thing, who: Signer, right: Bytes32, to: Signer): IntentPlan => pay({ from: byRight(at, { signers: [who.principalId] }, usd.resourceId, [right]), to: to.principalId, ...price })
+  const paid = (at: Thing, who: Signer, right: Bytes32, to: Signer): IntentPlan => pay({ from: byRight(at, { signers: [who.principalId] }, usd.resourceId, right), to: to.principalId, ...price })
   return {
     usd, price, buyer, seller, deadlineMs, program: account.id,
-    start: { programs: [account.bytes], assets: [usd], accounts: [{ owner: buyer.principalId, resourceId: usd.resourceId, amount: price.amount * BigInt(purchases) }] } satisfies Start,
+    start: { contracts: [account.bytes], assets: [usd], accounts: [{ owner: buyer.principalId, resourceId: usd.resourceId, amount: price.amount * BigInt(purchases) }] } satisfies Start,
     lock: (document: Bytes32): IntentPlan => escrow(account.id, buyer.principalId, { buyer: buyer.principalId, seller: seller.principalId, ...price, deadlineMs, document }),
     /** The buyer lets the seller have it, until the deadline. */
     release: (at: Thing): IntentPlan => paid(at, buyer, ESCROW_RIGHTS.release, seller),

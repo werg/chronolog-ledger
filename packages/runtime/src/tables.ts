@@ -1,10 +1,7 @@
-import type { BatchChanges } from '@chronolog/peer-session'
+import type { BatchChanges, TakeChanges } from '@chronolog/peer-session'
 import {
-  asRecord, codec, decodeLedgerCbor, Definition, expectTag, LaidRow, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
+  asRecord, codec, decodeLedgerCbor, Definition, expectTag, fromHex, LaidRow, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
 } from '@chronolog-ledger/core'
-
-/** The form in which the ledger's program says what differs between two states (`crates/ledger/src/query.rs`). */
-export const LEDGER_ROWS = 'ledger/rows/1'
 
 /** Which things to find. A thing must match all that is given; nothing given is all of them. */
 export interface ThingFilter {
@@ -22,13 +19,13 @@ export interface RowFilter {
   readonly asset?: Bytes32
 }
 
-/** What a device has at hand by more than its place. Whoever knows the place asks the program (`LedgerSession.read`). */
-interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord; rows: LaidRow; state: Uint8Array }
+/** What a device has at hand by more than its place. Whoever knows the place asks the program (`LedgerSession.read`). `things`: the program of each. */
+interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord; rows: LaidRow; state: Uint8Array; things: Uint8Array }
 type Table = keyof Kept
-const bytes = (v: CborVal) => expectTag(v, 'bytes').value
-const READ: { readonly [T in Table]: (row: CborVal) => Kept[T] } = {
-  balances: v => codec.amount.read(v), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v), rows: v => LaidRow.read(v), state: bytes }
-const isKept = (table: string): table is Table => Object.hasOwn(READ, table)
+/** The money book's own tables, whose rows say themselves whose they are. */
+const READ: { readonly [T in Exclude<Table, 'state' | 'things'>]: (row: CborVal) => Kept[T] } = {
+  balances: v => codec.amount.read(v), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v), rows: v => LaidRow.read(v) }
+const isKept = (table: string): table is keyof typeof READ => Object.hasOwn(READ, table)
 /** `key`: the parts of the row's key, as a program of this interface gives them. */
 export interface Filed<T extends Table> { readonly key: readonly Uint8Array[]; readonly row: Kept[T] }
 interface Entry { readonly key: readonly Uint8Array[]; readonly row: unknown; readonly labels: readonly string[] }
@@ -47,7 +44,7 @@ export class LedgerTables<State> {
     /** The state now. */
     now(): State
     /** What differs between two states, from nothing if `from` is null. It throws where a part of one is not to be had. */
-    changes(from: State | null, to: State, take: (topic: string, part: BatchChanges) => void): Promise<void>
+    changes(from: State | null, to: State, take: TakeChanges): Promise<void>
     same(a: State, b: State): boolean
   }) {}
 
@@ -70,18 +67,18 @@ export class LedgerTables<State> {
   private async follow() {
     const from = this.at, to = this.source.now()
     if (from !== null && this.source.same(from, to)) return
-    const told: [topic: string, part: BatchChanges][] = []
+    const told: Parameters<TakeChanges>[] = []
     try {
-      await this.source.changes(from, to, (topic, part) => { told.push([topic, part]) })
+      await this.source.changes(from, to, (...part) => { told.push(part) })
     } catch (error) {
       if (from === null) throw error
       // This device no longer has all of the older one
       told.length = 0
-      await this.source.changes(null, to, (topic, part) => { told.push([topic, part]) })
+      await this.source.changes(null, to, (...part) => { told.push(part) })
       this.rows.clear()
       this.by.clear()
     }
-    for (const [topic, part] of told) this.take(topic, part)
+    for (const [topic, part, by] of told) if (by) this.takeState(topic, part, by); else this.take(topic, part)
     this.at = to
   }
 
@@ -91,17 +88,33 @@ export class LedgerTables<State> {
     for (const { table, key, value, labels } of rows) {
       if (!isKept(table)) continue
       const name = `${table}/${toHex(key)}`
-      this.drop(name)
-      if (!value) continue
+      if (!value) { this.drop(name); continue }
       const said = asRecord(decodeLedgerCbor(value, MAX_CBOR_BYTES))
       const parts = expectTag(said.key!, 'array').items.flatMap(k => k.tag === 'bytes' ? [k.value] : [])
-      const entry: Entry = { key: parts, row: READ[table](said.row!), labels: [table, `${table}/id/${toHex(parts.at(-1)!)}`, ...[...labels].flatMap(([label, ids]) => ids.map(id => `${table}/${label}/${toHex(id)}`))] }
-      this.rows.set(name, entry)
-      for (const l of entry.labels) { const s = this.by.get(l); if (s) s.add(name); else this.by.set(l, new Set([name])) }
+      this.put(name, parts, READ[table](said.row!), [table, `${table}/id/${toHex(parts.at(-1)!)}`, ...labelled(table, labels)])
     }
+  }
+  /** What a contract says of its own topic. Its parts keep what is theirs to themselves. */
+  private takeState(topic: string, { emptied, rows }: BatchChanges, by: { readonly topic: string; readonly program: string }) {
+    const of = topic.slice(topic.lastIndexOf('/') + 1), thing = fromHex(of)
+    if (by.topic !== topic || !topic.endsWith(`thing/${of}`)) return
+    if (emptied.length) for (const name of [...this.by.get(`state/thing/${of}`) ?? []]) this.drop(name)
+    const program = fromHex(by.program)
+    this.put(`things/${of}`, [thing], program, ['things', `things/thing/${of}`, `things/program/${by.program}`])
+    for (const { key, value, labels } of rows) {
+      const name = `state/${of}/${toHex(key)}`
+      if (value) this.put(name, [thing, key], value, ['state', `state/thing/${of}`, ...labelled('state', labels)])
+      else this.drop(name)
+    }
+  }
+  private put(name: string, key: readonly Uint8Array[], row: unknown, labels: readonly string[]) {
+    this.drop(name)
+    this.rows.set(name, { key, row, labels })
+    for (const l of labels) { const s = this.by.get(l); if (s) s.add(name); else this.by.set(l, new Set([name])) }
   }
   private drop(name: string) {
     for (const l of this.rows.get(name)?.labels ?? []) { const s = this.by.get(l)!; s.delete(name); if (!s.size) this.by.delete(l) }
     this.rows.delete(name)
   }
 }
+const labelled = (table: string, labels: BatchChanges['rows'][number]['labels']): string[] => [...labels].flatMap(([label, ids]) => ids.map(id => `${table}/${label}/${toHex(id)}`))

@@ -8,9 +8,9 @@
 import { stepBytes, type Path } from '@chronolog/peer-session/canonical'
 import { checkedRows, approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import {
-  assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Goes, type Laying, type Named, type RowTerms,
+  assetId, Deal, equalBytes, LaidRow, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8, type Goes, type Laying, type Named, type RowTerms,
 } from '@chronolog-ledger/core'
-import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
+import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, toSign, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
 import { rowPath, TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
@@ -36,7 +36,7 @@ const WHY_NOT: Record<Concern['kind'], string> = {
 }
 
 /** What signing this does to `who`, in words. It throws `NotShown` for whatever it can't explain. */
-export function describe(body: IntentBody, who: Uint8Array, accountPrograms: readonly Uint8Array[], look: Lookup): ShownWrite & { readonly yes: string } {
+export function describe({ deal, own }: Signable, who: Uint8Array, accountPrograms: readonly Uint8Array[], look: Lookup): ShownWrite & { readonly yes: string } {
   const seen = new Map<string, AssetNamed>(), isItsName = ({ name, definition: d }: AssetNamed) => name !== undefined && !LOOKS_LIKE_OURS.test(name) && equalBytes(sha256(utf8(name)), d.metadataDigest)
   const asset = (id: Uint8Array): AssetNamed => { const key = toHex(id), a = seen.get(key) ?? look.asset(key); seen.set(key, a); return a }
   // Two assets can have one name, so each gets a number that its own lines below have too
@@ -49,29 +49,28 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
       fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}${a.definition.freezer === null ? '' : `. ${person(a.definition.freezer)} can freeze what others have of it`}`)
       if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
     }
-    fact('Ledger', `${toHex(body.logId)}/${body.domainId}`)
+    fact('Ledger', `${toHex(deal.logId)}/${deal.domainId}`)
   }
-  if (!body.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
+  if (!deal.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
-  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, rules: _rules, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows, freezes: _freezes, holders: _holders,
-    statements, programs, admissions, ...unknown } = body
+  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows, statements, ...unknown } = deal
+  const { book: _book, rules: _rules, freezes: _freezes, holders: _holders, ...unknownToo } = own
   unknown satisfies Record<string, never>
-  if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
+  unknownToo satisfies Record<string, never>
+  if (statements.length > 0 || deal.asks.some(a => a.brings !== null)) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
-  for (const ask of body.asks) {
+  for (const ask of deal.asks) {
     // The same for each part of an ask. What it may do at most (`fuel`, `reads`, `pays`, `lays`, `maxGives`) only holds its program back
-    const { thing: _thing, program, laws, nextLaws, instead, input: _input, fuel: _fuel, reads: _reads, pays: _pays, lays: _lays, maxGives: _maxGives, forSigners, ...more } = ask
+    const { thing: _thing, program, input: _input, brings: _brings, fuel: _fuel, reads: _reads, pays: _pays, lays: _lays, maxGives: _maxGives, forSigners, ...more } = ask
     more satisfies Record<string, never>
     const speaksHere = forSigners === null || forSigners.some(s => equalBytes(s, who))
     if (!speaksHere) continue
     if (!isAccount(program)) throw new NotShown(WHY_NOT['unknown-program'])
-    // (what stands in an account whose program was convicted was written by that one, and this window knows neither it nor the way out)
-    if (laws !== null || nextLaws !== null || instead !== null) throw new NotShown('It puts an account under laws that this window can\'t show, so it can\'t be approved here.')
   }
   // Every account to which this signature speaks may act on it, whether or not the page says it is theirs.
   // Asks whose `forSigners` explicitly excludes `who` never see `who` in `Question.signers` (`signature_scope_isolated`).
-  const accounts = body.asks.flatMap(a => (a.thing && (a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)))) ? [a.thing] : [])
-  const review = reviewIntent(body, [who, ...accounts], { row: id => look.row(toHex(id)), isAccount })
+  const accounts = deal.asks.flatMap(a => (a.thing && (a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)))) ? [a.thing] : [])
+  const review = reviewIntent({ deal, own }, [who, ...accounts], { row: id => look.row(toHex(id)), isAccount })
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
   if (review.asks.some(a => a.speaksToMe && a.wish === null)) throw new NotShown(WHY_NOT['unknown-program'])
@@ -130,7 +129,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
       case 'propose': fact('Proposes other rules', ''); ruled(w.rules); break
       case 'stop': fact('Stops a change', 'the one that waits'); break
       case 'finish': fact('Finishes a change', 'the one that waited'); break
-      case 'change': if (w.becomes !== null) throw new NotShown('It gives the account another program, which this window can\'t show.'); break
+      case 'change': break
     }
   }
 
@@ -148,26 +147,27 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   for (const l of lays) fact(!isMe(l.owner) ? `Set aside for ${person(l.owner)}` : isMe(l.from) ? 'You set aside' : 'Laid for you, under terms', `${sum(l)}: ${laid(l.laid, l.from === null ? 'the asset itself' : person(l.from), l.resourceId)}`)
   for (const s of makes) fact('Makes', sum(s))
   for (const s of destroys) fact('Destroys', sum(s))
-  for (const d of body.definitions) {
+  for (const d of deal.definitions) {
     const id = assetId(d)
     fact('Defines', `${label(id)}, ${d.mintedBy === 'nobody' ? 'never more than is made here' : 'its issuer can make more'}${d.maxSupply === null ? '' : `, at most ${formatAmount(d.maxSupply, d.displayDecimals)}`}`)
   }
-  for (const f of body.freezes) fact(f.freeze ? 'Freezes' : 'Releases', `what ${person(f.owner)} ${isMe(f.owner) ? 'have' : 'has'} of ${label(f.unit ? unitAsset(f.resourceId, f.unit) : f.resourceId)}. The reason is the text with the hash ${toHex(f.reason)}`)
+  for (const f of review.freezes) fact(f.freeze ? 'Freezes' : 'Releases', `what ${person(f.owner)} ${isMe(f.owner) ? 'have' : 'has'} of ${label(f.unit ? unitAsset(f.resourceId, f.unit) : f.resourceId)}. The reason is the text with the hash ${toHex(f.reason)}`)
   for (const { thing, begins, wish, speaksToMe } of asks) {
     if (!speaksToMe) { fact('Other account (not signed by you)', toHex(thing)); continue }
     fact(begins ? 'Begins the account' : 'In the account', toHex(thing)); wished(wish!)
   }
-  const others = body.signers.filter(s => !equalBytes(s, who))
+  const others = deal.signers.filter(s => !equalBytes(s, who))
   if (others.length > 0) fact('Signs too', others.map(toHex).join(', '))
-  if (body.validFromMs !== null) fact('Not before', timeText(body.validFromMs))
-  if (body.validUntilMs !== null) fact('Until', timeText(body.validUntilMs))
-  if (body.rules !== null) fact('If the rules of the ledger change', 'this counts no more')
+  if (deal.validFromMs !== null) fact('Not before', timeText(deal.validFromMs))
+  if (deal.validUntilMs !== null) fact('Until', timeText(deal.validUntilMs))
+  if (review.book) fact('Announces', 'the money book that the rules of the ledger name. It takes the place of the one that stands now')
+  if (review.rules !== null) fact('If the rules of the ledger change', 'this counts no more')
   ends(person)
 
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
   const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
   const plain = only && lines.length === 1 && lays.length === 0 && (asks.length === 0 ? isMe(only.from) : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.thing) && justPays(asks[0]!.wish))
-  const yes = plain ? `Pay ${sum(only)}` : lines.length + body.freezes.length > 0 ? 'Sign this transaction' : 'Change the account'
+  const yes = plain ? `Pay ${sum(only)}` : lines.length + review.freezes.length > 0 || review.book ? 'Sign this transaction' : 'Change the account'
   return { title: `${yes}?`, yes, facts, words, warnings }
 }
 function textOf(bytes: Uint8Array): string {
@@ -182,28 +182,28 @@ const unreadable = () => new NotShown('The page asks for something that can\'t b
 export const transactionKind = (accountPrograms: readonly Uint8Array[]): ApprovalKind => ({
   kind: TRANSACTION,
   async show({ of }) {
-    const { creator, who: asked, body: bytes, assets: given, rows, names = {} } = (of ?? {}) as TransactionAsked
-    if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(bytes instanceof Uint8Array) || !Array.isArray(given)) throw unreadable()
+    const { creator, who: asked, deal: dealBytes, own: ownBytes, assets: given, rows, names = {} } = (of ?? {}) as TransactionAsked
+    if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(dealBytes instanceof Uint8Array) || !(ownBytes instanceof Uint8Array) || !Array.isArray(given)) throw unreadable()
     // Copies: what is shown is what is signed, whatever the page still holds
     const who = Uint8Array.from(asked)
-    let body: IntentBody, assets: Map<string, AssetNamed>
+    let what: Signable, assets: Map<string, AssetNamed>
     try {
-      body = IntentBody.decode(Uint8Array.from(bytes))
+      what = { deal: Deal.decode(Uint8Array.from(dealBytes)), own: Own.decode(Uint8Array.from(ownBytes)) }
       assets = new Map((structuredClone(given) as AssetNamed[]).map(a => {
         if (a.name !== undefined && typeof a.name !== 'string') throw unreadable()
         return [idOf(a), a]
       }))
     } catch { throw unreadable() }
-    const log = toHex(body.logId), laid = new Map<string, unknown>()
-    if (rows !== null) for (const { path, found, value } of checkedRows(rows, log, body.domainId).rows) if (found !== false) laid.set(pathName(path), value)
-    const shown = describe(body, who, accountPrograms, {
+    const { logId, domainId } = what.deal, log = toHex(logId), laid = new Map<string, unknown>()
+    if (rows !== null) for (const { path, found, value } of checkedRows(rows, log, domainId).rows) if (found !== false) laid.set(pathName(path), value)
+    const shown = describe(what, who, accountPrograms, {
       asset(id) {
         const a = assets.get(id)
         if (!a) throw new NotShown('The page doesn\'t say which asset this is about.')
         return a
       },
       row(id) {
-        const value = laid.get(pathName(rowPath(body.domainId, id)))
+        const value = laid.get(pathName(rowPath(domainId, id)))
         if (!(value instanceof Uint8Array)) throw new NotShown(WHY_NOT['unknown-row'])
         return LaidRow.decode(value)
       },
@@ -216,7 +216,7 @@ export const transactionKind = (accountPrograms: readonly Uint8Array[]): Approva
         try {
           if (!equalBytes(principalId(publicKey), who)) throw new NotShown('This is another passkey than the one the page asks for. Nothing was signed.')
           const signer = keySigner({ publicKey, signingSeed: seed })
-          return { answer: { publicKey, signature: signer.sign(sigPayload(body.logId, body.domainId, txId(body))) } satisfies Approved }
+          return { answer: { publicKey, signature: signer.sign(toSign(what)) } satisfies Approved }
         } finally { seed.fill(0) }
       },
     }

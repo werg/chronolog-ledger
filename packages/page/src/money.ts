@@ -2,7 +2,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { fromHex, GenesisName, principalId, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { asset } from '@chronolog-ledger/kit'
-import { LEDGER_DOMAIN, LedgerSession } from '@chronolog-ledger/runtime/page'
+import { LEDGER_DOMAIN, LedgerSession, type LedgerPrograms } from '@chronolog-ledger/runtime/page'
 import { isBound } from '@chronolog/ui/bind'
 import { ofTopic, together, type MakeWorld } from '@chronolog/ui/device'
 import { ownerOf, type Members, type OwnedPage, type OwnerCommand } from '@chronolog/ui/owner'
@@ -15,8 +15,8 @@ export interface MoneyAbout {
   readonly currency: string
   /** The topic that says who is paid at which key (`formal/pay/People.lean`). */
   readonly topic: string
-  /** The ledger's program, which only the device that begins it needs. */
-  readonly program: (app: LogApplicationSession) => Promise<Uint8Array>
+  /** The ledger's rules and its money book, which only the device that begins it needs. */
+  readonly programs: (app: LogApplicationSession) => Promise<LedgerPrograms>
   /** The program of the accounts out of which a device pays up to so much a day (`account.wasm`), by its id, and for the device that begins the ledger. */
   readonly accounts: { readonly id: Uint8Array; readonly program: (app: LogApplicationSession) => Promise<Uint8Array> }
   readonly members: Members
@@ -30,7 +30,7 @@ export const currencyOf = (app: LogApplicationSession, name: string): Uint8Array
 interface Person { readonly who: string; readonly key: string; readonly name: string }
 const peopleOf = async (app: LogApplicationSession, topic: string): Promise<readonly Person[]> => (await app.query<{ readonly people: readonly Person[] }>(topic, null)).people
 
-export const ofMoney = ({ currency, topic, program, accounts, members, page }: MoneyAbout, passkey?: Passkey): MakeWorld<WorkerContext> => {
+export const ofMoney = ({ currency, topic, programs, accounts, members, page }: MoneyAbout, passkey?: Passkey): MakeWorld<WorkerContext> => {
   const mine = ({ identity }: WorkerContext): string => { const key = passkey ? passkey.key : identity.publicKey; return key ? toHex(principalId(key)) : '' }
   const ledger = ofPocket(async app => isBound(app, topic) ? { currency: { name: currency, asset: currencyOf(app, currency) }, people: (await peopleOf(app, topic)).map(({ key, name }) => ({ key: fromHex(key), name })) } : null, accounts.id, passkey, { early: true })
   const people: MakeWorld<WorkerContext> = async (context, later) => {
@@ -51,8 +51,7 @@ export const ofMoney = ({ currency, topic, program, accounts, members, page }: M
         const { to, much, currency: name } = it
         if (ledger.binding) return 'This page has its money already'
         const digest = sha256(utf8(name))
-        await ledger.bind(await program(app), {
-          programs: [await accounts.program(app)],
+        await ledger.bind({ ...await programs(app), contracts: [await accounts.program(app)] }, {
           resources: [{ kind: 'fungible', displayDecimals: 2, maxSupply: null, mintedBy: 'nobody', issuer: GenesisName.creator, salt: digest, metadataDigest: digest }],
           accounts: [{ owner: fromHex(to), resourceId: GenesisName.resource(0), amount: BigInt(much) }],
         })

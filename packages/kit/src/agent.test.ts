@@ -41,7 +41,6 @@ function setup(initial = 1_000n) {
   const tmp = new TestLedger(signers)
   const usd = tmp.asset(owner, 'usd')
   const l = new TestLedger(signers, {
-    programs: [agentProg.bytes, accountProg.bytes],
     assets: [usd],
     accounts: [
       { owner: O, resourceId: usd.resourceId, amount: 5_000n },
@@ -339,7 +338,7 @@ describe('agent treasury contract (Spec 22)', () => {
     const boardAgentAt: Thing = { thing: boardAgent!, program: agentProg.id }
     // Single board member cannot kill-switch
     expect(l.outcome(killAgent(boardAgentAt, usd.resourceId, { accounts: [acting(boardAt, { signers: [O] })] }, board!)))
-      .toBe('ask:no(3)')
+      .toBe('no:3')
     // 2-of-2 board kills and drains all 300 back to the board account
     l.apply(killAgent(boardAgentAt, usd.resourceId, { accounts: [acting(boardAt, { signers: [O, V] })] }, board!))
     expect(l.balance(board!, usd)).toBe(300n)

@@ -37,7 +37,7 @@ So three things are always decided apart: **which entries count** (the domain's 
 | **Run the record** | One file, and the log's id | The same, without ever having been a member | `exportRecord`, `replayRecord` |
 | **Start from a checkpoint** | The checkpoint and what came after it | The owner or admin who signed it, for everything before it | `exportCheckpoint`, `installLedgerCheckpoint` |
 | **Take the signers' word** | A row with the way to it, and the votes under the state (`showRows`) | As many of that log's signers as the reader asks for, wherever their keys come from | Chronolog's `checkShown`, `LedgerSession.setSource` |
-| **Have a step shown** | The claim, and the nodes that one step reads | That one person looks and asks in time | [Spec 07](07-DISPUTES.md), `crates/ledger/src/judge.rs` |
+| **Have a step shown** | The claim, and the nodes that one step reads | That one person looks and asks in time | [Spec 07](07-DISPUTES.md), `crates/contracts/watch/src/judge.rs` |
 
 **The record** (`packages/runtime/src/record.ts`) is the genesis, every signed entry of the ledger and of the log's authority, and what makes them final. Nothing in it is believed. The genesis must be the one the log's id names; signatures, roles and finality are checked as in any replica; and every transaction is run again by the rules the reader has. It comes to the final state itself, so whoever ran the record can tell whether a state somebody signed is the true one.
 
@@ -69,7 +69,7 @@ Until 2026-12-23 this page described `ClaimBundle`, `VerifiedClaim`, `Acceptance
 | Let evidence run out | The program is told the time of the state and compares |
 | Open the ledger's root in a checkpoint | `showRows` on a signed checkpoint: the way from its root to any row (`examples/committee-demo`) |
 | Check a final cut offline | Chronolog's own `verifyFinalityCertificate` |
-| Run one transition over its witness (`verifyStep`) | Chronolog's `judge` runs the ledger's module over the step's evidence; `judge.rs` says what home makes of the verdict |
+| Run one transition over its witness (`verifyStep`) | Chronolog's `judge` runs the ledger's money book over the step's evidence; the contract `watch` says what comes of the verdict |
 | Bind a proof of a step to its effects | The step's claim commits to its outcome and root ([Spec 07 §3.1](07-DISPUTES.md)) |
 | Register a proof system | An entry of the kind `proof` in Chronolog's registry. What gets proven, and how cheaply, is Chronolog's `docs/PROOFS_BY_DESIGN.md` |
 | Combine conditions into a policy ("this committee or a proof, and no older than…") | A contract's program, which can say anything a policy could |

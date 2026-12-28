@@ -1,6 +1,6 @@
 import { afterEach } from 'vitest'
-import { asset, keySigner, pay, signTransition, type LedgerTerms } from '@chronolog-ledger/kit'
-import { fromHex, onceId, toHex, type GenesisForm, type LedgerConfig, type LogIdentity } from '@chronolog-ledger/core'
+import { asset, keySigner, pay, type LedgerId } from '@chronolog-ledger/kit'
+import { fromHex, onceId, toHex, type GenesisForm, type LogIdentity } from '@chronolog-ledger/core'
 import { encodeKernelCbor, notaryPolicy, type LogSession, type SequencePolicy } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 type ShowRow = Parameters<LogSession['showRows']>[2][number]
@@ -8,10 +8,10 @@ type ShowRowsOptions = Parameters<LogSession['showRows']>[3]
 import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
-  admitAs, agreed, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, openLedger, type LedgerProfile, type LedgerSession, type Orderer,
+  admitAs, agreed, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerPrograms, openLedger, type LedgerProfile, type LedgerSession, type Orderer, type RulesForm,
 } from './index.js'
 import { historyOf, takeHistory } from './history.js'
-import { enter, genesisOf, give, LedgerNetwork, ManualClock } from './testing.js'
+import { enter, genesisOf, give, LedgerNetwork, ManualClock, signed, type Start } from './testing.js'
 
 export type Identity = LogIdentity
 /** Somebody with a device, and the key they order with if the log names them for that. */
@@ -66,11 +66,11 @@ export async function openLog(kind: Kind, more = 0, startMs = 1_000_000) {
   for (const who of rest) others.push(await open(who))
   const m = others.slice(0, kind.members), logId = fromHex(genesis.logId)
   await give(a, entries)
-  const ref: LedgerTerms = { logId, domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
+  const ref: LedgerId = { logId, domainId: LEDGER_DOMAIN }
   clock.t += 10
   /** Bind the ledger, link everyone and seat the committee (or only `seats` of it). What its voters decide holds at once unless `noticeMs` says otherwise. */
-  const start = async (form: GenesisForm = {}, seats = m, config: Partial<LedgerConfig> = {}, noticeMs: number | undefined = 0) => {
-    await a.bind(await loadLedgerProgram(), form, config, { noticeMs })
+  const start = async (form: GenesisForm = {}, seats = m, config: RulesForm = {}, noticeMs: number | undefined = 0, contracts: NonNullable<Start['contracts']> = []) => {
+    await a.bind({ ...await loadLedgerPrograms(), contracts }, form, config, { noticeMs })
     net.linkAll(a, b, ...others)
     await net.exchange()
     if (kind.seats) for (const r of seats) await net.seat(r)
@@ -98,7 +98,7 @@ export async function setup(kind: Kind, seats?: (m: readonly LedgerSession[]) =>
   /** Alice pays `amount` to `payee`, written on the replica `on`. One with a date of its own is never written again under another. */
   const send = async (on: LedgerSession, amount: bigint, payee = to.principalId, authorTimeMs?: number) => {
     clock.t++
-    return enter(on, signTransition({ ...ref, author: on.author }, { ...pay({ from: from.principalId, to: payee, resourceId: coin.resourceId, amount }), once: { id: onceNo(++count) } }, [from]), { commandId: `pay-${count}`, ...(authorTimeMs === undefined ? {} : { authorTimeMs }) })
+    return enter(on, await signed(on, { ...pay({ from: from.principalId, to: payee, resourceId: coin.resourceId, amount }), once: { id: onceNo(++count) } }, [from]), { commandId: `pay-${count}`, ...(authorTimeMs === undefined ? {} : { authorTimeMs }) })
   }
   const balance = async (on: LedgerSession, who: Uint8Array) => (await on.balances(who)).get(toHex(coin.resourceId)) ?? 0n
   /** What a replica says of entries. */
@@ -120,7 +120,7 @@ export async function showFrom(
   return source.session.showRows({ domain: source.domain, votes: signed.flatMap(c => c.votes) }, bundle.base, rows, options)
 }
 
-/** An `once` for a test's transition `n`, good for ever. */
+/** An `once` for a test's deal `n`, good for ever. */
 export const onceNo = (n: number): Uint8Array => { const rest = new Uint8Array(28); new DataView(rest.buffer).setUint32(24, n); return onceId(null, rest) }
 
 const sequence = (r: LedgerSession) => r.session.finality(r.domain).sequence!

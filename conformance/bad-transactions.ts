@@ -1,24 +1,22 @@
-import { codec, contentRef, Evidence, FINDING, Finding, sha256, stepInputHash, stepsRoot, TransitionIntent, utf8, type Claim, type RowTerms, type SignedStatement, type StepLeaf } from '@chronolog-ledger/core'
+import { codec, sha256, utf8, type RowTerms } from '@chronolog-ledger/core'
 import { signStatement, type Taking } from '@chronolog-ledger/kit'
-
-import { alice, answer, bob, bySort, coin, encode, fixed, give, has, LEDGER, makeUnit, obedient, Scenario, shownRows, SIGNERS, tell, times, type Draft, type Plan, type StepOptions } from './ledger-fixtures.js'
-import { EMPTY_MODULE, nothing } from './ledger-scenarios.js'
+import { alice, answer, bob, bySort, coin, encode, fixed, give, has, LEDGER, makeUnit, obedient, Scenario, shownRows, SIGNERS, tell, times, type Keeps, type Plan, type StepOptions } from './ledger-fixtures.js'
+import { NO_PROGRAM, nothing } from './ledger-scenarios.js'
 
 /**
- * Transactions that nobody would send, made to take a replica as much as it can for what they count: each at its limit in one thing. What they come to
+ * Entries that nobody would send, made to take a replica as much as it can for what they count: each at its limit in one thing. What they come to
  * is beside the point, but every engine must agree on it. Whoever finds one that takes more for what it counts puts it here, and `work.test.ts` says
- * what that asks for. What a thing's program does is metered apart, so here one only makes the rules read and write much.
+ * what that asks for. What a contract does is metered apart, so here one only makes the rules and the book read and write much.
  */
-const MAX_FUEL = 200_000n
 const ids = (name: string, n: number) => times(n, i => sha256(utf8(name + ' ' + i))).sort(bySort)
 /** Ids that differ only at their ends. */
 const close = (n: number, b = 9) => times(n, i => { const x = fixed(b); new DataView(x.buffer).setUint32(28, i); return x })
-type Edit = (b: Draft) => void
+type Edit = NonNullable<StepOptions['edit']>
 const branched = (s: Scenario) => (name: string, plan: Plan, o: StepOptions | Edit = {}) => { const b = s.branch(name); b.run(name, plan, null, typeof o === 'function' ? { edit: o } : o); return b }
 
 // ---- Accounts and supplies ----
 function accounts(): Scenario[] {
-  const money = times(16, i => coin(alice, 'money ' + i)), art = times(16, i => coin(alice, 'art ' + i, { kind: 'non-fungible' })), s = new Scenario('accounts', { assets: [...money, ...art], accounts: [alice, bob].flatMap(p => money.map(d => has(p, d, 100n))) }, { maxFuel: MAX_FUEL })
+  const money = times(16, i => coin(alice, 'money ' + i)), art = times(16, i => coin(alice, 'art ' + i, { kind: 'non-fungible' })), s = new Scenario('accounts', { assets: [...money, ...art], accounts: [alice, bob].flatMap(p => money.map(d => has(p, d, 100n))) })
   const at = branched(s)
   return [
     at('nothing at all', nothing), at('everybody signs', { signers: SIGNERS.map(x => x.principalId) }),
@@ -32,7 +30,7 @@ function accounts(): Scenario[] {
 /** Deals (Spec 17 §2) of as many takes, and with terms as long, as there may be. */
 function deals(): Scenario[] {
   const money = times(16, i => coin(alice, 'money ' + i)), accounts = [alice, bob].flatMap(s => money.map(d => has(s, d, 10n ** 30n)))
-  const s = new Scenario('deals', { assets: money, accounts }, { maxFuel: MAX_FUEL })
+  const s = new Scenario('deals', { assets: money, accounts })
   const long = (of: Uint8Array, least: bigint): RowTerms => ({ by: { kind: 'one', principalId: alice.principalId }, of, per: 2n ** 127n, from: 0n, only: { kind: 'one', principalId: alice.principalId }, bound: true, least, until: { kind: 'day', number: 2n ** 64n - 1n } })
   // Each form differs from the others only at its end, so that telling them apart takes all of it
   const form = (i: number) => long(money[0]!.resourceId, 2n ** 100n + BigInt(i)), of = (i: number) => money[i % 16]!.resourceId
@@ -57,15 +55,13 @@ function deals(): Scenario[] {
 // ---- Things ----
 function things(): Scenario[] {
   const all = ids('thing', 16), keys = times(16, i => Uint8Array.from([...new Uint8Array(63).fill(7), i])), money = times(4, i => coin(alice, 'money ' + i)), full = new Uint8Array(4096).fill(9)
-  const s = new Scenario('things', { programs: [obedient.bytes], assets: money, things: all.map(thing => ({ thing, program: obedient.id, state: keys.slice(0, 4).map(key => [key, full] as const) })), accounts: all.flatMap(t => money.map(m => has(t, m, 100n))) },
-    { maxFuel: MAX_FUEL, programs: 'open' })
-  const at = branched(s), some = (n: number) => all.slice(0, n), reads = keys.slice(0, 4), long = new Uint8Array(16 << 10), statement = (n: number) => signStatement(LEDGER, fixed(n), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)
+  const s = new Scenario('things', { assets: money, things: all.map(thing => ({ thing, program: obedient.id, state: keys.slice(0, 4).map(key => [key, full] as const) })), accounts: all.flatMap(t => money.map(m => has(t, m, 100n))) })
+  const at = branched(s), some = (n: number) => all.slice(0, n), reads = (i: number) => keys.slice(0, 4).map(key => ({ at: all[(i + 1) % 16]!, key })), keeps: Keeps = keys.slice(0, 4).map(key => [key, full.slice(0, 4000)]), long = new Uint8Array(16 << 10), statement = (n: number) => signStatement(LEDGER, fixed(n), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)
   const terms: RowTerms = { by: { kind: 'one', principalId: alice.principalId }, of: money[0]!.resourceId, per: 2n ** 127n, from: 0n, only: null, bound: true, least: 1n, until: { kind: 'day', number: 9n } }
-  const module = (n: number, size: number) => { const b = new Uint8Array(size); b.set(EMPTY_MODULE); b.fill(n, 8); return b }
   return [
     at('16 asked', { asks: some(16).map(t => tell(t)) }),
-    at('16 asked that each show 4 full rows', { asks: some(16).map(t => tell(t, {}, { reads })) }),
-    at('16 asked that each write 4 rows of 4,000 bytes', { asks: some(16).map(t => tell(t, { state: reads.map((_, at) => ({ at, value: full.slice(0, 4000) })) }, { reads })) }),
+    at('16 asked that are each told 4 full rows of another', { asks: some(16).map((t, i) => tell(t, {}, { reads: reads(i) })) }),
+    at('16 asked that each write 4 rows of 4,000 bytes', { asks: some(16).map(t => tell(t, {}, { keeps })) }),
     at('16 asked, each told 16 KiB', { asks: some(16).map(t => tell(t, {}, { input: long })) }),
     at('16 asked beside 16 statements', { asks: some(16).map(t => tell(t)), statements: times(16, statement) }),
     at('16 asked beside 32 takes with terms', { asks: some(16).map(t => tell(t)), takes: times(32, i => give(tell(all[i % 16]!), money[i >> 4]!, 1n, all[i % 16]!, { laid: { terms, form: terms } })) }),
@@ -76,38 +72,27 @@ function things(): Scenario[] {
     ...[[16, 64, 20], [2, 64, 1_100], [1, 40, 4_096], [16, 0, 0]].map(([parts, rows, size]) =>
       at(`16 asked, each shown ${parts} times ${rows} rows of ${size} bytes`, { asks: some(16).map(t => tell(t)), shown: times(parts!, i => shownRows(rows!, size!, i)) })),
     at('1,024 rows of another log for nobody', { ...nothing, shown: times(16, i => shownRows(64, 200, i)) }),
-    at('1,024 rows of another log, and nothing said of them', { asks: some(16).map(t => tell(t)), shown: times(16, i => shownRows(64, 200, i)), shows: 0 }),
-    at('16 that say nothing', { asks: some(16).map(t => tell(t, {}, { input: EMPTY_MODULE })) }),
-    at('16 of a program that is none here', { ...nothing, asks: times(16, () => ({ ...tell(null), program: fixed(3) })) }),
-    at('4 programs of 256 KiB', { ...nothing, programs: times(4, n => module(n, 200 << 10)) }),
-    at('a new program that 16 things have at once', { ...nothing, programs: [module(1, 256 << 10)], asks: times(16, () => ({ ...tell(null), program: contentRef(module(1, 256 << 10)) })) }),
+    at('16 that say nothing', { asks: some(16).map(t => tell(t, {}, { input: Uint8Array.of(0) })) }),
+    at('16 of a program that nobody has', { ...nothing, asks: times(16, () => ({ ...tell(null), program: NO_PROGRAM })) }),
+    at('16 asked that each bring 60 KiB', { asks: some(16).map((t, i) => tell(t, {}, { brings: new Uint8Array(60 << 10).fill(i) })) }),
   ]
 }
 
 // ---- Bytes ----
 function bytes(): Scenario[] {
-  const s = new Scenario('bytes', {}, { maxFuel: MAX_FUEL }), MIB = 1 << 20, at = branched(s)
-  const finding = (f: Finding): SignedStatement => ({ core: { ...LEDGER, typeId: FINDING, signers: [], payload: Finding.encode(f) }, signatures: [] })
-  const claim = (count: bigint, root: Uint8Array): Claim => ({ rules: fixed(1), from: fixed(2), fromMs: 0n, to: fixed(3), toMs: 0n, throughMs: 0n, count, steps: root })
-  const show = (name: string, f: Finding, evidence: Uint8Array) => at(name, { ...nothing, statements: [finding(f)] }, { evidence: [evidence] })
-  const leaves = times(MIB / 110 | 0, i => ({ input: utf8(String(i)), after: fixed(i % 256), clockMs: 0n, keysHash: null })), data = Evidence.encode({ kind: 'data', steps: leaves })
-  const root = stepsRoot(leaves.map((l): StepLeaf => ({ ...l, input: stepInputHash(l.input) })))
-  const spoiled = data.slice(); spoiled[spoiled.length - 1]! ^= 0x40
-  const raw = (name: string, intent: Uint8Array, o: StepOptions = {}) => { const b = s.branch(name); b.add(name, intent, 'codec:invalid_cbor@0', o); return b }
+  const s = new Scenario('bytes', {}), MIB = 1 << 20, at = branched(s)
+  const raw = (name: string, payload: Uint8Array) => { const b = s.branch(name); b.add(name, payload, 'codec:invalid_cbor@1'); return b }
+  const asking = { program: fixed(1), input: new Uint8Array(), brings: null, reads: [], pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null }
   const long = signStatement(LEDGER, fixed(5), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, [alice])
   return [
-    show('a mebibyte of steps, shown', { kind: 'data', claim: claim(BigInt(leaves.length), root) }, data),
-    show('a mebibyte of steps, wrong at the last byte', { kind: 'data', claim: claim(BigInt(leaves.length), root) }, spoiled),
-    show('a mebibyte of steps, one too many', { kind: 'data', claim: claim(BigInt(leaves.length - 1), root) }, data),
-    show('a mebibyte carried', { kind: 'carried', input: fixed(1) }, Evidence.encode({ kind: 'carried', transaction: new Uint8Array(MIB - 100) })),
-    raw('a mebibyte that is no intent', encode(times(MIB / 9 | 0, () => 2n ** 60n)).slice(0, MIB)),
-    raw('a mebibyte that is no statement', TransitionIntent.encode(s.signed(nothing)), { statements: [encode(new Uint8Array(MIB - 5))] }),
-    at('a mebibyte of signers', nothing, { tamper: i => ({ ...i, body: { ...i.body, signers: close(MIB / 34 - 600 | 0) } }) }),
+    raw('a mebibyte that is no entry', encode(times(MIB / 9 | 0, () => 2n ** 60n)).slice(0, MIB)),
+    at('a mebibyte that is no statement', nothing, { statements: [encode(new Uint8Array(MIB - 20_000))] }),
+    at('a mebibyte of signers', nothing, { tamper: e => ({ ...e, deal: { ...e.deal, signers: close(MIB / 34 - 600 | 0) } }) }),
     at('a mebibyte of rows', nothing, b => { b.rows = close(MIB / 60 | 0).map(rowId => ({ kind: 'row', rowId })) }),
     at('a mebibyte of statements that are named', nothing, b => { b.statements = close(MIB / 34 - 600 | 0) }),
-    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 175 | 0).map(thing => ({ thing, program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(), reads: [], pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null })) }),
-    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(), reads: close(MIB / 50 | 0).map(key => ({ at: null, key })), pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null }] }),
-    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, nextLaws: null, instead: null, input: new Uint8Array(MIB - 20_000), reads: [], pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null }] }),
+    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 175 | 0).map(thing => ({ ...asking, thing })) }),
+    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ ...asking, thing: fixed(1), reads: close(MIB / 90 | 0).map(key => ({ at: fixed(2), key })) }] }),
+    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ ...asking, thing: fixed(1), input: new Uint8Array(MIB - 20_000) }] }),
     at('16 statements', { ...nothing, statements: times(16, i => signStatement(LEDGER, fixed(i), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)) }),
     at('statements of a mebibyte', { ...nothing, statements: [{ ...long, core: { ...long.core, payload: encode(new Uint8Array(MIB - 20_000)) } }] }),
   ]

@@ -5,7 +5,10 @@
 //! handed in, and the key that opened it. It asks for nothing else: no file, no argument, no clock.
 //!
 //! Input: the length of the tasks (`u32`), the tasks, the length of the candidate, the candidate, and 32 bytes of a key or none. All numbers are little-endian.
-use contract::sha256;
+/// The ledger's own, by file and not by crate: whatever else changes there leaves this module's bytes alone, and the proofs of its runs with them.
+#[path = "../../../book/src/sha256.rs"]
+mod sha256;
+use sha256::hash;
 
 /// The most a score can be: every task solved.
 const ALL: u64 = 1_000_000;
@@ -32,7 +35,7 @@ fn decimal(n: u64) -> String {
 /// Opens or closes a candidate: SHA-256 of the key and a counter as a stream. A key is for one candidate, and what was changed on the way has another hash.
 pub fn sealed(key: &[u8; 32], text: &[u8]) -> Vec<u8> {
     text.chunks(32).zip(0u32..).flat_map(|(chunk, n)| {
-        let pad = sha256(&[&key[..], &n.to_le_bytes()].concat());
+        let pad = hash(&[&key[..], &n.to_le_bytes()].concat());
         chunk.iter().zip(pad).map(|(a, b)| a ^ b).collect::<Vec<u8>>()
     }).collect()
 }
@@ -66,13 +69,13 @@ pub fn evaluate(input: &[u8]) -> Option<String> {
         [] => (candidate.to_vec(), String::from("null")),
         key => {
             let key: &[u8; 32] = key.try_into().ok()?;
-            (sealed(key, candidate), ["\"", &hex(&sha256(key)), "\""].concat())
+            (sealed(key, candidate), ["\"", &hex(&hash(key)), "\""].concat())
         }
     };
     let ppm = score(tasks, &opened)?;
     Some([
-        "{\"candidateRefHex\":\"", &hex(&sha256(candidate)), "\",\"keyCommitmentHex\":", &commitment, ",\"scorePpm\":", &decimal(ppm),
-        ",\"suiteRootHex\":\"", &hex(&sha256(tasks)), "\"}",
+        "{\"candidateRefHex\":\"", &hex(&hash(candidate)), "\",\"keyCommitmentHex\":", &commitment, ",\"scorePpm\":", &decimal(ppm),
+        ",\"suiteRootHex\":\"", &hex(&hash(tasks)), "\"}",
     ].concat())
 }
 
@@ -127,7 +130,7 @@ mod tests {
     fn counts_the_tasks_that_were_solved_and_says_what_it_went_by() {
         let good = bytes(&[1, -1, 0]);
         let line = evaluate(&input(&tasks(), &good, &[])).unwrap();
-        assert_eq!(line, format!("{{\"candidateRefHex\":\"{}\",\"keyCommitmentHex\":null,\"scorePpm\":750000,\"suiteRootHex\":\"{}\"}}", hex(&sha256(&good)), hex(&sha256(&tasks()))));
+        assert_eq!(line, format!("{{\"candidateRefHex\":\"{}\",\"keyCommitmentHex\":null,\"scorePpm\":750000,\"suiteRootHex\":\"{}\"}}", hex(&hash(&good)), hex(&hash(&tasks()))));
         // One that always says no: only two of the four are so
         assert!(evaluate(&input(&tasks(), &bytes(&[0, 0, -1]), &[])).unwrap().contains(":500000,"));
     }
@@ -136,7 +139,7 @@ mod tests {
         let (key, good) = ([9u8; 32], bytes(&[1, -1, 0]));
         let closed = sealed(&key, &good);
         let line = evaluate(&input(&tasks(), &closed, &key)).unwrap();
-        for part in [format!("\"candidateRefHex\":\"{}\"", hex(&sha256(&closed))), format!("\"keyCommitmentHex\":\"{}\"", hex(&sha256(&key))), ":750000,".into()] {
+        for part in [format!("\"candidateRefHex\":\"{}\"", hex(&hash(&closed))), format!("\"keyCommitmentHex\":\"{}\"", hex(&hash(&key))), ":750000,".into()] {
             assert!(line.contains(&part), "{line}");
         }
         assert_ne!(closed, good);

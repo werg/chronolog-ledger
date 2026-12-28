@@ -116,7 +116,7 @@ const askedAuction = (
 
 /** Deploy/initialize a new `solver_auction` thing. */
 export const newSolverAuction = (program: Uint8Array, by: Uint8Array): IntentPlan => ({
-  asks: [askedAuction({ thing: null, program }, { kind: 'begin' }, { reads: [AUCTION_INIT_KEY] })],
+  asks: [askedAuction({ thing: null, program }, { kind: 'begin' })],
   signers: [by],
 })
 
@@ -149,7 +149,7 @@ export function openAuctionRound(at: Thing, params: OpenRoundParams): IntentPlan
       commitEndMs: params.commitEndMs,
       revealEndMs: params.revealEndMs,
       reservePrice: params.reservePrice,
-    }, { reads: [auctionRoundKey(params.roundId)] })],
+    })],
     takes: [{
       from: { owner: seller, resourceId: params.sellAsset },
       amount: params.supply,
@@ -189,7 +189,6 @@ export function commitAuctionBid(at: Thing, params: CommitBidParams): IntentPlan
       roundId: params.roundId,
       commitHash: computeBidCommitment(params.roundId, bidder, maxPriceNum, quantity, salt),
     }, {
-      reads: [auctionRoundKey(params.roundId)],
       ...(gives ? { rows: [{ owner: at.thing, resourceId: round.payAsset }], pays: [{ of: round.payAsset, to: gives.bidder }] } : {}),
     })],
     takes: [{
@@ -223,9 +222,7 @@ export function revealAuctionBid(at: Thing, params: RevealBidParams): IntentPlan
       quantity: params.quantity,
       maxPriceNum: params.maxPriceNum,
     }, {
-      reads: [auctionRoundKey(params.roundId)],
       signers: [params.bidder],
-      fuel: 600,
     })],
   }
 }
@@ -237,7 +234,6 @@ export function clearAuctionRound(
   round: AuctionRound,
   caller: Uint8Array,
 ): IntentPlan {
-  const reads = [auctionRoundKey(roundId)]
   const rows = round.bids.length > 0
     ? [{ owner: at.thing, resourceId: round.sellAsset }, { owner: at.thing, resourceId: round.payAsset }]
     : [{ owner: at.thing, resourceId: round.sellAsset }]
@@ -248,11 +244,9 @@ export function clearAuctionRound(
   ]
   return {
     asks: [askedAuction(at, { kind: 'clearRound', roundId }, {
-      reads,
       rows,
       pays,
       signers: [caller],
-      fuel: 800,
     })],
   }
 }

@@ -2,10 +2,10 @@ import ChronologLedger.Cbor
 import ChronologLedger.Rows
 
 /-!
-# Spec 03's types and their canonical encodings
+# Spec 03 and Spec 11 §2's canonical types and encodings
 
-Assets, rows, things that are asked, signed statements and the intent a transition's signers sign, as `crates/book/src/types.rs`,
-`rows.rs` and `ask.rs` define them.
+Assets, rows, things that are asked, signed statements, `Deal`, `Own`, `BookTx`, and `Entry`, as
+`crates/book/src/types.rs`, `rows.rs`, `ask.rs`, and `crates/rules/src/types.rs` define them.
 -/
 
 namespace ChronologLedger
@@ -187,14 +187,14 @@ def RowWant.encode (w : RowWant) : CborVal := fields [("to", .bytes w.to_), ("of
 def encodeRow (r : Rows.Row) : CborVal := fields [("owner", .bytes (principalOf r.owner)), ("resourceId", .bytes (resourceOf r.what)),
   ("amount", amountBytes r.n), ("laid", (Laying.mk r.toCond r.form none r.standing).encode)]
 
-/-! ## Things that are asked (Spec 04) -/
+/-! ## Things that are asked (Spec 04, Spec 03 §2.1) -/
 
-/-- A row of a thing's state, that of another thing or its own. -/
+/-- A row of another thing's state (contracts read and write their own state directly). -/
 structure StateKey where
-  at_ : Option PrincipalId
+  at_ : PrincipalId
   key : ByteArray
   deriving DecidableEq
-def StateKey.encode (k : StateKey) : CborVal := fields [("at", nullable .bytes k.at_), ("key", .bytes k.key)]
+def StateKey.encode (k : StateKey) : CborVal := fields [("at", .bytes k.at_), ("key", .bytes k.key)]
 /-- An account that the answer may pay in this asset: somebody's, or the thing's own. -/
 structure Pays where
   of_ : ResourceId
@@ -207,120 +207,34 @@ structure GivesCap where
   max : U256
   deriving DecidableEq
 def GivesCap.encode (c : GivesCap) : CborVal := fields [("of", .bytes c.of_), ("max", amountBytes c.max.val)]
-/-- `program`: what the thing has, which was convicted. `rest`: the hash of the laws without their way out. -/
-structure Instead where
-  program : Digest32
-  rest : Digest32
-  deriving DecidableEq
-def Instead.encode (i : Instead) : CborVal := fields [("program", .bytes i.program), ("rest", .bytes i.rest)]
 structure Ask where
-  /-- None: a new one begins here. -/
+  /-- None: a new one begins here at `thingId tx index`. -/
   thing : Option PrincipalId
-  /-- The program that its asker has agreed to. -/
+  /-- The program that its asker has agreed to (enforced by Chronolog's runner). -/
   program : Digest32
-  /-- Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). -/
-  laws : Option Digest32 := none
-  /-- The laws that it may go over to here, if its answer says so and its program was let in under them (Spec 17 §8). -/
-  nextLaws : Option Digest32 := none
-  /-- The thing's own program was convicted, and the way out that its laws name (`program`) answers for it, in this ask alone (Spec 17 §6). -/
-  instead : Option Instead := none
   /-- What is wanted of it, in its program's own words. -/
   input : ByteArray
   /-- The most work its program may take. The entry counts all of it, used or not. -/
   fuel : Nat
-  /-- The rows of state that it is shown, and of which it may write its own. -/
+  /-- Hash of the private blob in `brings` handed only to this contract. -/
+  brings : Option Digest32 := none
+  /-- Cross-thing rows of state read by the book and shown to this contract. -/
   reads : List StateKey := []
   pays : List Pays := []
   /-- How many rows its answer may lay. -/
   lays : Nat := 0
   /-- Optional per-asset spend ceiling (Spec 18 §6). -/
   maxGives : Option (List GivesCap) := none
-  /-- Optional signer scope (Spec 18 §6): when present, only these signers are shown in `Question.signers` to this ask. -/
+  /-- Optional signer scope (Spec 18 §6): when present, only these signers are shown in `Mine.signers`. -/
   forSigners : Option (List PrincipalId) := none
   deriving DecidableEq
-/-- The laws that it is asked under, and those that it may go over to. -/
-def Ask.named (a : Ask) : List Digest32 := a.laws.toList ++ a.nextLaws.toList
-/-- The program that the thing has, whichever answers. -/
-def Ask.own (a : Ask) : Digest32 := match a.instead with | none => a.program | some i => i.program
 def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program),
-  ("laws", nullable .bytes a.laws), ("nextLaws", nullable .bytes a.nextLaws), ("instead", nullable Instead.encode a.instead), ("input", .bytes a.input),
-  ("fuel", .uint a.fuel), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
+  ("input", .bytes a.input), ("fuel", .uint a.fuel), ("brings", nullable .bytes a.brings),
+  ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
   ("lays", .uint a.lays), ("maxGives", nullable (fun cs => .array (cs.map (·.encode))) a.maxGives),
   ("forSigners", nullable byteStrings a.forSigners)]
 
-/-! ## Law-governed program admission (Spec 17 §5–§6) -/
-
-/-- Enrolled proof checkers and liar bound `L`. -/
-structure AdmissionPolicy where
-  liars : Nat
-  checkers : List PrincipalId
-  deriving DecidableEq
-def AdmissionPolicy.encode (p : AdmissionPolicy) : CborVal := fields [("liars", .uint p.liars), ("checkers", byteStrings p.checkers)]
-
-/-- One checker's revealed proof-check claim for `AdmissionAct.letIn`. -/
-structure CheckerClaim where
-  checker : PrincipalId
-  marks : Digest32
-  statement : Digest32
-  deriving DecidableEq
-def CheckerClaim.encode (c : CheckerClaim) : CborVal := fields [("checker", .bytes c.checker), ("marks", .bytes c.marks), ("statement", .bytes c.statement)]
-
-/-- On-log law-admission action targeting `admitted/<hash(laws, module)>`. -/
-inductive AdmissionAct where
-  | commit (laws module : Digest32) (checker : PrincipalId) (commitment : Digest32)
-  | letIn (laws module proof : Digest32) (claims : List CheckerClaim)
-  | convict (laws module : Digest32) (refuters : List PrincipalId) (statement : Digest32)
-  deriving DecidableEq
-def AdmissionAct.target : AdmissionAct → Digest32
-  | .commit laws module _ _ | .letIn laws module _ _ | .convict laws module _ _ => admittedId laws module
-def AdmissionAct.encode : AdmissionAct → CborVal
-  | .commit laws module checker commitment => fields [("kind", .text "commit"), ("laws", .bytes laws), ("module", .bytes module), ("checker", .bytes checker), ("commitment", .bytes commitment)]
-  | .letIn laws module proof claims => fields [("kind", .text "admit"), ("laws", .bytes laws), ("module", .bytes module), ("proof", .bytes proof), ("claims", .array (claims.map (·.encode)))]
-  | .convict laws module refuters statement => fields [("kind", .text "convict"), ("laws", .bytes laws), ("module", .bytes module), ("refuters", byteStrings refuters), ("statement", .bytes statement)]
-
-structure AdmitClaimPayload where
-  laws : Digest32
-  module : Digest32
-  proof : Digest32
-  marks : Digest32
-  passed : Bool
-  deriving DecidableEq
-
-structure AdmitRefutePayload where
-  laws : Digest32
-  module : Digest32
-  proof : Digest32
-  reason : String
-  deriving DecidableEq
-
-structure Conviction where
-  atMs : Nat
-  guilty : List PrincipalId
-  refuters : List PrincipalId
-  reason : String
-  deriving DecidableEq
-def Conviction.encode (c : Conviction) : CborVal :=
-  fields [("atMs", .uint c.atMs), ("guilty", byteStrings c.guilty), ("refuters", byteStrings c.refuters), ("reason", .text c.reason)]
-
-structure AdmittedRecord where
-  laws : Digest32
-  module : Digest32
-  proof : Digest32
-  claims : List PrincipalId
-  marks : List Digest32
-  admittedAtMs : Nat
-  convicted : Option Conviction
-  deriving DecidableEq
-def AdmittedRecord.encode (r : AdmittedRecord) : CborVal :=
-  fields [("laws", .bytes r.laws), ("module", .bytes r.module), ("proof", .bytes r.proof),
-    ("claims", byteStrings r.claims), ("marks", byteStrings r.marks),
-    ("admittedAtMs", .uint r.admittedAtMs), ("convicted", nullable Conviction.encode r.convicted)]
-
-def admitClaimType : Digest32 := statementType "chronolog-ledger/admit-claim/v1"
-def admitRefuteType : Digest32 := statementType "chronolog-ledger/admit-refute/v1"
-def admitCommitKey (checker : PrincipalId) : ByteArray := ByteArray.empty.push 1 ++ checker
-
-/-! ## Freezing (Spec 13 §6) -/
+/-! ## Freezing (Spec 13 §6, layer 1 `rules`) -/
 
 /-- Freezes an account in an asset, or in one unit of a collection, or releases it. `reason`: the hash of a text that says why. -/
 structure Freeze where
@@ -341,13 +255,33 @@ def Frozen.encode (k : AccountKey) (f : Frozen) : CborVal := fields [("atMs", .u
 /-- Whose a laid row is, and what lies in it. -/
 def encodeHolder (k : AccountKey) : CborVal := fields [("owner", .bytes k.1), ("resourceId", .bytes k.2)]
 
-/-! ## The intent -/
+/-! ## The entry in layers (Spec 03 §2.1) -/
 
-structure IntentBody where
-  logId : Digest32
-  domainId : String
+/-- The rules' own part of an entry: what is frozen or let go, whose laid rows are looked at, and what it says about the rules themselves. -/
+structure Own where
+  /-- It announces the money book that the rules name, which stands from `bookFrom` of their config on (Spec 05 §5). -/
+  book : Bool := false
+  freezes : List Freeze := []
+  holders : List AccountKey := []
   /-- Good under these rules of the ledger alone. None: also under later ones (Spec 12 §6). -/
   rules : Option Digest32 := none
+  deriving DecidableEq
+
+/-- How many rows it makes the rules look at. -/
+def Own.rows (o : Own) : Nat := o.freezes.length + o.holders.length + if o.book then 1 else 0
+
+def Own.encode (o : Own) : CborVal := fields [
+  ("book", .bool o.book),
+  ("rules", nullable .bytes o.rules),
+  ("freezes", .array (o.freezes.map (·.encode))),
+  ("holders", .array (o.holders.map encodeHolder))]
+
+def ownHash (o : Own) : Result Digest32 := (encodeLedgerCbor o.encode).map sha256
+
+/-- Layer-2 money-book deal: what signers agree to about money and contracts. -/
+structure Deal where
+  logId : Digest32
+  domainId : String
   /-- Nothing in it counts before the one or after the other. -/
   validFromMs : Option Nat := none
   validUntilMs : Option Nat := none
@@ -358,36 +292,47 @@ structure IntentBody where
   /-- All carried out or none. -/
   takes : List RowTake := []
   wants : List RowWant := []
-  freezes : List Freeze := []
-  /-- Whose the laid rows are that it takes from, where what lies there can be frozen. -/
-  holders : List AccountKey := []
   /-- The things whose word it needs. -/
   asks : List Ask := []
   /-- The statements it relies on, by their digests. -/
   statements : List Digest32 := []
-  /-- Programs this transition adds to the ledger's. -/
-  programs : List ByteArray := []
-  /-- On-log law-governed program admission commits, reveals, and convictions (Spec 17 §5-6). -/
-  admissions : List AdmissionAct := []
   definitions : List ResourceDescriptor := []
   /-- How many bytes of other logs it shows at most. It names them itself, so that whoever orders it and whoever judges it count the same. -/
   shows : Nat := 0
   deriving DecidableEq
 
-def encodeIntentBody (b : IntentBody) := fields [
-  ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("rules", nullable .bytes b.rules),
-  ("validFromMs", nullable .uint b.validFromMs), ("validUntilMs", nullable .uint b.validUntilMs),
-  ("rows", .array (b.sources.map (·.encode))), ("takes", .array (b.takes.map (·.encode))), ("wants", .array (b.wants.map (·.encode))),
-  ("freezes", .array (b.freezes.map (·.encode))), ("holders", .array (b.holders.map encodeHolder)),
-  ("once", b.once.encode), ("signers", byteStrings b.signers), ("asks", .array (b.asks.map (·.encode))),
-  ("statements", byteStrings b.statements), ("programs", byteStrings b.programs),
-  ("admissions", .array (b.admissions.map (·.encode))),
-  ("definitions", .array (b.definitions.map (·.encode))), ("shows", .uint b.shows)]
+def encodeDeal (d : Deal) := fields [
+  ("logId", .bytes d.logId), ("domainId", .text d.domainId),
+  ("validFromMs", nullable .uint d.validFromMs), ("validUntilMs", nullable .uint d.validUntilMs),
+  ("rows", .array (d.sources.map (·.encode))), ("takes", .array (d.takes.map (·.encode))), ("wants", .array (d.wants.map (·.encode))),
+  ("once", d.once.encode), ("signers", byteStrings d.signers), ("asks", .array (d.asks.map (·.encode))),
+  ("statements", byteStrings d.statements), ("definitions", .array (d.definitions.map (·.encode))), ("shows", .uint d.shows)]
 
-/-- `signatures` has one place for each of the body's `signers`: none for whoever signed the entry, since that signature covers the body too. -/
-structure TransitionIntent where
-  body : IntentBody
+/-- `Deal` without `signers`, `statements`, and `shows` (Spec 03 §2.1 `DealPlan`). -/
+def encodeDealPlan (d : Deal) := fields [
+  ("logId", .bytes d.logId), ("domainId", .text d.domainId),
+  ("validFromMs", nullable .uint d.validFromMs), ("validUntilMs", nullable .uint d.validUntilMs),
+  ("rows", .array (d.sources.map (·.encode))), ("takes", .array (d.takes.map (·.encode))), ("wants", .array (d.wants.map (·.encode))),
+  ("once", d.once.encode), ("asks", .array (d.asks.map (·.encode))),
+  ("definitions", .array (d.definitions.map (·.encode)))]
+
+/-- A book-level entry: `deal`, the hash of `own`, a place for each signer's signature, which is empty for whoever wrote the entry, and per-ask private `brings`. -/
+structure BookTx where
+  deal : Deal
+  own : Digest32
   signatures : List (Option ByteArray)
+  brings : List ByteArray := []
+
+/-- A full ledger entry (layer 1 `rules` + layer 2 `book`). -/
+structure Entry where
+  deal : Deal
+  own : Own := {}
+  signatures : List (Option ByteArray)
+  brings : List ByteArray := []
+  /-- What the book may take in all, by what the entry says. The runner lets it take no more. -/
+  bookMay : Nat := 0
+
+def Entry.toBookTx (e : Entry) (ownDigest : Digest32) : BookTx := ⟨e.deal, ownDigest, e.signatures, e.brings⟩
 
 /-- Something principals signed outside the transaction; each signer signs `statementDigest`. -/
 structure StatementCore where
@@ -404,16 +349,16 @@ structure SignedStatement where
 def encodeStatementCore (s : StatementCore) := fields [
   ("logId", .bytes s.logId), ("domainId", .text s.domainId), ("typeId", .bytes s.typeId), ("signers", byteStrings s.signers), ("payload", .bytes s.payload)]
 
-def txId (b : IntentBody) := prefixedCbor "chronolog-ledger/tx/v2" (encodeIntentBody b)
-/-- The transition without who signs it and what statements it relies on, for someone to agree to
-    in a statement. All of `once` is in it, so what they agreed to happens at most once. -/
-def planId (b : IntentBody) := prefixedCbor "chronolog-ledger/plan/v1" (encodeIntentBody { b with signers := [], statements := [], shows := 0 })
-/-- Neither the signers nor the statements of a transition change its plan. -/
-theorem planId_unsigned (b : IntentBody) (signers : List PrincipalId) (digests : List Digest32) (shows : Nat) :
-    planId { b with signers, statements := digests, shows } = planId b := rfl
+/-- `SHA-256("chronolog-ledger/tx/v3" || SHA-256(CBOR(deal)) || own)`. -/
+def txId (d : Deal) (own : Digest32) : Result Digest32 :=
+  (encodeLedgerCbor (encodeDeal d)).map fun bs => prefixedHash "chronolog-ledger/tx/v3" (sha256 bs ++ own)
+/-- `SHA-256("chronolog-ledger/plan/v2" || SHA-256(CBOR(plan)) || own)`. -/
+def planId (d : Deal) (own : Digest32) : Result Digest32 :=
+  (encodeLedgerCbor (encodeDealPlan d)).map fun bs => prefixedHash "chronolog-ledger/plan/v2" (sha256 bs ++ own)
+/-- Neither the signers, the statements, nor `shows` of a deal change its plan. -/
+theorem planId_unsigned (d : Deal) (own : Digest32) (signers : List PrincipalId) (digests : List Digest32) (shows : Nat) :
+    planId { d with signers, statements := digests, shows } own = planId d own := rfl
 def statementDigest (s : StatementCore) := prefixedCbor "chronolog-ledger/statement/v1" (encodeStatementCore s)
-/-- The type of the statements nobody signs: what the ledger found itself. -/
-def findingType : Digest32 := sha256 "chronolog-ledger/finding/v1".toUTF8
 
 /-- What each signer signs. -/
 def sigPayload (logId : Digest32) (domainId : String) (tx : Digest32) : Digest32 :=
@@ -445,11 +390,11 @@ def digest (v : CborVal) : Result Digest32 := do
 def text : CborVal → Result String
   | .text s => .ok s
   | _ => .error invalid
-/-- Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log. At most 86 characters, so that
-`admitted/` and 64 of hex fit after it: a log makes no longer topic than 160. -/
+/-- Where a ledger stands: the name of a topic in Chronolog's tree, or `/` for the root of its log.
+    At most 256 characters: Chronolog makes no longer name than 512, and the ledger's own topics add some 150. -/
 def isDomainId (s : String) : Bool :=
   let part (p : List Char) := !p.isEmpty && p.length ≤ 64 && p != ['.'] && p != ['.', '.'] && p.all fun c => c.isAlphanum || c ∈ ['.', '_', '-']
-  s == "/" || s.length ≤ 86 && (s.toList.splitOn '/').all part
+  s == "/" || s.length ≤ 256 && (s.toList.splitOn '/').all part
 def domainId (v : CborVal) : Result String := do
   let s ← text v
   if isDomainId s then return s else throw invalid
@@ -562,65 +507,35 @@ def rowWant (v : CborVal) : Result RowWant := do
 
 def stateKey (v : CborVal) : Result StateKey := do
   let [a, k] ← record ["at", "key"] v | throw invalid
-  return ⟨← opt digest a, ← bytes k⟩
+  return ⟨← digest a, ← bytes k⟩
 def pays (v : CborVal) : Result Pays := do
   let [o, t] ← record ["of", "to"] v | throw invalid
   return ⟨← digest o, ← opt digest t⟩
 def givesCap (v : CborVal) : Result GivesCap := do
   let [o, m] ← record ["of", "max"] v | throw invalid
   return ⟨← digest o, ← amount m⟩
-def instead (v : CborVal) : Result Instead := do
-  let [p, r] ← record ["program", "rest"] v | throw invalid
-  return ⟨← digest p, ← digest r⟩
 def ask (v : CborVal) : Result Ask := do
-  let [t, p, lw, nl, n, i, u, rs, ps, l, mg, fs] ← record ["thing", "program", "laws", "nextLaws", "instead", "input", "fuel", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
+  let [t, p, i, u, br, rs, ps, l, mg, fs] ← record ["thing", "program", "input", "fuel", "brings", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
   return {
-    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, nextLaws := ← opt digest nl, instead := ← opt instead n, input := ← bytes i, fuel := ← u32 u, reads := ← list stateKey rs,
-    pays := ← list pays ps, lays := ← u32 l, maxGives := ← opt (list givesCap) mg, forSigners := ← opt (list digest) fs }
-def checkerClaim (v : CborVal) : Result CheckerClaim := do
-  let [c, m, s] ← record ["checker", "marks", "statement"] v | throw invalid
-  return ⟨← digest c, ← digest m, ← digest s⟩
-def admissionAct (v : CborVal) : Result AdmissionAct := do
-  match ← kind v with
-  | "commit" =>
-    let [_, l, m, c, cm] ← record ["kind", "laws", "module", "checker", "commitment"] v | throw invalid
-    return .commit (← digest l) (← digest m) (← digest c) (← digest cm)
-  | "admit" =>
-    let [_, l, m, p, cs] ← record ["kind", "laws", "module", "proof", "claims"] v | throw invalid
-    return .letIn (← digest l) (← digest m) (← digest p) (← list checkerClaim cs)
-  | "convict" =>
-    let [_, l, m, rs, s] ← record ["kind", "laws", "module", "refuters", "statement"] v | throw invalid
-    return .convict (← digest l) (← digest m) (← list digest rs) (← digest s)
-  | _ => throw invalid
-def admissionPolicy (v : CborVal) : Result AdmissionPolicy := do
-  let [l, cs] ← record ["liars", "checkers"] v | throw invalid
-  return ⟨← u32 l, ← list digest cs⟩
-def admitClaimPayload (v : CborVal) : Result AdmitClaimPayload := do
-  let [l, m, p, mk, ok] ← record ["laws", "module", "proof", "marks", "passed"] v | throw invalid
-  return ⟨← digest l, ← digest m, ← digest p, ← digest mk, ← flag ok⟩
-def admitRefutePayload (v : CborVal) : Result AdmitRefutePayload := do
-  let [l, m, p, r] ← record ["laws", "module", "proof", "reason"] v | throw invalid
-  return ⟨← digest l, ← digest m, ← digest p, ← text r⟩
-def conviction (v : CborVal) : Result Conviction := do
-  let [at_, g, r, why] ← record ["atMs", "guilty", "refuters", "reason"] v | throw invalid
-  return ⟨← u64 at_, ← list digest g, ← list digest r, ← text why⟩
-def admittedRecord (v : CborVal) : Result AdmittedRecord := do
-  let [l, m, p, cs, ms, at_, conv] ← record ["laws", "module", "proof", "claims", "marks", "admittedAtMs", "convicted"] v | throw invalid
-  return ⟨← digest l, ← digest m, ← digest p, ← list digest cs, ← list digest ms, ← u64 at_, ← opt conviction conv⟩
+    thing := ← opt digest t, program := ← digest p, input := ← bytes i, fuel := ← u32 u, brings := ← opt digest br,
+    reads := ← list stateKey rs, pays := ← list pays ps, lays := ← u32 l,
+    maxGives := ← opt (list givesCap) mg, forSigners := ← opt (list digest) fs }
 def freeze (v : CborVal) : Result Freeze := do
   let [o, r, u, f, why] ← record ["owner", "resourceId", "unit", "freeze", "reason"] v | throw invalid
   return ⟨← digest o, ⟨← digest r, ← opt digest u⟩, ← flag f, ← digest why⟩
 def holder (v : CborVal) : Result AccountKey := do
   let [o, r] ← record ["owner", "resourceId"] v | throw invalid
   return (← digest o, ← digest r)
-def intentBody (v : CborVal) : Result IntentBody := do
-  let [rs, sh, ts, ws, fs, hs, as_, l, dom, only, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "shows", "takes", "wants", "freezes", "holders", "asks", "logId", "domainId", "rules",
-    "once", "signers", "statements", "programs", "admissions", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
+def own (v : CborVal) : Result Own := do
+  let [b, only, fs, hs] ← record ["book", "rules", "freezes", "holders"] v | throw invalid
+  return { book := ← flag b, rules := ← opt digest only, freezes := ← list freeze fs, holders := ← list holder hs }
+def deal (v : CborVal) : Result Deal := do
+  let [rs, sh, ts, ws, as_, l, dom, o, sig, sts, defs, a, z] ← record ["rows", "shows", "takes", "wants", "asks", "logId", "domainId",
+    "once", "signers", "statements", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
   return {
-    sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, freezes := ← list freeze fs, holders := ← list holder hs, asks := ← list ask as_,
-    logId := ← digest l, domainId := ← domainId dom, rules := ← opt digest only, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
-    signers := ← list digest sig, statements := ← list digest sts, programs := ← list bytes progs,
-    admissions := ← list admissionAct adms, definitions := ← list descriptor defs, shows := ← u32 sh }
+    sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, asks := ← list ask as_,
+    logId := ← digest l, domainId := ← domainId dom, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
+    signers := ← list digest sig, statements := ← list digest sts, definitions := ← list descriptor defs, shows := ← u32 sh }
 
 def signature (v : CborVal) : Result ByteArray := do
   let b ← bytes v
@@ -630,11 +545,6 @@ def statement (v : CborVal) : Result SignedStatement := do
   let [c, sigs] ← record ["core", "signatures"] v | throw invalid
   let [l, dom, ty, who, pay] ← record ["logId", "domainId", "typeId", "signers", "payload"] c | throw invalid
   return ⟨⟨← digest l, ← domainId dom, ← digest ty, ← list digest who, ← canonical pay⟩, ← list signature sigs⟩
-
-/-- A transition as a fact carries it. -/
-def transitionIntent (v : CborVal) : Result TransitionIntent := do
-  let [b, sigs] ← record ["body", "signatures"] v | throw invalid
-  return ⟨← intentBody b, ← list (opt signature) sigs⟩
 
 def supply (resourceId : ResourceId) (v : CborVal) : Result SupplyRecord := do
   let [m, b, c] ← record ["totalMinted", "totalBurned", "circulating"] v | throw invalid
@@ -647,7 +557,7 @@ def decodeAs {α : Type} (read : CborVal → Result α) (b : ByteArray) : Result
   match decodeLedgerCbor b with
   | .ok v => read v
   | .error _ => .error Read.invalid
-/-- The same for what has a size limit of its own: a transition, a statement, an import. -/
+/-- The same for what has a size limit of its own: a deal, a statement, an import. -/
 def decodePart {α : Type} (read : CborVal → Result α) (b : ByteArray) : Result α :=
   if b.size > maxPartBytes then .error Read.invalid else decodeAs read b
 

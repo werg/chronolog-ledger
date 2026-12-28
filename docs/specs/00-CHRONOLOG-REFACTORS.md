@@ -11,7 +11,7 @@
 `chronolog-ledger` is a downstream repository on top of Chronolog:
 
 * **Path A (architecture):** Chronolog is the distributed computing runtime. Each computation declares and verifies the agreement, availability, disclosure and computational evidence it needs.
-* **Path B (economic core):** what people have lies in rows, and what several decide about, in things with a program ([Spec 03](03-RESOURCES-AND-AUTHORITY.md), [Spec 04](04-PROGRAMS.md)). One transaction moves all of it or nothing, and the kernel itself checks that nothing is made or lost. A ledger is a domain of a log whose topics are bound to one WebAssembly module, the kernel in Rust (`crates/ledger`, §3.2).
+* **Path B (economic core):** what people have lies in rows, and what several decide about, in things with a program ([Spec 03](03-RESOURCES-AND-AUTHORITY.md), [Spec 04](04-PROGRAMS.md)). One transaction moves all of it or nothing, and the money book itself checks that nothing is made or lost. A ledger is a domain of a log whose topic is bound to the ledger's rules (`crates/rules`), with the money book (`crates/book`) below them and each contract below that, all WebAssembly modules (§3.2).
 * **Path C (deployment):** a public settlement hub, built from the same shown rows and the same finality as everything else.
 
 Nothing is publicly launched. Breaking changes are preferred to compatibility shims, and there is one way of doing each thing. Keeping a function does not justify keeping the infrastructure it used to run on.
@@ -40,7 +40,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the ledger's registration and `AnchorPolicy` (§3; the domain record is Chronolog's), the Chronolog primitives the ledger consumes (§4) and the upstream asks (§5). |
 | **Spec 01** | No format. The questions a reader keeps apart, and the ways to believe a state. |
 | **Spec 02** | The shared types of its §2, and the ordering lanes as the ledger uses them. |
-| **Spec 03** | Assets (`ResourceDescriptor`) and their ids, rows and their terms, things, marks, statements, the contents of the tables, `IntentBody` and `TransitionIntent`, the six stages and their codes, prices of work. |
+| **Spec 03** | Assets (`ResourceDescriptor`) and their ids, rows and their terms, things, marks, statements, the contents of the tables, the entry in its layers (`Payload`, `Own`, `BookInput`, `Deal`), the stages and their codes, prices of work. |
 | **Spec 04** | What an ask names, the question a program gets, its answer, and the contracts there are. |
 | **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
 | **Spec 06** | How the ledger reads the rows Chronolog shows it of another log, and the bridge. |
@@ -50,7 +50,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 25** | Application blueprint (examples layer, `crates/examples/benchmark`): `BenchmarkHubConfig`, `BenchmarkRecord`, `EvalSubmission`, `ZkScoreStatement`, `SaltedWasiJournalBridge`, `ResearchLineageNode`, `BenchmarkWish`. |
 | **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverJob`, `SolverWish`, `SolverAuctionWish`. |
 | **Spec 27** | Draft, not built: private value messages between logs. Sealed offers are the contracts of Spec 26: `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
-| **Spec 28** | Until they are built, and then the spec that each belongs to: the entry in layers with `Deal` and `Said`, the share of a person, the rows of `hidden`. |
+| **Spec 28** | Until they are built, and then the spec that each belongs to: the share of a person, the rows of `hidden`. |
 
 ### 2.2 Hash preimage registry
 
@@ -61,16 +61,16 @@ Every ledger digest is a `prefixedHash` (`packages/core/src/ids.ts`, over Chrono
   * `principalId` = `SHA-256("chronolog/principal/v2" ‖ CBOR(["ml-dsa-65", mldsa65PublicKey[1952]]))`, as in Chronolog. The scheme is in it, so a key of another scheme is somebody else.
   * *Things and rows:* `thingId` = `chronolog-ledger/thing/v1` over the transaction's id and the number of the ask, `rowId` = `chronolog-ledger/row/v1` over the id and the number of the row. A genesis stands for a transaction under `chronolog-ledger/genesis/v1`, over the log and the domain.
   * *Assets:* a `ResourceId` uses `chronolog-ledger/asset/v1` over the whole definition; `chronolog-ledger/asset-principal/v2` over it names who gives and takes back what there is of it, and `chronolog-ledger/unit/v1` a unit of a collection.
-  * *What is signed:* `txId` uses `chronolog-ledger/tx/v2` over the body, `planId` `chronolog-ledger/plan/v1` over the body without signers and statements, `sigPayload` `chronolog-ledger/tx-sig/v1`. A statement's type and digest use `chronolog-ledger/{statement-type,statement}/v1`.
+  * *What is signed:* `txId` uses `chronolog-ledger/tx/v3` over the hash of the deal and that of what the rules are told, `planId` `chronolog-ledger/plan/v2` over the same without signers, statements and what is shown, `sigPayload` `chronolog-ledger/tx-sig/v1`. A statement's type and digest use `chronolog-ledger/{statement-type,statement}/v1`.
   * Domain records, registry entries and settlement policies are Chronolog's (§3); the ledger has no format for any of them.
-  * Steps, claims and findings use `chronolog-ledger/{rules,transaction,step-input,step,steps,finding}/v1` (`packages/core/src/findings.ts`, [Spec 07 §3.1](07-DISPUTES.md)).
+  * Another ledger's book, its steps and claims use `chronolog-ledger/{book-of,steps,carried}/v1` and `chronolog-ledger/{step-input,step}/v2` (`packages/core/src/watch.ts`, [Spec 07 §3.1](07-DISPUTES.md)); a ledger's rules `chronolog-ledger/rules/v1`.
 * **Signed messages.** Whoever signs the entry in the log has signed the transaction in it (Spec 03 §2.1). Every other signer signs the 32 raw bytes of `sigPayload`, and each signer of a statement the 32 raw bytes of its digest, under Chronolog's ML-DSA context. An entry names signers by the ids of their keys and carries no key: `submit(transition, { commandId, keys })` hands over the whole keys of those who signed, and the session keeps the ones it lacks. The Lean-parity fixtures sign the same bytes with a SHA-256 test double.
 * **Chronolog's own preimages** (§4): an entry and its id, a vote, and the FIPS 204 ML-DSA context `chronolog/ML-DSA-65/v1`. The ledger computes none of them itself.
 * A program's name (`contentRef`) is Chronolog's content address of its bytes: SHA-256 under the tag `chronolog/cas/v1` with its length in front, over the CBOR node `[bytes, []]`, never the bare hash of the bytes.
 
 ### 2.3 Strict Ledger CBOR profile
 
-Ledger canonical structures (`IntentBody`, rows and what else the tables hold, questions and answers) are encoded by `encodeLedgerCbor`, a closed profile on top of Chronolog's canonical CBOR encoder (`encodeCanonicalCbor`, `assertCanonicalCbor`):
+Ledger canonical structures (`Payload`, `Deal`, rows and what else the tables hold, questions and answers) are encoded by `encodeLedgerCbor`, a closed profile on top of Chronolog's canonical CBOR encoder (`encodeCanonicalCbor`, `assertCanonicalCbor`):
 
 * RFC 8949 deterministic CBOR: definite lengths, shortest integer heads, unique map keys in bytewise order of their encodings, and a re-encode equality check on decode. Maximum depth 32. Map keys are texts only, so their order is: shorter ones first, then by their bytes. A byte order mark in a text is a character like any other. One transition, statement or piece of evidence takes at most 1 MiB (1,048,576 bytes), and what holds many of them 16 MiB. Anything larger does not decode (`codec:invalid_cbor`). A genesis is one such value of at most 16 MiB, but it travels in the entry that binds the ledger, which Chronolog takes up to 2 MiB, and its rows are hex there: less than 1 MiB of rows gets through today. `LedgerSession.bind` refuses a larger one before it is signed (`LEDGER_GENESIS_TOO_LARGE`).
 * No floats, simple values other than `false`, `true` and `null`, negative integers or tags.
@@ -160,7 +160,7 @@ No member can write a payment for somebody else on either lane, since every repl
 | Primitive | In Chronolog 0.4.0 | Ledger use | Check |
 | :--- | :--- | :--- | :--- |
 | **Entries** | Signed with ML-DSA-65, dated by their authors, with an id each | One entry carries one transaction. Its author, id and time are what the kernel gets | `packages/runtime/src/ledger-session.test.ts` |
-| **Batch programs** | `batchProgramOf`, `BATCH_LIMITS`, `LogSession.query`, `boundOf` | The ledger's module (§3.2) | `conformance/`: the module against the native kernel and Lean |
+| **Batch programs** | Programs below programs, `BATCH_LIMITS`, `LogSession.query`, `boundOf` | The ledger's rules, book and contracts (§3.2) | `conformance/`: the modules against the same Rust on plain rows and Lean |
 | **State tree** | Paths under the hashes of their steps, witnesses, private states with a key for each place (`docs/STATE_TREE.md`) | The ledger's state and all proofs of it: rows shown to others, checked steps. In Rust from the crate `chronolog-tree`; the paths are in `packages/core/src/places.ts` | `packages/runtime/src/tables.test.ts` |
 | **Finality by times** | Votes on entries, and closings that voters agree on; `notaryPolicy`, `committeePolicy`, whoever is there (`present`) | `members`, and the authority domain of every log (§3.3) | `packages/runtime/src/profiles.test.ts` |
 | **Agreed order** | The `settled-sequence` lane: `sequencerPolicy`, `crashQuorumPolicy`, `bftPolicy`, `joinCommittee`, `ProtocolStepJournal` | `agreed`, `runMember`, `takeSeat`, `dispute` (§3.4) | `packages/runtime/src/ordered-*.test.ts` |

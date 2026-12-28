@@ -2,35 +2,46 @@ import ChronologLedger.Rules
 import ChronologLedger.StateTreeLayout
 
 /-!
-# The topics of a ledger, and what a transaction does to each (Spec 14 §2 and §3)
+# The topics of a ledger, and what a transaction does to each (Spec 14 §2–§3, Spec 05 §1)
 
-Every row lies in exactly one topic. Which topics a transaction uses, and how, follows from its signed bytes alone:
-`topicsOf` sees no state.
+Every row lies in exactly one topic in the ledger's tree:
+- Layer 1 (`rules`): `frozen/<id>`
+- Layer 2 (`book`): `book/account/<id>`, `book/asset/<id>`, `book/row/<id>`, `book/supply/<id>`
+- Layer 3 (`contracts`): `book/thing/<id>` (each contract owns its own state topic)
 -/
 
 namespace ChronologLedger
 
-/-- `account` is of a person or a thing, by the principal that is paid. -/
+/-- Topics of a ledger. `account` is of a person or a thing; `thing` is a contract's own topic. -/
 inductive Topic where
   | account (id : PrincipalId)
-  | admitted (id : Digest32)
   | asset (id : ResourceId)
-  /-- Whether somebody is frozen in an asset (`frozenId`). -/
+  /-- Whether somebody is frozen in an asset (`frozenId`), owned by the rules. -/
   | frozen (id : Digest32)
-  | program (ref : Digest32)
   /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
   | row (id : Digest32)
   | supply (id : ResourceId)
+  /-- A contract's own state topic (`book/thing/<id>`), owned by contracts. -/
+  | thing (id : PrincipalId)
   deriving DecidableEq
 
+/-- Full relative topic name below the ledger's domain topic (Spec 05 §1). -/
 def Topic.name : Topic → String
-  | .account id => "account/" ++ lowerHex id
-  | .admitted id => "admitted/" ++ lowerHex id
-  | .asset id => "asset/" ++ lowerHex id
+  | .account id => "book/account/" ++ lowerHex id
+  | .asset id => "book/asset/" ++ lowerHex id
   | .frozen id => "frozen/" ++ lowerHex id
-  | .program id => "program/" ++ lowerHex id
-  | .row id => "row/" ++ lowerHex id
-  | .supply id => "supply/" ++ lowerHex id
+  | .row id => "book/row/" ++ lowerHex id
+  | .supply id => "book/supply/" ++ lowerHex id
+  | .thing id => "book/thing/" ++ lowerHex id
+
+/-- Path segments below the domain topic. -/
+def Topic.segments : Topic → List String
+  | .account id => ["book", "account", lowerHex id]
+  | .asset id => ["book", "asset", lowerHex id]
+  | .frozen id => ["frozen", lowerHex id]
+  | .row id => ["book", "row", lowerHex id]
+  | .supply id => ["book", "supply", lowerHex id]
+  | .thing id => ["book", "thing", lowerHex id]
 
 inductive How where
   /-- The outcome may depend on what is there. -/
@@ -80,80 +91,88 @@ def RowTake.landTopics (tx : Digest32) (t : RowTake × Nat) : List Topic :=
     | .one p => [.account p]
     | .ask i => [.account (thingId tx i)]
     | .supply _ => []
-/-- What a transaction makes or destroys some of. -/
-def IntentBody.supplies (b : IntentBody) : List SupplyOf := b.sources.filterMap (·.supply?) ++ b.takes.filterMap (·.to_.supply?)
+/-- What a deal makes or destroys some of. -/
+def Deal.supplies (d : Deal) : List SupplyOf := d.sources.filterMap (·.supply?) ++ d.takes.filterMap (·.to_.supply?)
 
-/-- The accounts whose freezes it looks at: those that it takes from in an asset that can be frozen. -/
-def IntentBody.looksFrozen (b : IntentBody) : List AccountKey :=
-  (b.sources.filterMap (fun | .balance k => some k | _ => none) ++ b.holders).filter (canFreeze ·.2)
+/-- The accounts whose freezes the rules look at: those that the deal takes from in a freezable asset. -/
+def looksFrozen (d : Deal) (o : Own) : List AccountKey :=
+  (d.sources.filterMap (fun | .balance k => some k | _ => none) ++ o.holders).filter (canFreeze ·.2)
 def frozenTopic (k : AccountKey) : Topic := .frozen (frozenId k.1 k.2)
-/-- What a question to a thing does: it may change the thing, looks at other states, pays accounts and lays rows, no more of them than
-    its form allows. -/
+
+/-- What a question to a thing touches: its own contract topic, cross-thing reads, accounts it may pay, and rows it may lay. -/
 def Ask.uses (tx : Digest32) (a : Ask × Nat) : Uses :=
   let me := a.1.id tx a.2
-  [(.account me, .write)] ++ a.1.reads.filterMap (·.at_.map (.account ·, .read)) ++ a.1.pays.map (fun p => (.account (p.to_.getD me), .add)) ++
+  [(.thing me, .write)] ++ a.1.reads.map (fun k => (.thing k.at_, .read)) ++
+  a.1.pays.map (fun p => (.account (p.to_.getD me), .add)) ++
   (List.range (min a.1.lays maxOfAsk)).map fun j => (.row (rowId tx (laidPlace a.2 j)), .add)
 
-/-- The topics of a transaction and what it does to each, from its bytes alone. `looks`: the things of this ledger whose state
-    the evidence rests on. -/
-def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses :=
-  let brought := b.programs.map programName
+/-- The topics below `book` that a `Deal` touches, from its bytes alone. -/
+def bookTopicsOf (d : Deal) (tx : Digest32) : Uses :=
   let all : Uses :=
-    [(.account b.once.at_, .write)] ++
-    looks.map (.account ·, .read) ++
-    b.sources.filterMap (·.topic.map (·, .write)) ++
-    b.looksFrozen.map (frozenTopic ·, .read) ++
-    b.freezes.flatMap (fun f => [(frozenTopic f.key, .write), (.asset f.of_.resourceId, .read)]) ++
-    (b.takes.zipIdx.flatMap (RowTake.landTopics tx)).map (·, .add) ++
-    b.asks.zipIdx.flatMap (Ask.uses tx) ++
-    b.asks.flatMap (fun a => a.named.flatMap fun laws => (.admitted (admittedId laws a.own), .read) :: brought.map fun id => (.admitted (admittedId laws id), .read)) ++
-    b.admissions.map (fun a => (.admitted a.target, .write)) ++
-    b.supplies.flatMap (fun x => [(.asset x.resourceId, .read), (.supply x.resourceId, .write)]) ++
-    brought.map (.program ·, .add) ++
-    -- What it brings itself need not be read
-    ((b.asks.map (·.program)).filter (· ∉ brought)).map (.program ·, .read) ++
-    b.definitions.flatMap fun d => let id := d.resourceId; [(.asset id, .write), (.supply id, .write)]
+    [(.account d.once.at_, .write)] ++
+    d.sources.filterMap (·.topic.map (·, .write)) ++
+    (d.takes.zipIdx.flatMap (RowTake.landTopics tx)).map (·, .add) ++
+    d.asks.zipIdx.flatMap (Ask.uses tx) ++
+    d.supplies.flatMap (fun x => [(.asset x.resourceId, .read), (.supply x.resourceId, .write)]) ++
+    d.definitions.flatMap fun def_ => let id := def_.resourceId; [(.asset id, .write), (.supply id, .write)]
   all.foldl Uses.use []
+
+/-- All topics of a full ledger entry (`rules` + `book` + `contracts`), from its bytes alone. -/
+def topicsOf (d : Deal) (o : Own) (tx : Digest32) : Uses :=
+  let extra : Uses :=
+    (looksFrozen d o).map (frozenTopic ·, .read) ++
+    o.freezes.flatMap (fun f => [(frozenTopic f.key, .write), (.asset f.of_.resourceId, .read)])
+  (bookTopicsOf d tx ++ extra).foldl Uses.use []
+/-- Those that the rules use themselves. Of an entry whose deal the book can't take it is all. -/
+def ownTopicsOf (d : Deal) (o : Own) : Uses :=
+  ((looksFrozen d o).map (frozenTopic ·, How.read) ++ o.freezes.map (frozenTopic ·.key, How.write)).foldl Uses.use []
+
 /-- How many topics a transaction may name. What names more is refused. -/
 def maxNamed : Nat := 512
 
 /-! ## What others are told of this -/
 
-/-- One of a transaction's topics as whoever puts entries in order has to know it: in which turn it is decided there, too. -/
+/-- One of an entry's topics as whoever puts entries in order has to know it: in which turn it is decided there, too. -/
 structure TopicUse where
   name : String
   how : String
   turn : Nat
 
-/-- Of all uses that an entry has with this transaction. First come the accounts of the signers and whoever pays, then the things that are asked one after the other by their names, then all else
-    together. A program and an asset never change once they are there. Whoever pays from an account of theirs can do so with more
-    in it as well, but nobody can say beforehand what a thing does with more, or whoever looks at an account. -/
-def toldUses (all : Uses) (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List TopicUse :=
-  let asked := b.asks.zipIdx.map fun (a, i) => lowerHex (a.id tx i)
-  let sensitive := asked ++ (looks ++ b.asks.flatMap (·.reads.filterMap (·.at_))).map lowerHex
+/-- All topics of an entry in the order of their names. Each layer comes after all that the one above it uses, as Chronolog's runner has it: first what the rules use, then what the book does,
+where an account that is asked comes after those that aren't, and what a contract itself has last. -/
+def toldUses (all : Uses) (d : Deal) (tx : Digest32) : List TopicUse :=
+  let asked := (d.asks.zipIdx.map fun (a, i) => lowerHex (a.id tx i)).eraseDups
+  let looked := (d.asks.flatMap (·.reads.map (·.at_))).map lowerHex
+  let ofBook : Topic × How → Option Nat
+    | (.frozen _, _) | (.thing _, .write) => none
+    | (.account id, .write) => some (if lowerHex id ∈ asked then (asked.filter (· < lowerHex id)).length + 2 else 1)
+    | (_, .write) => some (asked.length + 2)
+    | _ => some 1
+  let contracts := (all.filterMap ofBook).foldl max 1 + 1
   let one : Topic × How → TopicUse := fun (t, how) =>
-    let last := asked.eraseDups.length + 1
+    let word := match how, t with
+      | .add, _ => "add"
+      | .read, .asset _ => "fixed"
+      | .read, _ => "read"
+      | .write, .account id => if lowerHex id ∈ asked ++ looked then "write" else "spend"
+      | .write, .thing _ | .write, .frozen _ => "write"
+      | .write, _ => "spend"
     let turn := match t with
-      | .account id => if lowerHex id ∈ asked then (asked.eraseDups.filter (· < lowerHex id)).length + 1 else 0
-      | _ => last
-    match how, t with
-    | .add, _ => ⟨t.name, "add", 0⟩
-    | .read, .asset _ | .read, .program _ => ⟨t.name, "fixed", 0⟩
-    | .read, _ => ⟨t.name, "read", 0⟩
-    | .write, .account id => ⟨t.name, if lowerHex id ∈ sensitive then "write" else "spend", turn⟩
-    | .write, _ => ⟨t.name, "spend", turn⟩
+      | .frozen _ => 0
+      | _ => (ofBook (t, how)).getD contracts
+    ⟨t.name, word, turn⟩
   if all.length ≤ maxNamed then (all.map one).mergeSort (·.name ≤ ·.name) else []
 
 /-- The tables that a topic can have. -/
 inductive Table where
-  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply | admitted | frozen
+  | balances | definitions | marks | marksEven | marksOdd | rows | state | supply | frozen
   deriving DecidableEq
 def Table.name : Table → String
-  | .balances => "balances" | .definitions => "definitions" | .marks => "marks" | .marksEven => "marks/even" | .marksOdd => "marks/odd" | .programs => "programs" | .rows => "rows"
-  | .state => "state" | .supply => "supply" | .admitted => "admitted" | .frozen => "frozen"
+  | .balances => "balances" | .definitions => "definitions" | .marks => "marks" | .marksEven => "marks/even" | .marksOdd => "marks/odd"
+  | .rows => "rows" | .state => "state" | .supply => "supply" | .frozen => "frozen"
 /-- Whether it is the one row of its topic, which has no key. -/
 def Table.isRow : Table → Bool
-  | .definitions | .programs | .rows | .supply | .frozen => true
+  | .definitions | .rows | .supply | .frozen => true
   | _ => false
 open StateTree in
 /-- The steps to a row from the top of its topic: the table's name, and then its key if there can be several. Amounts stand under keys of a kind of their own. -/

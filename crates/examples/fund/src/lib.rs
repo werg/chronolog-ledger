@@ -1,33 +1,161 @@
-//! A fund's money, for which somebody's strategy trades. It is no contract by itself but the shell of one (`docs/RATTLE.md`): the strategy is a module that is
-//! proved to keep the fund's law, and `link` of Chronolog Rattle puts the two together.
+//! A fund's money, for which somebody's strategy trades. The strategy is a program of its own that stands below the fund, at `strategies/<its hash>`, and only the fund asks it.
 //!
-//! The strategy is told what is brought, what the fund holds and a number of whoever brings it, and says two amounts. All else is done here (`rules.rs`), so by the
-//! fund. The law speaks of the two amounts alone.
-mod rules;
-use contract::No;
-use rules::NO_DEAL;
+//! It is told what is brought, what the fund holds and a number of whoever brings it, and says two amounts. All else is done here, so by the fund: who is paid, out of
+//! what, and who may take money out or have another strategy trade.
+//!
+//! **Its law.** A fund can name a law that each strategy has to keep, and who checks that. Then one trades only once more of them say so than may lie, and as many stop it
+//! for good. Nobody needs a strategy to get the money out.
+use contract::account::says;
+use contract::{
+    choice, decode, record, sha256, statement_type, yes, AdmitParts, Cbor, ChildAsk, Goes, Id, Look, Mine, NeedsWithParts, No, PartAnswer, Question, Said, SaidExt, State, MALFORMED,
+};
 
-#[link(wasm_import_module = "proved")]
-extern "C" {
-    /// The strategy: from the bytes at the first place to those at the second, and how many these are. Without an answer the whole contract has none.
-    #[link_name = "answer"]
-    fn proved(at: *const u8, length: usize, to: *mut u8, room: usize) -> usize;
+record! {
+    /// What a strategy has to keep (Chronolog's `lawId`), and who says whether it does. More than `liars` have to.
+    Law { law: Id = "law", liars: u32 = "liars", checkers: Vec<Id> = "checkers", }
 }
-/// What whoever brings `ku` and `corn` gets of each. The bytes are those of the law (`specs/Promise.antt` of the strategy).
-fn strategy(given: [u64; 5]) -> Result<[u64; 2], No> {
-    let mut asked = [0; 40];
-    for (at, n) in asked.chunks_exact_mut(8).zip(given) {
-        at.copy_from_slice(&n.to_le_bytes());
+record! {
+    /// `of`: what the law calls ku, and corn. `owner`: who may take money out and choose the strategy, a person or an account about which several decide.
+    Fund { of: Vec<Id> = "of", law: Option<Law> = "law", owner: Id = "owner", }
+}
+/// That a program keeps the law: which proof was checked, and the marks of that run, which nobody knows who hasn't run it.
+const KEEPS: &str = "chronolog-ledger/example/keeps-law/v1";
+record! { Keeps { law: Id = "law", marks: Id = "marks", proof: Id = "proof", program: Id = "program", } }
+/// That it doesn't, whatever was said before.
+const BREAKS: &str = "chronolog-ledger/example/breaks-law/v1";
+record! { Breaks { law: Id = "law", program: Id = "program", } }
+
+choice! { Wish {
+    Begin = "begin" { terms: Fund = "terms" },
+    /// `units`: what the strategy may take of the entry's fuel.
+    Deal = "deal" { note: u64 = "note", side: u32 = "side", least: u64 = "least", payee: Id = "payee", units: u32 = "units", brings: u64 = "brings", program: Id = "program" },
+    Withdraw = "withdraw" { side: u32 = "side", payee: Id = "payee", amount: u64 = "amount" },
+    /// `begins`: it never stood below this fund before.
+    Trades = "trades" { begins: bool = "begins", program: Id = "program" },
+    /// Another law from now on, or none. No strategy trades until one is chosen again.
+    Under = "under" { under: Option<Law> = "under" },
+    Stop = "stop" { program: Id = "program" },
+} }
+const FUND: &[u8] = b"fund";
+const STRATEGY: &[u8] = b"strategy";
+/// Where it stands that this program was found to break this law.
+fn stopped(law: &Law, program: &Id) -> Vec<u8> {
+    [&b"stopped/"[..], &sha256(&[law.law, *program].concat())].concat()
+}
+
+const NO_DEAL: No = No(3);
+const TOO_LITTLE: No = No(4);
+const NOT_YOURS: No = No(5);
+const NOT_THERE: No = No(6);
+const NOT_CHECKED: No = No(7);
+
+contract::program_with_parts!(&["strategies/*"], needs, admit, settle);
+
+fn place(program: &Id) -> String {
+    format!("strategies/{}", program.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+/// How long a change of a strategy would stand announced. The fund never changes one: it takes another.
+const NOTICE_MS: u64 = 600_000;
+/// What one may take that begins and isn't asked anything yet: the 300 that it says (`crates/examples/strategy`), and some 50 for asking it that.
+const BEGINS: u32 = 400;
+
+fn needs(input: &[u8]) -> NeedsWithParts {
+    let ask = |program: Id, fuel: u32, begins| ChildAsk { topic: place(&program), program, fuel: fuel.into(), input: Vec::new(), begins };
+    let asks = match decode(input) {
+        Ok(Wish::Deal { program, units, .. }) => vec![ask(program, units, None)],
+        Ok(Wish::Trades { program, begins: true }) => vec![ask(program, BEGINS, Some((Vec::new(), NOTICE_MS)))],
+        _ => Vec::new(),
+    };
+    NeedsWithParts { fuel: 900 + input.len() as u64, signers: Vec::new(), asks }
+}
+
+/// The fund's own two rows, and what is in them.
+fn holds(q: &Question, me: &Id, fund: &Fund) -> Result<[(u32, u64); 2], No> {
+    let one = |side: usize| q.mine(me, &fund.of[side]).map(|row| (row, u64::try_from(q.rows[row as usize].amount.low()).unwrap_or(u64::MAX)));
+    Ok([one(0)?, one(1)?])
+}
+fn side_of(side: u32) -> Result<usize, No> {
+    usize::try_from(side).ok().filter(|i| *i < 2).ok_or(MALFORMED)
+}
+
+fn admit(q: &Question, mine: &Mine, state: &State) -> Result<AdmitParts, No> {
+    let Wish::Deal { program, note, side, brings, .. } = decode(q.input(&mine.me)).map_err(|_| MALFORMED)? else { return Ok(AdmitParts::default()) };
+    let fund = state.get::<Fund>(FUND)?.ok_or(MALFORMED)?;
+    if state.get::<Id>(STRATEGY)? != Some(program) {
+        return Err(NO_DEAL);
     }
-    let mut said = [0; 16];
-    // SAFETY: it reads and writes just these, for as long as the call takes
-    let length = unsafe { proved(asked.as_ptr(), asked.len(), said.as_mut_ptr(), said.len()) };
-    let (ku, corn) = said.split_at(8);
-    let word = |b: &[u8]| u64::from_le_bytes(b.try_into().expect("8 bytes"));
-    if length == 16 { Ok([word(ku), word(corn)]) } else { Err(NO_DEAL) }
+    let [(_, ku), (_, corn)] = holds(q, &mine.me, &fund)?;
+    let mut puts = [0; 2];
+    puts[side_of(side)?] = brings;
+    // The bytes of the law (`specs/Promise.antt` of the strategy)
+    let given = [puts[0], puts[1], ku, corn, note].iter().flat_map(|n| n.to_le_bytes()).collect();
+    Ok(AdmitParts { each: vec![(place(&program), given)], ..AdmitParts::default() })
 }
 
-contract::program!(answer);
-fn answer(q: &contract::Question) -> Result<contract::Yes, No> {
-    rules::answer(q, strategy)
+/// Whether more of the checkers than may lie have signed one such statement.
+fn enough<T: Cbor>(q: &Question, law: &Law, kind: &str, about: impl Fn(T) -> bool) -> bool {
+    let kind = statement_type(kind);
+    q.statements.iter().any(|s| {
+        s.core.type_id == kind && law.checkers.iter().filter(|c| s.core.signers.contains(c)).count() > law.liars as usize && decode(&s.core.payload).is_ok_and(&about)
+    })
+}
+fn sound(law: &Law) -> bool {
+    law.checkers.len() <= 64 && law.checkers.windows(2).all(|two| two[0] < two[1]) && law.checkers.len() > law.liars as usize
+}
+
+fn settle(q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer], state: &mut State) -> Result<Said, No> {
+    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+    let (mut said, there) = (yes(), state.get::<Fund>(FUND)?);
+    let mut fund = match (&wish, there) {
+        (Wish::Begin { terms }, None) if terms.of.len() == 2 && terms.of[0] != terms.of[1] && terms.law.as_ref().is_none_or(sound) => {
+            state.set(FUND, terms)?;
+            return Ok(said);
+        }
+        (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
+        (_, Some(fund)) => fund,
+    };
+    let owners = |fund: &Fund| if says(q, mine, &fund.owner) { Ok(()) } else { Err(NOT_YOURS) };
+    match wish {
+        Wish::Begin { .. } => return Err(MALFORMED),
+        Wish::Deal { side, least, payee, brings, .. } => {
+            let i = side_of(side)?;
+            let word = |at: usize| below.first().and_then(|b| b.answer.get(at..at + 8)).map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes"))).ok_or(NO_DEAL);
+            let gets = [word(0)?, word(8)?];
+            if gets == [0, 0] { return Err(NO_DEAL); }
+            if gets[1 - i] < least { return Err(TOO_LITTLE); }
+            said.want(fund.of[i], brings.into());
+            for ((row, has), get) in holds(q, &mine.me, &fund)?.into_iter().zip(gets) {
+                if get > has { return Err(NOT_THERE); }
+                said.give(row, get.into(), Goes::One { id: payee });
+            }
+        }
+        Wish::Withdraw { side, payee, amount } => {
+            owners(&fund)?;
+            let row = q.mine(&mine.me, &fund.of[side_of(side)?])?;
+            if amount == 0 || u128::from(amount) > q.rows[row as usize].amount.low() { return Err(NOT_THERE); }
+            said.give(row, amount.into(), Goes::One { id: payee });
+        }
+        Wish::Trades { program, .. } => {
+            owners(&fund)?;
+            if fund.law.as_ref().is_some_and(|law| state.has(&stopped(law, &program)) || !enough(q, law, KEEPS, |x: Keeps| x.law == law.law && x.program == program)) {
+                return Err(NOT_CHECKED);
+            }
+            state.set(STRATEGY, &program)?;
+        }
+        Wish::Under { under: law } => {
+            owners(&fund)?;
+            if !law.as_ref().is_none_or(sound) { return Err(MALFORMED); }
+            fund.law = law;
+            state.set(FUND, &fund)?;
+            state.drop(STRATEGY);
+        }
+        Wish::Stop { program } => {
+            let law = fund.law.as_ref().filter(|law| enough(q, law, BREAKS, |x: Breaks| x.law == law.law && x.program == program)).ok_or(NOT_CHECKED)?;
+            state.set(&stopped(law, &program), &q.at_ms)?;
+            if state.get::<Id>(STRATEGY)? == Some(program) {
+                state.drop(STRATEGY);
+            }
+        }
+    }
+    Ok(said)
 }

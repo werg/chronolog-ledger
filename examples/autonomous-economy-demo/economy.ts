@@ -168,13 +168,6 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   const INITIAL_TOK = 1_000n
 
   const ledger = new TestLedger(everyone, {
-    programs: [
-      accountProg.bytes,
-      agentProg.bytes,
-      computeProg.bytes,
-      auctionProg.bytes,
-      benchmarkProg.bytes,
-    ],
     assets: [usd, tok],
     accounts: [
       { owner: D1, resourceId: usd.resourceId, amount: 20_000n },

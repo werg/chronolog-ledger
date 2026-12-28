@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { asset, byRight, escrow, ESCROW_RIGHTS, keySigner, pay, signTransition, type IntentPlan, type LedgerTerms, type Signer } from '@chronolog-ledger/kit'
+import { asset, byRight, escrow, ESCROW_RIGHTS, keySigner, pay, type IntentPlan, type LedgerId, type Signer } from '@chronolog-ledger/kit'
 import { program } from '@chronolog-ledger/kit/testing'
 import { fromHex, toHex, type LogIdentity } from '@chronolog-ledger/core'
 import { AUTHORITY_DOMAIN } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, letIn, loadLedgerProgram, members, openLedger, VOTER, type LedgerSession } from './index.js'
+import { admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, letIn, loadLedgerPrograms, members, openLedger, VOTER, type LedgerSession } from './index.js'
 import { onceNo } from './ordered.fixture.js'
-import { beginning, enter, genesisOf, give, LedgerNetwork, ManualClock } from './testing.js'
+import { beginning, enter, genesisOf, give, LedgerNetwork, ManualClock, signed } from './testing.js'
 
 /** Who votes is fixed for an hour, five minutes before it begins. */
 const HOUR = 3_600_000, NEXT = 490_667 * HOUR, FIXED = NEXT - 300_000
@@ -25,17 +25,17 @@ async function ledger(voters: number, first = voters, startMs = NEXT - HOUR / 2,
   const o = await open(owner), all: LedgerSession[] = []
   for (const p of people) all.push(await open(p))
   await give(o, entries)
-  const signers = people.map(p => keySigner(p)), ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
+  const signers = people.map(p => keySigner(p)), ref: LedgerId = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
   const coin = asset(ref, signers[0]!.principalId, { name: 'coin', supply: 'fixed' })
   const account = program('account')
-  await o.bind(await loadLedgerProgram(), genesisOf({ programs: [account.bytes], assets: [coin], accounts: signers.map(s => ({ owner: s.principalId, resourceId: coin.resourceId, amount: 100n })) }))
+  await o.bind({ ...await loadLedgerPrograms(), contracts: [account.bytes] }, genesisOf({ assets: [coin], accounts: signers.map(s => ({ owner: s.principalId, resourceId: coin.resourceId, amount: 100n })) }))
   net.linkAll(o, ...all)
   await net.exchange()
   let count = 0
   /** Member `by` enters this from their own device. */
   const plan = async (by: number, what: IntentPlan, on = all[by]!) => {
-    const transition = signTransition({ ...ref, author: on.author }, { ...what, once: { id: onceNo(++count) } }, [signers[by]!])
-    return { transition, id: (await enter(on, transition, { commandId: `entry-${count}` })).factId }
+    const entry = await signed(on, { ...what, once: { id: onceNo(++count) } }, [signers[by]!])
+    return { entry, id: (await enter(on, entry, { commandId: `entry-${count}` })).factId }
   }
   const send = async (from: number, to: number, amount: bigint, on = all[from]!) =>
     (await plan(from, pay({ from: signers[from]!.principalId, to: signers[to]!.principalId, resourceId: coin.resourceId, amount }), on)).id
@@ -152,7 +152,7 @@ describe('a ledger that its members settle', () => {
     const locked = await plan(0, escrow(account, buyer.principalId, terms))
     expect(await net.run(20_000, everywhere(all, locked.id, 'accepted'))).toBe(true)
     expect(all.map(r => r.outcome(locked.id))).toEqual(all.map(() => 'accepted'))
-    const at = beginning(locked.transition), money = byRight(at, { signers: [buyer.principalId] }, coin.resourceId, [ESCROW_RIGHTS.release])
+    const at = beginning(locked.entry), money = byRight(at, { signers: [buyer.principalId] }, coin.resourceId, ESCROW_RIGHTS.release)
     const released = await plan(0, pay({ from: money, to: seller.principalId, resourceId: coin.resourceId, amount: 40n }))
     expect(await net.run(70_000, everywhere(all, released.id, 'final'))).toBe(true)
     const fresh = await open(createLogIdentity(), new MemoryBytesStore())

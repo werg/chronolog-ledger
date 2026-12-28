@@ -2,146 +2,128 @@ import ChronologLedger.Shown
 import ChronologLedger.Work
 
 /-!
-# Things and their programs (Spec 04; `ask.rs`)
+# Contracts below the money book (Spec 04 §2 and §6; `crates/book/src/ask.rs`)
 
-A thing is an account whose word is its program's. An entry asks it, the program answers with what it lets go, what it must get and how its
-state changes, and the kernel carries out all answers at once or none.
+A contract is a Chronolog batch program at `book/thing/<id>`. It reads and writes its own state
+directly via Chronolog's host words, receives `Question` (`all`) and `Mine` (`each`) from the book,
+and answers with `Said { once, takes, wants }` or refuses with `no:<number>`.
 
-What a program says to a question is given here as a function of its name, the work it may take and the question's bytes (`Answers`). A program is
-called by the hash of its bytes, and an engine runs it alone, without a clock and without anything beside the question; that it gives the same
-answer everywhere is Chronolog's to see to. So everything proved about the kernel holds whatever programs there are.
+What a program says to a question is given here as a function of its name, the work it may take,
+the shared `Question` bytes, and its per-contract `Mine` bytes (`Answers`). So everything proved
+about the book holds whatever programs there are.
 -/
 
 namespace ChronologLedger
 
-/-- What the program with this name says to a question, if it says anything. -/
-abbrev Answers := (program : Digest32) → (fuel : Nat) → (question : ByteArray) → Option ByteArray
+/-- What the contract with this name says to the book, asked `(fuel, question, mine)`, or the word with which it refuses: its own, such as `no:<number>`, or that of
+Chronolog's runner, where no such program stands there or it came to no end. -/
+abbrev Answers := (program : Digest32) → (fuel : Nat) → (question mine : ByteArray) → Result ByteArray
 
 def maxAsks : Nat := 16
 def maxAskedRows : Nat := 64
 def maxInputBytes : Nat := 16 * 1024
 def maxKeyBytes : Nat := 64
 def maxValueBytes : Nat := 4096
-def maxProgramBytes : Nat := 256 * 1024
-def maxAnswerBytes : Nat := 128 * 1024
-
-/-- What a ledger takes in as a program: a WebAssembly module, which shows what it can do once it is asked. -/
-def isProgram (raw : ByteArray) : Bool := raw.extract 0 4 == ⟨#[0, 0x61, 0x73, 0x6d]⟩ && raw.size ≤ maxProgramBytes
+def maxAnswerBytes : Nat := 64 * 1024
 
 /-! ## Stage 1: shapes -/
 
-/-- The signers visible to one ask: its explicit `forSigners` scope if present, otherwise all transaction signers. -/
-def askSigners (b : IntentBody) (a : Ask) : List PrincipalId := a.forSigners.getD b.signers
+/-- The signers visible to one ask: its explicit `forSigners` scope if present, otherwise all deal signers. -/
+def askSigners (d : Deal) (a : Ask) : List PrincipalId := a.forSigners.getD d.signers
 
 /-- **Signature scope isolation (Spec 18 §6):** when an ask declares `forSigners = some ss` and `who ∉ ss`,
-    `who` is never presented as a signer in the `Question` handed to that ask's contract. -/
-theorem signature_scope_isolated {b : IntentBody} {a : Ask} {ss : List PrincipalId} {who : PrincipalId}
-    (hscope : a.forSigners = some ss) (hnot : who ∉ ss) : who ∉ askSigners b a := by
+    `who` is never presented as a signer in `Mine.signers` handed to that ask's contract. -/
+theorem signature_scope_isolated {d : Deal} {a : Ask} {ss : List PrincipalId} {who : PrincipalId}
+    (hscope : a.forSigners = some ss) (hnot : who ∉ ss) : who ∉ askSigners d a := by
   simpa [askSigners, hscope] using hnot
 
 def askShape (signers : List PrincipalId) (a : Ask) : Prop :=
   a.input.size ≤ maxInputBytes ∧ a.lays ≤ maxOfAsk ∧ a.pays.length ≤ maxOfAsk ∧ a.reads.length ≤ maxOfAsk ∧ a.reads.Nodup ∧
-  (∀ k ∈ a.reads, 0 < k.key.size ∧ k.key.size ≤ maxKeyBytes ∧ (k.at_.isSome → k.at_ ≠ a.thing)) ∧
-  (∀ next ∈ a.nextLaws, a.thing.isSome ∧ a.laws ≠ some next) ∧
-  (∀ own ∈ a.instead, a.thing.isSome ∧ a.laws = some (lawsId a.program own.rest)) ∧
+  (∀ k ∈ a.reads, 0 < k.key.size ∧ k.key.size ≤ maxKeyBytes ∧ some k.at_ ≠ a.thing) ∧
   (∀ caps ∈ a.maxGives, caps.length ≤ maxOfAsk ∧ sortedIds (caps.map (·.of_)) ∧ ∀ c ∈ caps, c.max.val < 2^128) ∧
   ∀ fs ∈ a.forSigners, sortedIds fs ∧ ∀ s ∈ fs, s ∈ signers
 instance (signers : List PrincipalId) (a : Ask) : Decidable (askShape signers a) := by unfold askShape; infer_instance
+
+/-- How many rows an ask names. -/
+def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
 /-- Each thing is asked once. -/
-def checkAskShapes (b : IntentBody) : Result Unit :=
-  require ((∀ a ∈ b.asks, askShape b.signers a) ∧ (b.asks.filterMap (·.thing)).Nodup ∧ (b.asks.map (·.rows)).sum ≤ maxAskedRows)
+def checkAskShapes (d : Deal) : Result Unit :=
+  require ((∀ a ∈ d.asks, askShape d.signers a) ∧ (d.asks.filterMap (·.thing)).Nodup ∧ (d.asks.map (·.rows)).sum ≤ maxAskedRows)
     "ask:malformed"
 
-/-! ## Stage 3: the things as they are -/
+/-- Match private `brings` blobs against `ask.brings` SHA-256 hashes in ask order (`crates/book/src/ask.rs::resolve_brings`). -/
+def resolveBrings : List Ask → List ByteArray → Result (List (Option ByteArray))
+  | [], [] => .ok []
+  | [], _ :: _ => .error "ask:malformed"
+  | a :: as_, bs => match a.brings with
+    | none => (resolveBrings as_ bs).map (none :: ·)
+    | some expected => match bs with
+      | [] => .error "ask:malformed"
+      | b :: rest => do
+        require (sha256 b = expected) "ask:malformed"
+        (resolveBrings as_ rest).map (some b :: ·)
 
-/-- What things have written, and under an empty key which program (32 bytes) and optional laws (64 bytes) each has. -/
-abbrev Said := List ((PrincipalId × ByteArray) × ByteArray)
-/-- Permanent admission records by `admitted/<hash(laws, module)>`. -/
-abbrev AdmittedMap := List (Digest32 × AdmittedRecord)
+/-! ## Stage 3: things and cross-thing state reads -/
 
-def thingHeader (program : Digest32) (laws : Option Digest32) : ByteArray :=
-  match laws with
-  | none => program
-  | some l => program ++ l
-
-def requireAdmitted (admitted : AdmittedMap) (laws program : Digest32) : Result Unit :=
-  match look admitted (admittedId laws program) with
-  | none => .error "program:not_admitted"
-  | some rec => require rec.convicted.isNone "program:convicted"
-
-def requireConvicted (admitted : AdmittedMap) (laws program : Digest32) : Result Unit :=
-  match look admitted (admittedId laws program) with
-  | none => .error "program:not_admitted"
-  | some rec => require rec.convicted.isSome "program:not_convicted"
+/-- State rows held by contracts (`book/thing/<id>`): keyed by `(thingId, key)`. -/
+abbrev ThingState := List ((PrincipalId × ByteArray) × ByteArray)
 
 structure Thing where
   id : PrincipalId
   ask : Ask
-  /-- What stands under the rows it asked for, in that order. -/
-  state : List (StateKey × Option ByteArray)
-def checkThingMeta (said : Said) (a : Ask) : Result Unit := match a.thing with
-  | none => .ok ()
-  | some id => match look said (id, .empty) with
-    | none => .error "ask:absent"
-    | some raw => do
-      require (raw.extract 0 32 = a.own) "ask:other_program"
-      require ((if raw.size == 64 then some (raw.extract 32 64) else none) = a.laws) "ask:other_laws"
+  /-- Cross-thing state rows read by the book (`ask.reads`), in that order. -/
+  reads : List (StateKey × Option ByteArray)
+  /-- Optional private blob matched against `ask.brings`. -/
+  brings : Option ByteArray
 
-def checkThingLaws (admitted : AdmittedMap) (a : Ask) : Result Unit := match a.laws with
-  | none => .ok ()
-  | some l => match a.instead with
-    | none => requireAdmitted admitted l a.program
-    | some own => requireConvicted admitted l own.program
+def readThing (thingState : ThingState) (tx : Digest32) (x : (Ask × Option ByteArray) × Nat) : Result Thing :=
+  let id := x.1.1.id tx x.2
+  .ok ⟨id, x.1.1, x.1.1.reads.map fun k => (k, look thingState (k.at_, k.key)), x.1.2⟩
 
-/-- What the rules see to with what was let in under which laws. None: the book goes by itself (`strike`), and nobody looks. -/
-def byRules (admitted : Option AdmittedMap) (check : AdmittedMap → Result Unit) : Result Unit := match admitted with
-  | none => .ok ()
-  | some m => check m
+/-! ## Stage 4: what a contract is told (`Question` + `Mine`, Spec 04 §3) -/
 
-/-- That a thing is there and has the program (and laws) its asker agreed to, or that its own was convicted and the way out answers that its laws name. One that begins here has whatever they say. -/
-def checkThing (said : Said) (admitted : Option AdmittedMap) (a : Ask) : Result Unit := do
-  checkThingMeta said a
-  byRules admitted (checkThingLaws · a)
-def readThing (said : Said) (admitted : Option AdmittedMap) (tx : Digest32) (x : Ask × Nat) : Result Thing := do
-  checkThing said admitted x.1
-  let id := x.1.id tx x.2
-  .ok ⟨id, x.1, x.1.reads.map fun k => (k, look said (k.at_.getD id, k.key))⟩
-
-/-! ## Stage 4: what a program is told -/
-
-/-- What all things that are asked are told alike. -/
+/-- What all contracts asked in a deal are told alike (`Question`). What the entry is shown of other logs Chronolog's runner gives them itself, so here it is part of what
+`Answers` stands for. -/
 structure Told where
   tx : Digest32
   plan : Digest32
   atMs : Nat
-  body : IntentBody
+  deal : Deal
   things : List Thing
   rows : Rows.State
   /-- What the signers let go. -/
   takes : List Go
-  shown : List ShownPart
   statements : List (Digest32 × StatementCore)
+
 def Dest.goes : Dest → Goes
   | .one p => .one p
   | .supply x => .supply x
-/-- A row as programs see it: with its terms, if it was laid. -/
+
+/-- A row as contracts see it: with its terms, if it was laid. -/
 def shownRow (x : RowSource × Rows.Row) : CborVal := fields [
   ("laid", match x.1 with | .row _ => (Laying.mk x.2.toCond x.2.form none x.2.standing).encode | _ => .null),
   ("owner", .bytes (principalOf x.2.owner)), ("amount", amountBytes x.2.n), ("resourceId", .bytes (resourceOf x.2.what))]
 def shownTake (t : Go) : CborVal := fields [("by", .bytes t.by_), ("to", t.to_.goes.encode), ("row", .uint t.row),
   ("laid", nullable Laying.encode t.laid), ("amount", amountBytes t.amount.val)]
-/-- The question to one thing. It is the same for every thing that is asked, but for `me` and `state`. -/
-def Told.question (q : Told) (t : Thing) : CborVal := fields [
-  ("me", .bytes t.id), ("tx", .bytes q.tx), ("log", .bytes q.body.logId), ("domain", .text q.body.domainId), ("atMs", .uint q.atMs), ("plan", .bytes q.plan),
+
+/-- Shared `Question` broadcast from `book` to all contracts (`admitted.all`). -/
+def Told.question (q : Told) : CborVal := fields [
+  ("tx", .bytes q.tx), ("log", .bytes q.deal.logId), ("domain", .text q.deal.domainId), ("atMs", .uint q.atMs), ("plan", .bytes q.plan),
   ("asks", .array (q.things.map fun x => fields [("input", .bytes x.ask.input), ("thing", .bytes x.id), ("program", .bytes x.ask.program)])),
-  ("rows", .array ((q.body.sources.zip q.rows).map shownRow)),
-  ("state", .array (t.state.map fun (k, v) => fields [("at", nullable .bytes k.at_), ("key", .bytes k.key), ("value", nullable .bytes v)])),
-  ("takes", .array (q.takes.map shownTake)), ("wants", .array (q.body.wants.map (·.encode))),
-  ("defined", .array (q.body.definitions.map fun d => fields [("id", .bytes d.resourceId), ("definition", d.encode)])),
-  ("shown", .array (q.shown.map (·.encode))), ("signers", byteStrings (askSigners q.body t.ask)),
+  ("rows", .array ((q.deal.sources.zip q.rows).map shownRow)),
+  ("takes", .array (q.takes.map shownTake)), ("wants", .array (q.deal.wants.map (·.encode))),
+  ("defined", .array (q.deal.definitions.map fun d => fields [("id", .bytes d.resourceId), ("definition", d.encode)])),
   ("statements", .array (q.statements.map fun (id, s) => fields [("id", .bytes id), ("core", encodeStatementCore s)]))]
 
-/-! ## What it answers -/
+/-- Per-contract `Mine` message handed from `book` to one contract (`admitted.each`). -/
+def Told.mine (q : Told) (t : Thing) : CborVal := fields [
+  ("me", .bytes t.id),
+  ("begins", .bool t.ask.thing.isNone),
+  ("reads", .array (t.reads.map fun (k, v) => fields [("at", .bytes k.at_), ("key", .bytes k.key), ("value", nullable .bytes v)])),
+  ("brings", nullable .bytes t.brings),
+  ("signers", byteStrings (askSigners q.deal t.ask))]
+
+/-! ## What a contract answers (`Said`, Spec 04 §3) -/
 
 /-- So much of a row goes to somebody, by the thing's word. -/
 structure Gives where
@@ -154,26 +136,13 @@ structure Gets where
   of_ : ResourceId
   amount : U256
   form : Option Rows.Cond
-/-- A row of its state by the place among those it asked for, and what stands there from now on. -/
-structure Puts where
-  at_ : Nat
-  value : Option ByteArray
-structure Yes where
+
+/-- What a contract that says yes tells the book. What it keeps in its own topic it writes there itself. -/
+structure Said where
   /-- The mark of what the entry carries out may lie with it. -/
   once : Bool
-  /-- It is no thing any more. -/
-  over : Bool
-  state : List Puts
   takes : List Gives
   wants : List Gets
-  /-- The program it has from now on, which the entry brings. -/
-  becomes : Option Digest32
-  /-- The laws it is under from now on, which the ask names. -/
-  laws : Option Digest32
-inductive Answer where
-  /-- The number is the program's own. -/
-  | no (number : Nat)
-  | yes (y : Yes)
 
 namespace Read
 def gives (v : CborVal) : Result Gives := do
@@ -182,28 +151,18 @@ def gives (v : CborVal) : Result Gives := do
 def gets (v : CborVal) : Result Gets := do
   let [o, n, f] ← record ["of", "amount", "form"] v | throw invalid
   return ⟨← digest o, ← amount n, ← opt terms f⟩
-def puts (v : CborVal) : Result Puts := do
-  let [a, x] ← record ["at", "value"] v | throw invalid
-  return ⟨← u32 a, ← opt bytes x⟩
-def answer (v : CborVal) : Result Answer := do
-  match ← kind v with
-  | "no" =>
-    let [_, n] ← record ["kind", "number"] v | throw invalid
-    return .no (← u32 n)
-  | "yes" =>
-    let [_, m, o, s, t, w, b, l] ← record ["kind", "once", "over", "state", "takes", "wants", "becomes", "laws"] v | throw invalid
-    return .yes ⟨← flag m, ← flag o, ← list puts s, ← list gives t, ← list gets w, ← opt digest b, ← opt digest l⟩
-  | _ => throw invalid
+def said (v : CborVal) : Result Said := do
+  let [m, t, w] ← record ["once", "takes", "wants"] v | throw invalid
+  return ⟨← flag m, ← list gives t, ← list gets w⟩
 end Read
 
-/-- Puts its question to a thing. Whatever is no answer refuses the transition. -/
-def putQuestion (answers : Answers) (q : Told) (t : Thing) : Result Answer := do
-  let question ← recode "ask:no_answer" (encodeLedgerCbor (q.question t))
-  match answers t.ask.program t.ask.fuel question with
-  | none => throw "ask:no_answer"
-  | some raw => do
-    require (raw.size ≤ maxAnswerBytes) "ask:no_answer"
-    recode "ask:no_answer" (decodeAs Read.answer raw)
+/-- Puts its question to a contract. Whatever is no answer refuses the transition. -/
+def putQuestion (answers : Answers) (q : Told) (t : Thing) : Result Said := do
+  let question ← recode "ask:no_answer" (encodeLedgerCbor q.question)
+  let mine ← recode "ask:no_answer" (encodeLedgerCbor (q.mine t))
+  let raw ← answers t.ask.program t.ask.fuel question mine
+  require (raw.size ≤ maxAnswerBytes) "ask:no_answer"
+  recode "ask:no_answer" (decodeAs Read.said raw)
 
 def givesShape (t : Gives) : Prop := 0 < t.amount.val ∧ t.amount.val < 2^128 ∧
   (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none) ∧
@@ -212,18 +171,12 @@ instance (t : Gives) : Decidable (givesShape t) := by
   unfold givesShape
   have : Decidable (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none) := by split <;> infer_instance
   infer_instance
-def rising : List Nat → Prop
-  | a :: b :: rest => a < b ∧ rising (b :: rest)
-  | _ => True
-instance : (xs : List Nat) → Decidable (rising xs)
-  | [] | [_] => isTrue trivial
-  | a :: b :: rest => have := instDecidableRising (b :: rest); inferInstanceAs (Decidable (a < b ∧ rising (b :: rest)))
-/-- Whether it is an answer at all, whatever the entry named. -/
-def Yes.formed (y : Yes) : Prop :=
-  (y.over = true → y.becomes = none ∧ y.laws = none) ∧ rising (y.state.map (·.at_)) ∧ (∀ p ∈ y.state, ∀ v ∈ p.value, 0 < v.size ∧ v.size ≤ maxValueBytes) ∧
+
+/-- Whether a `Said` answer is well-formed, whatever the entry named. -/
+def Said.formed (y : Said) : Prop :=
   y.takes.length ≤ maxTakes ∧ (∀ t ∈ y.takes, givesShape t) ∧ y.wants.length ≤ maxWants ∧
   ∀ w ∈ y.wants, 0 < w.amount.val ∧ w.amount.val < 2^128 ∧ ∀ f ∈ w.form, isFixed f
-instance (y : Yes) : Decidable y.formed := by unfold Yes.formed; infer_instance
+instance (y : Said) : Decidable y.formed := by unfold Said.formed; infer_instance
 
 /-- What the answers are held against. -/
 structure Allowed where
@@ -231,10 +184,6 @@ structure Allowed where
   uses : Uses
   sources : List RowSource
   rows : Rows.State
-  /-- The programs the transition brings, by their names. -/
-  brought : List Digest32
-  /-- What was let in under which laws (`byRules`). -/
-  admitted : Option AdmittedMap := some []
 
 /-- In whose name a thing takes: its own, or that of an asset it issues, for what it makes of that. -/
 def heardBy (a : Allowed) (t : Thing) : Option SupplyOf → Result PrincipalId
@@ -265,16 +214,8 @@ def withLaid : Nat → List Gives → List (Gives × Nat)
 /-- What a thing has answered, once it keeps to what the entry named. -/
 structure Heard where
   thing : Thing
-  said : Yes
+  said : Said
   takes : List Go
-/-- Which program and laws a thing has after its answer, if that says so or it begins here. -/
-def afterAnswer (a : Ask) (y : Yes) : Option (Digest32 × Option Digest32) :=
-  if a.thing.isNone ∨ y.becomes.isSome ∨ y.laws.isSome then some (y.becomes.getD a.own, y.laws.or a.laws) else none
-/-- What a thing goes over to was let in under the laws that it is under then. -/
-def checkBecomes (admitted : AdmittedMap) (a : Ask) (y : Yes) : Result Unit :=
-  match y.laws.or a.laws with
-  | some l => if y.becomes.isSome ∨ y.laws.isSome then requireAdmitted admitted l (y.becomes.getD a.own) else .ok ()
-  | none => .ok ()
 
 /-- Spend ceiling declared for asset `a` in `caps`, or `0` if unlisted (Spec 18 §6). -/
 def capOf (caps : List GivesCap) (a : Rows.Asset) : Nat :=
@@ -323,31 +264,12 @@ theorem ask_gives_bounded {rows : Rows.State} {caps : List GivesCap} {takes : Li
     rw [hz]
     exact Nat.zero_le _
 
-def hearThing (a : Allowed) (x : (Thing × Answer) × Nat) : Result Heard :=
-  match x.1.2 with
-  | .no n => .error ("ask:no(" ++ toString n ++ ")")
-  | .yes y => do
-    let t := x.1.1
-    require y.formed "ask:no_answer"
-    require ((∀ p ∈ y.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true) ∧ (∀ id ∈ y.becomes, id ∈ a.brought) ∧ ∀ l ∈ y.laws, t.ask.nextLaws = some l) "ask:beyond"
-    byRules a.admitted (checkBecomes · t.ask y)
-    let takes ← collect (hearTake a t x.2) (withLaid 0 y.takes)
-    checkMaxGives a.rows t.ask.maxGives takes
-    .ok ⟨t, y, takes⟩
+def hearThing (a : Allowed) (x : (Thing × Said) × Nat) : Result Heard := do
+  let (t, y) := x.1
+  require y.formed "ask:no_answer"
+  let takes ← collect (hearTake a t x.2) (withLaid 0 y.takes)
+  checkMaxGives a.rows t.ask.maxGives takes
+  .ok ⟨t, y, takes⟩
 def Heard.wants (h : Heard) : List RowWant := h.said.wants.map fun w => ⟨h.thing.id, w.of_, w.amount, w.form⟩
-
-/-! ## What it writes -/
-
-def setSaid (said : Said) (k : PrincipalId × ByteArray) : Option ByteArray → Said
-  | some v => put said k v
-  | none => said.filter (·.1 ≠ k)
-/-- Its program, if that is new or gone, then the rows it puts. -/
-def Heard.write (h : Heard) (said : Said) : Said :=
-  let id := h.thing.id
-  let said := if h.said.over then setSaid said (id, .empty) none
-    else match afterAnswer h.thing.ask h.said with
-      | some (program, laws) => setSaid said (id, .empty) (some (thingHeader program laws))
-      | none => said
-  h.said.state.foldl (fun s p => match h.thing.ask.reads[p.at_]? with | some k => setSaid s (id, k.key) p.value | none => s) said
 
 end ChronologLedger

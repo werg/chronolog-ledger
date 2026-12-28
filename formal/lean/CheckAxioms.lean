@@ -1,7 +1,7 @@
 import Lean
 import ChronologLedger
 import Checks
-/-! `pnpm check:all` runs this file (scripts/check-all.mjs). It fails when anything in the library, whoever
+/-! `pnpm check:all` runs this file (scripts/check-all.ts). It fails when anything in the library, whoever
     wrote it and whether or not it is named here, rests on more than Lean's three usual axioms, and when a
     file of the library is left out of `ChronologLedger.lean`, where it would escape this check. It also fails when a
     main theorem is applied to no example that meets all it asks for. -/
@@ -24,10 +24,10 @@ def mainTheorems : List Name := [
   ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
   ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows,
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home, ``only_these_rules,
-  ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
+  ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown,
-  ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word, ``by_the_book, ``untouched_balance, ``untouched_state, ``goes_over_to_what_was_let_in, ``way_out_of_the_convicted, ``laws_stay, ``size_rests_on, ``accepted_can_be_shown, ``size_stays, ``outcome_rests_on, ``commit_same,
-  ``fuel_bounded, ``fuel_counted, ``shown_counted, ``bound_holds, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
+  ``balance_falls_by_leave, ``answered_by_its_program, ``by_the_book, ``rules_only_refuse, ``untouched_balance, ``step_evidence_covers, ``accepted_step_evidence_within_cap,
+  ``fuel_bounded, ``fuel_counted, ``shown_counted, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.at_built]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]

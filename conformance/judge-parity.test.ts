@@ -1,17 +1,16 @@
 import { expect, it } from 'vitest'
 import {
-  array, balanceKey, bytes, decodeLedgerCbor, encodeLedgerCbor, Evidence, Finding, FINDING, MAX_CBOR_BYTES, stateKey, Transaction, transactionHash, utf8, type CborVal, type SignedStatement,
+  array, bytes, Carried, carriedHash, decodeLedgerCbor, encodeLedgerCbor, Evidence, MAX_CBOR_BYTES, RulesToBook, stateKey, type CborVal,
 } from '@chronolog-ledger/core'
-import { leaveClaims, type Shown } from '@chronolog-ledger/kit'
-import { TEST_LEDGER, type TestLedger } from '@chronolog-ledger/kit/testing'
-import { enter, History } from '@chronolog-ledger/ledger-program/world'
-import { A, B, name, World } from '../packages/kit/src/watch.fixture.js'
+import { carried, contentOf, enterClaims, leaveClaims, request, type Asks } from '@chronolog-ledger/kit'
+import { History, type LedgerState } from '@chronolog-ledger/ledger-program/world'
+import { inKey } from '../packages/kit/src/bridge.js'
+import { B, DAY, name, World } from '../packages/kit/src/watch.fixture.js'
 import { turn } from './turn.js'
 
 /**
- * What a ledger finds itself about another (Spec 07 §3), by the program a replica runs: every kind of finding holds as an honest member shows it, and not
- * once any single value in it, or in what shows it, is another. Whoever's bond hangs on a finding has nothing else to go by. The model in Lean doesn't
- * run what is shown, so nothing here is compared with it.
+ * What the contract that watches another ledger takes for an answer (Spec 07 §3, `crates/contracts/watch`), as a replica runs it: each kind holds as an honest member shows it, and not
+ * once any single value in it is another. Whoever's bond hangs on an answer has nothing else to go by. The model in Lean doesn't run what is shown, so nothing here is compared with it.
  */
 /** `value` with each of its values changed in turn, in ways that keep it CBOR. */
 function* changed(value: CborVal, at = ''): Generator<readonly [at: string, CborVal]> {
@@ -41,88 +40,104 @@ function* changed(value: CborVal, at = ''): Generator<readonly [at: string, Cbor
   }
 }
 const items = (v: CborVal): readonly CborVal[] => v.tag === 'array' ? v.items : []
-/** Whether home, as it is, finds that. */
-function holds(home: TestLedger, finding: Uint8Array, evidence: Uint8Array): boolean {
-  const says: SignedStatement = { core: { ...TEST_LEDGER, typeId: FINDING, signers: [], payload: finding }, signatures: [] }
-  const { transaction } = home.sign({ signers: [A], statements: [says] }), r = home.run(transaction, [evidence])
-  if (!r.ok) expect(r.code).toMatch(/^(finding:not_found|codec:invalid_cbor)$/)
-  return r.ok
+const NOT_FOUND = 'no:12'
+/** Whether home takes this for an answer to the question. `like`: an answer that names the same programs and signers. */
+function answers(w: World, post: number, question: number, like: Evidence, evidence: Uint8Array): boolean {
+  const plan = w.answer(post, question, like), code = w.code({ ...plan, asks: plan.asks!.map(a => ({ ...a, brings: evidence })) })
+  if (code !== 'accepted') expect(code).toMatch(/^no:(12|1)$/)
+  return code === 'accepted'
+}
+/** Bob would take that much out over there. Asked for at home, so that whoever says what is so there has to say what became of it. */
+function wish(w: World, amount: bigint) {
+  const entry = w.away.sign(leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount })), what = carried(entry)
+  w.home.apply({ ...request(w.watch, what), signers: [B] })
+  return { what, content: entry.content, wants: { kind: 'omitted', input: carriedHash(what) } as Asks }
+}
+/** What the money book there makes of it in that state, as evidence, also where it takes it. */
+function shownOf(w: World, at: LedgerState, { what, content }: ReturnType<typeof wish>, atMs: bigint): Extract<Evidence, { kind: 'refused' }> {
+  const { input, signatures } = Carried.decode(what), { shows } = at.runBook(w.history.book, { input, given: RulesToBook.encode({ changes: [], signatures, checkFreezes: [] }), id: carriedHash(what), atMs, content }, true)
+  return { kind: 'refused', bookOf: w.history.book, above: shows!.above, carried: what, content: [...content], witness: shows!.witness }
 }
 
-it('finds what an honest member shows, and nothing else that is one value away from it', async () => {
-  const w = new World(), claim = w.claimed(), own = w.history, wish = (amount: bigint, n = 2) => w.away.request(leaveClaims(w.claims, w.b, { name: name(n), from: B, to: B, amount }))
-  const could = wish(5n), t = wish(500n), { claim: lied, steps: shown } = w.lie()
-  const carried = (transaction: Transaction): Shown => { const x = Transaction.encode(transaction); return { finding: { kind: 'carried', input: transactionHash(x) }, evidence: { kind: 'carried', transaction: x } } }
-  const bounded = { ...t, intent: { ...t.intent, body: { ...t.intent.body, validUntilMs: 9n ** 17n } } }
-  const cases: [string, Shown, boolean][] = [
-    ['the first step', own.showStep(claim, 0), true], ['the second step', own.showStep(claim, 1), true], ['all steps', own.showData(claim), true],
-    ['a refusal', own.showRefused(claim, t), true], ['a refusal of what the ledger takes', own.showRefused(claim, could), false],
-    ['a transaction', carried(t), true], ['a transaction with a window', carried(bounded), false],
-    ['the steps of a lie', { finding: { kind: 'data', claim: lied }, evidence: { kind: 'data', steps: shown } }, true],
-    ['a true step for a false one', { finding: { kind: 'step', claim: lied, index: 0n }, evidence: { ...own.showStep(claim, 1).evidence, input: shown[0]!.input, after: lied.to, path: [], before: null } as Shown['evidence'] }, false],
+it('takes what an honest member shows, and nothing that is one value away from it', async () => {
+  const w = new World(), much = wish(w, 500n)
+  w.wait(DAY)
+  w.home.apply(w.post(1))
+  const { claim } = w.posted(1), all = [w.step(1, 0n), w.step(1, 1n), w.step(1, claim.count - 1n)], refused = w.history.showRefused(claim, much.what, much.content)!
+  const cases: [string, Asks, Evidence][] = [
+    ['the first step', { kind: 'step', index: 0n }, all[0]!], ['a step that was shown something of home', { kind: 'step', index: 1n }, all[1]!], ['the last step', { kind: 'step', index: claim.count - 1n }, all[2]!],
+    ['a refusal', much.wants, refused], ['all steps', { kind: 'data' }, w.history.showData(claim)],
   ]
+  for (const [i, [, wants]] of cases.entries()) w.home.apply(w.ask(1, i + 1, wants))
   const also: string[] = []
   let tried = 0
-  for (const [name, { finding, evidence }, expected] of cases) {
-    const f = Finding.encode(finding), e = Evidence.encode(evidence), others = [...[...changed(decodeLedgerCbor(f))].map(([at, x]) => ['finding' + at, encodeLedgerCbor(x), e] as const), ...[...changed(decodeLedgerCbor(e))].map(([at, x]) => ['evidence' + at, f, encodeLedgerCbor(x)] as const)]
-    expect(holds(w.home, f, e), name).toBe(expected)
-    for (const [at, f, e] of others) if (holds(w.home, f, e)) also.push(name + ': ' + at)
-    tried += others.length
-    await turn()
+  for (const [i, [name, , evidence]] of cases.entries()) {
+    const e = Evidence.encode(evidence)
+    expect(answers(w, 1, i + 1, evidence, e), name).toBe(true)
+    for (const [at, x] of changed(decodeLedgerCbor(e, MAX_CBOR_BYTES))) {
+      if (answers(w, 1, i + 1, evidence, encodeLedgerCbor(x, MAX_CBOR_BYTES))) also.push(name + at)
+      if (++tried % 50 === 0) await turn()
+    }
+    // Nor is it an answer to another question
+    for (const [j, [other]] of cases.entries()) if (j !== i) expect(answers(w, 1, j + 1, evidence, e), `${name} for ${other}`).toBe(false)
   }
+  expect(also).toEqual([])
   expect(tried).toBeGreaterThan(300)
-  // What a finding does not speak of. One of a step says nothing of the others, nor how many there are unless it is the last, one of the data nothing of what they come to, a
-  // refusal a moment earlier or later is as true
-  const unsaid: Record<string, string[]> = {
-    'the first step': ['to', 'toMs', 'fromMs', 'throughMs', 'count'].map(x => 'finding.claim.' + x), 'the second step': ['to', 'toMs', 'from', 'fromMs', 'throughMs', 'count'].map(x => 'finding.claim.' + x),
-    'a refusal': ['finding.clockMs'],
-    ...Object.fromEntries(['all steps', 'the steps of a lie'].map(name => [name, ['to', 'from', 'toMs', 'rules', 'fromMs', 'throughMs'].map(x => 'finding.claim.' + x)])),
-  }
-  expect([...new Set(also)].sort()).toEqual(Object.entries(unsaid).flatMap(([name, all]) => all.map(x => name + ': ' + x)).sort())
-  // A checkable ledger refuses a non-state row of home up front, and home rejects a dishonest away step carrying a fabricated state row of home via is_so
-  const held = w.home.show([balanceKey(A, w.usd.resourceId)], { as: 'home' })
-  expect(w.away.run(could, [], false, [held]).code).toBe('import:not_checkable')
-  const fabricated = { ...w.home.show([stateKey(w.vault.thing, utf8('fake'))], { as: 'home' }) }
-  fabricated.rows = fabricated.rows.map(r => ({ ...r, value: Uint8Array.of(9) }))
-  const fakeHome = w.home.state.with([...stateKey(w.vault.thing, utf8('fake')), Uint8Array.of(9)])
-  const dishonest = new History(w.away.rules, w.away.state, w.away.now, () => fakeHome)
-  const shows = w.away.request({ ...leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount: 5n }), shown: [fabricated] })
-  const badEntry = enter(w.away.ref, Transaction.encode(shows), w.away.signers[0]!, w.away.now)
-  expect(dishonest.add(shows, { atMs: w.away.now, entry: badEntry, shown: [fabricated] }).ok).toBe(true)
-  const badShown = dishonest.showStep(dishonest.claim(0, 1, w.away.now), 0)
-  expect(holds(w.home, Finding.encode(badShown.finding), Evidence.encode(badShown.evidence))).toBe(false)
 }, 240_000)
 
-it('takes no valid transaction for a refused one, whatever is left out of the evidence or comes from elsewhere', async () => {
-  const w = new World(), leaving = (v: typeof w, amount: bigint) => leaveClaims(v.claims, v.b, { name: name(2), from: B, to: B, amount }), claim = w.claimed(), t = w.away.request(leaving(w, 5n))
-  type Refusal = Extract<Shown['evidence'], { kind: 'refused' }>
-  const of = (c: typeof claim) => { const { finding, evidence } = w.history.showRefused(c, t); return { finding, evidence: evidence as Refusal } }
-  const { finding, evidence } = of(claim), start = of({ ...claim, to: claim.from, count: 0n }), other = new World()
-  other.away.apply(leaving(other, 7n))
-  const elsewhere = other.history.showRefused(other.claimed(), t).evidence as Refusal
-  const refuses = (f: Finding, e: Refusal) => holds(w.home, Finding.encode(f), Evidence.encode(e))
-  // The ledger takes it now, and did not before the deposit came. So what shows it of another state is a refusal, of that state
-  expect(refuses(finding, evidence)).toBe(false)
-  expect(refuses(start.finding, start.evidence)).toBe(true)
+it('finds no step that went by something of home which isn\'t so there', () => {
+  const w = new World()
+  w.home.apply(w.post(1))
+  w.wait(3n * DAY)
+  w.home.apply(w.stand(1))
+  // Over there they all say that home had let in as much again under another name
+  const key = (n: number) => stateKey(w.vault.thing, inKey(name(n))), false_ = w.home.state.with([...key(5), w.home.state.said(w.vault.thing, inKey(name(1)))!])
+  const enters = (state: LedgerState) => {
+    const history = new History(w.away.rules, w.away.state, w.history.clock(), () => state), entry = w.away.sign(enterClaims(w.claims, w.b, name(5), B, w.home.show([key(5)], { as: 'home', state })))
+    const did = history.add({ payload: entry.payload, shown: entry.shown, id: name(77), atMs: w.away.now, author: w.away.signers[0]!.principalId, content: contentOf(w.away.ref, entry) })
+    expect(did.ok, did.code).toBe(true)
+    const claim = history.claim(0, 1, w.away.now)
+    return { claim, evidence: history.showStep(claim, 0) }
+  }
+  const { claim, evidence } = enters(false_)
+  w.home.apply(w.post(2, claim))
+  w.home.apply(w.ask(2, 1, { kind: 'step', index: 0n }))
+  expect(w.code(w.answer(2, 1, evidence))).toBe(NOT_FOUND)
+  // It is only that: where home did let it in, the same step is one
+  w.home.state = w.home.state.with([...key(5), w.home.state.said(w.vault.thing, inKey(name(1)))!])
+  expect(w.code(w.answer(2, 1, evidence))).toBe('accepted')
+})
+
+it('takes no valid deal for a refused one, whatever is left out of the evidence or comes from elsewhere', async () => {
+  const w = new World(), it = wish(w, 5n)
+  w.wait(DAY)
+  w.home.apply(w.post(1))
+  w.home.apply(w.ask(1, 1, it.wants))
+  const at = w.posted(1).claim.throughMs, evidence = shownOf(w, w.history.state, it, at), start = shownOf(w, w.history.states[0]!, it, at), other = new World()
+  other.leaves(3, 7n)
+  const elsewhere = shownOf(other, other.history.state, it, at), refuses = (e: Evidence) => answers(w, 1, 1, evidence, Evidence.encode(e))
+  // The ledger takes it now, and did not before the deposit came: that is another state
+  expect([w.history.showRefused(w.posted(1).claim, it.what, it.content), refuses(evidence), refuses(start)]).toEqual([null, false, false])
   const { above, witness } = evidence, rows = items(decodeLedgerCbor(witness, MAX_CBOR_BYTES)), without = <T>(xs: readonly T[], i: number): T[] => xs.filter((_, j) => j !== i)
   expect(rows.length).toBe(above.topics.length)
   // Of each topic its witness, or null where nothing was, and the long rows that were read
   const given = (all: CborVal[]) => encodeLedgerCbor(array(all), MAX_CBOR_BYTES), put = (row: CborVal, x: CborVal): CborVal => array([x, ...items(row).slice(1)])
-  const kinds: Record<string, Refusal[]> = {
-    // As if the transaction did not name it, or as if it were empty
+  const kinds: Record<string, Evidence[]> = {
+    // As if the deal did not name it, or as if it were empty
     'a topic is left out': above.topics.flatMap((topic, i) => [
       { ...evidence, above: { ...above, topics: without(above.topics, i) }, witness: given(without(rows, i)) }, { ...evidence, above: { ...above, topics: without(above.topics, i) } }, { ...evidence, witness: given(without(rows, i)) },
-      { ...evidence, above: { ...above, topics: above.topics.map((x, j) => i === j ? { ...topic, root: null } : x) }, witness: given(rows.map((x, j) => i === j ? put(x, { tag: 'null' }) : x)) }]),
+      { ...evidence, above: { ...above, topics: above.topics.map((x, j) => i === j ? { ...topic, root: topic.root && null } : x) }, witness: given(rows.map((x, j) => i === j ? put(x, { tag: 'null' }) : x)) }]),
     'rows are left out': [...rows.flatMap((x, i) => {
       const [w] = items(x)
       return w?.tag !== 'bytes' ? [] : [null, bytes(new Uint8Array()), ...Array.from({ length: Math.min(w.value.length, 60) }, (_, n) => bytes(w.value.subarray(0, Math.floor(n * w.value.length / 60))))].map(less => ({ ...evidence, witness: given(rows.map((y, j) => i === j ? put(y, less ?? { tag: 'null' }) : y)) }))
     }), ...Array.from({ length: 40 }, (_, n) => ({ ...evidence, above: { ...above, witness: above.witness.subarray(0, Math.floor(n * above.witness.length / 40)) } }))],
-    'it is of an earlier state': [start.evidence, { ...evidence, above: start.evidence.above }, { ...evidence, witness: start.evidence.witness }, { ...evidence, above: { ...above, topics: start.evidence.above.topics }, witness: start.evidence.witness }],
-    'it is of another ledger': [elsewhere, { ...evidence, above: elsewhere.above }, { ...evidence, witness: elsewhere.witness }, { ...evidence, rules: elsewhere.rules.map((b, i) => i === elsewhere.rules.length - 1 ? b ^ 1 : b) }],
+    'it is of an earlier state': [start, { ...evidence, above: start.above }, { ...evidence, witness: start.witness }, { ...evidence, above: { ...above, topics: start.above.topics }, witness: start.witness }],
+    'it is of another ledger': [elsewhere, { ...evidence, above: elsewhere.above }, { ...evidence, witness: elsewhere.witness }, { ...evidence, bookOf: { ...evidence.bookOf, logId: name(9) } }],
+    'its signatures are others': [{ ...evidence, carried: Carried.encode({ ...Carried.decode(it.what), signatures: [new Uint8Array(3309)] }) }],
   }
   for (const [name, all] of Object.entries(kinds)) {
-    expect(all.length, name).toBeGreaterThan(3)
-    expect(all.filter(e => refuses(finding, e)).length, name).toBe(0)
+    expect(all.length, name).toBeGreaterThan(0)
+    expect(all.filter(refuses).length, name).toBe(0)
     await turn()
   }
 }, 240_000)

@@ -1,9 +1,7 @@
-/** In-memory ledger state, and step verification/history. Node only (`LedgerState` loads `ledger-worlds.wasm`). */
+/** In-memory ledger state, and step verification/history. Node only (`LedgerState` loads `rules-worlds.wasm`). */
 export {
   balanceKey,
   boundOf,
-  enter,
-  entered,
   firstFalseStep,
   History,
   isSo,
@@ -13,7 +11,6 @@ export {
   rowKey,
   rulesOf,
   stateKey,
-  stepEntered,
   stepLeaf,
   topic,
   type Entered,
@@ -21,5 +18,4 @@ export {
   type Outcome,
   type Row,
   type RowKey,
-  type ShownFinding,
 } from '@chronolog-ledger/ledger-program/world'

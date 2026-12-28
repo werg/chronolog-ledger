@@ -9,7 +9,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates
 export PATH=$HOME/.cargo/bin:$PATH
 prove() { # prove contracts/NAME or examples/NAME: writes what it finds to its own folder, and fails with the reason
-  local at=$here/$1 name=${1##*/} top; local dir=$here/target/proofs/$name; top=$(sed -E 's/(^|_)(.)/\U\2/g' <<< "$name")
+  local at=$here/$1 name top; name=$(sed -nE 's/^name *= *"([^"]+)"/\1/p' "$at/Cargo.toml" | head -n 1); local dir=$here/target/proofs/$name; top=$(sed -E 's/(^|_)(.)/\U\2/g' <<< "$name")
   rm -rf "$dir"; mkdir -p "$dir"; cp -rL "$at/src" "$at/Cargo.toml" "$at"/proof/*.lean "$dir/"; echo '[workspace]' >> "$dir/Cargo.toml"
   cd "$dir"
   { CARGO_TARGET_DIR=$dir/target PATH=$AENEAS:$PATH charon cargo --preset=aeneas -- --target wasm32-unknown-unknown && "$AENEAS/aeneas" -backend lean ./*.llbc -dest .; } > translate.out 2>&1 || { tail -n 20 translate.out; return 1; }
@@ -37,7 +37,8 @@ for what in "${@:-build}"; do case $what in
   prove) : "${AENEAS:?the folder of charon and aeneas}" "${AENEAS_LEAN:?their Lean library}"; bad=0; n=0
     # Lean takes 1 to 3 GB for each, so there are no more at a time than there is free memory for
     lanes=$(awk '/^MemAvailable/ { print int($2 / 3000000) }' /proc/meminfo 2>/dev/null || echo 4); [ "${lanes:-0}" -ge 1 ] || lanes=1
-    for p in "$here"/{contracts,examples}/*/proof; do
+    for p in "$here"/book/strike/proof "$here"/{contracts,examples}/*/proof; do
+      [ -d "$p" ] || continue
       [ $n -lt "$lanes" ] || { wait -n || bad=1; n=$((n - 1)); }
       p=${p%/proof}; (prove "${p#"$here"/}") & n=$((n + 1))
     done

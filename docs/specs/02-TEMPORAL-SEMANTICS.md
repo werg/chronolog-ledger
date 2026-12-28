@@ -62,10 +62,10 @@ export type PrincipalId = Digest32
 export type U64 = bigint
 ```
 
-The ledger's rules are one WebAssembly module ([Spec 11](11-BATCH-PROGRAMS.md)). Chronolog orders the domain's facts and gives them to it, one after another or many at once, and how they are cut makes no difference. For each it is told:
+A ledger's rules, its money book and each contract are WebAssembly modules, one below the other ([Spec 11](11-BATCH-PROGRAMS.md)). Chronolog orders the domain's facts and gives them to the uppermost, one after another or many at once, and how they are cut makes no difference. For each a module is told:
 
 * **`atMs`, the time that counts** (§1.1 rule 3), and never another. A contract is told the same one, as `atMs` in its question ([Spec 04 §3](04-PROGRAMS.md)).
-* the fact's id, who signed it, and its payload: the transaction with all statements, and the evidence for its findings; and what the entry shows of other logs, checked by Chronolog.
+* the fact's id, who signed it, and its payload, or what the program above hands down; and what the entry shows of other logs, checked by Chronolog.
 * the binding's config ([Spec 05 §5](05-AUTHENTICATED-STATE-AND-WITNESSES.md)) and the topics it can touch, by their roots.
 
 It isn't told a height, a place in a batch, a final cut, or anything of the log's authority. It runs the same way for provisional and for final facts, and whether something is final is read outside it (`factStatus`, `queryFinal`). A refusal changes no state, and Chronolog records it.
@@ -172,7 +172,7 @@ Page log L
 
 A device fault never becomes a committed rejection; otherwise replicas with different caches or networks would disagree on the ledger state. Chronolog's fold makes the split (`kernel/src/domain-fold.ts`):
 
-* **Outcomes, the same on every device.** The rules refuse with a code: those of the kernel ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)), `codec:invalid_cbor` for what isn't a transaction, and those of contracts (`ask:no(<number>)`, `ask:no_answer` when a contract trapped or ran out of work or memory). `ledger:unknown_command` is one too. Chronolog adds its own, such as `CROSS_DOMAIN_WRITE`, `program:work_limit` ([Spec 11 §5](11-BATCH-PROGRAMS.md)) and `late`, which finality decides before the fold.
+* **Outcomes, the same on every device.** The rules refuse with a code: those of the kernel ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)), `codec:invalid_cbor` for what isn't a transaction, and those of contracts (`no:<number>`). Chronolog adds its own, such as `CROSS_DOMAIN_WRITE`, `program:failed` for a program that trapped, `program:work_limit` for one that ran out of work ([Spec 11](11-BATCH-PROGRAMS.md)), and `late`, which finality decides before the fold.
 * **Faults of a device: the fold stops and nothing is recorded.** Chronolog raises `FoldInterruptedError` with `reason: 'missing-content'` (a node or a program that this replica doesn't have; `missing` names it) or `reason: 'host-fault'` (any other error, and every `fault` of the ledger's module).
 * **Resumption.** The interrupted fact has no outcome and changes no state, and nothing after it is folded; `LogSession.interruptedFolds` reports the domain. Every sync and the next open retry, and a replica that gets past the fault decides the fact as every other replica does.
 

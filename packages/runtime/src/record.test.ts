@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest'
 import { reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex } from '@chronolog-ledger/core'
-import { asset, keySigner, pay, signTransition } from '@chronolog-ledger/kit'
-import { createLedgerLog, createLogIdentity, exportRecord, LEDGER_DOMAIN, loadLedgerProgram, openLedger, members, replayRecord } from './index.js'
+import { asset, keySigner, newAccount, pay } from '@chronolog-ledger/kit'
+import { createLedgerLog, createLogIdentity, exportRecord, LEDGER_DOMAIN, loadLedgerPrograms, openLedger, members, replayRecord } from './index.js'
 import { onceNo } from './ordered.fixture.js'
-import { enter, genesisOf, give } from './testing.js'
+import { enter, genesisOf, give, signed } from './testing.js'
 
 it('replays a ledger from its record alone, beside a domain that guests write in', async () => {
   const clock = { t: 1_000 }, now = () => clock.t, alice = createLogIdentity(), bob = keySigner(createLogIdentity())
@@ -12,11 +12,11 @@ it('replays a ledger from its record alone, beside a domain that guests write in
     initialAuthority: [{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'topic:notes' }] })
   const ledger = await openLedger({ genesis, identity: alice, now }), other = await openLedger({ genesis, identity: createLogIdentity(), now })
   await give(ledger, entries)
-  const from = keySigner(alice), ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 800_000n }
+  const from = keySigner(alice), ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
   const coin = asset(ref, from.principalId, { name: 'coin', supply: 'fixed' }), account = { owner: from.principalId, resourceId: coin.resourceId }
-  await ledger.bind(await loadLedgerProgram(), genesisOf({ assets: [coin], accounts: [{ ...account, amount: 100n }] }))
+  await ledger.bind(await loadLedgerPrograms(), genesisOf({ assets: [coin], accounts: [{ ...account, amount: 100n }] }))
   clock.t += 10
-  const paid = await enter(ledger, signTransition({ ...ref, author: ledger.author }, { ...pay({ from: from.principalId, to: bob.principalId, resourceId: coin.resourceId, amount: 7n }), once: { id: onceNo(1) } }, [from]), { commandId: 'pay' })
+  const paid = await enter(ledger, await signed(ledger, { ...pay({ from: from.principalId, to: bob.principalId, resourceId: coin.resourceId, amount: 7n }), once: { id: onceNo(1) } }), { commandId: 'pay' })
   expect(paid.outcome).toBe('accepted')
   for (const ms of [0, 11 * 60_000, 0, 0]) {
     clock.t += ms

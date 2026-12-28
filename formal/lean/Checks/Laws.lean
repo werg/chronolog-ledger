@@ -1,11 +1,11 @@
 import Checks.Trees
 
 /-!
-# The ledger's laws, applied
+# The ledger's laws, applied (`rules` + `book` + `contracts`, Spec 11 §2)
 
-A small ledger and four transactions, one after the other: Alice pays Bob and a thing, lays a row and begins another thing; more of the coin is made;
-the thing pays Bob and makes him a ticket, of which it is the issuer; Bob brings it word of another ledger, and it gets another program. The laws over a history are applied to all four, those on one step to
-the step they speak of. What they ask of names, that different things are called differently, is looked at here for the real hashes.
+A small ledger and four transactions, one after the other: Alice pays Bob and a thing, lays a row and begins another thing;
+more of the coin is made; the thing pays Bob and makes him a ticket; Bob defines an asset of his own with a signed statement
+and destroys 3 coins. Every main theorem is applied to an example meeting all its hypotheses.
 -/
 
 open Lean
@@ -15,7 +15,6 @@ namespace Checks
 /-! ## People, and what they sign -/
 
 def named (what : String) : Digest32 := sha256 what.toUTF8
-/-- As long as a key of ML-DSA-65, and a signature. The check itself is a parameter of the theorems. -/
 def padded (size : Nat) (end_ : ByteArray) : ByteArray := ⟨Array.replicate (size - end_.size) 0⟩ ++ end_
 def signed (who message : ByteArray) : ByteArray := padded 3309 (sha256 (who ++ message))
 def verify : VerifySignature := fun who message signature => signature == signed who message
@@ -33,28 +32,27 @@ theorem works {α : Type} [Inhabited α] {x : Result α} (h : Works x) : x = .ok
   | ok a => rfl
   | error => cases h
 
-deriving instance DecidableEq for Gives, Gets, Puts, Yes, Thing
+deriving instance DecidableEq for Gives, Gets, Said, Thing
 deriving instance DecidableEq for Dest, Go, Heard
 deriving instance Inhabited for LedgerState, Prepared, Loaded, Settled, Accepted
 def accepted (o : Outcome) : Option Accepted := match o with
   | .accepted a => some a
   | .rejected .. => none
-def ran (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Accepted := (accepted (transition c s tx)).getD default
-def Goes (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Prop := (accepted (transition c s tx)).isSome = true
-instance (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Decidable (Goes c s tx) := inferInstanceAs (Decidable (_ = true))
-theorem ran_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} (h : Goes c s tx) : transition c s tx = .accepted (ran c s tx) := by
+def ran (c : BatchContext) (s : LedgerState) (e : Entry) : Accepted := (accepted (transition c s e)).getD default
+def Goes (c : BatchContext) (s : LedgerState) (e : Entry) : Prop := (accepted (transition c s e)).isSome = true
+instance (c : BatchContext) (s : LedgerState) (e : Entry) : Decidable (Goes c s e) := inferInstanceAs (Decidable (_ = true))
+theorem ran_ok {c : BatchContext} {s : LedgerState} {e : Entry} (h : Goes c s e) : transition c s e = .accepted (ran c s e) := by
   unfold Goes at h
   unfold ran
-  cases e : transition c s tx with
+  cases eq : transition c s e with
   | accepted a => rfl
-  | rejected => rw [e] at h; cases h
+  | rejected => rw [eq] at h; cases h
 
 theorem look_mem {κ α : Type} [DecidableEq κ] {l : List (κ × α)} {k : κ} {x : α} (h : look l k = some x) : (k, x) ∈ l := by
   obtain ⟨y, hy, rfl⟩ := Option.map_eq_some_iff.mp h
   have : y.1 = k := by simpa using List.find?_some hy
   exact this ▸ List.mem_of_find?_eq_some hy
 
-/-- Everything a state can have some of: they can be counted, so what a theorem asks of them all can be looked at. -/
 def things (s : LedgerState) : List SupplyOf := s.definitions.flatMap fun d =>
   if d.fungible then [⟨d.resourceId, none⟩] else s.marks.filterMap fun
     | ((.supply r, .unit u), _) => if r = d.resourceId then some ⟨r, some u⟩ else none
@@ -74,11 +72,10 @@ theorem known_listed {s : LedgerState} {y : SupplyOf} (h : s.known y) : y ∈ th
 abbrev OneName (xs : List SupplyOf) : Prop := ∀ x ∈ xs, ∀ y ∈ xs, assetOf x.what = assetOf y.what → x = y
 theorem OneName.apart {s : LedgerState} (h : OneName (things s)) : Apart s := fun x y hx hy => h x (known_listed hx) y (known_listed hy)
 
-/-- What a transition sends back to a supply. -/
 def destroyed (a : Accepted) : List SupplyOf := a.settled.takes.filterMap fun t => match t.to_ with
   | .supply x => some x
   | .one _ => none
-/-- What `NoCollision` asks, over what there is. -/
+
 abbrev Clear (s : LedgerState) (a : Accepted) : Prop :=
   (((List.range maxAllLaid).map (candidateRowId a.prepared.id)).Nodup ∧ ∀ i < maxAllLaid, candidateRowId a.prepared.id i ∉ s.laid.map Prod.fst) ∧ OneName (things a.next ++ destroyed a)
 
@@ -86,28 +83,29 @@ theorem nodup_range {α : Type} {f : Nat → α} {n : Nat} (h : ((List.range n).
   have at_ : ∀ {k}, k < n → ((List.range n).map f)[k]? = some (f k) := fun hk => by simp [hk]
   exact (h.getElem?_inj (by simpa using hi)).mp ((at_ hi).trans (e ▸ (at_ hj).symm))
 
-theorem Clear.apart {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : Clear s a) : NoCollision s tx a := by
+theorem Clear.apart {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Clear s a) : NoCollision s tx a := by
   obtain ⟨⟨new, rows⟩, assets⟩ := h
   refine ⟨⟨fun i j hi hj e => nodup_range new hi hj e, rows⟩, fun x y hx hy => ?_⟩
   have mem : ∀ z, (a.next.known z ∨ ∃ t ∈ a.settled.takes, t.to_ = .supply z) → z ∈ things a.next ++ destroyed a := fun z hz =>
     List.mem_append.mpr (hz.imp known_listed fun ⟨t, ht, e⟩ => List.mem_filterMap.mpr ⟨t, ht, by rw [e]⟩)
   exact assets x (mem x hx) y (mem y hy)
 
-/-- A history of transitions, each in its own context. -/
-abbrev Script := List (BatchContext × TransitionIntent)
+abbrev Script := List (BatchContext × Entry)
 def steps : LedgerState → Script → List Step
   | _, [] => []
-  | s, (c, tx) :: rest => ⟨c, tx, ran c s tx⟩ :: steps (ran c s tx).next rest
+  | s, (c, e) :: rest =>
+    let a := ran c s e
+    ⟨c, e.toBookTx a.prepared.ownDigest, a⟩ :: steps a.next rest
 def after_ : LedgerState → Script → LedgerState
   | s, [] => s
-  | s, (c, tx) :: rest => after_ (ran c s tx).next rest
-/-- Each goes through, and nothing new has the name of something else. -/
+  | s, (c, e) :: rest => after_ (ran c s e).next rest
+
 def Plays : LedgerState → Script → Prop
   | _, [] => True
-  | s, (c, tx) :: rest => Goes c s tx ∧ Clear s (ran c s tx) ∧ Plays (ran c s tx).next rest
+  | s, (c, e) :: rest => Goes c s e ∧ Clear s (ran c s e) ∧ Plays (ran c s e).next rest
 instance decidePlays : (s : LedgerState) → (xs : Script) → Decidable (Plays s xs)
   | _, [] => isTrue trivial
-  | s, (c, tx) :: rest => have := decidePlays (ran c s tx).next rest; inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+  | s, (c, e) :: rest => have := decidePlays (ran c s e).next rest; inferInstanceAs (Decidable (_ ∧ _ ∧ _))
 theorem Plays.run : ∀ {xs : Script} {s : LedgerState}, Plays s xs → Run s (steps s xs) (after_ s xs)
   | [], s, _ => .nil s
   | (_, _) :: _, _, ⟨goes, clear, rest⟩ => .step (ran_ok goes) clear.apart rest.run
@@ -118,57 +116,54 @@ def place : Digest32 := named "log"
 def number_ (n : Nat) : ByteArray := done (encodeLedgerCbor (.uint n))
 def many (n : Nat) (small : n < 2 ^ 256 := by decide) : U256 := ⟨n, small⟩
 
-/-- What a program is asked with is all that these say, so that each answer can be read here. -/
 def obeys : ByteArray := ⟨#[0, 0x61, 0x73, 0x6d]⟩ ++ "obeys".toUTF8
-def obeysMore : ByteArray := ⟨#[0, 0x61, 0x73, 0x6d]⟩ ++ "obeys more".toUTF8
 def field (name : String) : CborVal → Option CborVal
   | .map kvs => (kvs.find? fun | (.text k, _) => k == name | _ => false).map (·.2)
   | _ => none
 def bytesAt (name : String) (v : CborVal) : Option ByteArray := match field name v with
   | some (.bytes b) => some b
   | _ => none
-def answers : Answers := fun program _ question => do
-  guard (program = programName obeys ∨ program = programName obeysMore)
-  let q ← (decodeLedgerCbor question).toOption
-  let .array asks ← field "asks" q | none
-  bytesAt "input" (← asks.find? fun x => bytesAt "thing" x == bytesAt "me" q)
+def answers : Answers := fun program _ question mine =>
+  let told : Option ByteArray := do
+    guard (program = programName obeys)
+    let q ← (decodeLedgerCbor question).toOption
+    let m ← (decodeLedgerCbor mine).toOption
+    let .array asks ← field "asks" q | none
+    bytesAt "input" (← asks.find? fun x => bytesAt "thing" x == bytesAt "me" m)
+  told.elim (.error "program:other") .ok
+
 def givesOf (x : Gives) : CborVal := fields [("row", .uint x.row), ("amount", amountBytes x.amount.val), ("to", x.to_.encode), ("laid", nullable Laying.encode x.laid)]
-def yes (state : List Puts) (takes : List Gives) (becomes : Option Digest32) (laws : Option Digest32 := none) : ByteArray := done <| encodeLedgerCbor <| fields [("kind", .text "yes"), ("once", .bool false), ("over", .bool false),
-  ("state", .array (state.map fun p => fields [("at", .uint p.at_), ("value", nullable .bytes p.value)])), ("takes", .array (takes.map givesOf)), ("wants", .array []), ("becomes", nullable .bytes becomes), ("laws", nullable .bytes laws)]
+def yes (takes : List Gives) : ByteArray := done <| encodeLedgerCbor <| fields [("once", .bool false), ("takes", .array (takes.map givesOf)), ("wants", .array [])]
 
 def asset (name : String) (fungible : Bool) (issuer : PrincipalId) (by_ : MintedBy) (most : Option U256) : ResourceDescriptor := {
   fungible, originLogId := place, originDomainId := "ledger", issuerPrincipalId := issuer, salt := named name, displayDecimals := 0, mintedBy := by_,
   maxSupply := most, metadataDigest := named "about" }
 def gate : PrincipalId := named "gate"
-/-- Alice lets some be made, and there are never more than 200. -/
 def coin := asset "coin" true (whoIs "alice") .issuer (some (many 200))
-/-- Nobody makes any more of these. -/
 def token := asset "token" true (whoIs "alice") .nobody none
-/-- These are made by a thing. -/
 def ticket := asset "ticket" false gate .issuer none
 
 def start : Genesis := {
-  logId := place, domainId := "ledger", programs := [obeys], resources := [coin, token, ticket], things := [⟨gate, programName obeys, [("count".toUTF8, number_ 1)]⟩]
+  logId := place, domainId := "ledger", resources := [coin, token, ticket], things := [{ id := gate, program := programName obeys, state := [("count".toUTF8, number_ 1)] }]
   accounts := [⟨whoIs "alice", ⟨coin.resourceId, none⟩, many 100⟩, ⟨whoIs "bob", ⟨token.resourceId, none⟩, many 7⟩, ⟨whoIs "bob", ⟨ticket.resourceId, some (named "seat 1")⟩, many 1⟩] }
 def first : LedgerState := done (genesisState start)
--- A thing whose program the ledger does not have
-#guard (genesisState { start with programs := [] } matches .error "ask:unknown_program")
 applies genesis_sound by fun (h : Works (genesisState start)) (n : OneName (things first)) => genesis_sound (works h) n.apart
 
 /-! ## Four transactions -/
 
-/-- For good: its number has no minute in it. -/
 def forGood (what : String) : Digest32 := ⟨Array.replicate 4 255⟩ ++ (named what).extract 0 28
-/-- Until the minute `n`. -/
 def until_ (n : Nat) (what : String) : Digest32 := uint32be n ++ (named what).extract 0 28
-def body (who what : String) : IntentBody := { logId := place, domainId := "ledger", once := ⟨whoIs who, forGood what⟩, signers := [whoIs who] }
-/-- Signed by one, beside the entry. -/
-def signedBy (who : String) (b : IntentBody) : TransitionIntent := ⟨b, [some (signed (whoIs who) (sigPayload b.logId b.domainId (done (txId b))))]⟩
+def dealOf (who what : String) : Deal := { logId := place, domainId := "ledger", once := ⟨whoIs who, forGood what⟩, signers := [whoIs who] }
+def signedEntry (who : String) (d : Deal) (own : Own := {}) : Entry :=
+  let oh := done (ownHash own)
+  ⟨d, own, [some (signed (whoIs who) (sigPayload d.logId d.domainId (done (txId d oh))))], [], 50000⟩
 def context (atMs : Nat) : BatchContext := {
-  effectiveTimeMs := atMs, maxFuel := maxCheckable, verify, answers, commits := StateTree.commitment limits, bytes := 3000 }
+  effectiveTimeMs := atMs, maxFuel := 200000, verify, answers, commits := StateTree.commitment limits, bookBytes := 3000, entryBytes := 6500 }
+/-- The same where one contract is asked. -/
+def asking (atMs : Nat) : BatchContext := { context atMs with things := [[]] }
 
-/-- Alice pays Bob and the gate, lays a row that Bob may let go until day 1000, and begins a thing with one coin in it. It is her entry, so she signs nothing else. -/
-def pays : TransitionIntent := ⟨{ body "alice" "pays" with
+/-- Alice pays Bob and the gate, lays a row that Bob may let go until day 1000, and begins a thing with one coin in it. -/
+def pays : Entry := signedEntry "alice" { dealOf "alice" "pays" with
   sources := [.balance (whoIs "alice", coin.resourceId)]
   takes := [
     { row := 0, amount := many 30, by_ := whoIs "alice", to_ := .one (whoIs "bob"), laid := none },
@@ -176,48 +171,46 @@ def pays : TransitionIntent := ⟨{ body "alice" "pays" with
     { row := 0, amount := many 5, by_ := whoIs "alice", to_ := .one (whoIs "alice"),
       laid := some ⟨{ by_ := some (placeOf (whoIs "bob")), pay := assetOf coin.resourceId, least := 0, per := 0, until_ := 1000 }, none, none, none⟩ },
     { row := 0, amount := many 1, by_ := whoIs "alice", to_ := .ask 0, laid := none }]
-  asks := [{ thing := none, program := programName obeys, input := yes [⟨0, some (number_ 3)⟩] [] none, fuel := 50, reads := [⟨none, "note".toUTF8⟩] }] }, [none]⟩
-def paysIn : BatchContext := { context 1000 with author := some (whoIs "alice") }
+  asks := [{ thing := none, program := programName obeys, input := yes [], fuel := 50 }] }
+def paysIn := asking 1000
 
 /-- More coin, for the gate. It can be tried until minute 10. -/
-def makes : TransitionIntent := signedBy "alice" { body "alice" "makes" with
+def makes : Entry := signedEntry "alice" { dealOf "alice" "makes" with
   once := ⟨whoIs "alice", until_ 10 "makes"⟩, validUntilMs := some 600000
   sources := [.supply ⟨coin.resourceId, none⟩]
   takes := [{ row := 0, amount := many 12, by_ := assetPrincipal coin.resourceId, to_ := .one gate, laid := none }] }
 def makesIn := context 2000
 
-/-- Bob asks the gate, which gives him some of what it has, makes him a ticket and counts on. -/
+/-- Bob asks the gate, which gives him some of what it has and makes him a ticket. -/
 def seat : SupplyOf := ⟨ticket.resourceId, some (named "seat 2")⟩
-def draws : TransitionIntent := signedBy "bob" { body "bob" "draws" with
+def draws : Entry := signedEntry "bob" { dealOf "bob" "draws" with
   sources := [.balance (gate, coin.resourceId), .supply seat]
-  asks := [{ thing := some gate, program := programName obeys, fuel := 50, reads := [⟨none, "count".toUTF8⟩]
-             input := yes [⟨0, some (number_ 2)⟩] [⟨0, many 5, .one (whoIs "bob"), none⟩, ⟨1, many 1, .one (whoIs "bob"), none⟩] none
+  asks := [{ thing := some gate, program := programName obeys, fuel := 50
+             input := yes [⟨0, many 5, .one (whoIs "bob"), none⟩, ⟨1, many 1, .one (whoIs "bob"), none⟩]
              pays := [⟨coin.resourceId, some (whoIs "bob")⟩, ⟨seat.what, some (whoIs "bob")⟩] }] }
-def drawsIn := context 3000
+def drawsIn := asking 3000
 
-/-- Bob asks the gate, which takes another program on it. He relies on what Carol said, defines an asset of his own with 6 of it, and destroys 3 coins. -/
+/-- Bob relies on what Carol said, defines an asset of his own with 6 of it, and destroys 3 coins. -/
 def pebble := asset "pebble" true (whoIs "bob") .nobody none
 def told_ : StatementCore := { logId := place, domainId := "ledger", typeId := named "price", signers := [whoIs "carol"], payload := number_ 7 }
 def toldAs : Digest32 := done (statementDigest told_)
-def brings : TransitionIntent := signedBy "bob" { body "bob" "brings" with
+def brings : Entry := signedEntry "bob" { dealOf "bob" "brings" with
   sources := [.balance (whoIs "bob", coin.resourceId), .supply ⟨pebble.resourceId, none⟩]
   takes := [{ row := 0, amount := many 3, by_ := whoIs "bob", to_ := .supply ⟨coin.resourceId, none⟩, laid := none },
     { row := 1, amount := many 6, by_ := assetPrincipal pebble.resourceId, to_ := .one (whoIs "bob"), laid := none }]
-  definitions := [pebble], statements := [toldAs], programs := [obeysMore]
-  asks := [{ thing := some gate, program := programName obeys, fuel := 50, input := yes [] [] (some (programName obeysMore)) }] }
-def bringsIn : BatchContext := { context 4000 with
-  openPrograms := true, statements := [⟨told_, [signed (whoIs "carol") toldAs]⟩] }
+  definitions := [pebble], statements := [toldAs]
+  asks := [{ thing := some gate, program := programName obeys, fuel := 50, input := yes [] }] }
+def bringsIn : BatchContext := { asking 4000 with statements := [⟨told_, [signed (whoIs "carol") toldAs]⟩] }
 
 def script : Script := [(paysIn, pays), (makesIn, makes), (drawsIn, draws), (bringsIn, brings)]
-#guard script.foldl (fun (s, ok) (c, tx) => ((ran c s tx).next, ok && (transition c s tx).code == "accepted")) (first, true) |>.2
+#guard script.foldl (fun (s, ok) (c, e) => ((ran c s e).next, ok && (transition c s e).code == "accepted")) (first, true) |>.2
 def last := after_ first script
-
 
 /-! ## The laws over the whole history -/
 
 def at_ (i : Nat) : LedgerState := after_ first (script.take i)
 def did (i : Nat) : Accepted := match script[i]? with
-  | some (c, tx) => ran c (at_ i) tx
+  | some (c, e) => ran c (at_ i) e
   | none => default
 
 theorem sound_ (h : Works (genesisState start)) (n : OneName (things first)) : Good first := genesis_sound (works h) n.apart
@@ -227,8 +220,8 @@ applies good_run by fun h : Whole_ => good_run h.2.2.run.book (sound_ h.1 h.2.1)
 applies run_conservation by fun h : Whole_ => run_conservation h.2.2.run.book (sound_ h.1 h.2.1) (only (assetOf coin.resourceId))
 applies carried_out_once by fun h : Whole_ => carried_out_once h.2.2.run.book
 applies marks_stay by fun (h : Plays (at_ 1) (script.drop 1)) (good : (Mark.once (forGood "pays")).half = none) => marks_stay h.run.book (.account (whoIs "alice")) good
-/-- What can be tried until minute 10 is done by then, whatever is in the entry: here after the second step. -/
-def twice : Once := makes.body.once
+
+def twice : Once := makes.deal.once
 theorem timely_ {s : LedgerState} {ms : Nat} (h : ∀ x ∈ s.timed, x.2.period ≤ ms / 60000 / oncePeriod + 1) : Timely s ms := fun _ _ hx => h _ (look_mem hx)
 instance decideForward : (ms : Nat) → (xs : List Step) → Decidable (Forward ms xs)
   | _, [] => isTrue trivial
@@ -236,7 +229,7 @@ instance decideForward : (ms : Nat) → (xs : List Step) → Decidable (Forward 
 instance (s : LedgerState) (o : Once) : Decidable (s.done o) := inferInstance
 applies once_until by fun (time : twice.until_ = some 10) (h : Plays (at_ 2) (script.drop 2)) (t : ∀ x ∈ (at_ 2).timed, x.2.period ≤ 2000 / 60000 / oncePeriod + 1)
   (f : Forward 2000 (steps (at_ 2) (script.drop 2))) (past : (at_ 2).done twice ∨ 10 * 60000 < 2000) => And.intro trivial (once_until time h.run.book (timely_ t) f past)
-/-- The first payment once more is refused for good right after it, and so it is after everything that follows. -/
+
 def codeOf : Outcome → Option (String × Nat × Nat)
   | .rejected e n fuel => some (e, n, fuel)
   | .accepted _ => none
@@ -249,72 +242,50 @@ abbrev Goes_on : Prop := Plays (at_ 1) rest ∧ (∀ x ∈ (at_ 1).timed, x.2.pe
 theorem Goes_on.later (h : Goes_on) : Later paysIn (at_ 1) (steps (at_ 1) rest) (after_ (at_ 1) rest) 9000 := ⟨h.1.run, timely_ h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
 applies refused_for_good by fun (h : Goes_on) (r : codeOf (transition paysIn (at_ 1) pays) = some ("once:done", 1, fuelled)) (l : lasts "once:done" 1 = true) =>
   refused_for_good h.later (codeOf_ok r) l (did 0)
-applies received_for_good by fun (h : Goes_on) (r : codeOf (receive paysIn (at_ 1) (named "nothing") true) = some (Read.invalid, 0, bytesCost paysIn.bytes paysIn.evidence))
-  (l : lasts Read.invalid 0 = true) => received_for_good h.later (codeOf_ok r) l (did 0)
+applies received_for_good by fun (h : Goes_on) (r : codeOf (receive paysIn (at_ 1) (named "nothing") (named "nothing") [] [] 0 true) = some (Read.invalid, 1, bytesCost paysIn.entryBytes))
+  (l : lasts Read.invalid 1 = true) => received_for_good h.later (codeOf_ok r) l (did 0)
 
 theorem governed_ (h : Works (genesisState start)) : Governed first := genesis_governed (works h)
 applies governed_run by fun h : Whole_ => governed_run h.2.2.run.book (governed_ h.1)
 applies fixed_in_run by fun (h : Whole_) (d : first.definition? token.resourceId = some token) (m : token.mintedBy = .nobody) => fixed_in_run h.2.2.run.book d m
+
 /-! ## The laws on one step -/
 
-/-- What holds of the start holds before each step. -/
 theorem goodAt {i : Nat} (h : Whole_) (p : Plays first (script.take i)) : Good (at_ i) := good_run p.run.book (sound_ h.1 h.2.1)
 
-/-- The first payment, signed for these rules alone. -/
 def these : Digest32 := named "these rules"
-def forThese : TransitionIntent := { pays with body := { pays.body with rules := some these } }
+def forThese : Entry := signedEntry "alice" pays.deal { rules := some these }
 def underThese : BatchContext := { paysIn with rules := these }
 applies only_these_rules by fun h : Goes underThese (at_ 0) forThese => only_these_rules (ran_ok h) rfl
 #guard (transition paysIn (at_ 0) forThese).code == "intent:other_rules"
 applies transition_stays_home by fun h : Goes paysIn (at_ 0) pays => transition_stays_home (carried (ran_ok h))
-/-- Somebody else's signature is none: the state stays as it was. -/
-def forged : TransitionIntent := { pays with signatures := [some (signed (whoIs "bob") (named "x"))] }
-#guard (transition { paysIn with author := none } first forged).stage == 2
-applies refused_unchanged by fun h : ¬ Goes { paysIn with author := none } first forged => refused_unchanged _ _ _ fun a e => h (by unfold Goes; rw [e]; rfl)
 
-/-- The same payment where others check the steps: it counts some 80 KB. With what it says that it shows of other logs it is over what they can be shown, and by its bytes
-    alone it would not be. -/
+def forged : Entry := { pays with signatures := [some (signed (whoIs "bob") (named "x"))] }
+#guard (transition paysIn first forged).stage == 2
+applies refused_unchanged by fun h : ¬ Goes paysIn first forged => refused_unchanged _ _ _ fun a e => h (by unfold Goes; rw [e]; rfl)
+
+-- Whoever wrote the entry leaves their place empty, and only they can; where others check the ledger, everybody signs
+def byWriter : Entry := { pays with signatures := [none] }
+def writtenBy (who : String) : BatchContext := { paysIn with author := some (whoIs who) }
+#guard (transition (writtenBy "alice") first byWriter).code == "accepted"
+#guard (transition (writtenBy "bob") first byWriter).code == "auth:not_signed"
+#guard (transition (writtenBy "alice") first pays).code == "auth:signed_twice"
+#guard (transition { writtenBy "alice" with home := some ⟨named "home", "ledger", none⟩ } first byWriter).code == "auth:not_signed"
+applies signers_signed by fun (h : Goes (writtenBy "alice") first byWriter) (m : whoIs "alice" ∈ byWriter.deal.signers) => signers_signed (carried (ran_ok h)) _ m
+-- Another money book is announced only where the rules name one
+def announces : Entry := signedEntry "alice" pays.deal { book := true }
+#guard (transition paysIn first announces).code == "book:stays"
+#guard (transition { paysIn with bookFrom := some 9000 } first announces).code == "accepted"
+
+/-- Checkable ledger: step evidence bound `9,300 * topics + 80 * fuel <= 512 KiB` (Spec 07 §7.2, Spec 03 §6). -/
 def elsewhere : Home := ⟨named "home", "ledger", none⟩
-def checkedThere : BatchContext := { paysIn with home := some elsewhere }
-def sizeOf_ (i : Nat) (c : BatchContext) (tx : TransitionIntent) : Nat :=
-  stepSize (at_ i).sizes tx.body (did i).prepared.id (tx.body.brings c.bytes) (did i).prepared.uses.length
-def showing (bytes : Nat) : TransitionIntent := { pays with body := { pays.body with shows := bytes } }
-def spare : Nat := maxStepBytes - sizeOf_ 0 checkedThere pays
-#guard 50000 < sizeOf_ 0 checkedThere pays && sizeOf_ 0 checkedThere pays < 200000
-#guard (transition checkedThere first (showing spare)).code == "accepted" && (transition checkedThere first (showing (spare + 1))).code == "bounds:not_checkable"
-#guard (transition checkedThere first (showing maxStepBytes)).code == "bounds:exceeded"
-applies accepted_can_be_shown by fun (h : Goes checkedThere (at_ 0) pays) => accepted_can_be_shown (ran_ok h) rfl
-applies size_rests_on by fun (h : sizeOf_ 0 checkedThere pays ≠ 0) => And.intro h (size_rests_on (y := (at_ 0).sizes) (z := (at_ 0).sizes) (b := pays.body) (tx := named "x") (bytes := 0) (topics := 0) (fun _ _ _ => rfl) fun _ _ => rfl)
+def checkedThere : BatchContext := { makesIn with home := some elsewhere }
+applies step_evidence_covers by step_evidence_covers (topics := 4) (levels := 256) (nameLen := 120) (rowBytes := 4000) (fuel := 100) (by decide) (by decide) (by decide)
+applies accepted_step_evidence_within_cap by fun (h : Goes checkedThere (at_ 1) makes) => accepted_step_evidence_within_cap (ran_ok h) rfl
 
--- The same ledger in which Mallory has five more. The payment reaches no row of theirs, so it comes to the same there
-def mallorys : AccountKey := (whoIs "mallory", coin.resourceId)
-def besides (s : LedgerState) : LedgerState := { s with accounts := (mallorys, 5) :: s.accounts }
-theorem besides_same {s : LedgerState} {b : IntentBody} {tx : Digest32} (far : ∀ k ∈ reached s.sizes b tx, k ≠ (.account mallorys.1, .balances, mallorys.2)) : SameWhere s (besides s) b tx := by
-  refine ⟨rfl, rfl, fun k hk => ?_⟩
-  obtain ⟨topic, slot, key⟩ := k
-  cases slot
-  case balances =>
-    intro p e
-    have : mallorys ≠ (p, key) := fun is => far _ hk (by rw [e, is])
-    simp only [besides, balance_cons, this, ↓reduceIte]
-  case admitted => exact fun _ _ => ⟨fun _ => rfl, fun _ _ => rfl⟩
-  all_goals exact fun _ _ => rfl
-#guard (besides (at_ 0)).accounts.length == (at_ 0).accounts.length + 1
-applies outcome_rests_on by fun (h : Goes checkedThere (at_ 0) pays) (far : ∀ k ∈ reached (at_ 0).sizes pays.body pays.body.idOf, k ≠ (.account mallorys.1, .balances, mallorys.2)) =>
-  And.intro h (outcome_rests_on (c := checkedThere) (tx := pays) (besides_same far) rfl)
-applies commit_same by fun (h : Goes checkedThere (at_ 0) pays) (far : (.account (whoIs "alice"), .balances, coin.resourceId) ∈ reached (at_ 0).sizes pays.body (did 0).prepared.id)
-  (is : ∀ k ∈ reached (at_ 0).sizes pays.body (did 0).prepared.id, k ≠ (.account mallorys.1, .balances, mallorys.2)) =>
-  And.intro h (commit_same (b := pays.body) (p := (did 0).prepared) (a := (did 0).loaded) (heard := (did 0).heard) (x := (did 0).settled) ((besides_same is).rows _ far))
+applies signers_signed by fun (h : Goes paysIn (at_ 0) pays) (m : whoIs "alice" ∈ pays.deal.signers) => signers_signed (carried (ran_ok h)) _ m
+applies signers_signed by fun (h : Goes makesIn (at_ 1) makes) (m : whoIs "alice" ∈ makes.deal.signers) => signers_signed (carried (ran_ok h)) _ m
 
--- What Bob brings asks a program that the ledger has, and waits while the thing pays him
-applies size_stays by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) (k : Clear (at_ 2) (did 2)) (n : draws.body.programs = [])
-  (asked : ∀ x ∈ brings.body.asks, x.program ∉ brings.body.programs.map programName → ((at_ 2).programs.lookup x.program).isSome) (none_ : brings.body.sources.all (match · with | .row _ => false | _ => true)) =>
-  size_stays (b := brings.body) (id := named "x") (bytes := 0) (topics := 0) (goodAt w p) (ran_ok h) k.apart (by rw [n]; nofun) asked fun r hr => Bool.noConfusion (List.all_eq_true.mp none_ _ hr)
-
--- Alice pays: by the entry's signature, and only from her own
-applies signers_signed by fun (h : Goes paysIn (at_ 0) pays) (m : whoIs "alice" ∈ pays.body.signers) => signers_signed (carried (ran_ok h)) _ m
-applies signers_signed by fun (h : Goes makesIn (at_ 1) makes) (m : whoIs "alice" ∈ makes.body.signers) => signers_signed (carried (ran_ok h)) _ m
-applies author_unsigned by fun (h : Goes paysIn (at_ 0) pays) (p : pays.body.signers[0]? = some (whoIs "alice")) => author_unsigned (carried (ran_ok h)) p
 def fromAlice : AccountKey := (whoIs "alice", coin.resourceId)
 def fromGate : AccountKey := (gate, coin.resourceId)
 applies balance_falls_by_leave by fun (h : Goes paysIn (at_ 0) pays) (w : Whole_) (p : Plays first (script.take 0))
@@ -323,57 +294,50 @@ applies balance_falls_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (w : Whol
   (less : balanceOf (did 2).next.accounts fromGate < balanceOf (at_ 2).accounts fromGate) => balance_falls_by_leave (carried (ran_ok h)) (goodAt w p) less
 applies accounts_exact by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) => accounts_exact (carried (ran_ok h)) (goodAt w p) fromGate
 
-/-- What Alice's window knows of rows that were laid, and what it shows of each step: the signers' lines, and those of the things. -/
 def knows (i : Nat) : Review.Look := fun id => ((at_ i).laid.lookup id).map fun r => (principalOf r.owner, resourceOf r.what)
 theorem knows_well (i : Nat) : Review.Honest (knows i) (at_ i).laid := by
   intro id k h r hr
   simp only [knows, show (at_ i).laid.lookup id = some r from hr, Option.map_some, Option.some.injEq] at h
   exact h.symm
-def signed_ (i : Nat) (tx : TransitionIntent) : List Review.Line := (Review.lines (knows i) tx.body.sources (tx.body.gos (did i).prepared.id)).getD []
-def answered (i : Nat) (tx : TransitionIntent) : List Review.Line := (Review.lines (knows i) tx.body.sources ((did i).heard.flatMap (·.takes))).getD []
--- Something does leave her, and it is shown; and a thing pays without her word
+def signed_ (i : Nat) (e : Entry) : List Review.Line := (Review.lines (knows i) e.deal.sources (e.deal.gos (did i).prepared.id)).getD []
+def answered (i : Nat) (e : Entry) : List Review.Line := (Review.lines (knows i) e.deal.sources ((did i).heard.flatMap (·.takes))).getD []
 #guard 0 < Review.leaves fromAlice (signed_ 0 pays)
 #guard 0 < Review.leaves fromGate (answered 2 draws)
 applies Review.no_more_leaves by fun (h : Goes paysIn (at_ 0) pays) (w : Whole_) (p : Plays first (script.take 0))
-  (l : Review.lines (knows 0) pays.body.sources (pays.body.gos (did 0).prepared.id) = some (signed_ 0 pays)) (k : whoIs "alice" ∉ (did 0).loaded.things.map (·.id)) =>
+  (l : Review.lines (knows 0) pays.deal.sources (pays.deal.gos (did 0).prepared.id) = some (signed_ 0 pays)) (k : whoIs "alice" ∉ (did 0).loaded.things.map (·.id)) =>
   Review.no_more_leaves (carried (ran_ok h)) (goodAt w p) (knows_well 0) l k coin.resourceId
 applies Review.just_what_was_shown by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2))
-  (l : Review.lines (knows 2) draws.body.sources (draws.body.gos (did 2).prepared.id) = some (signed_ 2 draws))
-  (m : Review.lines (knows 2) draws.body.sources ((did 2).heard.flatMap (·.takes)) = some (answered 2 draws)) =>
+  (l : Review.lines (knows 2) draws.deal.sources (draws.deal.gos (did 2).prepared.id) = some (signed_ 2 draws))
+  (m : Review.lines (knows 2) draws.deal.sources ((did 2).heard.flatMap (·.takes)) = some (answered 2 draws)) =>
   Review.just_what_was_shown (carried (ran_ok h)) (goodAt w p) (knows_well 2) l m fromGate
 
-/-- What Alice said yes to in this history, as her window had it. -/
-def approved (i : Nat) (tx : TransitionIntent) : Window.Yes := ⟨(did i).prepared.id, tx.body, knows i, signed_ i tx⟩
+def approved (i : Nat) (e : Entry) : Window.Yes := ⟨(did i).prepared.id, e.deal, (did i).prepared.ownDigest, knows i, signed_ i e⟩
 def alices : List Window.Yes := [approved 0 pays, approved 1 makes]
 def played : List Step := steps first script
-/-- `Window.OnlyWindow`, over what there is. -/
 abbrev Kept (who : PrincipalId) (yes : List Window.Yes) (txs : List Step) : Prop :=
-  (∀ v ∈ yes, Works (txId v.body) ∧ done (txId v.body) = v.id ∧ Review.lines v.look v.body.sources (v.body.gos v.id) = some v.lines) ∧
-  (∀ x ∈ txs, ((∃ y ∈ x.tx.signatures, ∃ sig ∈ y, x.context.verify who (sigPayload x.tx.body.logId x.tx.body.domainId x.did.prepared.id) sig = true) ∨ x.context.author = some who) →
+  (∀ v ∈ yes, Works (txId v.deal v.own) ∧ done (txId v.deal v.own) = v.id ∧ Review.lines v.look v.deal.sources (v.deal.gos v.id) = some v.lines) ∧
+  (∀ x ∈ txs, agreedBy x.context x.tx.signatures (sigPayload x.tx.deal.logId x.tx.deal.domainId x.did.prepared.id) who →
     ∃ v ∈ yes, v.id = x.did.prepared.id) ∧
-  (∀ x ∈ txs, ∀ v ∈ yes, v.id = x.did.prepared.id → v.body = x.tx.body) ∧ ∀ x ∈ txs, who ∉ x.did.loaded.things.map (·.id)
+  (∀ x ∈ txs, ∀ v ∈ yes, v.id = x.did.prepared.id → v.deal = x.tx.deal) ∧ ∀ x ∈ txs, who ∉ x.did.loaded.things.map (·.id)
 theorem Kept.only {who : PrincipalId} {yes : List Window.Yes} {txs : List Step} (h : Kept who yes txs) : Window.OnlyWindow who yes txs :=
-  ⟨fun v m => ⟨(h.1 v m).2.1 ▸ works (h.1 v m).1, (h.1 v m).2.2⟩, fun x m u => h.2.1 x m (u.imp_left fun ⟨sig, s, v⟩ => ⟨_, s, sig, rfl, v⟩), h.2.2.1, h.2.2.2⟩
+  ⟨fun v m => ⟨(h.1 v m).2.1 ▸ works (h.1 v m).1, (h.1 v m).2.2⟩, h.2.1, h.2.2.1, h.2.2.2⟩
 #guard 0 < (alices.map fun v => Review.leaves fromAlice v.lines).sum
--- A key that signed something else, too, is none that only the window uses
 #guard ¬ Kept (whoIs "alice") [approved 0 pays] played
 applies Window.never_more_than_shown by fun (h : Whole_) (t : ∀ x ∈ first.timed, x.2.period ≤ 0 / 60000 / oncePeriod + 1) (f : Forward 0 played) (k : Kept (whoIs "alice") alices played) =>
   Window.never_more_than_shown coin.resourceId h.2.2.run.book (sound_ h.1 h.2.1) (timely_ t) f k.only
 
-/-- The rows that Bob's step takes from, as they lie before it. -/
 def dealt : List Rows.Row := (did 2).loaded.rows
 def nothingTaken : Go := ⟨9, many 0, .empty, .one .empty, none, none, 0⟩
 def takeOf (i n : Nat) : Go := (did i).settled.takes.getD n nothingTaken
 applies deal_is_ok by fun h : Works (deal 3000 dealt [] (did 2).settled.takes) => deal_is_ok (works h)
 applies state_conservation by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) => state_conservation (goodAt w p) (carried_deals (carried (ran_ok h))) (only (assetOf coin.resourceId))
-applies account_by_owner by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 0 ∈ (did 2).settled.takes) (f : draws.body.sources[(takeOf 2 0).row]? = some (.balance fromGate)) =>
+applies account_by_owner by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 0 ∈ (did 2).settled.takes) (f : draws.deal.sources[(takeOf 2 0).row]? = some (.balance fromGate)) =>
   account_by_owner (carried (ran_ok h)) t f
-applies Review.nothing_hidden by fun (l : Review.lines (knows 2) draws.body.sources (did 2).settled.takes = some (signed_ 2 draws ++ answered 2 draws)) (t : takeOf 2 0 ∈ (did 2).settled.takes)
-  (f : draws.body.sources[(takeOf 2 0).row]? = some (.balance fromGate)) (n : (takeOf 2 0).to_ ≠ .one fromGate.1) => Review.nothing_hidden l t f n
--- By a signer, and by a thing
+applies Review.nothing_hidden by fun (l : Review.lines (knows 2) draws.deal.sources (did 2).settled.takes = some (signed_ 2 draws ++ answered 2 draws)) (t : takeOf 2 0 ∈ (did 2).settled.takes)
+  (f : draws.deal.sources[(takeOf 2 0).row]? = some (.balance fromGate)) (n : (takeOf 2 0).to_ ≠ .one fromGate.1) =>
+  Review.nothing_hidden (tx := draws.toBookTx (did 2).prepared.ownDigest) l t f n
 applies takes_by_leave by fun (h : Goes paysIn (at_ 0) pays) (t : takeOf 0 2 ∈ (did 0).settled.takes) (n : (takeOf 0 2).mints = none) => takes_by_leave (carried (ran_ok h)) t n
 applies takes_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 0 ∈ (did 2).settled.takes) (n : (takeOf 2 0).mints = none) => takes_by_leave (carried (ran_ok h)) t n
--- By an issuer who signs, and by one that is a thing
 applies made_by_leave by fun (h : Goes makesIn (at_ 1) makes) (t : takeOf 1 0 ∈ (did 1).settled.takes) (n : (takeOf 1 0).mints = some ⟨coin.resourceId, none⟩) => made_by_leave (carried (ran_ok h)) t n
 applies made_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 1 ∈ (did 2).settled.takes) (n : (takeOf 2 1).mints = some seat) => made_by_leave (carried (ran_ok h)) t n
 applies issuer_decides_supply by fun (h : Goes makesIn (at_ 1) makes) (m : ((at_ 1).supplyRecord coin.resourceId).totalMinted < ((did 1).next.supplyRecord coin.resourceId).totalMinted) =>
@@ -382,132 +346,79 @@ applies supply_moved by fun (h : Goes bringsIn (at_ 3) brings) (w : Whole_) (p :
   supply_moved (carried (ran_ok h)) (goodAt w p) m
 applies definition_stays by fun (h : Goes makesIn (at_ 1) makes) (d : (at_ 1).definition? coin.resourceId = some coin) => definition_stays (carried (ran_ok h)) d
 applies once_by_leave by fun h : Goes drawsIn (at_ 2) draws => And.intro trivial (once_by_leave (carried (ran_ok h)))
-applies defined_by_leave by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.body.definitions) => defined_by_leave (carried (ran_ok h)) d
+applies defined_by_leave by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.deal.definitions) => defined_by_leave (carried (ran_ok h)) d
 
--- What a thing has written, and which program it has
-def nobodyHeard : Heard := ⟨⟨.empty, { thing := none, program := .empty, input := .empty, fuel := 0 }, []⟩, ⟨false, false, [], [], [], none, none⟩, []⟩
+def nobodyHeard : Heard := ⟨⟨.empty, { thing := none, program := .empty, input := .empty, fuel := 0 }, [], none⟩, ⟨false, [], []⟩, []⟩
 def heard_ (i : Nat) : Heard := (did i).heard.getD 0 nobodyHeard
 instance (x : Gives) (g : Go) : Decidable (x.gives g) := inferInstanceAs (Decidable (_ ∧ _))
 applies answered_by_its_program by fun (h : Goes drawsIn (at_ 2) draws) (x : heard_ 2 ∈ (did 2).heard) => answered_by_its_program (carried (ran_ok h)) x
-applies state_by_its_word by fun (h : Goes drawsIn (at_ 2) draws) (n : look (did 2).next.said (gate, "count".toUTF8) ≠ look (at_ 2).said (gate, "count".toUTF8)) => state_by_its_word (carried (ran_ok h)) n
-applies state_by_its_word by fun (h : Goes bringsIn (at_ 3) brings) (n : look (did 3).next.said (gate, .empty) ≠ look (at_ 3).said (gate, .empty)) => state_by_its_word (carried (ran_ok h)) n
-#guard look last.said (gate, .empty) == some (programName obeysMore) && look last.said (gate, "count".toUTF8) == some (number_ 2)
 #guard (did 0).heard.length == 1 && last.laid.length == 1
 
-/-! ## Going over to other laws -/
+/-! ## The book by itself, and `rules_only_refuse` -/
 
-def oldLaws := named "laws"
-def newLaws := named "other laws"
-def letIn (laws : Digest32) (convicted : Option Conviction) : Digest32 × AdmittedRecord :=
-  (admittedId laws (programName obeys), { laws, module := programName obeys, proof := named "proof", claims := [], marks := [], admittedAtMs := 1, convicted })
-/-- The gate is under laws here, and its program was let in under these and maybe under others too. -/
-def ruled (admitted : AdmittedMap) : LedgerState := { first with admitted, said := put first.said (gate, .empty) (thingHeader (programName obeys) (some oldLaws)) }
-def under := ruled [letIn oldLaws none, letIn newLaws none]
-/-- Bob asks the gate, which says that it goes over to `laws`. -/
-def moves (laws : Digest32) : TransitionIntent := signedBy "bob" { body "bob" "moves" with
-  asks := [{ thing := some gate, program := programName obeys, laws := some oldLaws, nextLaws := some newLaws, fuel := 50, input := yes [] [] none (some laws) }] }
-def movesIn := context 5000
-def moved := ran movesIn under (moves newLaws)
-#guard look moved.next.said (gate, .empty) == some (programName obeys ++ newLaws)
-#guard (transition movesIn (ruled [letIn oldLaws none]) (moves newLaws)).code == "program:not_admitted"
-#guard (transition movesIn (ruled [letIn oldLaws none, letIn newLaws (some ⟨1, [], [], "false"⟩)]) (moves newLaws)).code == "program:convicted"
--- Only to those that the entry names
-#guard (transition movesIn (ruled [letIn oldLaws none, letIn newLaws none, letIn (named "third") none]) (moves (named "third"))).code == "ask:beyond"
-applies goes_over_to_what_was_let_in by fun (h : Goes movesIn under (moves newLaws)) (x : moved.heard.getD 0 nobodyHeard ∈ moved.heard)
-  (c : (moved.heard.getD 0 nobodyHeard).said.becomes.isSome ∨ (moved.heard.getD 0 nobodyHeard).said.laws.isSome)
-  (i : afterAnswer (moved.heard.getD 0 nobodyHeard).thing.ask (moved.heard.getD 0 nobodyHeard).said = some (programName obeys, some newLaws)) => goes_over_to_what_was_let_in (ran_ok h) x c i
-applies laws_stay by fun (l : (moved.heard.getD 0 nobodyHeard).thing.ask.laws.isSome)
-  (i : afterAnswer (moved.heard.getD 0 nobodyHeard).thing.ask (moved.heard.getD 0 nobodyHeard).said = some (programName obeys, some newLaws)) => laws_stay l i
-
-/-- The laws of the gate name a way out, and its program is convicted under them. Bob asks the way out instead. -/
-def exitLaws := lawsId (programName obeysMore) (named "what else they say")
-def fallen (convicted : Option Conviction) : LedgerState := { first with
-  programs := first.programs ++ [(programName obeysMore, obeysMore)], admitted := [letIn exitLaws convicted], said := put first.said (gate, .empty) (thingHeader (programName obeys) (some exitLaws)) }
-def convicted_ := fallen (some ⟨1, [], [], "it lies"⟩)
-def exits : Ask := { thing := some gate, program := programName obeysMore, laws := some exitLaws, instead := some ⟨programName obeys, named "what else they say"⟩, fuel := 50, input := yes [] [] none }
-def leaves_ : TransitionIntent := signedBy "bob" { body "bob" "leaves" with asks := [exits] }
-applies way_out_of_the_convicted by fun (h : Goes movesIn convicted_ leaves_) (q : leaves_.body.asks[0]? = some exits)
-  (i : exits.instead = some ⟨programName obeys, named "what else they say"⟩) => way_out_of_the_convicted (ran_ok h) q i
-
-/-! ## The book by itself -/
-
--- Home comes to the same without the rules, and lets through what they refuse: laws that nobody let in, and a way out before anybody was convicted
 applies by_the_book by fun h : Goes drawsIn (at_ 2) draws => by_the_book (ran_ok h)
-applies by_the_book by fun h : Goes movesIn under (moves newLaws) => by_the_book (ran_ok h)
-#guard (strike movesIn (ruled []).book (moves newLaws)).toBool && (transition movesIn (ruled []) (moves newLaws)).code == "program:not_admitted"
-#guard (strike movesIn (fallen none).book leaves_).toBool && (transition movesIn (fallen none) leaves_).code == "program:not_convicted"
--- But not an entry twice, one that nobody signed, or a program that isn't the gate's
-#guard strike paysIn (at_ 1) pays matches .error "once:done"
-#guard strike { paysIn with author := none } first pays matches .error "auth:not_signed"
-#guard strike drawsIn { at_ 2 with said := put (at_ 2).said (gate, .empty) (programName obeysMore) } draws matches .error "ask:other_program"
--- Bob signs nothing in the first two steps, and nobody asks the gate
+def hostileRules : ArbitraryRules Unit := ⟨fun _ _ => .error "hostile", fun _ _ _ => .error "hostile"⟩
+def openRules : ArbitraryRules Unit := ⟨fun _ _ => .ok (), fun _ _ _ => .ok ()⟩
+applies rules_only_refuse by rules_only_refuse hostileRules paysIn () (at_ 0) pays
+applies rules_only_refuse by rules_only_refuse openRules paysIn () (at_ 0) pays
+
+#guard strike paysIn (at_ 1) (pays.toBookTx (did 0).prepared.ownDigest) matches .error "once:done"
+#guard strike paysIn first (forged.toBookTx (done (ownHash forged.own))) matches .error "auth:invalid_signature"
+
 abbrev Aside (who : PrincipalId) : Prop := ∀ x ∈ steps first (script.take 2), ¬x.agreed who ∧ ¬x.asked who
 applies untouched_balance by fun (w : Whole_) (p : Plays first (script.take 2)) (no : Aside (whoIs "bob")) => untouched_balance (k := (whoIs "bob", token.resourceId)) p.run.book (sound_ w.1 w.2.1) no
-applies untouched_state by fun (p : Plays first (script.take 2)) (no : Aside gate) => untouched_state p.run.book (fun x hx => (no x hx).2) "count".toUTF8
 #guard !(decide (Aside (whoIs "alice")))
 
--- No two rows of what they left are in one place
 #guard ((at_ 1).root (StateTree.commitment limits)).toBool && ((at_ 2).root (StateTree.commitment limits)).toBool && ((at_ 1).root (StateTree.commitment limits)).toOption != ((at_ 2).root (StateTree.commitment limits)).toOption
 
 -- What it counts
 applies fuel_bounded by fun h : (transition drawsIn (at_ 2) draws).stage ≠ 1 => fuel_bounded h
-applies fuel_bounded by fun h : (transition { paysIn with author := none } first forged).stage ≠ 1 => fuel_bounded h
-applies fuel_counted by fuel_counted (c := drawsIn) (s := at_ 2) (tx := draws)
--- What an entry shows of another log is paid for by what its body names, once and once more for the thing that is asked
+applies fuel_bounded by fun h : (transition paysIn first forged).stage ≠ 1 => fuel_bounded h
+applies fuel_counted by fuel_counted (c := drawsIn) (s := at_ 2) (e := draws)
 def row_ : ShownPart := ⟨.source "home", coin.resourceId, [⟨[.text "tree", .bytes (whoIs "bob")], none, some (number_ 2)⟩], some 1⟩
-def shows_ (n : Nat) : TransitionIntent := signedBy "bob" { draws.body with shows := n }
+def shows_ (n : Nat) : Entry := signedEntry "bob" { draws.deal with shows := n }
 def showsIn : BatchContext := { drawsIn with shown := [row_, row_] }
 applies shown_counted by fun h : (transition showsIn (at_ 2) (shows_ 1000)).stage ≠ 1 => shown_counted h
 #guard (transition showsIn (at_ 2) (shows_ showsIn.shownSize)).stage == 6 && 200 < showsIn.shownSize
-#guard codeOf (transition showsIn (at_ 2) (shows_ (showsIn.shownSize - 1))) == some ("bounds:shown", 1, showsIn.count (shows_ (showsIn.shownSize - 1)).body)
-#guard (transition drawsIn (at_ 2) (shows_ 1000)).fuel == (transition drawsIn (at_ 2) draws).fuel + inFuel (2 * byteWork * 1000)
-def raw : ByteArray := done (encodeLedgerCbor (fields [("body", encodeIntentBody makes.body), ("signatures", .array (makes.signatures.map (nullable .bytes)))]))
-def tooMany : BatchContext := { makesIn with bytes := unitWork * maxCheckable / byteWork }
-applies bound_holds by bound_holds (c := makesIn) (s := at_ 1) (intent := raw) (whole := true)
-applies bound_holds by bound_holds (c := makesIn) (s := at_ 1) (intent := named "nothing") (whole := true)
-applies bound_holds by bound_holds (c := tooMany) (s := at_ 1) (intent := raw) (whole := true)
-#guard (receive makesIn (at_ 1) raw true).stage == 6 && (receive makesIn (at_ 1) (named "nothing") true).stage == 0 && (receive tooMany (at_ 1) raw true).stage == 0
-
+#guard codeOf (transition showsIn (at_ 2) (shows_ (showsIn.shownSize - 1))) == some ("bounds:shown", 1, showsIn.count (shows_ (showsIn.shownSize - 1)))
 
 applies statements_signed by fun h : Goes bringsIn (at_ 3) brings => And.intro trivial (statements_signed (carried (ran_ok h)))
 #guard (did 3).statements.length == 1
 
 /-! ## Freezing -/
 
-/-- Alice can freeze what others have of these, and has frozen Bob, who has nine. -/
 def note : ResourceDescriptor := { asset "note" true (whoIs "alice") .nobody none with freezer := some (whoIs "alice") }
 def ofBob : AccountKey := (whoIs "bob", note.resourceId)
 def noted : Genesis := { start with resources := start.resources ++ [note], accounts := start.accounts ++ [⟨whoIs "bob", ⟨note.resourceId, none⟩, many 9⟩] }
 def warm : LedgerState := done (genesisState noted)
-def freezes : TransitionIntent := ⟨{ body "alice" "freezes" with freezes := [⟨whoIs "bob", ⟨note.resourceId, none⟩, true, named "why"⟩] }, [none]⟩
-def cold : LedgerState := (ran paysIn warm freezes).next
-/-- Bob may only move them to himself. -/
-def takesOwn (to_ : PrincipalId) : TransitionIntent := signedBy "bob" { body "bob" "moves" with
+def freezes : Entry := signedEntry "alice" (dealOf "alice" "freezes") { freezes := [⟨whoIs "bob", ⟨note.resourceId, none⟩, true, named "why"⟩] }
+def cold : LedgerState := (ran (context 1000) warm freezes).next
+def takesOwn (to_ : PrincipalId) : Entry := signedEntry "bob" { dealOf "bob" "moves" with
   sources := [.balance ofBob], takes := [{ row := 0, amount := many 4, by_ := whoIs "bob", to_ := .one to_, laid := none }] }
 #guard (transition (context 2000) warm (takesOwn (whoIs "carol"))).code == "accepted"
 #guard (transition (context 2000) cold (takesOwn (whoIs "carol"))).code == "asset:frozen"
-#guard (transition (context 2000) warm (signedBy "bob" { freezes.body with signers := [whoIs "bob"], once := (body "bob" "tries").once })).code == "freeze:not_allowed"
+#guard (transition (context 2000) warm (signedEntry "bob" { freezes.deal with signers := [whoIs "bob"], once := (dealOf "bob" "tries").once } freezes.own)).code == "freeze:not_allowed"
 #guard canFreeze note.resourceId && !canFreeze coin.resourceId
-theorem ran_cold (h : Works (genesisState noted)) (n : OneName (things warm)) (p : Plays warm [(paysIn, freezes)]) : Good cold := good_run p.run.book (genesis_sound (works h) n.apart)
+theorem ran_cold (h : Works (genesisState noted)) (n : OneName (things warm)) (p : Plays warm [(context 1000, freezes)]) : Good cold := good_run p.run.book (genesis_sound (works h) n.apart)
 def movedBy : Accepted := ran (context 2000) cold (takesOwn (whoIs "bob"))
-applies frozen_keeps by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (w : Works (genesisState noted)) (n : OneName (things warm)) (p : Plays warm [(paysIn, freezes)])
+applies frozen_keeps by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (w : Works (genesisState noted)) (n : OneName (things warm)) (p : Plays warm [(context 1000, freezes)])
   (can : canFreeze ofBob.2 = true) (is : (look cold.frozen ofBob).isSome = true) => frozen_keeps (ran_ok h) (ran_cold w n p) can is
 def itsTake : Go := movedBy.settled.takes.headD nothingTaken
 def itsRow : Rows.Row := movedBy.loaded.rows.headD (Rows.plain 0 0 0)
 applies frozen_stays by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (t : itsTake ∈ movedBy.settled.takes)
-  (f : (takesOwn (whoIs "bob")).body.sources[itsTake.row]? = some (.balance ofBob)) (r : movedBy.loaded.rows[itsTake.row]? = some itsRow)
+  (f : (takesOwn (whoIs "bob")).deal.sources[itsTake.row]? = some (.balance ofBob)) (r : movedBy.loaded.rows[itsTake.row]? = some itsRow)
   (can : canFreeze (holderOf itsRow).2 = true) (is : (look cold.frozen (holderOf itsRow)).isSome = true) (loose : ¬isBound (2000 / 86400000) itsRow) =>
   frozen_stays (ran_ok h) t f rfl r can is loose
-applies frozen_by_freezer by fun (h : Goes paysIn warm freezes) (new : look (ran paysIn warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_by_freezer (ran_ok h) new
-applies frozen_is_marked by fun (h : Goes paysIn warm freezes) (new : look (ran paysIn warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_is_marked (ran_ok h) new
+applies frozen_by_freezer by fun (h : Goes (context 1000) warm freezes) (new : look (ran (context 1000) warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_by_freezer (ran_ok h) new
+applies frozen_is_marked by fun (h : Goes (context 1000) warm freezes) (new : look (ran (context 1000) warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_is_marked (ran_ok h) new
 applies canFreeze_marked by fun h : (named "x").size = 32 => canFreeze_marked (named "x") true h
 
 /-! ## From the bytes of a genesis -/
 
 def at_home : Place := { logId := place, creator := whoIs "alice", domainId := "ledger" }
-def rawStart : ByteArray := done <| encodeLedgerCbor <| fields [("things", .array [fields [("state", .array []), ("program", .bytes (programName obeys))]]),
+def rawStart : ByteArray := done <| encodeLedgerCbor <| fields [
+  ("things", .array [fields [("state", .array []), ("config", .null), ("notice", .null), ("program", .bytes (programName obeys))]]),
   ("accounts", .array [fields [("owner", .bytes (whoIs "alice")), ("resourceId", .bytes coin.resourceId), ("unit", .null), ("amount", amountBytes 100)]]),
-  ("programs", .array [.bytes obeys]),
   ("resources", .array [fields [("kind", .text "fungible"), ("salt", .bytes coin.salt), ("issuer", .bytes coin.issuerPrincipalId), ("freezer", .null), ("maxSupply", amountBytes 200), ("mintedBy", .text "issuer"),
     ("metadataDigest", .bytes coin.metadataDigest), ("displayDecimals", .uint 0)]])]
 def started : LedgerState := done (startLedger at_home rawStart)
@@ -525,7 +436,6 @@ applies held_is_demanded by fun a b (h : ∀ x ∈ seats, decide (x < 5) = true 
   held_is_demanded seats (fun _ => 1) (fun x => x < 5) (fun x => 2 ≤ x) (fun x => x < 2) a b h
 applies demanded_fit by demanded_fit seats (fun _ => 1) [10, 20] id (fun x e => x < 4 || e == 10) 30
 
-/-- Seven vote for one place, and the last of them lies: entry 1 to the first device, 2 to the second, which hasn't heard seat 0 yet. -/
 def told : Places.Votes Nat Nat := fun _ => some 1
 def told' : Places.Votes Nat Nat := fun x => if x = 0 then none else some (if x = 6 then 2 else 1)
 def lying : Nat → Bool := (· == 6)
@@ -557,7 +467,6 @@ applies Places.voted_by_honest by Places.voted_by_honest seats one lying (fun x 
 applies Places.one_answer by fun a => Places.one_answer seats one lying 1 a _ agree _ fair_ decided_ (.inr rfl)
 applies Places.either_ruled_out by fun a => Places.either_ruled_out seats one lying 1 6 5 a (by decide) (fun x => if x = 0 then none else some (x != 6))
 applies Places.one_exchange by fun a c => Places.one_exchange seats one lying 1 a c told 1 (fun _ _ _ => rfl)
-/-- One topic: after nothing comes the entry of 5, after that the one of 7. -/
 def table : List (List Places.Dated × Places.Dated) := [([], ⟨5, 0⟩), ([⟨5, 0⟩], ⟨7, 0⟩)]
 def comes (h : List Places.Dated) (e : Places.Dated) : Prop := (h, e) ∈ table
 theorem comes_one : ∀ h a b, comes h a → comes h b → a = b := by
