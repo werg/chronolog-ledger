@@ -115,6 +115,15 @@ kind    { place, who, atMost, laws: [law], tested: bool, sends: [command], below
 - *In TLA+ or Lean:* a program keeps every law that it began under and every one that holds for all from a day on, whatever was set or taken away in which order; and what a proof rests on holds of every child, or the child answers by its way out.
 - *Measured:* one law and sixteen, at letting in and at each step, proved and tested.
 
+### 4.4 Who begins what, and which program does the job
+
+Asked for by the owner on 28 December 2026, after step 5 of §13: parents should be able to say who begins what below them and how, and `account` and the vault shouldn't be singled out. Planned, not built.
+
+- **Today** an introduced topic of Chronolog says who may introduce below it (`owner` or `writers`), a batch program can refuse an ask that begins below it by its own code (`admit`), and `bind` takes laws for the topic itself. Nothing says for what is below who begins it and what its program keeps. That is the kinds of part 2 (§4.2), and they are the way to say it.
+- **Beginning what already stands is done, not refused,** where the program is the same. An account's id is the hash of what it begins with, so a second beginning can only be the same one. Today anybody who knows a key can begin its account first, and a payment that was signed before is refused (`program:begun`). Chronolog's runner takes the ask, and the contract's side skips `begin` where something stands.
+- **A cap instead of an assumption.** An ask can name the most that its program may give (`maxGives`, and `pays` for where to), and the book holds every program to it. The kit and `Person.lean` set both from the words that an account is asked with. Then `Obeys` of the on-ledger theorems is something the book checks and no longer something they take for granted, for any account program, and the approval window can say the most that leaves under a program that it doesn't know. What else such a program may do, such as who can act on the account later, it still can't say.
+- **Vaults.** A vault is a contract like any other and somebody can write another one, but the one of the library can't be extended: it takes no program that has a say, and it reads who speaks for an account only in the form of the one `account` program that it was begun with. To be designed: a program that the founder names and the vault asks, which can refuse a deposit or a way out and never add; and a row that any account program writes to say who speaks for it, which the vault reads instead.
+
 ## 5. A share for each person
 
 **One limit on the right to write, for every app, in place of fees.** Built in Chronolog, and it replaces what is there for guests: `perKey`, `perAccount`, `perDomain`, the newcomer's limit, `allowance.rs`, and the count of 256 entries that came to nothing. The ledger has no part of it.
