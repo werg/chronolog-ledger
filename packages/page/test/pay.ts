@@ -118,14 +118,17 @@ try {
       await agree(['Offer money', 'Set aside', '5.00 points', 'For at least', '1.00 gold', 'Days', '7'], 'Offer it'); await a.getByText('12.49 points').waitFor()
     })
     await step('Bea may take some', async () => {
-      await press(a, 'For somebody to take'); await pick('Who', 'Bea (directory)'); await a.getByLabel('Amount in points').fill('3'); await page.waitForTimeout(260); await press(a, 'Set aside')
-      await agree(['Let somebody take money', 'Bea (directory)', '3.00 points'], 'Allow it'); await a.getByText('9.49 points').waitFor()
+      await press(a, 'For somebody to take'); await pick('Who', 'Bea (directory)'); await a.getByLabel('Amount in points').fill('3'); await page.waitForTimeout(260); await press(a, 'Allow')
+      // Nothing moves until it is taken
+      await agree(['Let somebody take money', 'Bea (directory)', '3.00 points'], 'Allow it'); await a.getByRole('button', { name: 'Take back 3.00 points, for Bea (directory), until ' }).waitFor(); await a.getByText('12.49 points').waitFor()
     })
     await shot('aside')
     await step('Ada takes both back', async () => {
-      for (const [what, then] of [['5.00 points, offered for 1.00 gold', '14.49 points'], ['3.00 points, for Bea (directory)', '17.49 points']] as const) {
-        await page.waitForTimeout(260); await a.getByRole('button', { name: `Take back ${what}, until ` }).click(); await a.getByText(then).waitFor()
+      for (const what of ['5.00 points, offered for 1.00 gold', '3.00 points, for Bea (directory)']) {
+        const button = a.getByRole('button', { name: `Take back ${what}, until ` })
+        await page.waitForTimeout(260); await button.click(); await button.waitFor({ state: 'detached' })
       }
+      await a.getByText('17.49 points').waitFor()
       assert.equal(await a.getByRole('button', { name: 'Take back' }).count(), 0)
     })
   }

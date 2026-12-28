@@ -7,13 +7,15 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { build } from 'esbuild'
 import { chromium, firefox, webkit, type Page } from 'playwright-core'
+import { toHex } from '@chronolog-ledger/core'
+import { loadContract } from '@chronolog-ledger/runtime'
 import { made, overLedger, tried } from '../scripts/apps.js'
 
 const [engine = 'chromium', shots] = process.argv.slice(2)
 const PAGE = 'http://127.0.0.1:8126/', WINDOW = 'http://localhost:8127/'
 const [files, window] = await Promise.all([
   tried({ program: new TextDecoder().decode(await made('Pay.program')), module: 'Pay', title: 'Money', approval: WINDOW, over: await overLedger('Pay', true) }),
-  build({ entryPoints: [new URL('window.ts', import.meta.url).pathname], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['module', 'node:*', 'binaryen'], loader: { '.wasm': 'binary' }, logLevel: 'silent' }).then(b => b.outputFiles[0]!.text),
+  build({ entryPoints: [new URL('window.ts', import.meta.url).pathname], define: { ACCOUNT_ID: JSON.stringify(toHex(loadContract('account').id)) }, bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['module', 'node:*', 'binaryen'], loader: { '.wasm': 'binary' }, logLevel: 'silent' }).then(b => b.outputFiles[0]!.text),
 ])
 const browser = await { chromium, firefox, webkit }[engine as 'chromium'].launch(), context = await browser.newContext({ viewport: { width: 1600, height: 700 } }), errors: string[] = []
 const picture = async (of: Page, name: string): Promise<void> => { if (shots) await of.screenshot({ path: join(shots, `${engine}-passkey-${name}.png`) }) }

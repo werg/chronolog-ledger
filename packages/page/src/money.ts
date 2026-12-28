@@ -1,7 +1,7 @@
 /** A page with money of its own (`formal/pay/Money.lean`): its owner begins a currency and says who is here, who may join and which version of the app it is, everybody says which passkey is theirs, and people pay one another. */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { fromHex, GenesisName, principalId, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { asset } from '@chronolog-ledger/kit'
+import { asset, personOf } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LedgerSession, type LedgerPrograms } from '@chronolog-ledger/runtime/page'
 import { isBound } from '@chronolog/ui/bind'
 import { ofTopic, together, type MakeWorld } from '@chronolog/ui/device'
@@ -32,7 +32,7 @@ const peopleOf = async (app: LogApplicationSession, topic: string): Promise<read
 
 export const ofMoney = ({ currency, topic, programs, accounts, members, page }: MoneyAbout, passkey?: Passkey): MakeWorld<WorkerContext> => {
   const mine = ({ identity }: WorkerContext): string => { const key = passkey ? passkey.key : identity.publicKey; return key ? toHex(principalId(key)) : '' }
-  const ledger = ofPocket(async app => isBound(app, topic) ? { currency: { name: currency, asset: currencyOf(app, currency) }, people: (await peopleOf(app, topic)).map(({ key, name }) => ({ key: fromHex(key), name })) } : null, accounts.id, passkey, { early: true })
+  const ledger = ofPocket(async app => isBound(app, topic) ? { accountProgram: accounts.id, currency: { name: currency, asset: currencyOf(app, currency) }, people: (await peopleOf(app, topic)).map(({ key, name }) => ({ key: fromHex(key), name })) } : null, passkey, { early: true })
   const people: MakeWorld<WorkerContext> = async (context, later) => {
     const world = await ofTopic(topic)(context, later)
     return { ...world, async known() { const is = await world.known(); return is && { ...is, state: { ...is.state as object, mine: mine(context) } } } }
@@ -42,7 +42,9 @@ export const ofMoney = ({ currency, topic, programs, accounts, members, page }: 
     const { app } = context, ledger = LedgerSession.on(app), itself = ownerOf(app, members, page ?? null, async () => new Map(isBound(app, topic) ? (await peopleOf(app, topic)).map(p => [p.who, p.name]) : []))
     return {
       async known() {
-        return { me: app.identity.id, state: { money: { owner: app.can('admin'), begun: ledger.binding !== null, mine: mine(context), currency }, page: await itself.known() } }
+        // What there is goes into the account of the passkey in use here
+        const key = mine(context), account = key === '' ? '' : toHex(personOf(accounts.id, fromHex(key)).at)
+        return { me: app.identity.id, state: { money: { owner: app.can('admin'), begun: ledger.binding !== null, mine: account, currency }, page: await itself.known() } }
       },
       concerns: () => true,
       async send(_, command) {

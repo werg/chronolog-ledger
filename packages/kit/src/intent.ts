@@ -221,7 +221,9 @@ function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null 
   const all = [...gives, ...asked.flatMap(a => a.shows ?? [])]
   const signers = unique([...parties.filter(isKey), ...asked.flatMap(a => a.signers ?? []), ...all.map(wordOf).filter(isKey), ...plan.signers ?? []], toHex)
 
-  const from = unique([...all.map(fromOf), ...asked.flatMap(a => a.from ?? [])], nameOf), names = from.map(nameOf)
+  // What an account gives back to a supply stands in its own words, which the entry doesn't declare its topics by. So the deal names that supply among its sources
+  const back = all.flatMap(g => !isKey(wordOf(g)) && !(g.to instanceof Uint8Array) && 'supply' in g.to ? [g.to as From] : [])
+  const from = unique([...all.map(fromOf), ...asked.flatMap(a => a.from ?? []), ...back], nameOf), names = from.map(nameOf)
   const goesTo = (to: Target): To => to instanceof Uint8Array ? { kind: 'account', owner: to } : 'supply' in to ? supplyOf(to) : { kind: 'account', owner: to.at }
   /** What goes back to a supply pays nobody, so there is nothing to say about it. */
   const give = (g: Giving, owes = false): Give => {

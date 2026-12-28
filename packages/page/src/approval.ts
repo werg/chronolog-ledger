@@ -9,7 +9,7 @@ import { approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@
 import {
   assetId, Deal, equalBytes, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8,
 } from '@chronolog-ledger/core'
-import { formatAmount, keySigner, ownerOf, reviewIntent, sheet, terms as under, toSign, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
+import { formatAmount, keySigner, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
 import { TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
@@ -75,6 +75,8 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
   // Asks whose `forSigners` explicitly excludes `who` never see `who` in `Question.signers` (`signature_scope_isolated`).
   const accounts = deal.asks.flatMap(a => a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)) ? [a.at] : [])
   const review = reviewIntent({ deal, own }, [who, ...accounts], { isAccount, isTerms })
+  // Their own account is them: its id says that their key is its only member and that it began with nothing else
+  const me = [who, ...programs.accounts.map(p => personOf(p, who).at)], isMe = (p: Uint8Array | null) => p !== null && me.some(m => equalBytes(m, p))
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
   if (review.asks.some((a, i) => a.speaksToMe && (deal.asks[i]!.input !== null && a.wish === null && a.takes === null || a.begins && a.opening === null && a.terms === null))) throw new NotShown(WHY_NOT['unknown-program'])
@@ -82,7 +84,7 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
   if (review.asks.some(a => equalBytes(a.at, who))) throw unreadable()
 
   const sum = (s: Sum) => some(s.amount, s.resourceId)
-  const person = (id: Uint8Array): string => equalBytes(id, who) ? 'you' : review.asks.some(a => equalBytes(a.at, id)) ? `the account ${toHex(id)}` : toHex(id)
+  const person = (id: Uint8Array): string => isMe(id) ? 'you' : review.asks.some(a => equalBytes(a.at, id)) ? `the account ${toHex(id)}` : toHex(id)
   const either = (all: readonly Uint8Array[]) => all.map(person).join(' or ')
   /** What the terms of an account for something set aside let others do, in words. Like the parts of a transaction: what it can have besides doesn't compile until it is said here. */
   const conditions = ({ takers, to, price, period, fromMs, until, bound, ...more }: Omit<under.Form, 'payer'>, of: Uint8Array, payer: boolean): string => {
@@ -141,10 +143,11 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
     }
   }
 
-  const { lines, wants, pays, makes, destroys, asks } = review, mine = sheet(lines, [who]), isMe = (p: Uint8Array | null) => p !== null && equalBytes(p, who)
+  const { lines, wants, pays, makes, destroys, asks } = review, mine = sheet(lines, me)
   for (const s of mine.gives) fact('You give', sum(s))
   for (const s of mine.receives) fact('You get', sum(s))
   for (const { at } of asks) {
+    if (isMe(at)) continue
     const its = sheet(lines, [at])
     for (const s of its.gives) fact('Leaves an account', `${toHex(at)}: ${sum(s)}`)
     for (const s of its.receives) fact('Comes into an account', `${toHex(at)}: ${sum(s)}`)
@@ -168,8 +171,11 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
   for (const { at, begins, opening, wish, takes, speaksToMe } of asks) {
     if (!speaksToMe) { fact('Other account (not signed by you)', toHex(at)); continue }
     if (takes?.kind === 'back') fact('Hands back to its owner', `from the account ${toHex(at)}`)
-    fact(begins ? 'Begins the account' : 'In the account', toHex(at))
-    if (opening) opened(opening)
+    if (isMe(at)) fact(begins ? 'Begins your account' : 'In your account', toHex(at))
+    else {
+      fact(begins ? 'Begins the account' : 'In the account', toHex(at))
+      if (opening) opened(opening)
+    }
     if (wish) wished(wish)
   }
   const others = deal.signers.filter(s => !equalBytes(s, who))
@@ -182,7 +188,9 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
 
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
   const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
-  const plain = only && lines.length === 1 && !asks.some(a => a.terms) && (asks.length === 0 ? isMe(only.from) : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.at) && !asks[0]!.begins && justPays(asks[0]!.wish))
+  // Their own account's first payment begins it, with nothing in it that its id doesn't say
+  const plain = only && lines.length === 1 && !asks.some(a => a.terms) && (asks.length === 0 ? isMe(only.from)
+    : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.at) && (!asks[0]!.begins || isMe(asks[0]!.at)) && justPays(asks[0]!.wish))
   const yes = plain ? `Pay ${sum(only)}` : lines.length + review.freezes.length > 0 || review.book ? 'Sign this transaction' : 'Change the account'
   return { title: `${yes}?`, yes, facts, words, warnings }
 }
@@ -217,7 +225,9 @@ export const transactionKind = (programs: Readable): ApprovalKind => ({
         return a
       },
     })
-    const inIt = shown.facts.map(([, value]) => value).join(' '), called = Object.entries(names).filter(([id, name]) => typeof name === 'string' && !assets.has(id) && inIt.includes(id)).map(([id, name]) => ({ who: `The page calls ${id}`, text: name }))
+    // Their own key and account are "you", whatever a page calls them
+    const inIt = shown.facts.map(([, value]) => value).join(' '), own = new Set([who, ...programs.accounts.map(p => personOf(p, who).at)].map(toHex))
+    const called = Object.entries(names).filter(([id, name]) => typeof name === 'string' && !assets.has(id) && !own.has(id) && inIt.includes(id)).map(([id, name]) => ({ who: `The page calls ${id}`, text: name }))
     return {
       shown: { writes: [{ ...shown, words: [...shown.words ?? [], ...called] }], yes: shown.yes },
       async yes(secret) {

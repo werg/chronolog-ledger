@@ -10,7 +10,7 @@ structure State where
   owner : Bool
   /-- There is one already. -/
   begun : Bool
-  /-- The principal of the passkey in use here, in hex. -/
+  /-- The id of the account of the passkey in use here, in hex. -/
   mine : String
   currency : String
 structure Command where
@@ -22,7 +22,7 @@ structure Command where
 
 def means (s : State) (_ : String) (c : Command) : Option Sentence :=
   if s.owner = true ∧ s.begun = false ∧ c.to = s.mine ∧ c.currency = s.currency ∧ 0 < c.much ∧ c.much < 2^128 ∧ safeText c.currency = true then
-    some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount c.much ++ " " ++ c.currency⟩, ⟨"It goes to your passkey, number", c.to⟩], some "Begin", "en"⟩
+    some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount c.much ++ " " ++ c.currency⟩, ⟨"It goes to your account, number", c.to⟩], some "Begin", "en"⟩
   else none
 
 def acts : Acts where
@@ -43,7 +43,7 @@ theorem same_effect : acts.SameEffect := by
   obtain ⟨rfl, rfl⟩ := Pay.amount_then (by simpa only [String.append_assoc] using sums)
   rfl
 
-/-- **Only an owner, only once, and only to their own passkey.** -/
+/-- **Only an owner, only once, and only to their own account.** -/
 theorem only_owner {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) : s.owner = true ∧ s.begun = false ∧ c.to = s.mine := by
   simp only [means] at h
   split at h

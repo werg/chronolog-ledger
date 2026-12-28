@@ -69,7 +69,10 @@ export const untilMs = (ms: bigint): Until => ({ kind: 'at', ms })
 
 interface Laid { readonly owner: Uint8Array; readonly sum: Sum; readonly reference?: Uint8Array | null }
 const laid = ({ owner, sum, reference = null }: Laid, rest: Partial<Terms>): Terms => said({ owner, of: sum.resourceId, amount: sum.amount, reference, ...rest })
-/** `to` may spend it until its owner takes it back, with `period` no more than so much in each stretch of that length, counted from 1970. With `only`, to them alone. */
+/**
+ * `to` may spend it until its owner takes it back, with `period` no more than so much in each stretch of that length, counted from 1970. With `only`, to them alone.
+ * The money is put away for that. An allowance that leaves it where it is, is a right in an `account` (`account.ts`).
+ */
 export const purse = (t: Laid & { readonly to: Uint8Array; readonly until?: Until; readonly only?: Uint8Array; readonly period?: Period; readonly fromMs?: bigint }): Terms =>
   laid(t, { takers: [t.to], until: t.until ?? null, to: t.only ?? null, period: t.period ?? null, fromMs: t.fromMs ?? 0n })
 /** Only `to` can have it, all or part, and it is its owner's again when the time is up. */

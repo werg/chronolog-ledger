@@ -132,6 +132,57 @@ theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : 
       have ih := never_more_than_shown r more next timely' forward only.rest
       omega
 
+/-- What a step took from an account: all that was given from it, by the deal and by whatever its programs answered. -/
+def took (x : Step) (k : AccountKey) : Nat := takenOut x.tx.deal.sources x.did.settled.gives k
+
+/-- **What is asked where a program speaks for the account**, as for somebody's account under `account`: whatever a step that is `theirs`, such as one that their key
+    signed, takes from it, it takes in a transaction that they said yes to, and no more than that yes came to (`most`). Nothing is asked of any other step, nor of
+    one that takes nothing from this account. -/
+structure Heeds {V : Type} (theirs : Step → Prop) (k : AccountKey) (id : V → Digest32) (deal : V → Deal) (most : V → Nat) (yes : List V) (txs : List Step) : Prop where
+  only : ∀ x ∈ txs, theirs x → 0 < took x k → ∃ v ∈ yes, id v = x.did.prepared.id ∧ deal v = x.tx.deal ∧ took x k ≤ most v
+
+/-- **No more than each yes came to, each counted once, and what was let go without them.** Over any history such an account falls by at most the sum over all that its
+    person said yes to, and what the steps that aren't theirs took, such as by a right that they gave: what was carried out once is never carried out again
+    (`once_`), so no yes is counted twice. -/
+theorem never_more_than_said {V : Type} {theirs : Step → Prop} [DecidablePred theirs] {k : AccountKey} {id : V → Digest32} {deal : V → Deal} {most : V → Nat} :
+    ∀ {txs : List Step} {s t : LedgerState} {ms : Nat} {yes : List V}, BookRun s txs t → Good s → Timely s ms → Forward ms txs → Heeds theirs k id deal most yes txs →
+      balanceOf s.accounts k ≤ balanceOf t.accounts k + (yes.map most).sum + (txs.map fun x => if theirs x then 0 else took x k).sum
+  | [], _, _, _, _, .nil _, _, _, _, _ => by
+    simp only [List.map_nil, List.sum_nil, Nat.add_zero]
+    exact Nat.le_add_right _ _
+  | ⟨c, tx, a⟩ :: rest, s, t, ms, yes, .step accepted apart more, good, timely, ⟨later, forward⟩, heeds => by
+    have exact_ := (accounts_exact accepted good k).1
+    have one : balanceOf s.accounts k ≤ balanceOf a.next.accounts k + took ⟨c, tx, a⟩ k := by
+      simp only [took]
+      omega
+    have next := good_next good accepted apart
+    have timely' := timely_next accepted timely later
+    have rest_ : Heeds theirs k id deal most yes rest := ⟨fun x hx => heeds.only x (List.mem_cons_of_mem _ hx)⟩
+    simp only [List.map_cons, List.sum_cons]
+    by_cases mine : theirs ⟨c, tx, a⟩ ∧ 0 < took ⟨c, tx, a⟩ k
+    · obtain ⟨v, hv, _, is, fits⟩ := heeds.only _ List.mem_cons_self mine.1 mine.2
+      obtain ⟨before, after, rfl⟩ := List.append_of_mem hv
+      have again := once_ accepted more timely later forward
+      have less : Heeds theirs k id deal most (before ++ after) rest := by
+        refine ⟨fun x hx u m => ?_⟩
+        obtain ⟨w, hw, name, same, fits'⟩ := rest_.only x hx u m
+        rcases List.mem_append.mp hw with m | m
+        · exact ⟨w, List.mem_append_left _ m, name, same, fits'⟩
+        · rcases List.mem_cons.mp m with rfl | m
+          · exact absurd (congrArg Deal.once (same.symm.trans is)) (again x hx)
+          · exact ⟨w, List.mem_append_right _ m, name, same, fits'⟩
+      have ih := never_more_than_said more next timely' forward less
+      rw [ite_eq_left mine.1]
+      simp only [List.map_append, List.sum_append, List.map_cons, List.sum_cons] at ih ⊢
+      omega
+    · have ih := never_more_than_said more next timely' forward rest_
+      by_cases is : theirs ⟨c, tx, a⟩
+      · have nothing : took ⟨c, tx, a⟩ k = 0 := Nat.eq_zero_of_not_pos fun h => mine ⟨is, h⟩
+        rw [ite_eq_left is]
+        omega
+      · rw [ite_eq_right is]
+        omega
+
 /-- **Ask spend ceilings hold across any history (Spec 18 §6):** in every step of a run, any heard ask
     that declared `maxGives = some caps` moved at most `capOf caps asset` of any asset `asset`,
     whatever its Wasm program returned. -/

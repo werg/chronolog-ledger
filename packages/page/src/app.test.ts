@@ -9,7 +9,7 @@ import { connectLogApplication, createLog, LogApplicationSession, LogService, ty
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { Deal, EMPTY_OWN, equalBytes, fromHex, mldsa65PublicKeyFromSeedSync, principalId, sha256, signMLDSA65Sync, Told, toHex, topic } from '@chronolog-ledger/core'
-import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, drawnFrom, drawUp, fundAgent, goesIn, group, idOf, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, PoolBook, PoolTicket, rules as accountRules, say, setAgentFrozen, terms, ticketKey, toSign, trade, unsay, USUAL_LIMIT, type IntentPlan, type LedgerId, type Signable } from '@chronolog-ledger/kit'
+import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, decide, drawnFrom, drawUp, fundAgent, goesIn, group, idOf, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, personOf, PoolBook, PoolTicket, right, rightKey, rules as accountRules, say, setAgentFrozen, terms, ticketKey, toSign, trade, unsay, USUAL_LIMIT, type IntentPlan, type LedgerId, type Signable } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerPrograms, type Foretold } from '@chronolog-ledger/runtime'
 import { enter, genesisOf, signed } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
@@ -40,21 +40,30 @@ beforeAll(async () => {
   try { [lean, slow, accountLean, poolLean, agentLean, sharedLean, walletLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool), await load(true, 'AgentControl', agent), await load(true, 'Shared', shared), await load(true, 'Wallet', wallet)] } finally { await rm(dir, { recursive: true }) }
 }, 60_000)
 
+/** The accounts that people's money lies in, and the account of one of them as the kit has it. */
+const ACCOUNTS = loadContract('account'), mine = (who: Uint8Array): Uint8Array => personOf(ACCOUNTS.id, who).at
+/** That account on the word of its person, as this replica has it: with what begins it while nothing has. */
+const from = async (ledger: LedgerSession, who: Uint8Array) => acting(await ledger.personOf(who), { signers: [who] })
+/** What the apps give each program for its work, beside as much as what it is told has bytes. */
+type Work = (program: Uint8Array) => number
+const workFor = async (ledger: LedgerSession, ...programs: readonly Uint8Array[]): Promise<Work> => {
+  const known = new Map(await Promise.all([ACCOUNTS.id, ...programs].map(async program => [toHex(program), Number((await ledger.needs({ program, config: new Uint8Array(), input: new Uint8Array() })).fuel) + 10] as const)))
+  return program => known.get(toHex(program))!
+}
 /** What the kit makes of a plan, with so much fuel for a contract as an app gives it, which doesn't count to the last bit (`work` of what it is told). */
-const drawnAs = (terms: LedgerId & { readonly author?: Uint8Array | null }, plan: IntentPlan, once: Uint8Array, work = 0): Signable => {
+const drawnAs = (terms: LedgerId & { readonly author?: Uint8Array | null }, plan: IntentPlan, once: Uint8Array, work: Work = () => 0): Signable => {
   // As a contract counts it: its work, and each byte that it is begun and asked with
-  const { deal, own } = drawUp(terms, { ...plan, once: { ...plan.once, id: once } }, ({ input }) => { const told = Told.decode(input); return { fuel: work + (told.first?.length ?? 0) + (told.input?.length ?? 0), uses: [], signers: [] } })
+  const { deal, own } = drawUp(terms, { ...plan, once: { ...plan.once, id: once } }, ({ program, input }) => { const told = Told.decode(input); return { fuel: work(program) + (told.first?.length ?? 0) + (told.input?.length ?? 0), uses: [], signers: [] } })
   return { deal, own }
 }
 const bytesOf = (...of: Parameters<typeof drawnAs>): string => toHex(Deal.encode(drawnAs(...of).deal))
-const workIn = (known: Known): number => (known.state as { readonly work: number }).work
 
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
 const key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n))
 const person = (n: number, name: string, has: number, final = has, source: readonly ['directory'] | readonly ['selfDeclared', string] = ['directory']) => ({ key: hex(n), id: hex(n), name, source, has, final })
-const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, dispute, change } })
+const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null, begun = false): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, own: { program: hex(8), work: 900, begun }, dispute, change } })
 
 const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending).map(n => n.sending!.sentence.title)
 const PAY = 'Pay 12.50 points to Bea (directory)'
@@ -69,9 +78,11 @@ const offers = async (...of: Parameters<typeof paying>) => offered((await paying
 
 describe('the app', () => {
   it('sends what the owner says on the button (with who gave the name), as the exact bytes the kit makes', async () => {
-    for (const once of [newOnce(2), key(255)]) for (const by of [lean, slow]) {
-      const bytes = bytesOf({ logId: key(3), domainId: 'ledger', author: key(1) }, pay({ from: key(1), to: key(2), resourceId: key(4), amount: 1250n }), once)
-      const it = await paying(by, '12.5')
+    for (const once of [newOnce(2), key(255)]) for (const by of [lean, slow]) for (const begun of [false, true]) {
+      // Out of their account on their word, into that of whom they pay: begun there and then where nothing has
+      const account = acting(personOf(key(8), key(1), begun), { signers: [key(1)] })
+      const bytes = bytesOf({ logId: key(3), domainId: 'ledger', author: key(1) }, pay({ from: account, to: personOf(key(8), key(2)).at, resourceId: key(4), amount: 1250n }), once, () => 900)
+      const it = await paying(by, '12.5', known(5000, undefined, null, null, begun))
       expect(offered(it.places)).toEqual([PAY])
       const sent = await it.click(PAY)
       expect(sent).toMatchObject({ kind: 'send', command: { to: hex(2), much: 1250 } })
@@ -128,7 +139,7 @@ async function devices(onLog = false, passkeys = false, decimals = 2) {
   const genesis = await createLog(host, { creator: ada, finality: order, initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(order) })
   const theirs = await Promise.all([1, 2].map(async n => mldsa65PublicKeyFromSeedSync(await testPasskey(n).derive(approvalPurpose(ada.id)))))
   const who = (passkeys ? theirs : [ada.publicKey, bea.publicKey]).map(principalId) as [Uint8Array, Uint8Array], ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
-  const points = asset(ref, who[0], { name: 'points', decimals, supply: 'fixed' }), about: About = { currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
+  const points = asset(ref, who[0], { name: 'points', decimals, supply: 'fixed' }), about: About = { accountProgram: ACCOUNTS.id, currency: { name: 'points', asset: points.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] }
   let held: Promise<void> = Promise.resolve()
   const hold = () => { let release = () => {}; held = new Promise(r => { release = r }); return release }
   const open = async (identity: typeof ada) => {
@@ -152,14 +163,14 @@ async function devices(onLog = false, passkeys = false, decimals = 2) {
       return tab.extensions.call('app.did', ['tab', ++count, { at, name, event, drawn, press: count, read: readOf(places, at, event) }])
     }
     const sees = (what: string) => expect.poll(() => texts.at(-1), { timeout: 20_000 }).toContain(what)
-    return { app, tab, ledger: LedgerSession.on(app), texts, asks, places, identity, did, sees, open: () => tab.extensions.call('app.open', ['tab']),
+    return { app, tab, ledger: LedgerSession.on(app, { accountProgram: ACCOUNTS.id }), texts, asks, places, identity, did, sees, open: () => tab.extensions.call('app.open', ['tab']),
       async goPay(typed: string, words: string) { await did('Button', 'onClick', ['here'], (_, t) => t.includes('Bea')); await sees('How much?'); await did('TextField', 'onChange', ['tells', ['text', typed]]); await sees(words) } }
   }
   const a = await open(ada), b = await open(bea)
-  await a.ledger.bind(await loadLedgerPrograms(), genesisOf({ assets: [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }] }))
+  await a.ledger.bind({ ...await loadLedgerPrograms(), contracts: [ACCOUNTS.bytes] }, genesisOf({ assets: [points], accounts: [{ owner: mine(who[0]), resourceId: points.resourceId, amount: 5000n }] }))
   if (onLog) { await bindReleases(a.app, 'releases', await checkers(), await made('Pay.spec.json')); await release(a.app, 'releases', '1'.repeat(32), await made('Pay.release')) }
   await a.app.sync(); await b.app.sync()
-  const has = async (on: typeof a) => Promise.all(who.map(async w => (await on.ledger.balances(w)).get(toHex(points.resourceId)) ?? 0n))
+  const has = async (on: typeof a) => Promise.all(who.map(async w => (await on.ledger.balances(mine(w))).get(toHex(points.resourceId)) ?? 0n))
   return { a, b, who, points, has, hold, sync: async () => { for (const x of [a, b, a]) await x.app.sync() } }
 }
 
@@ -182,12 +193,20 @@ describe('on a ledger', () => {
   it('says so if the ledger refuses it, and nothing changes then', async () => {
     const { a, who, points, has, hold } = await devices(), words = 'Pay 40.00 points to Bea (directory)'
     await a.open(); await a.sees('50.00 points'); await a.goPay('40', words)
-    const release = hold(), entry = await signed(a.ledger, { ...pay({ from: who[0], to: who[1], resourceId: points.resourceId, amount: 2000n }), once: { id: newOnce() } })
-    expect((await enter(a.ledger, entry, { commandId: 'other', keys: [a.identity.publicKey] })).outcome).toBe('accepted')
-    expect(await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(words))).toBe(true)
-    release()
-    await a.sees(`Not done: ${words}`); await a.sees('The account does not hold that much')
-    expect(await has(a)).toEqual([3000n, 2000n])
+    /** The press waits while the same key pays 20.00 around the app. */
+    const overtaken = async (words: string, why: string, commandId: string) => {
+      const release = hold(), entry = await signed(a.ledger, { ...pay({ from: await from(a.ledger, who[0]), to: mine(who[1]), resourceId: points.resourceId, amount: 2000n }), once: { id: newOnce() } })
+      expect((await enter(a.ledger, entry, { commandId, keys: [a.identity.publicKey] })).outcome).toBe('accepted')
+      expect(await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(words))).toBe(true)
+      release()
+      await a.sees(`Not done: ${words}`); await a.sees(why)
+    }
+    // Nothing had begun their account when they pressed, and by then something has
+    await overtaken(words, 'The account began just now', 'other')
+    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('OK')); await a.sees('Pay someone')
+    await a.goPay('25', 'Pay 25.00 points to Bea (directory)')
+    await overtaken('Pay 25.00 points to Bea (directory)', 'The account does not hold that much', 'another')
+    expect(await has(a)).toEqual([1000n, 4000n])
   }, 60_000)
 
   it('is not opened over a currency whose amounts it would write wrongly', async () => {
@@ -199,7 +218,7 @@ describe('on a ledger', () => {
   it('pays out of what a passkey owns, with the signature of the approval window and nothing less', async () => {
     const { a, who, has } = await devices(false, true), CONFIRMED = async (n = 1, other = 0) => {
       await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBeGreaterThan(0)
-      const it = a.asks.shift()!, of = structuredClone(it.of) as TransactionAsked, window = await transactionKind({ accounts: [], terms: [] }).show({ origin: 'https://page.example', of, object: () => Promise.reject(new Error('nothing else')) })
+      const it = a.asks.shift()!, of = structuredClone(it.of) as TransactionAsked, window = await transactionKind({ accounts: [ACCOUNTS.id], terms: [] }).show({ origin: 'https://page.example', of, object: () => Promise.reject(new Error('nothing else')) })
       const { answer } = await window.yes(testPasskey(n)) as { answer: { publicKey: Uint8Array; signature: Uint8Array } }
       if (other) answer.signature[0]! ^= other
       return { it, answer, shown: window.shown.writes[0]! }
@@ -226,7 +245,7 @@ describe('on a ledger', () => {
     // The window says the same as the button did, out of the bytes
     await press('12.50')
     const good = await CONFIRMED()
-    expect(good.shown).toMatchObject({ title: 'Pay 12.5 “points” [1]?', words: [{ who: `The page calls ${toHex(who[1])}`, text: 'Bea' }] })
+    expect(good.shown).toMatchObject({ title: 'Pay 12.5 “points” [1]?', words: [{ who: `The page calls ${toHex(mine(who[1]))}`, text: 'Bea' }] })
     expect(await answer(good.it.id, good.answer)).toBe(true)
     await a.sees('Done')
     expect(await has(a)).toEqual([3750n, 1250n])
@@ -243,35 +262,35 @@ describe('on a ledger', () => {
   it('lets code in the tab do nothing but what the Guard allows', async () => {
     const { a, who, points, has } = await devices()
     await a.open(); await a.sees('50.00 points')
-    const entry = await signed(a.ledger, { ...pay({ from: who[0], to: who[1], resourceId: points.resourceId, amount: 100n }), once: { id: newOnce() } })
-    const write = { updates: [{ topic: topic('account', who[0]), command: 'transition', input: (await a.ledger.entryOf(entry)).payload }], operationId: 'theirs' }
+    const entry = await signed(a.ledger, { ...pay({ from: await from(a.ledger, who[0]), to: mine(who[1]), resourceId: points.resourceId, amount: 100n }), once: { id: newOnce() } })
+    const write = { updates: [{ topic: topic('account', mine(who[0])), command: 'transition', input: (await a.ledger.entryOf(entry)).payload }], operationId: 'theirs' }
     await expect(a.tab.submit({ ...write, approved: true })).rejects.toMatchObject({ code: 'LOG_OWNER_METHOD_REFUSED' })
     await expect(a.tab.submit(write)).rejects.toMatchObject({ code: 'LOG_OWNER_METHOD_REFUSED' })
     expect(await a.tab.extensions.call('app.did', ['tab', 1, { at: '/9', name: 'onClick', event: ['here'], drawn: 1, press: 1, read: ['place', []] }])).toBe(false)
     expect(await has(a)).toEqual([5000n, 0n])
   }, 60_000)
 
-  it('sets money aside and takes it back, as the exact bytes the kit makes', async () => {
+  it('offers money, lets somebody take some and ends both again, as the exact bytes the kit makes', async () => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
     const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })) })
     const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, usd = asset(ref, who[0], { name: 'USD', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())
     await app.sync()
-    const under = loadContract('terms'), ledger = LedgerSession.on(app, { termsProgram: under.id })
-    await ledger.bind({ ...await loadLedgerPrograms(), contracts: [under.bytes] }, genesisOf({ assets: [usd, gold], accounts: [{ owner: who[0], resourceId: usd.resourceId, amount: 5000n }] }))
+    const under = loadContract('terms'), ledger = LedgerSession.on(app, { accountProgram: ACCOUNTS.id, termsProgram: under.id })
+    await ledger.bind({ ...await loadLedgerPrograms(), contracts: [ACCOUNTS.bytes, under.bytes] }, genesisOf({ assets: [usd, gold], accounts: [{ owner: mine(who[0]), resourceId: usd.resourceId, amount: 5000n }] }))
     await app.sync()
-    const world = await ofAccount(async () => ({ currency: { name: 'USD', asset: usd.resourceId }, quoteCurrency: { name: 'gold', asset: gold.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n, termsProgram: under.id }))({ app, identity: ada }, async () => {})
+    const work = await workFor(ledger, under.id), world = await ofAccount(async () => ({ accountProgram: ACCOUNTS.id, currency: { name: 'USD', asset: usd.resourceId }, quoteCurrency: { name: 'gold', asset: gold.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n, termsProgram: under.id }))({ app, identity: ada }, async () => {})
     // As `provedApp` does: whatever changes on the log, it looks again
     closing.push(() => world.close(), app.onChange(() => { world.known().catch(() => {}) }))
     const it = await Trial.of(accountLean, (await world.known())!)
     closing.push(() => it.close())
-    const drawnFor = { logId: ref.logId, domainId: ref.domainId, author: who[0] }, free = async () => (await ledger.balances(who[0])).get(toHex(usd.resourceId))
+    const drawnFor = { logId: ref.logId, domainId: ref.domainId, author: who[0] }, free = async () => (await ledger.balances(mine(who[0]))).get(toHex(usd.resourceId))
     /** What a press gave to sign has to be what the kit makes of `plan`. Then the ledger does it, and the app hears of it. */
-    const goes = async (step: GuardStepResult, plan: IntentPlan | ((once: Uint8Array) => IntentPlan)): Promise<void> => {
+    const goes = async (step: GuardStepResult, plan: (once: Uint8Array) => IntentPlan | Promise<IntentPlan>): Promise<void> => {
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
       const once = newOnce(2)
-      expect(toHex(step.sign(once)!)).toBe(bytesOf(drawnFor, typeof plan === 'function' ? plan(once) : plan, once, workIn((await world.known())!)))
+      expect(toHex(step.sign(once)!)).toBe(bytesOf(drawnFor, await plan(once), once, work))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('This device has the key itself') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)
@@ -284,26 +303,32 @@ describe('on a ledger', () => {
     }
     const sum = (amount: bigint) => ({ resourceId: usd.resourceId, amount }), pick = (name: string) => it.did('Select', 'onChange', ['picks', toHex(who[1])], labelled(name))
 
+    const paid = (amount: bigint) => async () => pay({ from: await from(ledger, who[0]), to: mine(who[1]), ...sum(amount) })
     await pick('To'); await it.type('Amount in USD', '12.5')
-    await goes(await it.click('Pay 12.50 USD to Bea (directory)'), pay({ from: who[0], to: who[1], ...sum(1250n) }))
+    await goes(await it.click('Pay 12.50 USD to Bea (directory)'), paid(1250n))
     // Above what is for every day
     await it.type('Amount in USD', '20.01')
-    await goes(await onSheetFirst(await it.click('Pay'), 'Pay 20.01 USD to Bea (directory)'), pay({ from: who[0], to: who[1], ...sum(2001n) }))
+    await goes(await onSheetFirst(await it.click('Pay'), 'Pay 20.01 USD to Bea (directory)'), paid(2001n))
     expect(await free()).toBe(1749n)
 
     await it.did('Tabs', 'onChange', ['picks', 'aside']); await it.type('Amount in USD', '5'); await it.type('Price in gold', '1')
-    /** What begins is named by what was signed. */
-    const setAside = (t: terms.Terms) => (once: Uint8Array) => terms.setAside(terms.aside(under.id, t, once), who[0])
-    await goes(await onSheetFirst(await it.click('Set aside'), 'Offer money'), setAside(terms.sale({ owner: who[0], sum: sum(500n), price: { resourceId: gold.resourceId, amount: 100n }, until: terms.forDays(7) })))
+    // What is offered lies in an account of its own, named by what was signed, under their account's name
+    const offer = terms.sale({ owner: mine(who[0]), sum: sum(500n), price: { resourceId: gold.resourceId, amount: 100n }, until: terms.forDays(7) })
+    await goes(await onSheetFirst(await it.click('Set aside'), 'Offer money'), async once => terms.setAside(terms.aside(under.id, offer, once), await from(ledger, who[0])))
     await it.did('ToggleButtonGroup', 'onChange', ['picks', 'allowance']); await pick('Who'); await it.type('Amount in USD', '3')
-    await goes(await onSheetFirst(await it.click('Set aside'), 'Let somebody take money'), setAside(terms.purse({ owner: who[0], to: who[1], sum: sum(300n), until: terms.forDays(7) })))
-    expect(await free()).toBe(949n)
+    // What somebody may take stays where it is: a right in their account
+    const untilMs = BigInt(Math.floor(app.session.nowMs() / 86_400_000) + 7) * 86_400_000n
+    await goes(await onSheetFirst(await it.click('Allow'), 'Let somebody take money'), async once =>
+      decide(await ledger.personOf(who[0]), { signers: [who[0]] }, { rights: [right(once, usd.resourceId, mine(who[1]), { total: 300n, untilMs, buys: true })] }))
+    expect(await free()).toBe(1249n)
 
-    for (const [words, amount] of [['5.00 USD, offered for 1.00 gold', 500n], ['3.00 USD, for Bea (directory)', 300n]] as const) {
-      const lot = (await ledger.lots(who[0])).find(l => l.has === amount)!, button = offered(it.places).find(t => t.startsWith(`Take back ${words}, until `))!
-      await goes(await it.click(button), terms.takeAside(lot.aside, amount, { taker: who[0], by: terms.speaking(who[0]) }))
-    }
-    expect([await free(), await ledger.lots(who[0]), offered(it.places)]).toEqual([1749n, [], []])
+    const taken = (words: string) => offered(it.places).find(t => t.startsWith(`Take back ${words}, until `))!
+    const lot = (await ledger.lots(mine(who[0])))[0]!
+    // The right is named by what was signed for it, whichever entry that was
+    const prefix = toHex(rightKey(new Uint8Array())), allowed = fromHex([...(await ledger.stateOf(mine(who[0]))).keys()].find(key => key.startsWith(prefix))!.slice(prefix.length))
+    await goes(await it.click(taken('5.00 USD, offered for 1.00 gold')), async () => terms.takeAside(lot.aside, 500n, { taker: mine(who[0]), by: terms.speaking(await from(ledger, who[0])) }))
+    await goes(await it.click(taken('3.00 USD, for Bea (directory)')), async () => decide(await ledger.personOf(who[0]), { signers: [who[0]] }, { revokes: [allowed] }))
+    expect([await free(), await ledger.lots(mine(who[0])), offered(it.places)]).toEqual([1749n, [], []])
   }, 30_000)
 
   it('pays on each of several ledgers under its own name, signed for that one alone, and one that is in trouble holds up no other', async () => {
@@ -314,11 +339,11 @@ describe('on a ledger', () => {
       const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
       closing.push(() => app.close())
       await app.sync()
-      const ledger = LedgerSession.on(app), currency = { name: 'points', asset: points.resourceId }
-      await ledger.bind({ ...await loadLedgerPrograms(), contracts: [terms.bytes] }, genesisOf({ assets: [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount }] }))
+      const ledger = LedgerSession.on(app, { accountProgram: ACCOUNTS.id }), currency = { name: 'points', asset: points.resourceId }
+      await ledger.bind({ ...await loadLedgerPrograms(), contracts: [ACCOUNTS.bytes, terms.bytes] }, genesisOf({ assets: [points], accounts: [{ owner: mine(who[0]), resourceId: points.resourceId, amount }] }))
       await app.sync()
-      const has = async () => (await ledger.balances(who[0])).get(toHex(points.resourceId)) ?? 0n
-      return { ref, points, has, context: { app, identity: ada }, world: ofAccount(async () => ({ currency, quoteCurrency: currency, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n, termsProgram: terms.id })) }
+      const has = async () => (await ledger.balances(mine(who[0]))).get(toHex(points.resourceId)) ?? 0n
+      return { ref, points, has, ledger, context: { app, identity: ada }, world: ofAccount(async () => ({ accountProgram: ACCOUNTS.id, currency, quoteCurrency: currency, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n, termsProgram: terms.id })) }
     }
     const club = await begin(5000n), shop = await begin(900n), changes: number[] = []
     let those = [{ name: 'Club', ...club }, { name: 'Shop', ...shop }]
@@ -336,7 +361,7 @@ describe('on a ledger', () => {
     const step = await it.click(`Shop: ${PAY_5}`)
     if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
     const once = newOnce(2)
-    expect(toHex(step.sign(once)!)).toBe(bytesOf({ ...shop.ref, author: who[0] }, pay({ from: who[0], to: who[1], resourceId: shop.points.resourceId, amount: 500n }), once))
+    expect(toHex(step.sign(once)!)).toBe(bytesOf({ ...shop.ref, author: who[0] }, pay({ from: await from(shop.ledger, who[0]), to: mine(who[1]), resourceId: shop.points.resourceId, amount: 500n }), once, await workFor(shop.ledger)))
     expect(await world.send('one', step.command, step.sign, async () => { throw new Error('This device has the key itself') })).toBeNull()
     expect([await club.has(), await shop.has()]).toEqual([5000n, 400n])
     // Shop is another log than the page's own, and it says that something changed there
@@ -390,10 +415,10 @@ describe('on a ledger', () => {
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())
     await app.sync()
-    const ledger = LedgerSession.on(app)
-    await ledger.bind({ ...await loadLedgerPrograms(), contracts: [contract.bytes] }, genesisOf({
+    const ledger = LedgerSession.on(app, { accountProgram: ACCOUNTS.id })
+    await ledger.bind({ ...await loadLedgerPrograms(), contracts: [...new Set([ACCOUNTS.bytes, contract.bytes])] }, genesisOf({
       assets: [points, gold],
-      accounts: [{ owner: who[0], resourceId: points.resourceId, amount: 5000n }, { owner: who[0], resourceId: gold.resourceId, amount: 5000n }],
+      accounts: [{ owner: mine(who[0]), resourceId: points.resourceId, amount: 5000n }, { owner: mine(who[0]), resourceId: gold.resourceId, amount: 5000n }],
     }))
     /** Ada sends a plan by herself, without an app. The name it got. */
     const does = async (plan: IntentPlan) => {
@@ -411,14 +436,14 @@ describe('on a ledger', () => {
     const begins = newAgent(program.id, { owner: who[0], agent: who[1], asset: unit, computeProviders: [], verifiers: [], ...limits })
     await does(begins)
     const at = { at: begins.asks![0]!.at, program: program.id }, state = async () => AgentState.decode((await ledger.read({ kind: 'state', account: at.at, rowKey: AGENT_KEY }))[0]!)
-    const about = async () => ({ agentId: at.at, agentProgram: program.id, name: 'Travel agent', currency: { name: 'points', asset: unit }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] })
+    const about = async () => ({ accountProgram: ACCOUNTS.id, agentId: at.at, agentProgram: program.id, name: 'Travel agent', currency: { name: 'points', asset: unit }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] })
     const world = await ofAgent(about)({ app, identity: ada }, async () => {})
     closing.push(() => world.close())
-    const first = (await world.known())!, work = workIn(first), it = await Trial.of(agentLean, first)
+    const first = (await world.known())!, work = await workFor(ledger, program.id), it = await Trial.of(agentLean, first)
     closing.push(() => it.close())
     const texts = () => [...it.places.keys()].flatMap(p => textsOf(it.places, p))
     /** Presses, reads the sheet where there is one, and holds the bytes against the kit's. */
-    const press = async (button: string, title: string | null, plan: IntentPlan) => {
+    const press = async (button: string, title: string | null, plan: IntentPlan | (() => Promise<IntentPlan>)) => {
       let step = await it.click(button)
       if (title !== null) {
         expect(step).toMatchObject({ kind: 'sheet', sheet: { sentence: { title } } })
@@ -426,8 +451,8 @@ describe('on a ledger', () => {
         step = await it.guard.confirm('tab', id, ++it.press, ['sheet', onSheet(sentence)])
       }
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
-      const once = newOnce(2)
-      expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, plan.gives ? plan : { ...plan, once: { id: once, at: at.at } }, once, work))
+      const once = newOnce(2), made = typeof plan === 'function' ? await plan() : plan
+      expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, made.gives ? made : { ...made, once: { id: once, at: at.at } }, once, work))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)
@@ -439,7 +464,7 @@ describe('on a ledger', () => {
     expect([(await state()).frozen, offered(it.places)]).toEqual([true, ['Let agent go on', 'Stop agent']])
     await press('Let agent go on', 'Let agent go on', setAgentFrozen(at, who[0], false))
     await it.type('Amount', '10')
-    await press('Put money in', 'Put money in', fundAgent(at, unit, who[0], 1000n))
+    await press('Put money in', 'Put money in', async () => fundAgent(at, unit, await from(ledger, who[0]), 1000n))
     await it.type('Each payment at most, now 1.50 points', '2')
     await it.type('In each period at most, now 3.00 points', '2.5')
     await press('Set limits', 'Other limits', amendAgent(at, who[0], { ...limits, maxPerTx: 200n, maxEpochDrawdown: 250n }))
@@ -457,21 +482,21 @@ describe('on a ledger', () => {
     const known = (await world.known())!
     await it.told({ ...known, state: { ...(known.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9' } })
     expect([texts().includes('Ledger equivocation dispute'), offered(it.places)]).toEqual([true, ['Pause agent', 'Stop agent']])
-    await press('Stop agent', 'Stop agent', killAgent(at, unit, who[0], who[0]))
-    expect([await purse(), (await state()).frozen, (await ledger.balances(who[0])).get(toHex(unit))]).toEqual([0n, true, 5000n])
+    await press('Stop agent', 'Stop agent', killAgent(at, unit, who[0], mine(who[0])))
+    expect([await purse(), (await state()).frozen, (await ledger.balances(mine(who[0]))).get(toHex(unit))]).toEqual([0n, true, 5000n])
   }, 60_000)
 
   it('has several people agree to a payment one after the other, each to just what stands on their sheet', async () => {
     const program = loadContract('account'), { ada, bea, who, points, gold, app, ledger, does } = await ledgerWith(program), terms = await ledger.terms(), unit = points.resourceId, cleo = key(9)
     const household = newAccount(program.id, accountRules(group(2, who[0], who[1]))), at = { at: household.at, program: program.id }
-    await does(pay({ from: who[0], to: household, resourceId: unit, amount: 1000n }))
+    await does(pay({ from: await from(ledger, who[0]), to: household, resourceId: unit, amount: 1000n }))
     const about = async () => ({ accountId: at.at, accountProgram: program.id, name: 'Household', currency: { name: 'points', asset: unit }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }, { key: cleo, name: 'Cleo' }] })
     const device = async (identity: typeof ada) => {
       const world = await ofShared(about)({ app, identity }, async () => {}), it = await Trial.of(sharedLean, (await world.known())!)
       closing.push(() => world.close(), () => it.close())
       return { world, it, tell: async () => it.told((await world.known())!) }
     }
-    const a = await device(ada), work = workIn((await a.world.known())!)
+    const a = await device(ada), work = await workFor(ledger)
     const purse = async (owner = at.at) => (await ledger.read({ kind: 'balance', owner, resourceId: unit }))[0], open = async () => openPlans(await ledger.stateOf(at.at))
     /** What the press comes to once the sheet is read; `is`: the deal that the kit makes of it. */
     const press = async ({ world, it, tell }: typeof a, button: string, says: readonly string[], is: (once: Uint8Array) => Signable | Promise<Signable>) => {
@@ -486,7 +511,7 @@ describe('on a ledger', () => {
       await tell()
       return why
     }
-    const waits = (once: Uint8Array, amount: bigint) => openPlan(once, drawnAs(terms, pay({ from: acting(at, {}, { word: once }), to: cleo, resourceId: unit, amount }), once, work))
+    const waits = (once: Uint8Array, amount: bigint) => openPlan(once, drawnAs(terms, pay({ from: acting(at, {}, { word: once }), to: mine(cleo), resourceId: unit, amount }), once, work))
     const tells = (plan: IntentPlan, once: Uint8Array) => drawnAs(terms, plan, once, work)
 
     await a.it.did('Select', 'onChange', ['picks', toHex(cleo)], labelled('To'))
@@ -501,7 +526,7 @@ describe('on a ledger', () => {
     await press(a, 'Propose', ['3.00 points'], once => tells(say(at, { signers: [who[0]] }, waits(once, 300n)), once))
     // A plan that is something else than a payment in this currency is shown to nobody by this app
     const other = newOnce()
-    await does(say(at, { signers: [who[0]] }, openPlan(other, drawnAs(terms, pay({ from: acting(at, {}, { word: other }), to: cleo, resourceId: gold.resourceId, amount: 1n }), other, work))))
+    await does(say(at, { signers: [who[0]] }, openPlan(other, drawnAs(terms, pay({ from: acting(at, {}, { word: other }), to: mine(cleo), resourceId: gold.resourceId, amount: 1n }), other, work))))
     // In a dispute nobody can agree, and whoever did can take it back
     const b = await device(bea), known = (await b.world.known())!, dispute = { dispute: 'Committee equivocation at height 9' }
     expect(offered(b.it.places)).toEqual(['Agree to a payment'])
@@ -519,10 +544,10 @@ describe('on a ledger', () => {
     expect(toHex(bytes)).toBe(toHex(Deal.encode(goesIn(plan!, who[1]).deal)))
     const agreed: Signable = { deal: Deal.decode(bytes), own: EMPTY_OWN }
     expect((await ledger.submit({ ...await drawnFrom(agreed, below => ledger.needs(below)), signatures: [signMLDSA65Sync(bea.signingSeed, toSign(agreed))] }, { commandId: 'bea-agrees', keys: [bea.publicKey] })).outcome).toBe('accepted')
-    expect([await purse(), await purse(cleo), (await open()).length]).toEqual([700n, 300n, 1])
+    expect([await purse(), await purse(mine(cleo)), (await open()).length]).toEqual([700n, 300n, 1])
     await a.tell()
     await a.it.type('How much', '5')
-    expect(await press(a, 'Put money in', ['Household', '5.00 points'], once => tells(pay({ from: who[0], to: at.at, resourceId: unit, amount: 500n }), once))).toBeNull()
+    expect(await press(a, 'Put money in', ['Household', '5.00 points'], async once => tells(pay({ from: await from(ledger, who[0]), to: at.at, resourceId: unit, amount: 500n }), once))).toBeNull()
     expect(await purse()).toBe(1200n)
   }, 60_000)
 
@@ -530,18 +555,18 @@ describe('on a ledger', () => {
     const market = loadContract('market'), { ada, who, ref, points, gold, app, ledger, does } = await ledgerWith(market)
     const terms = await ledger.terms(), begins = newPool(market.id, who[0]), poolId = begins.asks![0]!.at, share = asset(ref, poolId, { name: 'pool-share', decimals: 2 })
     await does(begins)
-    await does(openPool({ at: poolId, program: market.id }, share, who[0], [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }]))
+    await does(openPool({ at: poolId, program: market.id }, share, await from(ledger, who[0]), [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }]))
 
     let pool = poolId
     const world = await ofPool(async () => ({
-      poolId: pool, poolProgram: market.id,
+      accountProgram: ACCOUNTS.id, poolId: pool, poolProgram: market.id,
       assetA: { name: 'points', asset: points.resourceId },
       assetB: { name: 'gold', asset: gold.resourceId },
       people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }],
     }))({ app, identity: ada }, async () => {})
     closing.push(() => world.close())
 
-    const first = (await world.known())!, work = workIn(first), it = await Trial.of(poolLean, first)
+    const first = (await world.known())!, work = await workFor(ledger, market.id), it = await Trial.of(poolLean, first)
     closing.push(() => it.close())
     const readBook = async () => PoolBook.decode((await ledger.read({ kind: 'state', account: poolId, rowKey: BOOK_KEY }))[0]!)
     const onSheetFirst = async (step: GuardStepResult, title: string): Promise<GuardStepResult> => {
@@ -549,10 +574,10 @@ describe('on a ledger', () => {
       const { id, sentence } = it.guard.pendingSheet!
       return await it.guard.confirm('tab', id, ++it.press, ['sheet', onSheet(sentence)])
     }
-    const goes = async (step: GuardStepResult, plan: IntentPlan | ((once: Uint8Array) => IntentPlan)): Promise<void> => {
+    const goes = async (step: GuardStepResult, plan: (once: Uint8Array) => Promise<IntentPlan>): Promise<void> => {
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
       const once = newOnce(2)
-      expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, typeof plan === 'function' ? plan(once) : plan, once, work))
+      expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, await plan(once), once, work))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)
@@ -562,7 +587,7 @@ describe('on a ledger', () => {
     await it.type('Bring (points)', '2')
     await it.type('Minimum (gold)', '1.5')
     const bookBefore = await readBook()
-    await goes(await onSheetFirst(await it.click('Swap'), 'Swap in pool'), trade({ at: poolId, program: market.id }, bookBefore, who[0], 0, 200n, 150n))
+    await goes(await onSheetFirst(await it.click('Swap'), 'Swap in pool'), async () => trade({ at: poolId, program: market.id }, bookBefore, await from(ledger, who[0]), 0, 200n, 150n))
     const bookAfterSwap = await readBook()
     expect(bookAfterSwap.has[0]).toBe(1200n)
     expect(bookAfterSwap.has[1]!).toBeLessThan(1000n)
@@ -576,22 +601,22 @@ describe('on a ledger', () => {
     // Swap is disabled under dispute
     expect(offered(it.places)).not.toContain('Swap')
     // Leave pool still opens the Guard sheet and burns all shares to reclaim both reserves!
-    const myShares = (await ledger.balances(who[0])).get(toHex(bookAfterSwap.share))!
+    const myShares = (await ledger.balances(mine(who[0]))).get(toHex(bookAfterSwap.share))!
     expect(myShares).toBeGreaterThan(0n)
-    await goes(await onSheetFirst(await it.click('Leave pool'), 'Leave pool'), leavePool({ at: poolId, program: market.id }, bookAfterSwap, who[0], myShares))
+    await goes(await onSheetFirst(await it.click('Leave pool'), 'Leave pool'), async () => leavePool({ at: poolId, program: market.id }, bookAfterSwap, await from(ledger, who[0]), myShares))
     expect(await ledger.read({ kind: 'balance', owner: poolId, resourceId: points.resourceId }, { kind: 'balance', owner: poolId, resourceId: gold.resourceId })).toEqual([0n, 0n])
 
     // 3. A pool that lets half of it go in a day: leaving waits under the entry's own name, and what is through is collected
     const slower = newPool(market.id, who[0]), slow = { at: slower.asks![0]!.at, program: market.id }, slowShare = asset(ref, slow.at, { name: 'slow-share', decimals: 2 })
     await does(slower)
-    await does(openPool(slow, slowShare, who[0], [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }], { ...USUAL_LIMIT, days: 2 }))
+    await does(openPool(slow, slowShare, await from(ledger, who[0]), [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }], { ...USUAL_LIMIT, days: 2 }))
     pool = slow.at
     await it.told((await world.known())!)
     const slowBook = async () => PoolBook.decode((await ledger.read({ kind: 'state', account: slow.at, rowKey: BOOK_KEY }))[0]!), atFirst = await slowBook()
     const sheet = await it.click('Leave pool')
     expect(JSON.stringify(sheet)).toContain('in turn, within 2 days')
     const left = await onSheetFirst(sheet, 'Leave pool')
-    await goes(left, once => leavePool(slow, atFirst, who[0], 1000n, once))
+    await goes(left, async once => leavePool(slow, atFirst, await from(ledger, who[0]), 1000n, once))
     expect([...it.places.keys()].flatMap(p => textsOf(it.places, p))).toContain('Coming to you')
     expect([offered(it.places).includes('Collect'), (await slowBook()).limit!.lines.map(l => l.through)]).toEqual([false, [500n, 500n]])
     // An app that is told too early that it is through sends what the kit would, and the pool refuses it

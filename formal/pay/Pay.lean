@@ -1,6 +1,6 @@
 import Ui
 import Finality
-import ChronologLedger.Types
+import Person
 import Std.Data.String.ToNat
 open Ui Finality
 
@@ -89,9 +89,11 @@ structure Currency where
   domainId : String
   asset : ByteArray
 structure State where
+  /-- `key`: of whoever looks, and of everybody else, the principal of their key. What they have lies in the account of that (`Person.at_`). -/
   me : Person
   others : List Person
   currency : Currency
+  own : _root_.Person.Own
   /-- Certified equivocation dispute from `LedgerSession.dispute()`, if any (Spec 18 S3). -/
   dispute : Option String := none
   /-- What is said of a change of the ledger's rules that is decided and waits, or that came too soon (Spec 12 §4). -/
@@ -100,20 +102,34 @@ structure Payment where
   to : ByteArray
   much : Nat
 
-/-- Where the money is: on which ledger, which asset, and whose. -/
+/-- Where the money is: on which ledger, which asset, whose key, and under what program accounts are. -/
 structure Where where
   logId : Digest32
   domainId : String
   asset : ResourceId
   me : PrincipalId
-def State.at_ (s : State) : Where := ⟨s.currency.logId, s.currency.domainId, s.currency.asset, s.me.key⟩
+  own : _root_.Person.Own
+def State.at_ (s : State) : Where := ⟨s.currency.logId, s.currency.domainId, s.currency.asset, s.me.key, s.own⟩
 
-/-- The transition that a payment is. There is nothing in it but the payment. -/
-def Payment.deal (at_ : Where) (to : PrincipalId) (much : U256) (once : Digest32) : Deal :=
-  { logId := at_.logId, domainId := at_.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨at_.me, once⟩, signers := [at_.me],
-    sources := [.account (at_.me, at_.asset)], gives := [⟨.account to, 0, false, much⟩] }
+/-- One entry that their key signs. `by_`: whose word carries it out once. -/
+def Where.entry (at_ : Where) (once : Digest32) (by_ : PrincipalId) (sources : List Source) (asks : List Ask) : Deal :=
+  { logId := at_.logId, domainId := at_.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨by_, once⟩, signers := [at_.me], sources, asks }
+
+/-- What a payment tells their account: give it to that of whom it pays. -/
+def paying (much : Nat) (payee : PrincipalId) : _root_.Person.Act := { gives := [⟨0, much, .account payee, false⟩] }
+/-- The transition that a payment is: their account is asked to give it, and to nothing else. -/
+def Payment.deal (at_ : Where) (to : PrincipalId) (much : U256) (once : Digest32) : Option Deal :=
+  (_root_.Person.at_ at_.own.program to).bind fun payee => (_root_.Person.told at_.own at_.me (paying much.val payee) [⟨at_.asset, payee⟩]).map fun (mine, ask) =>
+    at_.entry once mine [.account (mine, at_.asset)] [ask]
+/-- What a payment's transaction is made of. -/
+theorem deal_parts {at_ : Where} {to : PrincipalId} {much : U256} {once : Digest32} {b : Deal} (h : Payment.deal at_ to much once = some b) :
+    ∃ payee mine ask, _root_.Person.at_ at_.own.program to = some payee ∧ _root_.Person.told at_.own at_.me (paying much.val payee) [⟨at_.asset, payee⟩] = some (mine, ask) ∧
+      b = at_.entry once mine [.account (mine, at_.asset)] [ask] := by
+  simp only [Payment.deal, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+  obtain ⟨payee, is, ⟨mine, ask⟩, told, rfl⟩ := h
+  exact ⟨payee, mine, ask, is, told, rfl⟩
 def Payment.bytes (at_ : Where) (p : Payment) (once : Digest32) : Option ByteArray :=
-  if h : p.much < 2^256 then (encodeLedgerCbor (encodeDeal (deal at_ p.to ⟨p.much, h⟩ once))).toOption else none
+  if h : p.much < 2^256 then (deal at_ p.to ⟨p.much, h⟩ once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption else none
 
 def labelOf (s : State) (to : Person) (much : Nat) : String :=
   "Pay " ++ (amount much ++ " " ++ (s.currency.name ++ (" to " ++ to.shown)))

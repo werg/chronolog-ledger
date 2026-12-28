@@ -5,14 +5,14 @@ Written and proved in Lean with [`@chronolog/ui`](https://github.com/werg/chrono
 | App | What it is |
 |---|---|
 | `Pay.lean` | paying somebody. The smallest one over a ledger |
-| `Account.lean` | paying, offering, letting somebody take, and taking back |
+| `Account.lean` | paying, offering, letting somebody take, and ending either |
 | `Wallet.lean` | the same over all ledgers that somebody has, each under its name |
 | `Pool.lean` | a pool of two assets (`market.wasm`). Whoever has a share can always leave |
 | `Shared.lean` | an account that several people decide about (`account.wasm`) |
 | `AgentControl.lean` | an agent's purse, for whoever owns it (`agent.wasm`) |
-| `Money.lean` | a page with money of its own, which passkeys pay: over a ledger and a topic at once. Within a daily limit that a passkey set, this device pays alone (`Pocket.lean`). `People.lean` has who is paid at which key, `Keeper.lean` what the owner does to the page, `Begin.lean` how the ledger begins |
+| `Money.lean` | a page with money of its own, which passkeys pay: over a ledger and a topic at once. Within a daily limit that a passkey set, this device pays alone, by a right in the account (`Pocket.lean`). `People.lean` has who is paid at which key, `Keeper.lean` what the owner does to the page, `Begin.lean` how the ledger begins |
 
-`OnLedger.lean` says over the model of the ledger what a press comes to, `Finality.lean` what an app may say about a payment that isn't final, and `PayChecks.lean` applies the theorems.
+What somebody has lies in their account (`account.wasm`), and `Person.lean` says for all the apps what it is told. `OnLedger.lean` says over the model of the ledger what a press comes to, `Finality.lean` what an app may say about a payment that isn't final, and `PayChecks.lean` applies the theorems.
 
 ```sh
 pnpm ui try Pay        # two people's screens over a ledger. Open the address that it says

@@ -339,7 +339,8 @@ export function contracts(): Scenario[] {
   s.run('points of the chest, made by the shelf', issue(5n, tell(SHELF)), 'supply:not_allowed@4')
   s.run('usd, which Alice issues', { gives: [{ from: { supply: w.usd.resourceId, by: chest }, amount: 1n, to: bob.principalId }] }, 'supply:not_allowed@4')
   s.run('points Bob destroys', { gives: [destroy(bob, w.points, 2n)] })
-  s.run('usd destroyed, and its supply not named', { gives: [destroy(chest, w.usd, 1n)] }, beyond)
+  // The kit names the supply that an account gives back to, so here it is left out again
+  s.run('usd destroyed, and its supply not named', { gives: [destroy(chest, w.usd, 1n)] }, beyond, { edit: b => { b.from = b.from.filter(from => from.kind === 'account') } })
   s.run('usd destroyed beside some that Alice makes', { gives: [make(w.usd, 1n, alice), destroy(chest, w.usd, 1n)] })
   s.run('usd destroyed as something else', { gives: [make(w.capped, 0n, alice)], asks: [tell(CHEST, {}, { input: answer({ gives: [gives({ to: { kind: 'supply', resourceId: w.usd.resourceId, unit: null } })] }), from: [{ owner: CHEST, resourceId: w.gold.resourceId }] })] }, 'supply:wrong_asset@4',
     { edit: b => { b.from = [{ kind: 'account', owner: CHEST, resourceId: w.gold.resourceId }, { kind: 'supply', resourceId: w.usd.resourceId, unit: null }]; b.gives[0]!.from = 1; b.gives[0]!.amount = 1n } })

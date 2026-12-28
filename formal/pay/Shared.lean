@@ -62,6 +62,8 @@ structure State where
   program : ByteArray
   /-- What the program needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
   work : Nat
+  /-- What I have lies in my account, under the same program. -/
+  own : _root_.Person.Own
   asset : ByteArray
   unitName : String
   has : Nat
@@ -100,13 +102,13 @@ def act (word : Option ByteArray) (to : ByteArray) (much : Nat) : CborVal := fie
   ("wants", .array []), ("rights", .array []), ("revokes", .array []), ("notes", .array []), ("word", nullable .bytes word)]
 /-- What the program is given for this input. -/
 def State.fuel (s : State) (input : ByteArray) : Nat := s.work + input.size
-/-- The payment itself. `fuel`: as it stands in the plan if it waits already. -/
+/-- The payment itself, to the account of whom it pays. `fuel`: as it stands in the plan if it waits already. -/
 def State.plan (s : State) (word : Option ByteArray) (fuel : Option Nat) (once : ByteArray) (to : ByteArray) (much : Nat) (signers : List PrincipalId) : Option Deal :=
-  (encode (act word to much)).map fun input =>
+  (_root_.Person.at_ s.own.program to).bind fun payee => (encode (act word payee much)).map fun input =>
     { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.account, once⟩, signers := signers,
       sources := [.account (s.account, s.asset)],
       asks := [{ at_ := s.account, program := s.program, input := some input, fuel := fuel.getD (s.fuel input),
-                 pays := [⟨s.asset, to⟩] }] }
+                 pays := [⟨s.asset, payee⟩] }] }
 /-- What somebody says to the account about a plan that lies there. -/
 def State.tells (s : State) (once : Digest32) (input : ByteArray) : Deal :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
@@ -121,9 +123,10 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .agree id => (s.byId id).bind fun w => if w.much < 2^256 then
       (if w.lacks = 0 then s.plan (some w.word) (some w.fuel) w.once w.to w.much [s.meKey] else s.says once w.word (some w.fuel) w.once w.to w.much) else none
   | .takeBack id => (s.byId id).bind fun w => (encode (fields [("kind", .text "unsay"), ("word", .bytes w.word)])).map (s.tells once)
-  | .putIn much => if h : much < 2^256 then
-      some { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-             sources := [.account (s.meKey, s.asset)], gives := [⟨.account s.account, 0, false, ⟨much, h⟩⟩] }
+  | .putIn much => if much < 2^256 then
+      (_root_.Person.told s.own s.meKey { gives := [⟨0, much, .account s.account, false⟩] } [⟨s.asset, s.account⟩]).map fun (mine, own) =>
+        { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨mine, once⟩, signers := [s.meKey],
+          sources := [.account (mine, s.asset)], asks := [own] }
     else none
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => encode (encodeDeal b)
 

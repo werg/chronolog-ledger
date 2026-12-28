@@ -47,30 +47,25 @@ theorem keeps : app.KeepsHistory promise := (App.Quiet.many fun k m => Account.s
 /-- What of all that was sent is for the ledger of this name. -/
 def sentTo (name : String) (sent : List (Sent rules)) : List (Sent Account.rules) := sent.filterMap (App.manySent name)
 
-/-- **From the press to each ledger:** what leaves what somebody has free on one of them is at most what they pressed under its name, whatever they do on the others. -/
+/-- **From the press to each ledger:** what leaves their account on one of them on their key's word is at most what they pressed under its name, whatever they do on the others. -/
 theorem from_press_to_ledger {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : app.Model} (run : Guard.Run app tr sent k m) (name : String) (one : Known Account.rules)
     (onces : List Digest32) {s t : LedgerState} {me : PrincipalId} {txs : List Step} {ms : Nat}
-    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnLedger.OnlyMade me (Account.writes.all (sentTo name sent) onces) txs) :
-    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + ((sentTo name sent).map fun x => x.known.state.takes (me, asset) x.command).sum) ∧
+    {mine : PrincipalId} {program : Digest32} (my : _root_.Person.at_ program me = some mine)
+    (theirs : ∀ x ∈ sentTo name sent, x.known.state.me.key = me ∧ x.known.state.own.program = program ∧ x.known.state.termsProgram ≠ program)
+    (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnLedger.OnlyMade me (Account.writes.all (sentTo name sent) onces) txs)
+    (obeys : OnLedger.Obeys program mine txs) :
+    (∀ asset, balanceOf s.accounts (mine, asset) ≤ balanceOf t.accounts (mine, asset) + ((sentTo name sent).map fun x => x.known.state.takes x.command asset).sum +
+      OnLedger.without me (mine, asset) txs) ∧
     ∀ x ∈ sentTo name sent, Account.means x.known.state x.known.me x.command = some x.sentence :=
   let ⟨_, alone⟩ := (App.many_part plain Account.app name).run run one
-  Account.from_press_to_ledger alone onces history good timely forward only
+  Account.from_press_to_ledger alone onces my theirs history good timely forward only obeys
 
 /-- **It is signed for that ledger alone.** The transaction names the ledger under whose name it was pressed, and every other one refuses it. -/
 theorem for_that_ledger {s : rules.State} {me : String} {c : rules.Command} {w : Sentence} (h : rules.means s me c = some w) :
     ∃ x, At.find s c.name = some x ∧ ∀ once, rules.bytes s c once = c.it.bytes x.state once ∧ ∀ b, c.it.deal x.state once = some b → b.logId = x.state.currency.logId ∧ b.domainId = x.state.currency.domainId := by
   obtain ⟨_, x, found, _, _, _, bytes⟩ := Signed.many_sound h
   refine ⟨x, found, fun once => ⟨bytes once, fun b is => ?_⟩⟩
-  cases h : c.it <;> simp only [h, Account.Command.deal] at is
-  case pay => split at is <;> cases is; exact ⟨rfl, rfl⟩
-  case takeBack id =>
-    obtain ⟨a, _, is⟩ := Option.bind_eq_some_iff.mp is
-    obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp is; exact ⟨rfl, rfl⟩
-  all_goals
-    split at is
-    · simp only [Account.setAside, Option.map_eq_some_iff] at is
-      obtain ⟨_, _, rfl⟩ := is; exact ⟨rfl, rfl⟩
-    · cases is
+  exact Account.deal_on is
 
 end Wallet
 

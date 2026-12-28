@@ -312,6 +312,15 @@ theorem Kept.only {who : PrincipalId} {yes : List Window.Yes} {txs : List Step} 
 applies Window.never_more_than_shown by fun (h : Whole_) (t : ∀ x ∈ first.timed, x.2.period ≤ 0 / 60000 / oncePeriod + 1) (f : Forward 0 played) (k : Kept (whoIs "alice") alices played) =>
   Window.never_more_than_shown coin.resourceId h.2.2.run.book (sound_ h.1 h.2.1) (timely_ t) f k.only
 
+/-- `never_more_than_said` for what a program's account gives: Bob says yes to drawing from the gate, which gives by its program's answer. -/
+abbrev Said_ (who : PrincipalId) (k : AccountKey) (yes : List Window.Yes) (txs : List Step) : Prop :=
+  ∀ x ∈ txs, who ∈ x.tx.deal.signers → 0 < Window.took x k → ∃ v ∈ yes, v.id = x.did.prepared.id ∧ v.deal = x.tx.deal ∧ Window.took x k ≤ Review.leaves k v.lines
+def bobs : List Window.Yes := [{ approved 2 draws with lines := answered 2 draws }]
+#guard ¬ Said_ (whoIs "bob") fromGate [] played
+applies Window.never_more_than_said by fun (h : Whole_) (t : ∀ x ∈ first.timed, x.2.period ≤ 0 / 60000 / oncePeriod + 1) (f : Forward 0 played) (k : Said_ (whoIs "bob") fromGate bobs played) =>
+  Window.never_more_than_said (theirs := fun x => whoIs "bob" ∈ x.tx.deal.signers) (k := fromGate) (id := Window.Yes.id) (deal := Window.Yes.deal)
+    (most := fun v => Review.leaves fromGate v.lines) (yes := bobs) h.2.2.run.book (sound_ h.1 h.2.1) (timely_ t) f ⟨k⟩
+
 def lots : Strike.State := (did 2).loaded.lots
 def nothingGiven : Give := ⟨.account .empty, 9, false, many 0⟩
 def giveOf (i n : Nat) : Give := (did i).settled.gives.getD n nothingGiven

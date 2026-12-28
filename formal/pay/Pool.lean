@@ -51,6 +51,8 @@ structure State where
   poolProgram : ByteArray
   /-- What the program needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
   work : Nat
+  /-- What I have lies in my account. -/
+  own : _root_.Person.Own
   assetA : PoolAsset
   assetB : PoolAsset
   shareAsset : ByteArray
@@ -105,72 +107,39 @@ def encodeCollectWish (ticket : ByteArray) : Option ByteArray :=
     ("ticket", .bytes ticket)
   ])).toOption
 
+/-- What the pool is asked, on nobody's word: what it pays, it pays to my account. -/
+def poolAsk (s : State) (input : ByteArray) (pays : List Pays) : Ask :=
+  { at_ := s.poolId, program := s.poolProgram, input := some input, fuel := s.work + input.size, pays, forSigners := some [] }
+/-- One entry that my key signs. `by_`: whose word carries it out once. -/
+def entry (s : State) (once : Digest32) (by_ : PrincipalId) (sources : List Source) (asks : List Ask) : Deal :=
+  { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨by_, once⟩, signers := [s.meKey], sources, asks }
+
+/-- What my account is told to bring a pool: so much of an asset, and what has to come back to it. -/
+def bringing (much : Nat) (to : To) (wants : List _root_.Person.Wanted := []) : _root_.Person.Act := { gives := [⟨0, much, to, false⟩], wants }
+
 /-- Build the exact `Deal` matching `@chronolog-ledger/kit`'s `drawUp(..., trade(...))` and `drawUp(..., leavePool(...))`. -/
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .swap side brings least =>
-    if h : (side = 0 ∨ side = 1) ∧ brings < 2^256 ∧ least < 2^256 then
+    if (side = 0 ∨ side = 1) ∧ brings < 2^256 ∧ least < 2^256 then
       let given := if side = 0 then s.assetA.asset else s.assetB.asset
       let got := if side = 0 then s.assetB.asset else s.assetA.asset
-      (encodeSwapWish s.meKey side brings least).map fun input =>
-        let ask : Ask := {
-          at_ := s.poolId,
-          program := s.poolProgram,
-          input := some input,
-          fuel := s.work + input.size,
-          pays := [⟨got, s.meKey⟩],
-          forSigners := some [],
-        }
-        {
-          logId := s.logId, domainId := s.domainId,
-          validUntilMs := (untilMinute once).map (· * 60000),
-          once := ⟨s.meKey, once⟩,
-          signers := [s.meKey],
-          sources := [.account (s.meKey, given), .account (s.poolId, got)],
-          gives := [⟨.account s.poolId, 0, false, ⟨brings, h.2.1⟩⟩],
-          wants := [⟨got, s.meKey, ⟨least, h.2.2⟩⟩],
-          asks := [ask],
-        }
+      (_root_.Person.mine s.own s.meKey).bind fun (mine, _) => (encodeSwapWish mine side brings least).bind fun input =>
+        (_root_.Person.told s.own s.meKey (bringing brings (.account s.poolId) [⟨got, mine, least⟩]) [⟨given, s.poolId⟩]).map fun (mine, own) =>
+          entry s once mine [.account (mine, given), .account (s.poolId, got)] [poolAsk s input [⟨got, mine⟩], own]
     else none
   | .leave shares =>
-    if h : shares < 2^256 then
+    if shares < 2^256 then
       let ticket := s.waitDays.map fun _ => once
-      (encodeLeaveWish s.meKey shares ticket).map fun input =>
-        let ask : Ask := {
-          at_ := s.poolId,
-          program := s.poolProgram,
-          input := some input,
-          fuel := s.work + input.size,
-          pays := [⟨s.assetA.asset, s.meKey⟩, ⟨s.assetB.asset, s.meKey⟩],
-          forSigners := some [],
-        }
-        {
-          logId := s.logId, domainId := s.domainId,
-          validUntilMs := (untilMinute once).map (· * 60000),
-          once := ⟨s.meKey, once⟩,
-          signers := [s.meKey],
-          sources := [.account (s.meKey, s.shareAsset), .account (s.poolId, s.assetA.asset), .account (s.poolId, s.assetB.asset)],
-          gives := [⟨.supply ⟨s.shareAsset, none⟩, 0, false, ⟨shares, h⟩⟩],
-          asks := [ask],
-        }
+      (_root_.Person.mine s.own s.meKey).bind fun (mine, _) => (encodeLeaveWish mine shares ticket).bind fun input =>
+        (_root_.Person.told s.own s.meKey (bringing shares (.supply ⟨s.shareAsset, none⟩)) []).map fun (mine, own) =>
+          entry s once mine [.account (mine, s.shareAsset), .account (s.poolId, s.assetA.asset), .account (s.poolId, s.assetB.asset), .supply ⟨s.shareAsset, none⟩]
+            [poolAsk s input [⟨s.assetA.asset, mine⟩, ⟨s.assetB.asset, mine⟩], own]
     else none
+  -- Nothing of mine goes into it, so my account says nothing
   | .collect =>
-    s.waiting.bind fun w => (encodeCollectWish w.ticket).map fun input =>
-      let ask : Ask := {
-        at_ := s.poolId,
-        program := s.poolProgram,
-        input := some input,
-        fuel := s.work + input.size,
-        pays := [⟨s.assetA.asset, s.meKey⟩, ⟨s.assetB.asset, s.meKey⟩],
-        forSigners := some [],
-      }
-      {
-        logId := s.logId, domainId := s.domainId,
-        validUntilMs := (untilMinute once).map (· * 60000),
-        once := ⟨s.meKey, once⟩,
-        signers := [s.meKey],
-        sources := [.account (s.poolId, s.assetA.asset), .account (s.poolId, s.assetB.asset)],
-        asks := [ask],
-      }
+    s.waiting.bind fun w => (_root_.Person.mine s.own s.meKey).bind fun (mine, _) => (encodeCollectWish w.ticket).map fun input =>
+      entry s once s.meKey [.account (s.poolId, s.assetA.asset), .account (s.poolId, s.assetB.asset)]
+        [poolAsk s input [⟨s.assetA.asset, mine⟩, ⟨s.assetB.asset, mine⟩]]
 
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray :=
   (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption

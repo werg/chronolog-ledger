@@ -7,7 +7,7 @@ open Ui Pay
 namespace PayChecks
 
 def bea : Person := ⟨"b".toUTF8, "b", "Bea", .directory, 700, 700⟩
-def mine : State := { me := ⟨"me".toUTF8, "me", "Me", .directory, 5000, 4000⟩, others := [bea], currency := ⟨"points", ⟨Array.replicate 32 1⟩, "ledger", ⟨Array.replicate 32 2⟩⟩ }
+def mine : State := { me := ⟨"me".toUTF8, "me", "Me", .directory, 5000, 4000⟩, others := [bea], currency := ⟨"points", ⟨Array.replicate 32 1⟩, "ledger", ⟨Array.replicate 32 2⟩⟩, own := ⟨⟨Array.replicate 32 3⟩, 900, true⟩ }
 def known : Known rules := ⟨mine, "me"⟩
 def paying : Model := { step := .much "b", typed := "12.5" }
 

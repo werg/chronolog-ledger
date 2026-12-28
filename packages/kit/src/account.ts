@@ -94,6 +94,14 @@ export const newAccount = (program: Uint8Array, own: AccountRules, more: { reado
   const rights = more.rights ?? [], notes = notesOf(more.notes)
   return newContract(program, AccountOpening.encode({ rules: own, rights, notes }), more.salt)
 }
+/**
+ * Somebody's account: their key is its only member and it begins with nothing else. So its id follows from the key: money goes there before it has begun, and
+ * nobody else can have written anything into it (Spec 28 §13.8). `begun`: it stands, so what it is asked doesn't begin it (`LedgerSession.personOf` knows).
+ */
+export const personOf = (program: Uint8Array, key: Uint8Array, begun = false): Asking => {
+  const it = newAccount(program, rules(group(1, key)), { salt: new Uint8Array(32) })
+  return begun ? { ...it, first: null } : it
+}
 
 /** Who speaks for an account: those who sign now, accounts that are members and themselves agree, and whoever has the unit of a key. */
 export interface Speaking {

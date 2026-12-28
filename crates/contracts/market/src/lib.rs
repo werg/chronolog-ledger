@@ -1,6 +1,6 @@
 //! A pool of two assets (`pool` and `leaving` have the proved arithmetic).
 //! Nobody changes the program of a pool that others have money in: its owner opens another, and people move over when they like.
-use contract::{Agrees, choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
+use contract::{Agrees, asset_principal, choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 use leaving::{announce, begin as empty_line, bring, may_stop, on, take, Kept, Queue};
 use pool::{leave, open, trade, Pool, Terms};
 
@@ -163,10 +163,11 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             b.has = pool.has;
         }
         Wish::Leave { payee, shares, ticket } => {
-            let gone = q.gives.iter().filter(|t| t.to == To::Supply { unit: None, resource_id: b.share }).try_fold(Amount::ZERO, |sum, t| sum.plus(t.amount));
-            if gone != Some(Amount::of(shares)) || ticket.is_some() != b.limit.is_some() {
+            if ticket.is_some() != b.limit.is_some() {
                 return Err(MALFORMED);
             }
+            // The shares are burnt in this entry, by whoever's word: what goes back to a supply is wanted for that supply like money for anybody
+            said.want(asset_principal(&b.share), b.share, shares.into());
             let (pool, out) = leave(pool, shares).ok_or(NOT_LET)?;
             (b.has, b.shares) = (pool.has, pool.shares);
             if let (Some(ticket), Some(limited)) = (ticket, &mut b.limit) {

@@ -1,4 +1,5 @@
 import { equalBytes, toHex } from '@chronolog-ledger/core'
+import { personOf } from './account.js'
 import { newOnce } from './accounts.js'
 import { bookAsked, draw, entryPayload, idOf, signDrawn, toSign, unsigned, type AskBelow, type Drawn, type IntentPlan, type LedgerTerms, type Needs, type Principal, type Signable, type SignedEntry, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
@@ -31,14 +32,15 @@ export type Approve = (review: IntentReview, what: Signable) => boolean | Promis
  */
 export class Wallet<Result> {
   constructor(readonly ledger: WalletLedger<Result>, private readonly signer: Signer, private readonly approve: Approve,
-    /** Other principals that are this person, such as the account their devices share. */
+    /** Other principals that are this person beside their key and their own account (`personOf`), such as an account that their devices share. */
     private readonly accounts: readonly Uint8Array[] = []) {}
 
   get principalId(): Uint8Array { return this.signer.principalId }
 
   review(what: Signable): IntentReview {
     const is = (known: Uint8Array | null) => (program: Uint8Array) => !!known && equalBytes(program, known)
-    return reviewIntent(what, [this.principalId, ...this.accounts], { isAccount: is(this.ledger.accountProgram), isTerms: is(this.ledger.termsProgram) })
+    const own = this.ledger.accountProgram ? [personOf(this.ledger.accountProgram, this.principalId).at] : []
+    return reviewIntent(what, [this.principalId, ...own, ...this.accounts], { isAccount: is(this.ledger.accountProgram), isTerms: is(this.ledger.termsProgram) })
   }
 
   private async agree(what: Signable): Promise<boolean> { return await this.approve(this.review(what), what) }

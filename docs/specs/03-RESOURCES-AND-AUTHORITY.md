@@ -214,7 +214,7 @@ The entry carries statements and the deal names each by digest, so the transacti
 ### 2.2 Whose word is needed, and in which order
 
 #### Nobody is passed over
-Whoever something is given from has a say, and the book derives who that is from `from`. A person says it by signing. An account with a program says it by its program's answer to an ask, and a give from it comes from there and from nowhere else. An ask that isn't needed does no harm: its program can still refuse.
+Whoever something is given from has a say, and the book derives who that is from `from`. A person says it by signing. An account with a program says it by its program's answer to an ask, and a give from it comes from there and from nowhere else. An ask that isn't needed does no harm: its program can still refuse. What such a give returns to a supply, the deal names among its `from`, since which topics an entry writes is read off the deal before anybody is asked.
 
 #### Down and up again
 Chronolog's runner asks each layer twice, from the top down (`admit`) and from the bottom up (`settle`); a contract is asked once, in between (`run`). All that they write counts, or nothing does. The first check that fails decides the code. It is reported with its stage and with whose it was (`at`), and the state stays as it was.

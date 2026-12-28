@@ -16,7 +16,7 @@ This page has one design for everything that the other specs still leave open, i
 | **What somebody may write** | nothing holds anybody back but the right to write | a share for each person, that gets smaller when it is busy | 5 |
 | **Hidden payments** | a design with open ends | a contract, `hidden`, below the book like any other | 6 |
 | **Persons known only by a name** | a design | Chronolog's people. A name in a ledger is a person like any other | 7 |
-| **Accounts** | an allowance out of a key's account locks money; people's accounts aren't `account` yet, and a right's holder can't be a program | rights with `buys` and `holds`, programs as holders; people's accounts are `account` | 13 |
+| **Accounts** | built in the ledger; Namlu still allows by locking money | Namlu's payments go by accounts and rights | 13 |
 | **The rest** | in twelve specs | §8, each with where it goes | 8 |
 
 **Three rules for all of it**
@@ -363,7 +363,7 @@ Only the second is built. Each can still go the other way.
 
 ## 13. Accounts, words and deals
 
-*Steps 1 to 4 of §13.16 are built:* the book knows accounts and their words alone, and what was a row with terms is a program of the library, `terms`. What they say is in [03 §1 and §2](03-RESOURCES-AND-AUTHORITY.md), [04 §2 to §5 and §7](04-PROGRAMS.md), [05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md) and [17 §2](17-LAWS.md). Asked for by the owner on 28 December 2026: whether setting money aside is cruft or something people should be able to script, whether plain keys need a special case, whether all money should lie under code, and what else belongs in a library. This is the second design of that day. The first let a program begin at a key's id and kept rows with terms in the book (§13.13 says why it went). Nothing is converted and no old name stays.
+*Steps 1 to 5 of §13.16 are built:* the book knows accounts and their words alone, and what was a row with terms is a program of the library, `terms`. What they say is in [03 §1 and §2](03-RESOURCES-AND-AUTHORITY.md), [04 §2 to §5 and §7](04-PROGRAMS.md), [05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md) and [17 §2](17-LAWS.md). Asked for by the owner on 28 December 2026: whether setting money aside is cruft or something people should be able to script, whether plain keys need a special case, whether all money should lie under code, and what else belongs in a library. This is the second design of that day. The first let a program begin at a key's id and kept rows with terms in the book (§13.13 says why it went). Nothing is converted and no old name stays.
 
 ### 13.1 What was wrong
 
@@ -578,8 +578,10 @@ Each step lands whole, in Rust, Lean, the kit, the runtime, the page and the spe
 | **2, built** | **Ids.** `First`, `accountId`, `state/<id>`, `begin` and `run` | `thingId`, `ask.thing: null`, `Goes.ask`, `Named.ask`, contracts in the genesis, `agreed` | an account is paid, issues an asset and is named in a deal before it begins |
 | **3, built** | **`terms`** with its base and proofs, and the kit's words over it, beside rows for this step alone | – | the eight laws; every use in [17 §2](17-LAWS.md)'s table as a test; measured against the bar of §13.11 |
 | **4, built** | **Rows go** | rows with terms, their topic, lanes, standing orders, `Own.holders` | – |
-| **5** | **Rights with `buys` and `holds`, programs as holders; people's accounts are `account`** in the wallet, the page, the proved apps and the review | the kit's two ways to give an allowance | a script as a holder, in a test, that says no and can't say more; an allowance from an empty account; an agent that reserves |
+| **5, built** | **Rights with `buys` and `holds`, programs as holders; people's accounts are `account`** in the wallet, the page, the proved apps and the review | the kit's two ways to give an allowance | a script as a holder, in a test, that says no and can't say more; an allowance from an empty account; an agent that reserves |
 | **7** | **Namlu** | see below | its two payment tests pass, and all others |
+
+*Step 5 as built:* the two allowances that went are the apps', the filled account that a device paid from and money set aside for somebody to take. `terms.purse` stays the word for money that is put away for somebody. The people of a shared account are still named by their keys, and only money goes through their own accounts. The pool takes shares in as it takes anything, wanting them back at their supply, so that somebody's account can leave it.
 
 C10 and C11 are Chronolog's and can come at any time. If step 3 misses its bar, the design changes before step 4 and not after.
 

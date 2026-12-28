@@ -25,7 +25,7 @@ def mainTheorems : List Name := [
   ``no_circle, ``kept_is_there,
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home, ``only_these_rules,
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``gives_by_leave, ``made_by_leave,
-  ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown,
+  ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown, ``Window.never_more_than_said,
   ``balance_falls_by_leave, ``answered_by_its_program, ``by_the_book, ``rules_only_refuse, ``untouched_balance, ``step_evidence_covers, ``accepted_step_evidence_within_cap,
   ``fuel_bounded, ``fuel_counted, ``shown_counted, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``issuer_decides_its_definition, ``supply_moved, ``fixed_in_run, ``never_too_much,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.at_built]

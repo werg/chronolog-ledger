@@ -25,7 +25,7 @@ import {
   MAX_PART_BYTES, principalId, RULES_QUESTIONS, rulesConfig, RulesConfig, rulesTopicsAsked, toHex, topicIn,
   type BookAnswer, type BookLimits, type BookOf, type BookQuestion, type Definition, type Frozen, type GenesisForm, type LedgerRules, type RulesAnswer, type RulesLimits, type RulesQuestion, type SupplyRecord, topicUse,
 } from '@chronolog-ledger/core'
-import { bookAsked, contentOf, entryPayload, idOf, terms, type AskBelow, type LedgerTerms, type Needs, type SignedEntry } from '@chronolog-ledger/kit'
+import { bookAsked, contentOf, entryPayload, idOf, personOf, RULES_KEY, terms, type Asking, type AskBelow, type LedgerTerms, type Needs, type SignedEntry } from '@chronolog-ledger/kit'
 import { LedgerTables, type ContractFilter } from './tables.js'
 import { bookOf, LEDGER_DOMAIN, ledgerTopics } from './topics.js'
 import { foretell, TRANSITION, type Foretold } from './foretell.js'
@@ -440,6 +440,13 @@ export class LedgerSession {
     void this.inForce
     const supply = new Map((await this.tables.find('supply')).map(({ key, row }) => [toHex(key[0]!), row]))
     return (await this.tables.find('definitions')).map(({ key, row }) => ({ definition: row, supply: supply.get(toHex(key[0]!)) ?? { totalMinted: 0n, totalBurned: 0n, circulating: 0n } }))
+  }
+
+  /** The account of whoever's key this is (Spec 28 §13.8), as it stands on this replica: with what begins it while it has not. */
+  async personOf(key: Uint8Array): Promise<Asking> {
+    const program = this.accountProgram
+    if (!program) throw new TypeError('LEDGER_NO_ACCOUNT_PROGRAM')
+    return personOf(program, key, (await this.stateOf(personOf(program, key).at)).has(toHex(RULES_KEY)))
   }
 
   /** A principal's balances as this replica has folded them (provisional), by asset (hex). */

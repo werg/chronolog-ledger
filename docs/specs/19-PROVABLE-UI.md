@@ -27,16 +27,17 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 
 ## 3. Money on a page
 
-- **The money is a passkey's.** Each transaction is shown and signed in the approval window, which has an origin of its own that no page can reach.
-- **Up to so much a day, a device pays alone** (`Pocket`), out of an account of the passkey's (`account.wasm`) by a right in it. `device_reaches`: its key signs nothing else. `never_more_in_a_period`: the account's program lets no more go in a day, whatever is signed.
-- **Where that account lies follows from the passkey and the log** (`purseOf` in `packages/page/src/app.ts`, `purseId` in `Pocket.lean`). It is an `account` whose only member is the passkey, begun with salt = SHA-256("chronolog-ledger/purse" ‖ logId ‖ key) and nothing else in it. So nothing is searched for, and nobody else can have written into it. Money can wait there before it begins ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)).
+- **What somebody has lies in their account** (`Person.lean`, `personOf` in the kit): an `account` whose only member is their key, begun with nothing else in it, under a salt of zeros. So its id follows from the key and the program. Nothing is searched for, nobody else can have written into it, and money goes there before it has begun ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)). The first entry that asks it brings what begins it. A second one that was signed before and still brings it is refused (`program:begun`), since nothing begins twice.
+- **The money is a passkey's.** Each transaction is shown and signed in the approval window, which has an origin of its own that no page can reach, and which is told the program of people's accounts by its id.
+- **An allowance is a right in the account.** The money stays where it is. Whoever may take it does so until the right is over or ended, and ending it moves nothing. What is offered for a price is put away, in an account under `terms`.
+- **Up to so much a day, a device pays alone** (`Pocket`), by a right in the account: so much a day, so much in all, for some days, and nothing it takes counts as a price. `device_reaches`: its key signs nothing else. `never_more_in_a_period`: the account's program lets no more go in a day, whatever is signed.
 - **The owner begins the ledger on a sheet** (`Begin`), and people say at which key they are paid (`People`). What the owner does to the page itself is in `Keeper`.
 
 ## 4. One meaning everywhere
 
 - **What a signature speaks for** ([Spec 18 §6](18-END-TO-END.md)): an ask can name the signers who speak to it (`forSigners`) and the most that it may give (`maxGives`). The kernel holds the program to both.
 - **One review.** `reviewIntent` is called by the approval window, the wallet and the page on the very intent that is signed. It alone also reads what accounts are asked.
-- **From the press to the ledger, proved,** for payments with bare keys, accounts, rows that are offered or set aside, pools, shared accounts and an agent's purse. What leaves somebody's balance over any history is what they pressed, and no more.
+- **From the press to the ledger, proved,** for payments, offers, allowances, pools, shared accounts and an agent's purse (`from_press_to_ledger`). It is about the person's account, and since a program speaks for that, it takes two things for granted. `OnlyMade`: their key signs what the Guard hands it and nothing else. `Obeys`: the account gives no more than the words that it is asked with say, and nothing where it isn't asked. Then what leaves the account over any history is what they pressed, and beside it what left without their key, which is what rights in the account let go (`without`), within the limits that the account's program holds them to.
 
 ## 5. What these apps prove over whole histories
 

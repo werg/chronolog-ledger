@@ -39,6 +39,8 @@ structure State where
   program : ByteArray
   /-- What the program needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
   work : Nat
+  /-- What I have lies in my account. -/
+  own : _root_.Person.Own
   asset : ByteArray
   unitName : String
   frozen : Bool
@@ -86,29 +88,34 @@ def encodeLimits (l : Limits) : CborVal := fields [
   ("maxEpochDrawdown", amountBytes l.maxEpochDrawdown), ("minRunwayReserve", amountBytes l.minRunwayReserve), ("maxComputePerEpoch", amountBytes l.maxComputePerEpoch)]
 def State.with_ (s : State) (each period : Nat) : Limits := { s.limits with maxPerTx := each, maxEpochDrawdown := period }
 
-/-- What the owner says to the purse. It says so itself, so the entry counts once there, whichever of its owners sent it. -/
-def ownerSays (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) : Deal :=
+/-- What the owner says to the purse. It says so itself, so the entry counts once there, whichever of its owners sent it. `paid`: what it gives goes to this account. -/
+def ownerSays (s : State) (once : Digest32) (input : ByteArray) (paid : Option PrincipalId) : Deal :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.account, once⟩, signers := [s.meKey],
-    sources := if paid then [.account (s.account, s.asset)] else [],
+    sources := if paid.isSome then [.account (s.account, s.asset)] else [],
     asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.work + input.size,
-               pays := if paid then [⟨s.asset, s.meKey⟩] else [] }] }
+               pays := (paid.map fun to => [⟨s.asset, to⟩]).getD [] }] }
+
+/-- What my account is told to put money into the purse. -/
+def funding (s : State) (much : Nat) : _root_.Person.Act := { gives := [⟨0, much, .account s.account, false⟩] }
 
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .fund much =>
-    if h : much < 2^256 then
-      (encodeWish "fund" [("amount", amountBytes much)]).map fun input =>
-        { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-          -- The purse counts it in: what it then holds has to be there, so its account is named too
-          sources := [.account (s.meKey, s.asset), .account (s.account, s.asset)], gives := [⟨.account s.account, 0, false, ⟨much, h⟩⟩],
-          asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.work + input.size }] }
+    if much < 2^256 then
+      (encodeWish "fund" [("amount", amountBytes much)]).bind fun input =>
+        (_root_.Person.told s.own s.meKey (funding s much) [⟨s.asset, s.account⟩]).map fun (mine, own) =>
+          { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨mine, once⟩, signers := [s.meKey],
+            -- The purse counts it in: what it then holds has to be there, so its account is named too
+            sources := [.account (mine, s.asset), .account (s.account, s.asset)],
+            asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.work + input.size }, own] }
     else none
   -- More than the program can count is no limit that it takes
-  | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("constitution", encodeLimits (s.with_ each period))]).map (ownerSays s once · false) else none
-  | .pause => (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · false)
-  | .resume => (encodeWish "setFrozen" [("frozen", .bool false)]).map (ownerSays s once · false)
+  | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("constitution", encodeLimits (s.with_ each period))]).map (ownerSays s once · none) else none
+  | .pause => (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · none)
+  | .resume => (encodeWish "setFrozen" [("frozen", .bool false)]).map (ownerSays s once · none)
   -- Of a purse with nothing to give back nothing can be taken: then it is only stopped
-  | .stop => if s.has > s.promised then (encodeWish "killSwitch" [("payee", .bytes s.meKey)]).map (ownerSays s once · true)
-    else (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · false)
+  | .stop => if s.has > s.promised then (_root_.Person.mine s.own s.meKey).bind fun (mine, _) =>
+      (encodeWish "killSwitch" [("payee", .bytes mine)]).map (ownerSays s once · (some mine))
+    else (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · none)
 
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray :=
   (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption
