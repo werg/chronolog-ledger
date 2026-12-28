@@ -31,6 +31,8 @@ export class LedgerTables<State> {
   private at: State | null = null
   private readonly rows = new Map<string, Entry>()
   private readonly by = new Map<string, Set<string>>()
+  /** The topic of each contract that the tables have, by where it is. */
+  private readonly topics = new Map<string, string>()
   private turn: Promise<unknown> = Promise.resolve()
   constructor(private readonly source: {
     /** The state now. */
@@ -38,6 +40,8 @@ export class LedgerTables<State> {
     /** What differs between two states, from nothing if `from` is null. It throws where a part of one is not to be had. */
     changes(from: State | null, to: State, take: TakeChanges): Promise<void>
     same(a: State, b: State): boolean
+    /** Whether anything stands at `topic`. */
+    stands(state: State, topic: string): boolean
   }) {}
 
   /** The rows of `table` as of now with all of `labels`, in the order of their keys. Beside the program's own labels each has `id`, the last part of its key. */
@@ -69,9 +73,23 @@ export class LedgerTables<State> {
       await this.source.changes(null, to, (...part) => { told.push(part) })
       this.rows.clear()
       this.by.clear()
+      this.topics.clear()
     }
     for (const [topic, part, by] of told) if (by) this.takeState(topic, part, by); else this.take(topic, part)
+    this.dropGone(to)
     this.at = to
+  }
+  /**
+   * A contract that a later state has not: what began it was withdrawn, or is refused now that an earlier entry came
+   * late. `changes` tells nothing of a topic that is gone, so each one is looked for.
+   */
+  private dropGone(to: State) {
+    for (const [of, topic] of this.topics) {
+      if (this.source.stands(to, topic)) continue
+      for (const name of [...this.by.get(`state/at/${of}`) ?? []]) this.drop(name)
+      this.drop(`contracts/${of}`)
+      this.topics.delete(of)
+    }
   }
 
   private take(topic: string, { emptied, rows }: BatchChanges) {
@@ -93,6 +111,7 @@ export class LedgerTables<State> {
     if (emptied.length) for (const name of [...this.by.get(`state/at/${of}`) ?? []]) this.drop(name)
     const program = fromHex(by.program)
     this.put(`contracts/${of}`, [at], program, ['contracts', `contracts/at/${of}`, `contracts/program/${by.program}`])
+    this.topics.set(of, topic)
     for (const { key, value, labels } of rows) {
       const name = `state/${of}/${toHex(key)}`
       if (value) this.put(name, [at, key], value, ['state', `state/at/${of}`, ...labelled('state', labels)])

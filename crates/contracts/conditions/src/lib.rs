@@ -5,7 +5,8 @@
 
 /// At least `least` for each begun `per` of what is taken.
 pub struct Price { pub least: u128, pub per: u128 }
-/// Until `until_ms` others may take and whoever may hand it back may. From then on only its owner takes. `bound`: before that the owner doesn't.
+/// Until `until_ms` others may take, and one of them may hand it back. From then on only its owner takes, and anybody may send it to them.
+/// `bound`: before that the owner doesn't take.
 pub struct Terms { pub bound: bool, pub from_ms: u64, pub until_ms: Option<u64>, pub price: Option<Price> }
 /// Who takes, and what the program saw of them.
 pub enum Who {
@@ -13,7 +14,7 @@ pub enum Who {
     Owner,
     /// Anybody else. `speaks`: a taker speaks, or anybody may. `fits`: it goes where it may. `fixed`: the terms say where that is.
     Other { speaks: bool, fits: bool, fixed: bool },
-    /// Whoever hands it back. `speaks`: one of the takers, who speaks.
+    /// Whoever sends it back to the owner. `speaks`: one of the takers, who speaks.
     Back { speaks: bool },
 }
 /// It goes. `owed`: it is the receiver's already, and pays for nothing. `price`: what the owner has to get for it, or nothing.
@@ -52,7 +53,8 @@ pub fn decide(t: &Terms, now_ms: u64, who: Who, left: u128, n: u128) -> Option<G
             Some(Goes { owed: fixed, price })
         }
         Who::Back { speaks } => {
-            if !speaks || over(t, now_ms) { return None }
+            // A taker's to give before the end, and from then on its owner's, whoever sends it
+            if !speaks && !over(t, now_ms) { return None }
             Some(Goes { owed: true, price: 0 })
         }
     }

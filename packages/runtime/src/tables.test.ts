@@ -15,7 +15,7 @@ function source() {
   const states: Rows[] = [new Map()], asked: (readonly [number | null, number])[] = [], gone = new Set<number>()
   let at = 0
   const tables = new LedgerTables<number>({
-    now: () => at, same: (a, b) => a === b,
+    now: () => at, same: (a, b) => a === b, stands: () => true,
     async changes(from, to, take) {
       asked.push([from, to])
       const [old, now] = [from === null ? new Map() as Rows : states[from]!, states[to]!]
@@ -57,7 +57,7 @@ it('begins anew where this device no longer has the state before, and shows noth
 
 it('answers from what it had after a state it could not read, once it can', async () => {
   let fail = true
-  const tables = new LedgerTables<number>({ now: () => 1, same: (a, b) => a === b, async changes(_from, _to, take) {
+  const tables = new LedgerTables<number>({ now: () => 1, same: (a, b) => a === b, stands: () => true, async changes(_from, _to, take) {
     take(topic('account', id(1)), { emptied: [], rows: [row(1, 8, 5n)] })
     if (fail) throw new Error('offline')
   } })
@@ -71,7 +71,7 @@ it('takes a table of one topic as empty, and leaves those of others', async () =
   const parts: [string, BatchChanges][][] = [
     [[topic('account', id(1)), { emptied: [], rows: [row(1, 8, 5n), row(1, 9, 5n)] }], [topic('account', id(2)), { emptied: [], rows: [row(2, 8, 5n)] }]],
     [[topic('account', id(1)), { emptied: ['balances'], rows: [row(1, 9, 2n)] }]]]
-  const tables = new LedgerTables<number>({ now: () => ++n, same: () => false, async changes(_from, to, take) { for (const [t, part] of parts[to - 1]!) take(t, part) } })
+  const tables = new LedgerTables<number>({ now: () => ++n, same: () => false, stands: () => true, async changes(_from, to, take) { for (const [t, part] of parts[to - 1]!) take(t, part) } })
   await tables.find('balances')
   expect((await tables.find('balances')).map(({ key, row }) => [toHex(key[0]!).slice(0, 2), toHex(key[1]!).slice(0, 2), row])).toEqual([['01', '09', 2n], ['02', '08', 5n]])
 })

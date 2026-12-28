@@ -135,6 +135,7 @@ export class LedgerSession {
       now: () => session.captureSnapshot(),
       changes: (from, to, take) => session.changes(this.#book, BOOK_ROWS, from, to, take, { below: true }),
       same: (a, b) => a.stateRoot === b.stateRoot,
+      stands: (at, topic) => at.domains.get(this.domain)!.states.has(topic),
     })
   }
 

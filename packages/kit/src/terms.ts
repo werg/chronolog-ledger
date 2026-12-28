@@ -50,7 +50,7 @@ const rest = { takers: nullable(list(id)), to: nullable(id), price: nullable(Pri
 const FormOf: Codec<Form> = record({ ...rest, payer: flag })
 export const Terms: Codec<Terms> = record({ ...rest, owner: id, of: id, amount, reference: nullable(id) })
 /** What its program is asked. A take goes out in `parts`, on the word of the owner or a taker; `back` returns so much to the owner, on that of a taker. */
-export const TermsAsk = choice({ take: { parts: list(record({ to: id, amount })), taker: nullable(id) }, back: { taker: id, amount } })
+export const TermsAsk = choice({ take: { parts: list(record({ to: id, amount })), taker: nullable(id) }, back: { taker: nullable(id), amount } })
 export type TermsAsk = Of<typeof TermsAsk>
 /** What the program keeps under `TERMS_KEY` while something is left. */
 export const Kept = record({ used: record({ all: amount, latest: amount, period: u64 }), terms: Terms, untilMs: nullable(u64) })
@@ -152,8 +152,8 @@ export function takeAside(a: Aside, n: bigint, how: Take = {}): IntentPlan {
   const pays: Giving = { from: { owner: payer, resourceId: t.price.of }, amount: costOf(t, all), to: into ?? t.owner }
   return { asks: into ? [...there, into] : there, gives: [pays] }
 }
-/** Give `n` of it back to the owner, on the word of one of the takers. */
-export const handBack = (a: Aside, n: bigint, taker: Uint8Array, by: Speaking): IntentPlan => ({ asks: [asked(a, { kind: 'back', taker, amount: n }, [a.terms.owner], by)] })
+/** Send `n` of it back to the owner: on the word of one of the takers, or once others' time is up on nobody's (`taker` null). */
+export const handBack = (a: Aside, n: bigint, taker: Uint8Array | null, by: Speaking): IntentPlan => ({ asks: [asked(a, { kind: 'back', taker, amount: n }, [a.terms.owner], by)] })
 /** What is held for `payee`, who signs or whose account agrees: they keep `amount`, and the rest is its owner's again at once. */
 export function capture({ aside: a, has }: Lot, amount: bigint, payee: Party): IntentPlan {
   const who = accountOf(payee), rest = has - amount

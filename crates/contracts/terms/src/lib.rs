@@ -15,7 +15,7 @@ record! { Aside { used: Taken = "used", terms: Terms = "terms", until_ms: Option
 record! { Part { to: Id = "to", amount: Amount = "amount", } }
 choice! { Ask {
     Take = "take" { parts: Vec<Part> = "parts", taker: Option<Id> = "taker" },
-    Back = "back" { taker: Id = "taker", amount: Amount = "amount" },
+    Back = "back" { taker: Option<Id> = "taker", amount: Amount = "amount" },
 } }
 
 /// The terms don't let it through.
@@ -83,8 +83,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
     // Where it goes, and how much to each
     let (parts, by, who) = match ask {
         Ask::Back { taker: by, amount } => {
-            let speaks = t.takers.as_ref().is_some_and(|list| list.contains(&by)) && q.speaks(&by, mine, &mut word);
-            (vec![Part { to: t.owner, amount }], Some(by), Who::Back { speaks })
+            let speaks = by.is_some_and(|by| t.takers.as_ref().is_some_and(|list| list.contains(&by)) && q.speaks(&by, mine, &mut word));
+            (vec![Part { to: t.owner, amount }], by, Who::Back { speaks })
         }
         Ask::Take { parts, taker: by } if by == Some(t.owner) => {
             if !q.speaks(&t.owner, mine, &mut word) {

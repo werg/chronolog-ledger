@@ -79,7 +79,7 @@ def Says (t : Terms) (now : Nat) (who : Who) (n : Nat) (g : Goes) : Prop :=
   | .Owner => (t.bound = true → isOver t now) ∧ g.owed = false ∧ g.price.val = 0
   | .Other speaks fits fixed => speaks = true ∧ fits = true ∧ t.from_ms.val ≤ now ∧ ¬ isOver t now ∧ g.owed = fixed ∧
       (∀ p, t.price = some p → 0 < p.per.val ∧ g.price.val = pieces n p.per.val * p.least.val) ∧ (t.price = none → g.price.val = 0)
-  | .Back speaks => speaks = true ∧ ¬ isOver t now ∧ g.owed = true ∧ g.price.val = 0
+  | .Back speaks => (speaks = true ∨ isOver t now) ∧ g.owed = true ∧ g.price.val = 0
 
 theorem decide_says (t : Terms) (now : U64) (who : Who) (left n : U128) :
     conditions.decide t now who left n ⦃ r => ∀ g, r = some g → 0 < n.val ∧ n.val ≤ left.val ∧ Says t now.val who n.val g ⦄ := by
@@ -150,16 +150,17 @@ theorem decide_says (t : Terms) (now : U64) (who : Who) (left n : U128) :
   | Back speaks =>
     simp only []
     split
-    swap
-    · simp
-    rename_i spoke
-    rw [hb, go]
-    split
-    · simp
-    rename_i still
-    simp only [spec_ok, Option.some.injEq]
-    rintro g rfl
-    exact ⟨pos, le, spoke, fun k => still (isB.2 k), rfl, rfl⟩
+    · rename_i spoke
+      simp only [spec_ok, Option.some.injEq]
+      rintro g rfl
+      exact ⟨pos, le, Or.inl spoke, rfl, rfl⟩
+    · rw [hb, go]
+      split
+      · rename_i yes_
+        simp only [spec_ok, Option.some.injEq]
+        rintro g rfl
+        exact ⟨pos, le, Or.inr (isB.1 yes_), rfl, rfl⟩
+      · simp
 
 theorem yes_says {t : Terms} {now : U64} {who : Who} {left n : U128} {g : Goes} (h : conditions.decide t now who left n = ok (some g)) :
     0 < n.val ∧ n.val ≤ left.val ∧ Says t now.val who n.val g := by
@@ -231,8 +232,22 @@ theorem pieces_cost_the_whole (a b per least : Nat) (h : 0 < per) : pieces (a + 
 
 /-- **What goes back is its owner's already,** so it pays for nothing that is asked for them. -/
 theorem back_is_owed {t : Terms} {now : U64} {speaks : Bool} {left n : U128} {g : Goes} (h : conditions.decide t now (.Back speaks) left n = ok (some g)) :
-    g.owed = true ∧ ¬ isOver t now.val :=
-  ⟨(yes_says h).2.2.2.2.1, (yes_says h).2.2.2.1⟩
+    g.owed = true ∧ g.price.val = 0 :=
+  (yes_says h).2.2.2
+
+/-- **Before the end only a taker hands it back.** -/
+theorem back_needs_a_taker {t : Terms} {now : U64} {speaks : Bool} {left n : U128} {g : Goes} (before : ¬ isOver t now.val)
+    (h : conditions.decide t now (.Back speaks) left n = ok (some g)) : speaks = true :=
+  (yes_says h).2.2.1.resolve_right before
+
+/-- **Nothing is left lying:** from the end on anybody sends what is left back to its owner. -/
+theorem nothing_is_left {t : Terms} {now : U64} {left n : U128} (some_ : 0 < n.val) (left_ : n.val ≤ left.val) (ended : isOver t now.val) :
+    conditions.decide t now (.Back false) left n = ok (some { owed := true, price := 0#u128 }) := by
+  unfold conditions.decide
+  have nz : ¬ n = 0#u128 := fun k => by rw [k] at some_; exact absurd some_ (by decide)
+  have le : ¬ n > left := by scalar_tac
+  obtain ⟨b, hb, isB⟩ := over_says t now
+  simp [nz, le, hb, isB.2 ended]
 
 /-- **What is begun pays for one offer alone,** and for just its price. -/
 theorem form_pays_once {reference one other : U128 × U128} {amount p q : U128} (a : conditions.pays_for reference one amount p = ok true)
@@ -263,4 +278,6 @@ theorem form_pays_once {reference one other : U128 × U128} {amount p q : U128} 
 #print axioms never_more
 #print axioms pieces_cost_the_whole
 #print axioms back_is_owed
+#print axioms back_needs_a_taker
+#print axioms nothing_is_left
 end ConditionsProof

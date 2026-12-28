@@ -157,6 +157,18 @@ describe('the ledger on a page log', () => {
     for (const l of [a, b]) expect([(await l.balances(from)).get(usd), (await l.balances(to)).get(usd)]).toEqual([155n, 45n])
   })
 
+  it('lists no account that a late entry undid', async () => {
+    const { p, a, b, sync, run, usd } = await setup(), [from, to] = [p.buyer.principalId, p.seller.principalId], sum = { resourceId: p.usd.resourceId, amount: 150n }
+    // Paid out on the one device first, then set aside on the other, which has not heard of that
+    expect((await run(pay({ from, to, ...sum }), b)).outcome).toBe('accepted')
+    const held = terms.aside(under.id, terms.hold({ owner: from, to, sum, until: terms.forDays(3) }))
+    expect((await run(terms.setAside(held, from))).outcome).toBe('accepted')
+    expect([(await a.lots()).map(x => x.has), (await a.contracts({ program: under.id })).size]).toEqual([[150n], 1])
+    await sync()
+    expect((await a.balances(from)).get(usd)).toBe(50n)
+    expect([await a.lots(), (await a.contracts({ program: under.id })).size, await a.lots(to)]).toEqual([[], 0, []])
+  })
+
   it('finds what was given, by whom, and what is defined', async () => {
     const { p, a, b, sync, run, alice, bob } = await setup(), points = asset((await a.terms()), bob.principalId, { name: 'points' })
     expect((await run(defineAsset(points, bob.principalId, [{ to: alice.principalId, amount: 7n }]))).outcome).toBe('accepted')

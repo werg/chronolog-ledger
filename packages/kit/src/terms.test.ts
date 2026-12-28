@@ -144,6 +144,11 @@ it('what is handed back is the owner’s, and only who is named hands it back', 
   expect(l.outcome(handBack(held, 30n, C, { signers: [C] }))).toBe(NOT_SO)
   l.apply(handBack(held, 30n, B, { signers: [B] }))
   expect([w.has(A, usd), w.has(held, usd)]).toEqual([950n, 50n])
+  // Once their time is over, anybody sends what is left to its owner, and nowhere else
+  expect(l.outcome(handBack(held, 50n, null, {}))).toBe(NOT_SO)
+  l.now += DAY
+  l.apply(handBack(held, 50n, null, {}))
+  expect([w.has(A, usd), w.has(held, usd)]).toEqual([1_000n, 0n])
 })
 it('begins only with words that hold together, and with all that they say set aside', () => {
   const w = world(), { l } = w
