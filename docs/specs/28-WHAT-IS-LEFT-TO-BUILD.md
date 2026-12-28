@@ -4,7 +4,7 @@ Status: design of 27 December 2026, asked for by the owner. **Nothing on this pa
 
 This page has one design for everything that the other specs still leave open, in the order in which it gets built. **It is meant to become empty.** What is built moves into the spec that owns it, in the same commit, and goes from here. Where this page and another one differ about something unbuilt, this one holds. §12 lists where it decides something anew.
 
-> **Owns,** until they are built: the share of a person (§5); the rows of `hidden` (§6).
+> **Owns,** until they are built: the share of a person (§5); the rows of `hidden` (§6); the controller of an account (§13).
 
 ## 1. In short
 
@@ -16,6 +16,7 @@ This page has one design for everything that the other specs still leave open, i
 | **What somebody may write** | nothing holds anybody back but the right to write | a share for each person, that gets smaller when it is busy | 5 |
 | **Hidden payments** | a design with open ends | a contract, `hidden`, below the book like any other | 6 |
 | **Persons known only by a name** | a design | Chronolog's people. A name in a ledger is a person like any other | 7 |
+| **Accounts** | a key can only sign, so an allowance locks money | an account has a controller: its key, or a program at the same id | 13 |
 | **The rest** | in twelve specs | §8, each with where it goes | 8 |
 
 **Three rules for all of it**
@@ -322,6 +323,7 @@ Each step lands on main whole, with its specs, proofs and tests, and with what i
 | **8** | TypeScript in Lean (§4.2, part 4) | 2 | the fund's strategy in TypeScript is let in by its proof; Dafny is gone |
 | **9** | Seats and names in Chronolog; `hidden` | 3, 5, and 2 for proofs | §6.6 but for the review. Stays off |
 | **10** | The rest of §8 that is marked L, C or T | as it says there | each by its line |
+| **11** | **Controllers** (§13) | – | an allowance from an empty account, and Namlu's payment tests pass. *Side by side with 4 to 6, and Namlu needs it.* |
 
 *Why in this order:* 5 is needed before strangers are let into any ledger. 9 comes last, since it can't be used before a review anyway.
 
@@ -355,3 +357,96 @@ Only the second is built. Each can still go the other way.
 4. **No combining of proofs** (§6.3). So a member who checks hidden payments fetches gigabytes a day, as computed, and phones don't check.
 5. **Strangers together have one share** (§5.3).
 6. **Off the list:** a market for fees, rollups, a public main net, several solvers for a job, proofs within proofs (§8).
+
+## 13. An account has a controller
+
+*Not built.* Asked for by the owner on 28 December 2026. It changes the money book ([03](03-RESOURCES-AND-AUTHORITY.md)), the account program ([04](04-PROGRAMS.md)) and set-aside rows ([17 §2](17-LAWS.md)).
+
+### 13.1 What is wrong
+
+There are two kinds of owner. A key can only sign. A thing has a program, which can keep "20 a day, 15 used today". So:
+
+- **A key can give permission only by moving money.** An allowance out of a key's account is a row laid for the spender: a fixed total, gone from the balance until the owner takes it back. There is no "20 a day" without a total, and no allowance from an empty account. Namlu's allowances broke on exactly this on 25 December 2026.
+- **Becoming a thing means moving house.** A thing's id comes from the deal that began it (`thingId`). Nobody can pay it before, and whoever had a key's account gets another id.
+- **Rows carry what is permission and not reservation.** `purse` and `standingPurse` are permissions written as locked money.
+
+### 13.2 The rule
+
+**An account is called by its id, and its controller says whose word is the account's.** Money lies with the id, which never changes.
+
+| The account | Its word is |
+|---|---|
+| has no program (every key's account at first) | its key's signature. Nothing is stored, and no program runs |
+| has a program, and the key keeps its word | the key's signature, or the program's answer |
+| has a program, and the key gave up its word | the program's answer. The key's signature is one of the things the program may count |
+
+Sets of keys, devices, recovery and rights are the program's business, as they are for any thing today.
+
+- **For an allowance** the key keeps its word. The owner pays as before, at the same price, and the program only adds what others may do.
+- **For several devices, a group, or recovery from a stolen key** the key gives up its word.
+
+The book never asks which program it is. A wallet offers the ledger's `account`, whose limits are proved (`never_more_than_the_total`, `never_more_at_once`, `never_more_in_a_period`).
+
+### 13.3 Beginning a program at a key's id
+
+An ask may begin a program at the id of one of the deal's signers, under `book/thing/<that id>`. Only the key can: without its signature it is `intent:no_say`. A key's id and a `thingId` are hashes over different strings, so neither can be taken for the other. `Ask.thing` then says one of three things: a new thing, the thing that is there, or "begin one here".
+
+Whether the key keeps its word is said by the program in its answer, as it says `once` today, and the book keeps it in the account's topic. A program begins with the key keeping it.
+
+A program is not replaced, as for any thing ([04 §6](04-PROGRAMS.md)). Its rules change within it.
+
+### 13.4 What the book has to get right
+
+- **One function says whether an account spoke**, and every check goes through it: takes (`row:not_signed`), balances named and `once.at` (`intent:no_say`), who defines an asset, who makes some of it, who freezes.
+- **One lookup more.** A take on a signer's word reads whether that account's key still has its word. The take opens that topic anyway. Fuel and the size of a step's evidence are to be measured.
+- **What was set aside stays set aside.** A row's conditions bind whoever controls the account. "The owner can always leave" is then said of the account: whoever controls it can.
+- **A vault** already judges the book and the contracts alone ([§3](#3-a-vault-checks-the-money-book-alone)), and a controller is a contract.
+
+**To be closed first, and on its own.** `resource:issuer_unsigned` lets an asset be defined in a thing's name when *any* ask of that thing said yes. A freeze needs a yes that *decides* (`out.once`). So whoever holds any right in an account, and anybody where the right is for anybody, can define an asset in its name. *Read in `crates/book/src/deal.rs`, not yet tried.* It takes the same test as the freeze.
+
+### 13.5 What a right has to be able to do
+
+A right in `account` gives money away but cannot set it aside: a take under a right that lays a row is refused. So an agent with an allowance can pay for a booking and not reserve one.
+
+A right may also allow **a hold**: the money lies for one payee alone, bound until a day no further off than the right says, and then is the owner's again. It counts against the limits like a payment, also when it comes back.
+
+### 13.6 What goes from set-aside
+
+A condition stays on rows if **somebody else relies on it and no program is needed for that**: who takes, at what price, to whom, from and until when, whether the owner waits, and the form of what is paid.
+
+| Goes | Where its ability goes |
+|---|---|
+| `purse`, `standingPurse` (builders) | a right in the account: the same limits, and no money locked. Who wants the money reserved uses `setAside` or a hold |
+| `lanes` (in the book) | it lays one take as several rows. A builder lays several takes |
+| `standing` (in the book) | a permission: a right's `period`. A guaranteed draw from reserved money: a contract, as `vesting` is |
+
+Neither `lanes` nor `standing` is used by an example or by Namlu. Before `lanes` goes, the fuel of several takes is compared with one laned take.
+
+### 13.7 What it costs
+
+A payment that the owner signs costs what it does, and one lookup. A payment under a right runs the account program: by the price table of [03 §2.2](03-RESOURCES-AND-AUTHORITY.md) roughly 1.6 times a plain one. Not measured. Payments under one account's rights go one after another, since they count in one state.
+
+### 13.8 To be proved
+
+In Lean about the book, beside the crate:
+
+1. Where no account has a program, every deal comes out as before.
+2. Only a key begins a program at its own id.
+3. Once a key gave up its word, its signature alone moves nothing out of its account, and defines, makes and freezes nothing in its name.
+4. The theorems about rows hold whoever speaks for the account.
+
+### 13.9 The order, and what it changes for apps
+
+1. The gap of §13.4.
+2. The controller: book, rules where they name signers, Lean, kit, wallet.
+3. Holds under a right.
+4. `lanes`, `standing` and the two builders go.
+5. Namlu: every account keeps its id. The first allowance begins the program with the same signature. Page allowances are rights, and stopping one returns nothing, since nothing left. The stays app reserves by a hold.
+
+*To be checked before step 2:* that Chronolog's runner can begin a program at an id that the book chooses, as it does for a `thingId`. If it can't, that is built there.
+
+### 13.10 For the owner to look at
+
+1. **A key's other roles stay the key's.** Where a contract counts a signature, as a member or a voter, it still counts that of a key which gave up its word over its own money. Recovery saves the money, not those places.
+2. **No other program for an account.** Who wants one moves the money to a new account. *The other way:* an account that holds only its owner's money may replace its program.
+3. **The key keeps its word unless it is given up.** A stolen key then spends all, as today.
