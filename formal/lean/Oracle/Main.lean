@@ -66,7 +66,7 @@ structure Step where
   signed : List (ByteArray × ByteArray × ByteArray)
   asked : List Asked
   /-- What the contracts wrote in their own topics. -/
-  thingWrites : List (PrincipalId × ByteArray × Option ByteArray)
+  writes : List (PrincipalId × ByteArray × Option ByteArray)
   rules : Digest32
   home : Option Home := none
 
@@ -108,8 +108,8 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
     let [tx] ← decodeAs (Read.record ["txId"]) raw | throw "oracle:row"
     unless k.size == 33 && k[0]! == 2 do throw "oracle:row"
     return { s with marks := ((.supply id, .unit (k.extract 1 33)), ⟨← Read.digest tx⟩) :: s.marks }
-  | "thing", "program" => return { s with programs := (some id, ← readProgramRow raw) :: s.programs }
-  | "thing", "state" => return { s with thingState := ((id, k), raw) :: s.thingState }
+  | "state", "program" => return { s with programs := (some id, ← readProgramRow raw) :: s.programs }
+  | "state", "state" => return { s with states := ((id, k), raw) :: s.states }
   | _, _ => throw "oracle:row"
 
 def readShownFrom (v : CborVal) : Result ShownFrom := do
@@ -169,7 +169,7 @@ def readAsked (v : CborVal) : Result Asked := do
     | v => (Read.bytes v).map .ok
   return ⟨← Read.digest program, ← Read.u32 fuel, ← Read.bytes question, ← Read.bytes mine, said⟩
 
-def readThingWrite (v : CborVal) : Result (PrincipalId × ByteArray × Option ByteArray) := do
+def readWrite (v : CborVal) : Result (PrincipalId × ByteArray × Option ByteArray) := do
   let .array [id, k, val] := v | throw "oracle:write"
   return (← Read.digest id, ← Read.bytes k, ← Read.opt Read.bytes val)
 
@@ -179,7 +179,7 @@ def readStep (x : CborVal × CborVal) : Result Step := do
   return {
     payload := ← Read.bytes payload, author := ← Read.opt Read.digest author, atMs := ← Read.u64 at_, maxFuel := ← Read.u64 fuel, bookFrom := ← Read.opt Read.u64 from_,
     shown := ← Read.list readShownPart shown, signed := ← Read.list readSigned signed, asked := ← Read.list readAsked asked,
-    thingWrites := ← Read.list readThingWrite writes, rules := ← Read.digest rules }
+    writes := ← Read.list readWrite writes, rules := ← Read.digest rules }
 
 def readRequest (raw : ByteArray) : Result Request := do
   let .array [logId, domainId, _module, checkable, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
@@ -196,8 +196,8 @@ def tree : Commitment := StateTree.commitment StateTrees.wide
 def answerGenesis (raw : ByteArray) : Result String := do
   let .array [logId, domainId, creator, book, genesis] ← decodeLedgerCbor raw | throw "oracle:genesis"
   let book : ProgramRow ← readProgramRow (← Read.bytes book)
-  let (_, noticeMs) ← bookConfig book
-  match startLedger ⟨← Read.digest logId, ← Read.domainId domainId, ← Read.digest creator, noticeMs⟩ (← Read.bytes genesis) with
+  discard <| bookConfig book
+  match startLedger ⟨← Read.digest logId, ← Read.domainId domainId, ← Read.digest creator⟩ (← Read.bytes genesis) with
   | .ok s =>
     let s := { s with programs := (none, book) :: s.programs }
     return json [("code", quote "accepted"), ("root", hx (← s.root tree)), ("bookRoot", hx (← s.bookRoot tree))]
@@ -209,7 +209,7 @@ structure Brought where
   entry : Entry
   statements : List SignedStatement
   /-- Of each contract that is asked, whom it wants to see among the signers. -/
-  things : List (List PrincipalId)
+  needs : List (List PrincipalId)
   bookBytes : Nat
   /-- What the book is told that the rules' part is, and whether it is that. -/
   ownDigest : Digest32
@@ -227,14 +227,14 @@ def readPayload (payload : ByteArray) : Result Brought := do
     | some bytes => do
       if sha256 bytes = nothing then throw Read.invalid
       pure (← decodePart Read.own bytes, sha256 bytes)
-  let [ownDigest, deal, brings, things, _changes, statements, _freezeAssets] ←
-    Read.record ["own", "deal", "brings", "things", "changes", "statements", "freezeAssets"] (← recode Read.invalid (decodeLedgerCbor bookBytes)) | throw Read.invalid
+  let [ownDigest, deal, needs, brings, _changes, statements, _freezeAssets] ←
+    Read.record ["own", "deal", "needs", "brings", "changes", "statements", "freezeAssets"] (← recode Read.invalid (decodeLedgerCbor bookBytes)) | throw Read.invalid
   let below (v : CborVal) : Result (List PrincipalId) := do
     let [_uses, signers] ← Read.record ["uses", "signers"] v | throw Read.invalid
     Read.list Read.digest signers
   let entry : Entry := ⟨← Read.deal deal, own, ← Read.list (Read.opt Read.signature) places, ← Read.list Read.bytes brings, ← Read.u32 may⟩
   let ownDigest := (← Read.opt Read.digest ownDigest).getD nothing
-  return { entry, statements := ← Read.list Read.statement statements, things := ← Read.list below things, bookBytes := bookBytes.size, ownDigest, matched := told = ownDigest }
+  return { entry, statements := ← Read.list Read.statement statements, needs := ← Read.list below needs, bookBytes := bookBytes.size, ownDigest, matched := told = ownDigest }
 
 def Step.answers (x : Step) : Answers := fun program fuel question mine =>
   match x.asked.find? fun a => a.program == program && a.fuel == fuel && a.question == question && a.mine == mine with
@@ -244,10 +244,10 @@ def Step.answers (x : Step) : Answers := fun program fuel question mine =>
 def Step.context (x : Step) (b : Brought) (bookMaxFuel : Nat) : BatchContext := {
   effectiveTimeMs := x.atMs, rules := x.rules, maxFuel := x.maxFuel, bookMaxFuel, author := x.author, bookFrom := x.bookFrom,
   verify := fun by_ message signature => x.signed.contains (by_, message, signature),
-  answers := x.answers, commits := tree, statements := b.statements, things := b.things, shown := x.shown,
+  answers := x.answers, commits := tree, statements := b.statements, needs := b.needs, shown := x.shown,
   bookBytes := b.bookBytes, entryBytes := x.payload.size, home := x.home }
 
-def applyThingWrites (ts : ThingState) (ws : List (PrincipalId × ByteArray × Option ByteArray)) : ThingState :=
+def applyWrites (ts : States) (ws : List (PrincipalId × ByteArray × Option ByteArray)) : States :=
   ws.foldl (fun acc (id, k, v) => match v with | some bytes => put acc (id, k) bytes | none => acc.filter (·.1 ≠ (id, k))) ts
 
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
@@ -266,15 +266,15 @@ def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
     let uses := match txId d b.ownDigest with
       | .ok id =>
         if ctx.count b.entry > ctx.maxFuel then []
-        else if withinBounds ctx b.entry id ∧ canBeShown ctx b.entry id ∧ (d.asks.filterMap (·.thing)).Nodup then toldUses (ctx.uses d b.entry.own id) d id
+        else if withinBounds ctx b.entry id ∧ canBeShown ctx b.entry id ∧ (d.asks.map (·.at_)).Nodup then toldUses (ctx.uses d b.entry.own id) d
         -- A deal that the book can't take asks nobody
-        else toldUses (ownTopicsOf d b.entry.own) { d with asks := [] } id
+        else toldUses (ownTopicsOf d b.entry.own) { d with asks := [] }
       | .error _ => []
     -- What begins has its program from Chronolog's runner, and what a contract keeps it wrote itself
     let next := match o with
       | .accepted a =>
-        let begun := d.asks.zipIdx.filterMap fun ((ask : Ask), i) => if ask.thing.isNone then some (some (ask.id a.prepared.id i), (⟨ask.program, .empty, noticeMs⟩ : ProgramRow)) else none
-        { a.next with thingState := applyThingWrites a.next.thingState x.thingWrites, programs := begun ++ a.next.programs }
+        let begun := d.asks.filterMap fun (ask : Ask) => ask.first.map fun _ => (some ask.at_, (⟨ask.program, .empty, noticeMs⟩ : ProgramRow))
+        { a.next with states := applyWrites a.next.states x.writes, programs := begun ++ a.next.programs }
       | .rejected .. => s
     row next o.code o.stage o.fuel (lasts o.code o.stage) uses
 
@@ -301,16 +301,15 @@ def describeStatement (raw : ByteArray) : Result JsonFields := do
 def describeReview (raw : ByteArray) : Result String := do
   let .array [dealVal, ownVal, rows, gives, keys] ← decodeLedgerCbor raw | throw "oracle:review"
   let d ← decodeAs Read.deal (← Read.bytes dealVal)
-  let own ← Read.digest ownVal
+  discard <| Read.digest ownVal
   let key (v : CborVal) : Result AccountKey := do
     let .array [p, r] := v | throw "oracle:review"
     return (← Read.digest p, ← Read.digest r)
   let known ← Read.list (fun v => do
     let .array [id, k] := v | throw "oracle:review"
     return (← Read.digest id, ← key k)) rows
-  let told := (← Read.list Read.gives gives).mapM (Review.Gives.go d.sources)
-  let some told := told | return json [("code", quote "unexplained")]
-  let some ls := Review.lines (known.lookup ·) d.sources (d.gos (← txId d own) ++ told) | return json [("code", quote "unexplained")]
+  let told := (← Read.list Read.gives gives).map (Review.Gives.go d.sources)
+  let some ls := Review.lines (known.lookup ·) d.sources (d.gos ++ told) | return json [("code", quote "unexplained")]
   let origin : Review.Origin → String
     | .free k => json [("kind", quote "free"), ("owner", hx k.1)]
     | .laid k => json [("kind", quote "laid"), ("owner", hx k.1)]

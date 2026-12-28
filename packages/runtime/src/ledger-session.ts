@@ -26,7 +26,7 @@ import {
   type BookAnswer, type BookLimits, type BookOf, type BookQuestion, type Definition, type Frozen, type GenesisForm, type LaidRow, type LedgerRules, type RulesAnswer, type RulesLimits, type RulesQuestion, type SupplyRecord, topicUse,
 } from '@chronolog-ledger/core'
 import { bookAsked, contentOf, entryPayload, idOf, type AskBelow, type LedgerTerms, type Needs, type SignedEntry } from '@chronolog-ledger/kit'
-import { LedgerTables, type RowFilter, type ThingFilter } from './tables.js'
+import { LedgerTables, type ContractFilter, type RowFilter } from './tables.js'
 import { bookOf, LEDGER_DOMAIN, ledgerTopics } from './topics.js'
 import { foretell, TRANSITION, type Foretold } from './foretell.js'
 import { rulesStand, type RulesStand, type WaitingChange } from './notice.js'
@@ -35,7 +35,7 @@ import { handToVoters } from './voters.js'
 /** How long a proposal waits for the voters unless it says otherwise. */
 const PROPOSAL_MS = 7 * 24 * 60 * 60 * 1000
 
-export type { RowFilter, ThingFilter } from './tables.js'
+export type { ContractFilter, RowFilter } from './tables.js'
 export { TRANSITION, type Foretold } from './foretell.js'
 export { NoticeWatch, type RulesStand, type ShortNotice, type WaitingChange } from './notice.js'
 export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerSettings, ledgerTopics } from './topics.js'
@@ -44,7 +44,7 @@ export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerSettings, ledgerTopics } from '.
 export interface LedgerEntry { readonly payload: Uint8Array; readonly content: readonly string[] }
 /** What the rules allow, for a ledger that is made or changed. What isn't said stays, or is as usual. `bookMaxFuel`: what of `maxFuel` the money book and all below it may count. */
 export type RulesForm = Omit<Partial<Parameters<typeof rulesConfig>[0]>, 'book'>
-/** The modules of a ledger (`loadLedgerPrograms`). `contracts`: those that things of its genesis have, or that this device is to hold. */
+/** The modules of a ledger (`loadLedgerPrograms`). `contracts`: those that this device is to hold. */
 export interface LedgerPrograms { readonly rules: Uint8Array; readonly book: Uint8Array; readonly contracts?: readonly Uint8Array[] }
 
 export interface SubmitResult {
@@ -402,20 +402,20 @@ export class LedgerSession {
   }
   /** Since when and why what somebody has of an asset is frozen, or null. */
   async frozen(owner: Uint8Array, resourceId: Uint8Array): Promise<Frozen | null> { return (await this.#rules({ kind: 'frozen', owner, resourceId }))[0] }
-  /** What stands in a thing's state; null: nothing. */
-  async state(thing: Uint8Array, key: Uint8Array): Promise<Uint8Array | null> { return (await this.read({ kind: 'state', thing, rowKey: key }))[0] }
-  /** The things that match `filter`, by their id (hex), each with its program (hex). */
-  async things({ thing, program, named }: ThingFilter = {}): Promise<Map<string, string>> {
+  /** What stands in the state of an account's program; null: nothing. */
+  async state(at: Uint8Array, key: Uint8Array): Promise<Uint8Array | null> { return (await this.read({ kind: 'state', account: at, rowKey: key }))[0] }
+  /** The contracts that match `filter`, by their account's id (hex), each with its program (hex). */
+  async contracts({ at, program, named }: ContractFilter = {}): Promise<Map<string, string>> {
     void this.inForce
-    const all = await this.tables.find('things', { thing, program })
+    const all = await this.tables.find('contracts', { at, program })
     // Whom its state names stands in its rows
-    const about = named && new Set((await this.tables.find('state', { thing, named })).map(({ key }) => toHex(key[0]!)))
+    const about = named && new Set((await this.tables.find('state', { at, named })).map(({ key }) => toHex(key[0]!)))
     return new Map(all.map(({ key, row }) => [toHex(key[0]!), toHex(row)] as const).filter(([id]) => !about || about.has(id)))
   }
-  /** All that stands in a thing's state, by its key (hex), as this replica has folded it (provisional). */
-  async stateOf(thing: Uint8Array): Promise<Map<string, Uint8Array>> {
+  /** All that stands in the state of an account's program, by its key (hex), as this replica has folded it (provisional). */
+  async stateOf(at: Uint8Array): Promise<Map<string, Uint8Array>> {
     void this.inForce
-    return new Map((await this.tables.find('state', { thing })).map(({ key, row }) => [toHex(key[1]!), row]))
+    return new Map((await this.tables.find('state', { at })).map(({ key, row }) => [toHex(key[1]!), row]))
   }
   /** A row that was laid, by id (hex), as long as something is left in it. */
   async row(id: string): Promise<LaidRow | null> { return (await this.read({ kind: 'row', rowId: fromHex(id) }))[0] }

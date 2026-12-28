@@ -4,7 +4,7 @@ Status: **built** are §1, §2 and freezing (§6). **Not built** are hidden paym
 
 ## 1. Who somebody is
 
-**The kernel knows keys and things, and no persons.** Whoever has several devices, or decides together with others, has an `account`: a contract like any other ([Spec 04 §7](04-PROGRAMS.md)), whose id stays while its members change. What a device or a helper may do, the account says; who may write to the log at all, the log says.
+**The kernel knows accounts, of keys and of programs, and no persons.** Whoever has several devices, or decides together with others, has an `account`: a contract like any other ([Spec 04 §7](04-PROGRAMS.md)), whose id stays while its members change. What a device or a helper may do, the account says; who may write to the log at all, the log says.
 
 | What a person needs | Where it is |
 |---|---|
@@ -219,7 +219,7 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 
 ### 6.1 Who may
 
-An asset's definition has the field **`freezer: null | Id`**. It is set when the asset is defined and never changes, as nothing in a definition does. In a genesis it can be a name, such as `["thing", i]`.
+An asset's definition has the field **`freezer: null | Id`**. It is set when the asset is defined and never changes, as nothing in a definition does. In a genesis it can be a name, such as `["creator"]`, or the id of an account with a program, which is known before it begins ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)).
 
 - **`null` means that nobody can ever freeze this asset**: not the issuer, not the log's owner, not the voters by an act in the ledger. A new program could, as it could do anything, and it is announced beforehand (Spec 12 §4).
 - Otherwise that id may freeze and release accounts **in this asset only**. As a rule it is the `account` of several people, so that some of them have to agree, and those can change while the id stays. If all who could speak for it are gone, what is frozen stays frozen.
@@ -242,7 +242,7 @@ freezes: [ { owner: Id, resourceId: Id, unit: null | Id, freeze: bool, reason: I
 holders: [ { owner: Id, resourceId: Id } ]                                                   whose the laid rows are that it takes from
 ```
 
-- **Who agrees:** the freezer signs the transaction, or is a thing that is asked and agrees to the whole deal (`agrees: deal`, as for the mark of what is carried out). A thing that merely says yes to its own part has not frozen anybody. An `account` treats it like whatever its members decide. There is no right to hand this on.
+- **Who agrees:** the freezer signs the transaction, or is an account with a program that is asked and agrees to the whole deal (`agrees: deal`, as for the mark of what is carried out). One that merely says yes to its own part has not frozen anybody. An `account` treats it like whatever its members decide. There is no right to hand this on.
 - **A freeze may stand beside anything else.** It holds from the end of the transaction that brings it. What the same transaction takes is judged by what was true before, so releasing somebody and paying from their account are two transactions.
 - `reason` is the hash of a text. The text says why, on what ground, and where to object. The ledger does not read it, and the freezer owes it to the person. In a private ledger, and wherever a guess at the reason would hurt somebody, the text begins with 32 random bytes.
 - Freezing what is frozen already replaces time and reason. Somebody can be frozen before they have anything.

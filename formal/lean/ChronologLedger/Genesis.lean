@@ -3,8 +3,8 @@ import ChronologLedger.Kernel
 /-!
 # Where a history starts (`crates/book/src/genesis.rs`, Spec 05 §4)
 
-A ledger starts with definitions, initial account balances, and things to begin below `book`.
-No `programs` list lives in genesis: programs are declared content in Chronolog.
+A ledger starts with definitions and initial account balances. No program begins with it: an account has its id before its program begins (`accountId`), so money, issuing
+and names are ready for it. Programs are declared content in Chronolog.
 -/
 
 namespace ChronologLedger
@@ -15,33 +15,17 @@ structure StartAccount where
   supply : SupplyOf
   amount : U256
 
-structure StartThing where
-  id : PrincipalId
-  program : Digest32
-  state : List (ByteArray × ByteArray)
-  config : Option ByteArray := none
-  noticeMs : Option Nat := none
-
 /-- What a genesis is called, as if it were a transaction. -/
 def genesisId (logId : Digest32) (domainId : String) : Digest32 := prefixedHash "chronolog-ledger/genesis/v1" (logId ++ framedString domainId)
 
 structure Genesis where
   logId : Digest32
   domainId : String
-  /-- How long the book lets a change of a thing's program be announced at least. -/
-  noticeMs : Nat := 0
-  things : List StartThing := []
   resources : List ResourceDescriptor := []
   accounts : List StartAccount := []
 
 def LedgerState.definition? (s : LedgerState) (r : ResourceId) : Option ResourceDescriptor :=
   s.definitions.find? (·.resourceId = r)
-
-def startThing (least : Nat) (s : LedgerState) (t : StartThing) : Result LedgerState := do
-  require (strictlySorted bytesLT (t.state.map Prod.fst) = true ∧
-    ∀ x ∈ t.state, 0 < x.1.size ∧ x.1.size ≤ maxKeyBytes ∧ 0 < x.2.size ∧ x.2.size ≤ maxValueBytes) "thing:malformed"
-  require (∀ n ∈ t.noticeMs, least ≤ n) "thing:malformed"
-  .ok { s with programs := (some t.id, ⟨t.program, t.config.getD .empty, t.noticeMs.getD least⟩) :: s.programs, thingState := t.state.map (fun (k, v) => ((t.id, k), v)) ++ s.thingState }
 
 def startResource (s : LedgerState) (d : ResourceDescriptor) : Result LedgerState := do
   checkDescriptor d
@@ -69,8 +53,7 @@ def startAccount (tx : Digest32) (s : LedgerState) (a : StartAccount) : Result L
     accounts := put s.accounts a.key a.amount.val }
 
 def genesisState (g : Genesis) : Result LedgerState := do
-  let s ← steps (startThing g.noticeMs) { logId := g.logId, domainId := g.domainId } g.things
-  let s ← steps startResource s g.resources
+  let s ← steps startResource { logId := g.logId, domainId := g.domainId } g.resources
   steps (startAccount (genesisId g.logId g.domainId)) s g.accounts
 
 end ChronologLedger

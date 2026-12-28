@@ -52,8 +52,11 @@ record! {
 }
 record! { Part { to: Id = "to", amount: Amount = "amount", } }
 
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { owner: Id = "owner", terms: Terms = "terms", }
+}
 choice! { Wish {
-    Begin = "begin" { owner: Id = "owner", terms: Terms = "terms" },
     Offer = "offer" { stake: Amount = "stake", solver: Id = "solver", commit_hash: Id = "commitHash" },
     Open = "open" { salt: Id = "salt", amount: Amount = "amount", solver: Id = "solver" },
     Settle = "settle" { parts: Vec<Part> = "parts", solver: Id = "solver" },
@@ -77,29 +80,30 @@ fn over(q: &Question, terms: &Terms) -> Result<usize, No> {
     Ok(usize::try_from(since / terms.turn_ms.max(1)).unwrap_or(usize::MAX))
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(650, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(650, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { owner, terms } = decode(first).map_err(|_| MALFORMED)?;
+    let mut said = yes();
+    let amount = some(&terms.amount)?;
+    some(&terms.least)?;
+    some(&terms.least_bond)?;
+    if terms.sell == terms.want || q.at_ms >= terms.offers_end_ms || terms.offers_end_ms >= terms.open_end_ms || terms.turn_ms == 0 {
+        return Err(MALFORMED);
+    }
+    said.want(mine.me, terms.sell, amount);
+    state.set(JOB, &Job { done: None, owner, terms, offers: Vec::new() })?;
+    Ok(said)
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     if state.has(CLOSED) {
         return Err(ALREADY_DONE);
     }
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let mut said = yes();
     match wish {
-        Wish::Begin { owner, terms } => {
-            if !q.speaks(&owner, mine, &mut said) { return Err(NOT_AUTHORIZED); }
-            if state.has(JOB) { return Err(MALFORMED); }
-            let amount = some(&terms.amount)?;
-            some(&terms.least)?;
-            some(&terms.least_bond)?;
-            if terms.sell == terms.want || q.at_ms >= terms.offers_end_ms || terms.offers_end_ms >= terms.open_end_ms || terms.turn_ms == 0 {
-                return Err(MALFORMED);
-            }
-            said.want(mine.me, terms.sell, amount);
-            state.set(JOB, &Job { done: None, owner, terms, offers: Vec::new() })?;
-        }
         Wish::Offer { stake: bond, solver, commit_hash } => {
             if !q.speaks(&solver, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             let mut job = standing(state)?;

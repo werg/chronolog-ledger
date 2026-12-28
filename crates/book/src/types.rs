@@ -215,8 +215,9 @@ record! {
         /// The hash of the rules' part. None: they were told nothing (`NOTHING_TOLD`).
         own: Option<Id> = "own",
         deal: Deal = "deal",
+        /// What each ask needs, in the order of the asks, as its program says it.
+        needs: Vec<NeedsBelow> = "needs",
         brings: Vec<Rc<[u8]>> = "brings",
-        things: Vec<NeedsBelow> = "things",
         changes: Vec<Id> = "changes",
         statements: Vec<SignedStatement> = "statements",
         freeze_assets: Vec<Id> = "freezeAssets",

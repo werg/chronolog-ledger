@@ -1,8 +1,8 @@
-/-! # Things hold nothing: the kernel keeps who has what, and under which condition it may leave
+/-! # An account says what may leave it: the kernel keeps who has what, and under which condition it may leave
 
 A **row**: so much of something belongs to somebody. Besides the owner it may name one who can let it go (a thing, a person, or anybody),
-until a day, for at least so much, only to somebody. A **deal**: takes from rows, said by those who sign and by the things that are asked.
-All together are carried out, or none. Things see rows and answer; they own nothing unless they are a pool. -/
+until a day, for at least so much, only to somebody. A **deal**: takes from rows, said by those who sign and by the accounts that are asked.
+All together are carried out, or none. Programs see rows and answer. -/
 namespace Rows
 abbrev Place := Nat
 abbrev Asset := Nat
@@ -124,7 +124,7 @@ def moves (today : Nat) : State → List Take → Option State
   | s, [] => some s
   | s, t :: ts => match move today s t with | some s' => moves today s' ts | none => none
 
-/-- **The kernel's whole check.** `said`: who signed and which things were asked. `wants`: what one of them must get, beside the rows' conditions. -/
+/-- **The kernel's whole check.** `said`: who signed and which accounts were asked. `wants`: what one of them must get, beside the rows' conditions. -/
 structure Ok (today : Nat) (s : State) (said : List Place) (wants : Place → Asset → Option Cond → Nat) (ts : List Take) (s' : State) : Prop where
   allowed : ∀ t ∈ ts, t.who ∈ said ∧ ∃ r, s[t.row]? = some r ∧ may today r t = true
   /-- One line for everybody: all that is due to them for *all* their rows together, from others, in the form they wrote. -/
@@ -300,7 +300,7 @@ theorem everybody_is_paid {today s said wants ts s'} (k : Ok today s said wants 
   have := this cs
   omega
 
-/-- **Whatever things answer and whoever signs: for all that leaves me I get at least what my own rows say, all of it together, from others.** -/
+/-- **Whatever accounts answer and whoever signs: for all that leaves me I get at least what my own rows say, all of it together, from others.** -/
 theorem nobody_loses {today s said wants ts s'} (k : Ok today s said wants ts s') (p a) (cs : List (Option Cond)) (nd : cs.Nodup) :
     have_ s p a + (cs.map fun c => due today s p a c ts + wants p a c).sum ≤ have_ s' p a + gone s p a ts :=
   Nat.le_trans (Nat.le_add_right _ _) (everybody_is_paid k p a cs nd)
@@ -542,7 +542,7 @@ theorem more_never_stops {today s t said wants ts s'} (g : Grown s t) (k : Ok to
     rw [earns, goes] at e2; omega
 
 /-! ## Over any course of deals by others -/
-/-- Deals to which `p` said nothing, by whomever and with whatever things, on any days. -/
+/-- Deals to which `p` said nothing, by whomever and with whatever accounts, on any days. -/
 inductive Others (p : Place) : State → State → Prop
   | none (s) : Others p s s
   | step {s s1 s2 today said wants ts} : Others p s s1 → p ∉ said → Ok today s1 said wants ts s2 → Others p s s2

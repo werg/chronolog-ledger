@@ -353,7 +353,7 @@ pub fn is_carried(name: &Id, brings: &[u8], signers: &[Id]) -> bool {
         && carried_hash(brings) == *name
         && read().is_some_and(|b| {
             let any_time = b.deal.valid_from_ms.is_none() && b.deal.valid_until_ms.is_none() && b.deal.once.until().is_none();
-            let asked = b.deal.signers.iter().chain(b.statements.iter().flat_map(|s| &s.core.signers)).chain(b.things.iter().flat_map(|t| &t.signers));
+            let asked = b.deal.signers.iter().chain(b.statements.iter().flat_map(|s| &s.core.signers)).chain(b.needs.iter().flat_map(|t| &t.signers));
             any_time && asked.into_iter().all(|who| signers.contains(who)) && b.own.is_none() && b.changes.is_empty() && b.freeze_assets.is_empty()
         })
 }

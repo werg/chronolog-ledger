@@ -3,7 +3,7 @@ import ChronologLedger.Genesis
 /-!
 # A genesis as it is written (Spec 05 §4)
 
-Three fields: `things`, `accounts`, `resources` (no `programs` — programs are declared content in Chronolog).
+Two fields: `accounts` and `resources`.
 -/
 
 namespace ChronologLedger
@@ -14,8 +14,6 @@ structure Place where
   domainId : String
   /-- The principal whose key made the log. -/
   creator : Digest32
-  /-- How long the book lets a change of a thing's program be announced at least. -/
-  noticeMs : Nat := 0
 
 /-- What the genesis is called, as if it were a transaction. -/
 def Place.genesis (p : Place) : Digest32 := genesisId p.logId p.domainId
@@ -79,21 +77,18 @@ def fill (name : ByteArray → Result ByteArray) (bs : ByteArray) : Nat → Nat 
       return (← name (bs.extract start stop), stop)
 
 /-- What the names stand for. There are no resources yet while the resources themselves are read. -/
-def named (p : Place) (things resources : List Digest32) (raw : ByteArray) : Result ByteArray := do
+def named (p : Place) (resources : List Digest32) (raw : ByteArray) : Result ByteArray := do
   let which (of : List Digest32) (i : Nat) : Result Digest32 := match of[i]? with
     | some id => .ok id
     | none => .error Read.invalid
   encodeLedgerCbor <| ← match ← decodeLedgerCbor raw with
     | .array [.text "log"] => pure (.bytes p.logId)
     | .array [.text "creator"] => pure (.bytes p.creator)
-    | .array [.text "domain"] => pure (.text p.domainId)
-    | .array [.text "thing", .uint i] => pure <| CborVal.bytes (← which things i)
     | .array [.text "resource", .uint i] => pure <| CborVal.bytes (← which resources i)
     | _ => throw Read.invalid
 
-/-- The three parts of a genesis as they are written, names and all (`things`, `accounts`, `resources`). -/
+/-- The two parts of a genesis as they are written, names and all (`accounts`, `resources`). -/
 structure Written where
-  things : List ByteArray
   accounts : List ByteArray
   resources : List ByteArray
 
@@ -113,12 +108,11 @@ def written (bs : ByteArray) : Result Written := do
       pos := stop
     return (parts.reverse, pos)
   let (major, n, i) ← readHead bs 0
-  require (major = 5 ∧ n = 3) Read.invalid
-  let (things, i) ← field "things" i
+  require (major = 5 ∧ n = 2) Read.invalid
   let (accounts, i) ← field "accounts" i
   let (resources, i) ← field "resources" i
   require (i = bs.size) Read.invalid
-  return { things, accounts, resources }
+  return { accounts, resources }
 
 /-- One part with its names filled in. What comes out has to be one record in its one spelling. -/
 def part {α : Type} (name : ByteArray → Result ByteArray) (read : CborVal → Result α) (bs : ByteArray) : Result α := do
@@ -138,23 +132,12 @@ def resource (p : Place) (v : CborVal) : Result ResourceDescriptor := do
     ("originLogId", .bytes p.logId), ("originDomainId", .text p.domainId), ("issuerPrincipalId", i), ("freezer", f), ("salt", s), ("displayDecimals", dec),
     ("mintedBy", pol), ("maxSupply", m), ("metadataDigest", about)]
 
-/-- A thing. What stands in its state is any value, so that names can stand in it, and the state holds its bytes. -/
-def thing (id : PrincipalId) (v : CborVal) : Result StartThing := do
-  let [s, c, n, p] ← Read.record ["state", "config", "notice", "program"] v | throw Read.invalid
-  let row (v : CborVal) : Result (ByteArray × ByteArray) := do
-    let [k, x] ← Read.record ["key", "value"] v | throw Read.invalid
-    return (← Read.bytes k, ← encodeLedgerCbor x)
-  return ⟨id, ← Read.digest p, ← Read.list row s, ← Read.opt Read.bytes c, ← Read.opt Read.u64 n⟩
-
 /-- What `raw` says for a ledger at `p`. -/
 def readGenesis (p : Place) (raw : ByteArray) : Result Genesis := do
   let w ← written raw
-  let ids := (List.range w.things.length).map (thingId p.genesis)
-  let resources ← w.resources.mapM (part (named p ids []) (resource p))
-  let name := named p ids (resources.map (·.resourceId))
-  let accounts ← w.accounts.mapM (part name account)
-  let things ← (w.things.zip ids).mapM fun (x, id) => part name (thing id) x
-  return { logId := p.logId, domainId := p.domainId, noticeMs := p.noticeMs, things, resources, accounts }
+  let resources ← w.resources.mapM (part (named p []) (resource p))
+  let accounts ← w.accounts.mapM (part (named p (resources.map (·.resourceId))) account)
+  return { logId := p.logId, domainId := p.domainId, resources, accounts }
 
 end GenesisForm
 

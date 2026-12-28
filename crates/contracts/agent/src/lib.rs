@@ -9,7 +9,6 @@ const UNKNOWN_PROVIDER: No = No(6);
 const TASK_EXISTS: No = No(7);
 const NO_TASK: No = No(8);
 const NOT_EXPIRED: No = No(9);
-const THERE_ALREADY: No = No(10);
 const UNKNOWN_VERIFIER: No = No(11);
 const OUT_OF_TURN: No = No(12);
 
@@ -68,21 +67,11 @@ record! {
     }
 }
 
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { agent: Id = "agent", asset: Id = "asset", owner: Id = "owner", amount: Amount = "amount", epoch_ms: u64 = "epochMs", max_per_tx: Amount = "maxPerTx", verifiers: Vec<Id> = "verifiers", longest_task_ms: u64 = "longestTaskMs", compute_providers: Vec<Id> = "computeProviders", max_epoch_drawdown: Amount = "maxEpochDrawdown", min_runway_reserve: Amount = "minRunwayReserve", max_compute_per_epoch: Amount = "maxComputePerEpoch", }
+}
 choice! { Wish {
-    Begin = "begin" {
-        agent: Id = "agent",
-        asset: Id = "asset",
-        owner: Id = "owner",
-        amount: Amount = "amount",
-        epoch_ms: u64 = "epochMs",
-        max_per_tx: Amount = "maxPerTx",
-        verifiers: Vec<Id> = "verifiers",
-        longest_task_ms: u64 = "longestTaskMs",
-        compute_providers: Vec<Id> = "computeProviders",
-        max_epoch_drawdown: Amount = "maxEpochDrawdown",
-        min_runway_reserve: Amount = "minRunwayReserve",
-        max_compute_per_epoch: Amount = "maxComputePerEpoch"
-    },
     Fund = "fund" { amount: Amount = "amount" },
     Spend = "spend" { to: Id = "payee", amount: Amount = "amount" },
     RefillCompute = "refillCompute" { amount: Amount = "amount", provider: Id = "provider" },
@@ -142,46 +131,34 @@ fn verdict_given(q: &Question, mine: &Mine, said: &mut Word, verifier: &Id, subt
     })
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(600, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(600, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
-    let existing = state.get::<AgentState>(AGENT_KEY)?;
+fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening {
+        agent, asset, owner, amount, epoch_ms, max_per_tx, verifiers, longest_task_ms, compute_providers,
+        max_epoch_drawdown, min_runway_reserve, max_compute_per_epoch,
+    } = decode(first).map_err(|_| MALFORMED)?;
+    let constitution = AgentConstitution { epoch_ms, max_per_tx, longest_task_ms, max_epoch_drawdown, min_runway_reserve, max_compute_per_epoch };
+    if !amount.is_u128() || !constitution.fits() || named_twice(&compute_providers) || named_twice(&verifiers) {
+        return Err(MALFORMED);
+    }
+    let st = AgentState {
+        held: amount, agent, asset, epoch: epoch_of(epoch_ms, q.at_ms), owner, tasks: 0, frozen: false, verifiers,
+        encumbered: Amount::ZERO, compute_spent: Amount::ZERO, constitution, economic_spent: Amount::ZERO, compute_providers,
+    };
+    let mut said = yes();
+    said.want(mine.me, asset, amount.low());
+    state.set(AGENT_KEY, &st)?;
+    Ok(said)
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+    let mut s = state.get::<AgentState>(AGENT_KEY)?.ok_or(MALFORMED)?;
     let mut said = yes();
 
-    let (wish, mut s) = match (wish, existing) {
-        (
-            Wish::Begin {
-                agent, asset, owner, amount, epoch_ms, max_per_tx, verifiers, longest_task_ms, compute_providers,
-                max_epoch_drawdown, min_runway_reserve, max_compute_per_epoch,
-            },
-            None,
-        ) => {
-            if !q.speaks(&owner, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            let constitution = AgentConstitution { epoch_ms, max_per_tx, longest_task_ms, max_epoch_drawdown, min_runway_reserve, max_compute_per_epoch };
-            if !amount.is_u128() || !constitution.fits() || named_twice(&compute_providers) || named_twice(&verifiers) {
-                return Err(MALFORMED);
-            }
-            let st = AgentState {
-                held: amount, agent, asset, epoch: epoch_of(epoch_ms, q.at_ms), owner, tasks: 0, frozen: false, verifiers,
-                encumbered: Amount::ZERO, compute_spent: Amount::ZERO, constitution, economic_spent: Amount::ZERO, compute_providers,
-            };
-            said.want(mine.me, asset, amount.low());
-            said.agrees = Agrees::Deal {};
-            state.set(AGENT_KEY, &st)?;
-            return Ok(said);
-        }
-        (Wish::Begin { .. }, Some(_)) => return Err(THERE_ALREADY),
-        (_, None) => return Err(MALFORMED),
-        (wish, Some(s)) => (wish, s),
-    };
-
     match wish {
-        Wish::Begin { .. } => return Err(THERE_ALREADY),
         Wish::Fund { amount } => {
             if amount == Amount::ZERO || !amount.is_u128() {
                 return Err(MALFORMED);

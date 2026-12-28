@@ -113,9 +113,9 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       let got := if side = 0 then s.assetB.asset else s.assetA.asset
       (encodeSwapWish s.meKey side brings least).map fun input =>
         let ask : Ask := {
-          thing := some s.poolId,
+          at_ := s.poolId,
           program := s.poolProgram,
-          input := input,
+          input := some input,
           fuel := s.work + input.size,
           pays := [⟨got, some s.meKey⟩],
           lays := 0,
@@ -137,9 +137,9 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       let ticket := s.waitDays.map fun _ => once
       (encodeLeaveWish s.meKey shares ticket).map fun input =>
         let ask : Ask := {
-          thing := some s.poolId,
+          at_ := s.poolId,
           program := s.poolProgram,
-          input := input,
+          input := some input,
           fuel := s.work + input.size,
           pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
           lays := 0,
@@ -158,9 +158,9 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .collect =>
     s.waiting.bind fun w => (encodeCollectWish w.ticket).map fun input =>
       let ask : Ask := {
-        thing := some s.poolId,
+        at_ := s.poolId,
         program := s.poolProgram,
-        input := input,
+        input := some input,
         fuel := s.work + input.size,
         pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
         lays := 0,

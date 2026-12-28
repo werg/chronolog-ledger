@@ -44,7 +44,7 @@ import {
   signTeeComputeAttestation,
   verdictFromFingerprintAudit,
   type ProviderOffer,
-  type Thing,
+  type Contract,
 } from '@chronolog-ledger/kit'
 import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import {
@@ -189,10 +189,10 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     asks: [vaultAsk],
     takes: [{ from: { owner: D1, resourceId: usd.resourceId }, amount: 20_000n, to: vaultAsk, by: D1 }],
   })
-  const humanVault: Thing = { thing: vaultId!, program: accountProg.id }
+  const humanVault: Contract = { at: vaultId!, program: accountProg.id }
 
   const agentConstitution = {
-    owner: humanVault.thing,
+    owner: humanVault.at,
     agent: AG,
     asset: usd.resourceId,
     computeProviders: [PA],
@@ -216,7 +216,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     ...agentConstitution,
     by: { accounts: [acting(humanVault, { signers: [D1, D2] })] },
   }))
-  const agentTreasury: Thing = { thing: agentId!, program: agentProg.id }
+  const agentTreasury: Contract = { at: agentId!, program: agentProg.id }
   ledger.apply(fundAgent(agentTreasury, usd.resourceId, acting(humanVault, { signers: [D1, D2] }), 5_000n))
 
   // -------------------------------------------------------------------------
@@ -233,12 +233,12 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     maxFingerprintFails: 2n,
   }
   const [marketId] = ledger.apply(newComputeMarket(computeProg.id, computeCfg, AUD))
-  const computeMarket: Thing = { thing: marketId!, program: computeProg.id }
+  const computeMarket: Contract = { at: marketId!, program: computeProg.id }
 
   const readProvider = (who: Uint8Array): ComputeProvider =>
-    ComputeProvider.decode(ledger.state.said(computeMarket.thing, providerKey(who))!)
+    ComputeProvider.decode(ledger.state.said(computeMarket.at, providerKey(who))!)
   const readJob = (jobId: Uint8Array): ComputeJob =>
-    ComputeJob.decode(ledger.state.said(computeMarket.thing, jobKey(jobId))!)
+    ComputeJob.decode(ledger.state.said(computeMarket.at, jobKey(jobId))!)
 
   const standardOffer: ProviderOffer = { longestMs: 1_000_000n, leastPer1k: 0n }
 
@@ -252,7 +252,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   // -------------------------------------------------------------------------
   const modelB = digest('frontier-closed-api-v2')
   const promptB = commitPrompt(modelB, utf8('quantization-audit-probe-prompt'), digest('salt-b'))
-  const jobB = computeJobId(computeMarket.thing, CUR, 0n)
+  const jobB = computeJobId(computeMarket.at, CUR, 0n)
 
   ledger.apply(openComputeJob(computeMarket, computeCfg, {
     buyer: CUR,
@@ -287,7 +287,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
 
   // Auditor runs MET statistical fingerprint probe -> fails -> slashes Provider B's 3_000n bond
   const auditFail1 = buildFingerprintAudit({
-    market: computeMarket.thing,
+    market: computeMarket.at,
     number: 0n,
     provider: PB,
     modelDigest: modelB,
@@ -334,7 +334,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     submitter: CH,
   }))
   const auditFail2 = buildFingerprintAudit({
-    market: computeMarket.thing,
+    market: computeMarket.at,
     number: 1n,
     provider: PB,
     modelDigest: modelB,
@@ -370,7 +370,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   // Honest Provider A passes statistical audit and completes a Tier 3 TOPLOC job on time
   const modelA = digest('open-frontier-72b-fp8')
   const auditPassA = buildFingerprintAudit({
-    market: computeMarket.thing,
+    market: computeMarket.at,
     number: 0n,
     provider: PA,
     modelDigest: modelA,
@@ -387,7 +387,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     submitter: CH,
   }))
 
-  const jobAToploc = computeJobId(computeMarket.thing, CUR, 1n)
+  const jobAToploc = computeJobId(computeMarket.at, CUR, 1n)
   const promptAToploc = commitPrompt(modelA, utf8('toploc-training-eval-prompt'), digest('salt-a-toploc'))
   ledger.apply(openComputeJob(computeMarket, computeCfg, {
     buyer: CUR,
@@ -445,7 +445,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   ledger.apply(agentSpend(agentTreasury, usd.resourceId, AG, AG, 1_200n))
 
   // Agent opens & settles a verified Tier 2 `dstack` confidential inference job with Provider A
-  const jobADstack = computeJobId(computeMarket.thing, AG, 0n)
+  const jobADstack = computeJobId(computeMarket.at, AG, 0n)
   const promptADstack = commitPrompt(modelA, utf8('agent-research-synthesis-prompt'), digest('salt-a-dstack'))
   ledger.apply(openComputeJob(computeMarket, computeCfg, {
     buyer: AG,
@@ -491,9 +491,9 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     revealWindowMs: 3_600_000n,
   }
   const [hubId] = ledger.apply(newBenchmarkHub(benchmarkProg.id, benchCfg, CUR))
-  const benchmarkHub: Thing = { thing: hubId!, program: benchmarkProg.id }
+  const benchmarkHub: Contract = { at: hubId!, program: benchmarkProg.id }
   const readBench = (id: Uint8Array): BenchmarkRecord =>
-    BenchmarkRecord.decode(ledger.state.said(benchmarkHub.thing, benchKey(id))!)
+    BenchmarkRecord.decode(ledger.state.said(benchmarkHub.at, benchKey(id))!)
 
   const benchId = digest('bench-autonomous-research-v1')
   const suiteRoot = digest('private-holdout-suite-v1')
@@ -558,12 +558,12 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
 
   // 4c. Anti-MEV Commit-Reveal Uniform Batch Auction (`solver_auction.wasm`)
   const [auctionId] = ledger.apply(newSolverAuction(auctionProg.id, SEL))
-  const solverAuction: Thing = { thing: auctionId!, program: auctionProg.id }
+  const solverAuction: Contract = { at: auctionId!, program: auctionProg.id }
   const roundId = digest('gpu-credit-batch-round-1')
   const commitEndMs = ledger.now + 5_000n
   const revealEndMs = ledger.now + 10_000n
   const readRound = (): AuctionRound =>
-    AuctionRound.decode(ledger.state.said(solverAuction.thing, auctionRoundKey(roundId))!)
+    AuctionRound.decode(ledger.state.said(solverAuction.at, auctionRoundKey(roundId))!)
 
   ledger.apply(openAuctionRound(solverAuction, {
     roundId,
@@ -625,26 +625,26 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   // -------------------------------------------------------------------------
   const agentSelfKillRefused = ledger.outcome(killAgent(agentTreasury, usd.resourceId, AG, AG))
   const singleDeviceKillRefused = ledger.outcome(
-    killAgent(agentTreasury, usd.resourceId, { accounts: [acting(humanVault, { signers: [D1] })] }, humanVault.thing),
+    killAgent(agentTreasury, usd.resourceId, { accounts: [acting(humanVault, { signers: [D1] })] }, humanVault.at),
   )
 
   // 2-of-2 human owner triggers KillSwitch -> immediately freezes agent and recovers all 4_500n back to humanVault
   ledger.apply(
-    killAgent(agentTreasury, usd.resourceId, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, humanVault.thing),
+    killAgent(agentTreasury, usd.resourceId, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, humanVault.at),
   )
 
   const postKillSpendRefused = ledger.outcome(agentSpend(agentTreasury, usd.resourceId, AG, AG, 1n))
   const postKillRefillRefused = ledger.outcome(refillCompute(agentTreasury, usd.resourceId, AG, PA, 1n))
-  const finalAgentState = AgentState.decode(ledger.state.said(agentTreasury.thing, AGENT_KEY)!)
+  const finalAgentState = AgentState.decode(ledger.state.said(agentTreasury.at, AGENT_KEY)!)
 
-  // Exact global conservation across every single principal and contract thing on the ledger
+  // Exact global conservation across every single principal and contract on the ledger
   const allHolders: readonly Uint8Array[] = [
     D1, D2, AG, PA, PB, AUD, CH, CUR, SEL, RB,
-    humanVault.thing,
-    agentTreasury.thing,
-    computeMarket.thing,
-    benchmarkHub.thing,
-    solverAuction.thing,
+    humanVault.at,
+    agentTreasury.at,
+    computeMarket.at,
+    benchmarkHub.at,
+    solverAuction.at,
   ]
   const finalTotalUsd = allHolders.reduce((sum, who) => sum + ledger.balance(who, usd), 0n)
   const finalTotalTok = allHolders.reduce((sum, who) => sum + ledger.balance(who, tok), 0n)
@@ -657,8 +657,8 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     initialTotalTok: INITIAL_TOK,
     finalTotalUsd,
     finalTotalTok,
-    humanVaultFinalUsd: ledger.balance(humanVault.thing, usd),
-    agentTreasuryFinalUsd: ledger.balance(agentTreasury.thing, usd),
+    humanVaultFinalUsd: ledger.balance(humanVault.at, usd),
+    agentTreasuryFinalUsd: ledger.balance(agentTreasury.at, usd),
     agentFinalUsd: ledger.balance(AG, usd),
     agentFinalTok: ledger.balance(AG, tok),
     rivalBidderFinalTok: ledger.balance(RB, tok),

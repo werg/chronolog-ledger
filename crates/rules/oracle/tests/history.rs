@@ -62,16 +62,21 @@ impl Plan {
     }
 }
 
-fn ask_obedient(thing: Option<Id>) -> Ask {
+/// A new account under its own salt, or one that began before.
+fn ask_obedient(at: Option<Id>, salt: u8) -> Ask {
     let answer = Word { gives: vec![], keeps: vec![], wants: vec![], agrees: Agrees::No {}, relies: vec![] };
+    let program = sha256(&module("obedient"));
+    let new = at.is_none().then(|| Begins { salt: [salt; 32], input: says(&answer) });
+    let input = at.map(|_| says(&answer));
     Ask {
+        at: at.unwrap_or_else(|| account_id(&First { salt: [salt; 32], input: says(&answer), program })),
+        first: new,
+        input,
         lays: 0,
         pays: vec![],
-        input: says(&answer),
         reads: vec![],
-        thing,
         fuel: 500,
-        program: sha256(&module("obedient")),
+        program,
         brings: None,
         max_gives: None,
         for_signers: None,
@@ -111,7 +116,7 @@ impl Entry {
 const APART: u64 = 480 * 60_000;
 fn history(random: &mut Random, count: usize) -> Vec<Entry> {
     let own_hash = NOTHING_TOLD;
-    let mut things: Vec<Id> = Vec::new();
+    let mut begun: Vec<Id> = Vec::new();
     let mut lying: Vec<(Id, u64)> = Vec::new();
     (0..count)
         .map(|at| {
@@ -144,14 +149,13 @@ fn history(random: &mut Random, count: usize) -> Vec<Entry> {
                     p.pay = Some(Pay(Source::Row { id: rid }, to, take_amt, None));
                 }
                 7 => {
-                    let a = ask_obedient(None);
-                    let d = Deal { asks: vec![a.clone()], once: Once { at: who(from), id: p.once }, ..deal(from, 0) };
-                    things.push(thing_id(&d.tx_id(&own_hash), 0));
+                    let a = ask_obedient(None, begun.len() as u8 + 1);
+                    begun.push(a.at);
                     p.ask = Some(a);
                 }
-                9 if !things.is_empty() => {
-                    let t = things[random.below(things.len())];
-                    p.ask = Some(ask_obedient(Some(t)));
+                9 if !begun.is_empty() => {
+                    let t = begun[random.below(begun.len())];
+                    p.ask = Some(ask_obedient(Some(t), 0));
                 }
                 _ => p.pay = pay(from, to, amount),
             }

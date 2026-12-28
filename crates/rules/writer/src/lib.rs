@@ -166,7 +166,7 @@ fn parse_begins(payload: &[u8]) -> Read<Vec<BeginEntry>> {
 fn list_topic_rows(topic_name: &str) -> Read<Vec<(String, Vec<u8>, Vec<u8>)>> {
     let t = open_topic(topic_name);
     // What stands in a program below a contract is that program's own affair
-    if topic_name == "at/book" || topic_name.starts_with("at/book/thing/") && topic_name.split('/').count() > 4 {
+    if topic_name == "at/book" || topic_name.starts_with("at/book/state/") && topic_name.split('/').count() > 4 {
         return Ok(Vec::new());
     }
     let Some(parsed) = place(topic_name)? else {
@@ -175,7 +175,7 @@ fn list_topic_rows(topic_name: &str) -> Read<Vec<(String, Vec<u8>, Vec<u8>)>> {
     };
     let top = enc_path(&[]);
     let mut rows = Vec::new();
-    if matches!(parsed, Topic::Thing(_)) {
+    if matches!(parsed, Topic::State(_)) {
         for step in list_all(t, &top) {
             let Some(key) = key_at(Table::State, &step) else { continue };
             let p = enc_path(&row_path(Table::State, key));
@@ -230,7 +230,7 @@ fn answer(message: &[u8]) -> Read<Vec<u8>> {
             .list("adopts", &[(); 0], |_, _| {})
             .list("amounts", &[Table::Balances.name()], texts)
             .list("functions", &["admit", "run", "settle"], texts)
-            .list("below", &["book", "thing/*"], texts)
+            .list("below", &["book", "state/*"], texts)
             .encode(),
         "start" => {
             let begins = parse_begins(f.bytes("genesis")?)?;

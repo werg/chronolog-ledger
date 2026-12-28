@@ -62,11 +62,11 @@ describe('the ledger on a page log', () => {
     expect(funded.outcome).toBe('accepted')
     // Provisional at once: no wait for finality
     expect(a.status(funded.factId)).toBe('provisional')
-    expect([(await a.balances(escrow.thing)).get(usd), await a.state(escrow.thing, noteKey('document'))]).toEqual([100n, document])
+    expect([(await a.balances(escrow.at)).get(usd), await a.state(escrow.at, noteKey('document'))]).toEqual([100n, document])
     const released = await run(p.release(escrow))
     expect(released.outcome).toBe('accepted')
     // What somebody outside acts on, such as whoever sends the desk, is a row of the final state
-    const paid = { kind: 'state', thing: escrow.thing, rowKey: rightKey(ESCROW_RIGHTS.release) } as const, [row] = await a.read(paid)
+    const paid = { kind: 'state', account: escrow.at, rowKey: rightKey(ESCROW_RIGHTS.release) } as const, [row] = await a.read(paid)
     expect(Right.decode(row!)).toMatchObject({ terms: { to: p.seller.principalId }, taken: { all: 100n } })
     expect((await a.readFinal(paid)).kind).toBe('pending')
 
@@ -115,7 +115,7 @@ describe('the ledger on a page log', () => {
 
   it('comes to the same with the largest entry there can be on every device', async () => {
     const { a, b, p, run, sign, submit, settle, sync, usd, escrow } = await setup(), [from, to] = [p.buyer.principalId, p.seller.principalId], pays = (n: number) => payAll(from, Array.from({ length: n }, () => ({ to, resourceId: p.usd.resourceId, amount: 1n })))
-    const nobody = (i: number, bytes: number) => ({ thing: new Uint8Array(32).fill(i + 1), program: escrow.program, input: new Uint8Array(), brings: new Uint8Array(bytes).fill(i) })
+    const nobody = (i: number, bytes: number) => ({ at: new Uint8Array(32).fill(i + 1), program: escrow.program, input: new Uint8Array(), brings: new Uint8Array(bytes).fill(i) })
     const filled = (kilobytes: number) => sign({ ...pays(16), asks: Array.from({ length: 8 }, (_, i) => nobody(i, kilobytes * 128)) })
     const large = await filled(960), { maxFuel } = await a.terms(), { payload } = await a.entryOf(large)
     expect([payload.length > 960 * 1024, await a.bound(payload) <= maxFuel]).toEqual([true, true])
@@ -192,8 +192,8 @@ describe('one person on two devices', () => {
     const own = rules(group(1, p), { waitMs: 5_000n, helpers: group(1, friend.principalId) })
     expect(await run(a, pay({ from: p, to: newAccount(account.id, own), ...sum(100n) }))).toBe('accepted')
     // The other device finds it by whom it names
-    const [[id, itsProgram]] = await b.things({ named: p }) as unknown as [[string, string]], mine = { thing: fromHex(id), program: fromHex(itsProgram) }, by = (who: Uint8Array) => acting(mine, { signers: [who] })
-    expect([mine.program, (await b.things({ named: p, program: usd.resourceId })).size, (await b.things({ thing: mine.thing })).size]).toEqual([account.id, 0, 1])
+    const [[id, itsProgram]] = await b.contracts({ named: p }) as unknown as [[string, string]], mine = { at: fromHex(id), program: fromHex(itsProgram) }, by = (who: Uint8Array) => acting(mine, { signers: [who] })
+    expect([mine.program, (await b.contracts({ named: p, program: usd.resourceId })).size, (await b.contracts({ at: mine.at })).size]).toEqual([account.id, 0, 1])
     expect(await run(b, pay({ from: by(l), to: l, ...sum(40n) }))).toBe('no:3')
     expect(await run(a, join(mine, { signers: [p] }, { who: l, weight: 1n }))).toBe('accepted')
     expect(await run(b, pay({ from: by(l), to: l, ...sum(40n) }))).toBe('accepted')
@@ -201,13 +201,13 @@ describe('one person on two devices', () => {
     expect(await run(a, decide(mine, { signers: [p] }, { rights: [right(LIMIT, usd.resourceId, l, { total: 10n })] }))).toBe('accepted')
     const draw = () => pay({ from: byRight(mine, { signers: [l] }, usd.resourceId, LIMIT), to: l, ...sum(5n) })
     expect(await run(b, draw())).toBe('accepted')
-    expect(Right.decode((await b.state(mine.thing, rightKey(LIMIT)))!)).toMatchObject({ taken: { all: 5n }, terms: { total: 10n } })
+    expect(Right.decode((await b.state(mine.at, rightKey(LIMIT)))!)).toMatchObject({ taken: { all: 5n }, terms: { total: 10n } })
     expect(await run(b, decide(mine, { signers: [l] }, { revokes: [LIMIT] }))).toBe('accepted')
-    expect([await a.state(mine.thing, rightKey(LIMIT)), await run(b, draw())]).toEqual([null, 'no:6'])
+    expect([await a.state(mine.at, rightKey(LIMIT)), await run(b, draw())]).toEqual([null, 'no:6'])
     clock.t += 10
     expect(await run(b, change(mine, { signers: [l, friend.principalId] }, rules(group(1, l))))).toBe('accepted')
     expect(await run(a, pay({ from: by(p), to: p, ...sum(40n) }))).toBe('no:3')
-    expect(await a.balances(mine.thing)).toEqual(await b.balances(mine.thing))
+    expect(await a.balances(mine.at)).toEqual(await b.balances(mine.at))
     expect(root(b)).toBe(root(a))
   }, 30_000)
 })
@@ -218,7 +218,7 @@ describe('a ledger that a log binds', () => {
     for (const l of [a, b]) {
       expect([l.binding, await l.refusal()]).toEqual([null, 'LEDGER_UNBOUND'])
       await expect(l.read({ kind: 'limits' })).rejects.toMatchObject({ code: 'LEDGER_UNBOUND' })
-      await expect(l.things()).rejects.toMatchObject({ code: 'LEDGER_UNBOUND' })
+      await expect(l.contracts()).rejects.toMatchObject({ code: 'LEDGER_UNBOUND' })
     }
     expect(ref.logId).toEqual(fromHex(a.session.logId))
     await expect(sign({ signers: [alice.principalId] }).then(entry => submit(a, entry))).rejects.toMatchObject({ code: 'LEDGER_UNBOUND' })

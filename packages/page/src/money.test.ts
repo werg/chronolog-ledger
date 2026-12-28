@@ -8,7 +8,7 @@ import { MemoryBytesStore, putBlobDag } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
-import { Deal, fromHex, mldsa65PublicKeyFromSeedSync, principalId, sha256, thingId, toHex, utf8 } from '@chronolog-ledger/core'
+import { Deal, fromHex, mldsa65PublicKeyFromSeedSync, principalId, sha256, Told, toHex, utf8 } from '@chronolog-ledger/core'
 import { acting, byRight, decide, draw, drawUp, group, idOf, newAccount, newOnce, pay, right, rules, signDrawn, type IntentPlan } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerPrograms } from '@chronolog-ledger/runtime'
 import { makeApp, type AppMade, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
@@ -23,6 +23,7 @@ import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 import { programNames } from './build.js'
 import { currencyOf, ofMoney, type Members } from './money.js'
+import { purseOf } from './app.js'
 
 /** As the package has them: with the names of the programs put in. */
 let moneyWorld: typeof import('./tendriller/money.js').moneyWorld, window: string
@@ -170,17 +171,21 @@ it('pays small amounts without the passkey, up to so much a day, and never more'
     return { name, outcome: (await x.ledger.submit(entry, { commandId, keys: [x.identity.publicKey], approved: name })).outcome }
   }
 
-  // Bea begins an account for Ada, of just the kind that the app makes, with a right in it for her own device. Ada's app doesn't take it for hers, so no money goes there
+  // Bea begins an account for Ada, of just the kind that the app makes, with a right in it for her own device. It is another account than the one that Ada's app
+  // puts money into, since an account's id says what it began with, and nobody can begin that one with anything else
   const daily = { period: { ms: BigInt(DAY), amount: 2000n }, untilMs: BigInt((Math.floor(Date.now() / DAY) + 30) * DAY) }
-  const trap = await alone(b, { asks: [newAccount(account.id, rules(group(1, a.who)), { rights: [right(sha256(utf8('trap')), asset, beas, daily)] })], signers: [beas] }, 'trap')
-  expect(trap.outcome).toBe('accepted')
+  const hers = purseOf(fromHex(a.app.session.logId), account.id, a.who)
+  const trap = newAccount(account.id, rules(group(1, a.who)), { rights: [right(sha256(utf8('trap')), asset, beas, daily)], salt: hers.first!.salt })
+  expect(trap.at).not.toEqual(hers.at)
+  expect((await alone(b, { asks: [{ ...trap, at: hers.at }], signers: [beas] }, 'forged')).outcome).toBe('ask:malformed')
+  expect((await alone(b, { asks: [trap], signers: [beas] }, 'trap')).outcome).toBe('accepted')
   await sync()
 
   await a.click('Set a daily limit'); await a.type('A day', '20'); await a.type('Put in', '50'); await a.click('Go on')
   expect(await a.yes()).toEqual(['Pay without your passkey, up to a limit', 'This device can pay each day', '20.00 points', 'You put in for that', '50.00 points', 'For so many days', '30', 'Allow it'])
   await a.approve()
   await a.sees('Done'); await a.click('OK'); await a.sees('Without your passkey: 50.00 points'); await a.sees('This device: 20.00 points a day'); await a.sees('20.00 points left today')
-  expect((await a.ledger.balances(thingId(trap.name, 0))).size).toBe(0)
+  expect((await a.ledger.balances(trap.at)).size).toBe(0)
 
   const pays = async (much: string, how: string) => { const words = `Pay ${much} points to Bea (directory)`; await a.sees('Bea'); await a.click('Bea'); await a.sees('How much?'); await a.type('Amount', much); await a.sees(how); await a.click(words) }
   const [AT_ONCE, ASKED] = ['This goes out at once.', 'Your passkey is asked for this.']
@@ -195,10 +200,9 @@ it('pays small amounts without the passkey, up to so much a day, and never more'
   await a.sees('Done'); await a.click('OK'); await a.sees('5.00 points left today')
 
   // The device's key around the app: no more than that goes out today, and nothing of the passkey's balance
-  const mine = [...await a.ledger.things({ program: account.id, named: adas })].map(([thing]) => fromHex(thing))
-  expect(mine).toHaveLength(1)
-  const at = { thing: mine[0]!, program: account.id }, [id] = [...(await a.ledger.stateOf(at.thing)).keys()].filter(key => key.startsWith(toHex(utf8('right/')))).map(key => fromHex(key.slice(12)))
-  const draws = (amount: bigint) => pay({ from: byRight(at, { signers: [adas] }, asset, id!), to: b.who, ...sum(amount) })
+  expect([...await a.ledger.contracts({ program: account.id, named: adas })].map(([at]) => at)).toEqual([toHex(hers.at)])
+  const purse = { at: hers.at, program: account.id }, [id] = [...(await a.ledger.stateOf(purse.at)).keys()].filter(key => key.startsWith(toHex(utf8('right/')))).map(key => fromHex(key.slice(12)))
+  const draws = (amount: bigint) => pay({ from: byRight(purse, { signers: [adas] }, asset, id!), to: b.who, ...sum(amount) })
   expect((await alone(a, draws(501n), 'more')).outcome).toBe('no:5')
   expect((await alone(a, { takes: [{ from: { owner: a.who, resourceId: asset }, amount: 1n, to: b.who, by: adas }] }, 'theirs')).outcome).toBe('intent:no_say')
   expect((await alone(a, draws(100n), 'fits')).outcome).toBe('accepted')
@@ -310,7 +314,7 @@ it('signs for the ledger alone, and each command has the words of its own rules'
 })
 
 it('writes for a daily limit just the bytes that the kit makes', () => {
-  const guard = new CommandGuard(lean), key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n)), [me, bea, asset, thing, old, other, program, device] = [1, 2, 4, 5, 6, 7, 8, 9].map(key) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array]
+  const guard = new CommandGuard(lean), key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n)), [me, bea, asset, old, other, program, device] = [1, 2, 4, 6, 7, 8, 9].map(key) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array]
   const who = (n: number, name: string, has: number) => ({ key: hex(n), id: hex(n), name, source: ['directory'], has, final: has }), has = 8000, today = 20_000
   const mine = { id: hex(6), key: hex(6), each: 5000, left: 5000, here: true, live: true, until_: 'day' }, another = { ...mine, id: hex(7), key: hex(7), here: false }
   const known = (purse: unknown): Known => ({ me: 'ada', state: { ledger: { pay: { me: who(1, 'Ada', 10_000), others: [who(2, 'Bea', 0)], currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, dispute: null, change: null }, device: hex(9), program: hex(8), work: 760, today, purse },
@@ -323,11 +327,15 @@ it('writes for a daily limit just the bytes that the kit makes', () => {
     if (go.go !== 'send') throw new Error(JSON.stringify(go))
     return toHex(go.sign(once)!)
   }
-  const at = { thing, program }, signers = [me], sum = (amount: number) => ({ resourceId: asset, amount: BigInt(amount) }), full = { thing: hex(5), has, rights: [another, mine] }
+  // Their purse, whose id follows from the log and their passkey. Until it has begun, the plan that first speaks for it begins it
+  const first = purseOf(key(3), program, me), at = { at: first.at, program }, signers = [me], sum = (amount: number) => ({ resourceId: asset, amount: BigInt(amount) })
+  const full = { begun: true, has, rights: [another, mine] }, waiting = { begun: false, has, rights: [] }
   const daily = (once: Uint8Array, each: number, days: number) => right(once, asset, device, { period: { ms: BigInt(DAY), amount: BigInt(each) }, untilMs: BigInt((today + days) * DAY) })
-  const into = (amount: number) => [{ from: { owner: me, resourceId: asset }, amount: BigInt(amount), to: thing, by: me }]
+  const into = (amount: number) => [{ from: { owner: me, resourceId: asset }, amount: BigInt(amount), to: at.at, by: me }]
   const cases: readonly (readonly [purse: unknown, command: unknown, plan: (once: Uint8Array) => IntentPlan])[] = [
-    [null, ['allow', 6000, 2000, 30], once => pay({ from: me, to: newAccount(program, rules(group(1, me)), { rights: [daily(once, 2000, 30)] }), ...sum(6000) })],
+    [null, ['allow', 6000, 2000, 30], once => ({ ...decide(first, { signers }, { rights: [daily(once, 2000, 30)] }), takes: into(6000) })],
+    [waiting, ['allow', 100, 3000, 7], once => ({ ...decide(first, { signers }, { rights: [daily(once, 3000, 7)] }), takes: into(100) })],
+    [waiting, ['back'], () => pay({ from: acting(first, { signers }), to: me, ...sum(has) })],
     [full, ['allow', 100, 3000, 7], once => ({ ...decide(at, { signers }, { rights: [daily(once, 3000, 7)], revokes: [old] }), takes: into(100) })],
     [{ ...full, rights: [another] }, ['allow', 0, 3000, 7], once => decide(at, { signers }, { rights: [daily(once, 3000, 7)] })],
     [full, ['stop', hex(7)], () => decide(at, { signers }, { revokes: [other] })],
@@ -337,5 +345,5 @@ it('writes for a daily limit just the bytes that the kit makes', () => {
     [full, ['pay', { to: hex(2), much: 5001 }], () => pay({ from: me, to: bea, ...sum(5001) })],
   ]
   for (const once of [newOnce(2), key(255)]) for (const [purse, command, plan] of cases)
-    expect(made(purse, command, once), JSON.stringify(command)).toBe(toHex(Deal.encode(drawUp({ logId: key(3), domainId: 'ledger', author: me }, { ...plan(once), once: { id: once } }, ({ input }) => ({ fuel: 760 + input.length, uses: [], signers: [] })).deal)))
+    expect(made(purse, command, once), JSON.stringify(command)).toBe(toHex(Deal.encode(drawUp({ logId: key(3), domainId: 'ledger', author: me }, { ...plan(once), once: { id: once } }, ({ input }) => { const told = Told.decode(input); return { fuel: 760 + (told.first?.length ?? 0) + (told.input?.length ?? 0), uses: [], signers: [] } }).deal)))
 })

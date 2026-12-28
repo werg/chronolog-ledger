@@ -31,7 +31,7 @@ def bookOpens (c : BatchContext) (s : LedgerState) (tx : BookTx) : Result Prepar
   require (wellFormed d tx.signatures) "intent:malformed_inputs"
   checkRowShapes d
   checkAskShapes d
-  require (onlySayers d id) "intent:no_say"
+  require (onlySayers d) "intent:no_say"
   let brings ← resolveBrings d.asks tx.brings
   require (¬s.done d.once) "once:done"
   .ok ⟨id, plan, tx.own, brings, bookTopicsOf d id⟩

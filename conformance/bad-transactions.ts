@@ -52,10 +52,10 @@ function deals(): Scenario[] {
   ]
 }
 
-// ---- Things ----
-function things(): Scenario[] {
+// ---- Contracts ----
+function contracts(): Scenario[] {
   const all = ids('thing', 16), keys = times(16, i => Uint8Array.from([...new Uint8Array(63).fill(7), i])), money = times(4, i => coin(alice, 'money ' + i)), full = new Uint8Array(4096).fill(9)
-  const s = new Scenario('things', { assets: money, things: all.map(thing => ({ thing, program: obedient.id, state: keys.slice(0, 4).map(key => [key, full] as const) })), accounts: all.flatMap(t => money.map(m => has(t, m, 100n))) })
+  const s = new Scenario('contracts', { assets: money, standing: all.map(at => ({ at, program: obedient.id, state: keys.slice(0, 4).map(key => [key, full] as const) })), accounts: all.flatMap(t => money.map(m => has(t, m, 100n))) })
   const at = branched(s), some = (n: number) => all.slice(0, n), reads = (i: number) => keys.slice(0, 4).map(key => ({ at: all[(i + 1) % 16]!, key })), keeps: Keeps = keys.slice(0, 4).map(key => [key, full.slice(0, 4000)]), long = new Uint8Array(16 << 10), statement = (n: number) => signStatement(LEDGER, fixed(n), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)
   const terms: RowTerms = { by: { kind: 'one', principalId: alice.principalId }, of: money[0]!.resourceId, per: 2n ** 127n, from: 0n, only: null, bound: true, least: 1n, until: { kind: 'day', number: 9n } }
   return [
@@ -73,7 +73,7 @@ function things(): Scenario[] {
       at(`16 asked, each shown ${parts} times ${rows} rows of ${size} bytes`, { asks: some(16).map(t => tell(t)), shown: times(parts!, i => shownRows(rows!, size!, i)) })),
     at('1,024 rows of another log for nobody', { ...nothing, shown: times(16, i => shownRows(64, 200, i)) }),
     at('16 that say nothing', { asks: some(16).map(t => tell(t, {}, { input: Uint8Array.of(0) })) }),
-    at('16 of a program that nobody has', { ...nothing, asks: times(16, () => ({ ...tell(null), program: NO_PROGRAM })) }),
+    at('16 of a program that nobody has', { ...nothing, asks: times(16, () => tell(null, {}, { program: NO_PROGRAM })) }),
     at('16 asked that each bring 60 KiB', { asks: some(16).map((t, i) => tell(t, {}, { brings: new Uint8Array(60 << 10).fill(i) })) }),
   ]
 }
@@ -82,7 +82,7 @@ function things(): Scenario[] {
 function bytes(): Scenario[] {
   const s = new Scenario('bytes', {}), MIB = 1 << 20, at = branched(s)
   const raw = (name: string, payload: Uint8Array) => { const b = s.branch(name); b.add(name, payload, 'codec:invalid_cbor@1'); return b }
-  const asking = { program: fixed(1), input: new Uint8Array(), brings: null, reads: [], pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null }
+  const asking = { program: fixed(1), first: null, input: new Uint8Array(), brings: null, reads: [], pays: [], lays: 0, fuel: 0, maxGives: null, forSigners: null }
   const long = signStatement(LEDGER, fixed(5), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, [alice])
   return [
     raw('a mebibyte that is no entry', encode(times(MIB / 9 | 0, () => 2n ** 60n)).slice(0, MIB)),
@@ -90,12 +90,12 @@ function bytes(): Scenario[] {
     at('a mebibyte of signers', nothing, { tamper: e => ({ ...e, deal: { ...e.deal, signers: close(MIB / 34 - 600 | 0) } }) }),
     at('a mebibyte of rows', nothing, b => { b.rows = close(MIB / 60 | 0).map(rowId => ({ kind: 'row', rowId })) }),
     at('a mebibyte of statements that are named', nothing, b => { b.statements = close(MIB / 34 - 600 | 0) }),
-    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 175 | 0).map(thing => ({ ...asking, thing })) }),
-    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ ...asking, thing: fixed(1), reads: close(MIB / 90 | 0).map(key => ({ at: fixed(2), key })) }] }),
-    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ ...asking, thing: fixed(1), input: new Uint8Array(MIB - 20_000) }] }),
+    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 175 | 0).map(at => ({ ...asking, at })) }),
+    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ ...asking, at: fixed(1), reads: close(MIB / 90 | 0).map(key => ({ at: fixed(2), key })) }] }),
+    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ ...asking, at: fixed(1), input: new Uint8Array(MIB - 20_000) }] }),
     at('16 statements', { ...nothing, statements: times(16, i => signStatement(LEDGER, fixed(i), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)) }),
     at('statements of a mebibyte', { ...nothing, statements: [{ ...long, core: { ...long.core, payload: encode(new Uint8Array(MIB - 20_000)) } }] }),
   ]
 }
 
-export const badTransactions = (): Scenario[] => [...accounts(), ...deals(), ...things(), ...bytes()]
+export const badTransactions = (): Scenario[] => [...accounts(), ...deals(), ...contracts(), ...bytes()]

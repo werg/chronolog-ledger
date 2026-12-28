@@ -1,8 +1,8 @@
 //! All three layers of a ledger (rules, money book, contracts) in plain Rust on rows in memory, as Chronolog's runner and the model in Lean are compared with them.
-pub mod things;
+pub mod contracts;
 pub mod tree;
 
-use book::ask::thing_of;
+use book::ask::Told;
 use book::cbor::{decode, encode, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use book::deal::{self, BookCall, ACCEPTED};
 use book::genesis::{self, Place};
@@ -17,7 +17,7 @@ use book::work::ask_fuel;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use things::{run_contract, ContractOutcome};
+use contracts::{run_contract, ContractOutcome};
 use tree::{LedgerTopic, ProgramRow, Roots, StateRows};
 
 #[derive(Clone, Copy)]
@@ -150,7 +150,6 @@ impl Ledger {
         };
         let entry = entry?;
         let input = &entry.book_input;
-        let tx_id = input.deal.tx_id(&input.told());
 
         let state = State { log_id: &self.log_id, domain_id: &self.domain_id, tables: &self.state.book };
         let bytes = entry.payload.book.input.len();
@@ -164,14 +163,14 @@ impl Ledger {
         };
 
         // Who is asked has to be there before anybody runs
-        let asks: Vec<_> = input.deal.asks.iter().enumerate().map(|(i, ask)| (thing_of(ask, &tx_id, i), ask)).collect();
+        let asks: Vec<_> = input.deal.asks.iter().map(|ask| (ask.at, ask)).collect();
         let all = admitted.all.unwrap_or_default();
         let each: BTreeMap<String, Vec<u8>> = admitted.each.into_iter().collect();
         let absent = asks.iter().find_map(|(me, ask)| {
             let stands = self.state.programs.get(&Some(*me));
-            match &ask.thing {
-                None if stands.is_some() => Some("program:begun"),
-                Some(_) if stands.is_none_or(|row| row.program != ask.program) => Some("program:other"),
+            match &ask.first {
+                Some(_) if stands.is_some() => Some("program:begun"),
+                None if stands.is_none_or(|row| row.program != ask.program) => Some("program:other"),
                 _ if !self.modules.contains_key(&ask.program) => Some("program:none"),
                 _ => None,
             }
@@ -179,11 +178,11 @@ impl Ledger {
         let mut below = Vec::new();
         let mut kept = Vec::new();
         for (me, ask) in &asks {
-            let topic = Topic::Thing(*me).name();
+            let topic = Topic::State(*me).name();
             let mine = each.get(&topic).cloned().unwrap_or_default();
             let came = match absent {
                 Some(code) => ContractOutcome::Refused { code: code.into() },
-                None => run_contract(&self.modules[&ask.program], &ask.program, &self.log_id, &self.domain_id, at_ms, &fact_id, &ask.input, shown, &all, &mine, ask_fuel(ask.fuel, bytes, input.deal.shows), self.kept_by(me), host.verdict),
+                None => run_contract(&self.modules[&ask.program], &ask.program, &self.log_id, &self.domain_id, at_ms, &fact_id, &encode(&Told { first: ask.first.as_ref().map(|f| f.input.clone()), input: ask.input.clone() }), shown, &all, &mine, ask_fuel(ask.fuel, bytes, input.deal.shows), self.kept_by(me), host.verdict),
             };
             let said = match came {
                 ContractOutcome::Accepted { up, rows } => {
@@ -215,16 +214,16 @@ impl Ledger {
         for (me, rows) in kept {
             let was = self.kept_by(&me);
             for key in was.keys().filter(|key| !rows.contains_key(*key)) {
-                self.state.book.remove(&(Topic::Thing(me), Table::State, key.clone()));
+                self.state.book.remove(&(Topic::State(me), Table::State, key.clone()));
                 ran.found.wrote.push((me, key.clone(), None));
             }
             for (key, row) in rows.into_iter().filter(|(key, row)| was.get(key) != Some(row)) {
                 ran.found.wrote.push((me, key.clone(), Some(row.clone())));
-                self.state.book.insert((Topic::Thing(me), Table::State, key), row);
+                self.state.book.insert((Topic::State(me), Table::State, key), row);
             }
-            dirty.insert(LedgerTopic::Book(Topic::Thing(me)));
+            dirty.insert(LedgerTopic::Book(Topic::State(me)));
         }
-        for (me, ask) in asks.iter().filter(|(_, ask)| ask.thing.is_none()) {
+        for (me, ask) in asks.iter().filter(|(_, ask)| ask.first.is_some()) {
             self.state.programs.insert(Some(*me), ProgramRow { config: [].into(), notice: book_config.notice_ms, program: ask.program });
         }
         for (id, row) in frozen {
@@ -240,8 +239,8 @@ impl Ledger {
 
     /// What a contract keeps in its own topic.
     fn kept_by(&self, me: &Id) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        let from = (Topic::Thing(*me), Table::State, Vec::new());
-        self.state.book.range(from..).take_while(|((topic, table, _), _)| *topic == Topic::Thing(*me) && *table == Table::State).map(|((.., key), row)| (key.clone(), row.clone())).collect()
+        let from = (Topic::State(*me), Table::State, Vec::new());
+        self.state.book.range(from..).take_while(|((topic, table, _), _)| *topic == Topic::State(*me) && *table == Table::State).map(|((.., key), row)| (key.clone(), row.clone())).collect()
     }
 
     fn apply_book_writes(&mut self, writes: Writes, dirty: &mut BTreeSet<LedgerTopic>) {
@@ -281,10 +280,10 @@ fn uses_of(OpenEntry { own, book_input: input, payload, .. }: &OpenEntry, config
     // Each layer comes after all that the one above it uses, as Chronolog's runner has it
     let mut uses: BTreeMap<String, (String, u64)> = freezing::topic_uses(own, input).into_iter().map(|(id, how)| (freezing::topic_name(&id), (how.into(), 0))).collect();
     // A deal that the book can't take asks nobody
-    if let Some((tx, of_book, _)) = deal::check_bounds(input, payload.book.input.len(), config).filter(|_| book::ask::asks_once(&input.deal)) {
+    if let Some((_, of_book, _)) = deal::check_bounds(input, payload.book.input.len(), config).filter(|_| book::ask::asks_once(&input.deal)) {
         uses.extend(of_book.told().map(|t| (format!("book/{}", t.name), (t.how.to_string(), 1 + t.turn))));
         let after = 2 + of_book.told().map(|t| t.turn).max().unwrap_or(0);
-        uses.extend(input.deal.asks.iter().enumerate().map(|(i, ask)| (format!("book/{}", Topic::Thing(thing_of(ask, &tx, i)).name()), ("write".into(), after))));
+        uses.extend(input.deal.asks.iter().map(|ask| (format!("book/{}", Topic::State(ask.at).name()), ("write".into(), after))));
     }
     uses.into_iter().map(|(name, (how, turn))| (name, how, turn)).collect()
 }
@@ -311,7 +310,7 @@ impl StateRows {
         let (At { topic, table, key }, row) = (at(r)?, r.bytes()?.to_vec());
         match (topic, &*table) {
             (LedgerTopic::TheBook, "program") => drop(self.programs.insert(None, decode(&row)?)),
-            (LedgerTopic::Book(Topic::Thing(id)), "program") => drop(self.programs.insert(Some(id), decode(&row)?)),
+            (LedgerTopic::Book(Topic::State(id)), "program") => drop(self.programs.insert(Some(id), decode(&row)?)),
             (LedgerTopic::Frozen(id), "frozen") => drop(self.frozen.insert(id, row)),
             (LedgerTopic::Book(topic), table) => drop(self.book.insert((topic, Table::read(table).ok_or(Malformed)?, key), row)),
             _ => return Err(Malformed),
@@ -321,7 +320,7 @@ impl StateRows {
     fn give(&self, At { topic, table, key }: At) -> Option<Vec<u8>> {
         match (topic, &*table) {
             (LedgerTopic::TheBook, "program") => self.programs.get(&None).map(encode),
-            (LedgerTopic::Book(Topic::Thing(id)), "program") => self.programs.get(&Some(id)).map(encode),
+            (LedgerTopic::Book(Topic::State(id)), "program") => self.programs.get(&Some(id)).map(encode),
             (LedgerTopic::Frozen(id), "frozen") => self.frozen.get(&id).cloned(),
             (LedgerTopic::Book(topic), table) => self.book.get(&(topic, Table::read(table)?, key)).cloned(),
             _ => None,
@@ -448,15 +447,9 @@ fn answer_genesis(raw: &[u8]) -> Option<String> {
         Ok((Place { log_id: Cbor::read(r)?, domain_id: Cbor::read(r)?, creator: Cbor::read(r)? }, Cbor::read(r)?, Cbor::read(r)?))
     }).ok()?;
     let row: ProgramRow = decode(&row).ok()?;
-    match genesis::start(&place, &BookConfig::of(&row.config).ok()?, &raw) {
-        Ok(started) => {
-            let mut state = StateRows { book: started.rows, programs: BTreeMap::from([(None, row)]), ..StateRows::default() };
-            for b in started.begins {
-                let Some(Topic::Thing(id)) = Topic::read(&b.topic) else { return None };
-                state.programs.insert(Some(id), ProgramRow { config: b.config.into(), notice: b.notice, program: b.program });
-                let kept: genesis::ContractGenesis = decode(&b.genesis).ok()?;
-                state.book.extend(kept.rows.into_iter().map(|r| ((Topic::Thing(id), Table::State, r.key.to_vec()), r.value.to_vec())));
-            }
+    match genesis::start(&place, &raw) {
+        Ok(rows) => {
+            let state = StateRows { book: rows, programs: BTreeMap::from([(None, row)]), ..StateRows::default() };
             let roots = Roots::of(&place.domain_id, &state);
             Some(format!("{{\"code\":\"{ACCEPTED}\",\"root\":\"{}\",\"bookRoot\":\"{}\"}}", hex(&roots.root()), hex(&roots.book_root())))
         }

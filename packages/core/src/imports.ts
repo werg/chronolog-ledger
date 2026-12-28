@@ -52,7 +52,7 @@ export const ShownPart = record({
 })
 export type ShownPart = Of<typeof ShownPart>
 
-/** How many bytes a transaction shows: as many as each thing that is asked is given of it. It names at least so many (`Deal.shows`). */
+/** How many bytes a transaction shows: as many as each program that is asked is given of it. It names at least so many (`Deal.shows`). */
 export const shownSize = (parts: readonly ShownPart[]): number => parts.length === 0 ? 0 : list(ShownPart).encode([...parts]).length
 
 const toStepKey = (step: Step): Of<typeof StepKey> => {
@@ -81,12 +81,12 @@ export const branchRowPath = ([own, table, key]: RowKey): Path => {
   if (table === 'state') return [...prefix, key]
   return ['definitions', 'rows', 'supply'].includes(table) ? [...prefix, table] : [...prefix, table, key]
 }
-/** The same of a row of a thing's state. */
-export const stateRowPath = (domain: string, thing: Bytes32, rowKey: Uint8Array): Path => treeRowPath(domain, stateKey(thing, rowKey))
-/** Which row of a thing's state a path like that names, whatever ledger it is of. */
+/** The same of a row of an account's state. */
+export const stateRowPath = (domain: string, at: Bytes32, rowKey: Uint8Array): Path => treeRowPath(domain, stateKey(at, rowKey))
+/** Which row of an account's state a path like that names, whatever ledger it is of. */
 export function stateRowOf(path: Path): { readonly at: Bytes32; readonly key: Uint8Array } | null {
   const [book, kind, id, end, key] = path.slice(-5)
-  return book === 'book' && kind === 'thing' && typeof id === 'string' && end === '' && key instanceof Uint8Array ? { at: fromHex(id), key } : null
+  return book === 'book' && kind === 'state' && typeof id === 'string' && end === '' && key instanceof Uint8Array ? { at: fromHex(id), key } : null
 }
 /** The same of what an account has of an asset. */
 export const balanceRowPath = (domain: string, principal: Bytes32, resourceId: Bytes32): Path => treeRowPath(domain, balanceKey(principal, resourceId))

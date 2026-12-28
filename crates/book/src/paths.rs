@@ -50,7 +50,7 @@ pub fn value(table: Table, row: &[u8]) -> Vec<u8> {
 pub fn named_row_path(name: &str) -> Vec<Vec<u8>> {
     Vec::from([[&[TEXT][..], name.as_bytes()].concat()])
 }
-/// Path steps for a raw byte key directly at the top of a contract topic (`thing/<id>`).
+/// Path steps for a raw byte key directly at the top of a contract topic (`state/<id>`).
 pub fn contract_key_path(key: &[u8]) -> Vec<Vec<u8>> {
     Vec::from([[&[BYTES][..], key].concat()])
 }

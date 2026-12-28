@@ -31,7 +31,7 @@ describe('a ledger that is checked', () => {
     expect([w.has(P), w.stands.throughMs]).toEqual([1_000n, through])
     expect(asAPrice(w.home, payExit(w.vault, w.v, name(1), B, exit), bob, w.usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
     w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
-    expect([w.has(B), w.has(w.vault.thing), w.has(w.watch.thing)]).toEqual([1_100n, 200n, 0n])
+    expect([w.has(B), w.has(w.vault.at), w.has(w.watch.at)]).toEqual([1_100n, 200n, 0n])
     expect(w.code(payExit(w.vault, w.v, name(1), B, exit))).toBe('no:2')
   })
   it('answers for any step, and gets half of what whoever asked put up', () => {
@@ -48,14 +48,14 @@ describe('a ledger that is checked', () => {
     expect([w.has(P), w.has(A), w.posted(1).open]).toEqual([900n + count * FEE, 700n - 2n * count * FEE, 0n])
     w.wait(2n * DAY + 1n)
     w.home.apply(w.stand(1))
-    expect(w.has(w.watch.thing)).toBe(0n)
+    expect(w.has(w.watch.at)).toBe(0n)
   })
   it('can be shown steps that begin what was not there: an account, a row, a contract', () => {
     const w = new World(), some = (amount: bigint) => ({ resourceId: w.claim.resourceId, amount }), nobody = name(77)
     w.away.apply(pay({ from: B, to: nobody, ...some(1n) }))
     w.away.apply(sell({ from: B, sum: some(2n), price: some(3n), until: untilDay(200n * DAY) }))
     const [at] = w.away.apply(pay({ from: B, to: newAccount(account.id, rules(group(1, A, B))), ...some(4n) }))
-    w.away.apply(pay({ from: acting({ thing: at!, program: account.id }, { signers: [A] }), to: nobody, ...some(1n) }))
+    w.away.apply(pay({ from: acting({ at: at!, program: account.id }, { signers: [A] }), to: nobody, ...some(1n) }))
     w.home.apply(w.post(1))
     const { count } = w.posted(1).claim
     for (let i = count - 4n; i < count; i++) {
@@ -84,8 +84,8 @@ describe('a ledger that is checked', () => {
     const before = [A, P].map(who => w.has(who)), all = w.home.state.supply.values().next().value!.circulating
     w.home.apply(w.strike(1, 1))
     expect([A, P].map((who, i) => w.has(who) - before[i]!)).toEqual([BOND + 2n * FEE, 0n])
-    expect([w.has(w.watch.thing), all - w.home.state.supply.values().next().value!.circulating]).toEqual([0n, BOND])
-    expect(w.home.state.said(w.watch.thing, postKey(name(1)))).toBe(null)
+    expect([w.has(w.watch.at), all - w.home.state.supply.values().next().value!.circulating]).toEqual([0n, BOND])
+    expect(w.home.state.said(w.watch.at, postKey(name(1)))).toBe(null)
     expect(w.code(payExit(w.vault, w.v, name(1), B, w.shows([w.exitKey(1)], state, claim.throughMs)))).toBe(NOT_KNOWN)
   })
   it('gives everybody another whole round once its steps had to be shown', () => {
@@ -173,7 +173,7 @@ describe('a ledger that is checked', () => {
     expect(w.code(w.stand(2))).toBe(NOT_KNOWN)
     expect(w.code(withdraw(w.watch, w.w, name(2), w.posted(2), { signers: [A] }))).toBe('no:7')
     w.home.apply(withdraw(w.watch, w.w, name(2), w.posted(2), { signers: [P] }))
-    expect([w.has(P), w.has(w.watch.thing)]).toEqual([1_000n - 2n * BOND, 0n])
+    expect([w.has(P), w.has(w.watch.at)]).toEqual([1_000n - 2n * BOND, 0n])
     // With both sound, one after the other
     w.home.apply(w.post(3, { ...w.history.claim(0, middle, w.away.now) }))
     w.home.apply(w.post(4, w.claimed(middle), { after: 3 }))
@@ -215,6 +215,6 @@ describe('a ledger that is checked', () => {
     w.home.apply(takeClaim(w.vault, w.v, B, B, { signers: [B] }, w.shows([balanceKey(B, w.claim.resourceId)])))
     w.home.apply(payExit(w.vault, w.v, name(1), B, w.shows([w.exitKey(1)])))
     w.home.apply(returnDeposit(w.vault, w.v, name(2), d, w.shows([w.enteredKey(2)])))
-    expect([w.has(A), w.has(B), w.has(w.vault.thing)]).toEqual([700n, 1_300n, 0n])
+    expect([w.has(A), w.has(B), w.has(w.vault.at)]).toEqual([700n, 1_300n, 0n])
   })
 })

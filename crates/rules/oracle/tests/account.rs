@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 
-use contract::account::{Group, Member, NewRight, OpenBody, Period, Rules, Terms, Wish};
+use contract::account::{Group, Member, NewRight, OpenBody, Opening, Period, Rules, Terms, Wish};
 
 const CAROL: u8 = 3;
 const DAN: u8 = 4;
@@ -36,35 +36,32 @@ impl Accounts {
         signers.sort();
         Deal { signers, ..deal(by[0], self.once) }
     }
-    fn ask(&self, thing: Option<Id>, wish: &Wish, pays: &[Id]) -> Ask {
+    fn ask(&self, at: Id, wish: &Wish, pays: &[Id]) -> Ask {
         let pays: Vec<(Id, Option<Id>)> = pays.iter().map(|to| (gold(), Some(*to))).collect();
-        Ask { fuel: 500, ..ask(thing, &self.program, wish, &pays) }
+        Ask { fuel: 500, ..ask(at, &self.program, wish, &pays) }
     }
     /// An account with 1,000 gold from Alice.
     fn begin(&mut self, rules: Rules, rights: Vec<NewRight>) -> Id {
-        let body = Deal {
-            rows: vec![free(who(ALICE), gold())],
-            takes: vec![take(who(ALICE), 0, 1_000, Goes::Ask { index: 0 })],
-            asks: vec![self.ask(None, &Wish::Begin { notes: vec![], rules, rights }, &[])],
-            ..self.plan(&[ALICE])
-        };
-        let id = thing_id(&body.tx_id(&NOTHING_TOLD), 0);
+        let opening = encode(&Opening { notes: vec![], rules, rights });
+        let ask = Ask { fuel: 500, ..begins(&self.program, self.once + 1, opening, &[]) };
+        let id = ask.at;
+        let body = Deal { rows: vec![free(who(ALICE), gold())], takes: vec![take(who(ALICE), 0, 1_000, Goes::One { id })], asks: vec![ask], ..self.plan(&[ALICE]) };
         assert_eq!(self.l.step_by(&[ALICE], body), "accepted");
         id
     }
-    fn wish(&mut self, by: &[u8], thing: Id, wish: &Wish) -> String {
-        let body = Deal { asks: vec![self.ask(Some(thing), wish, &[])], ..self.plan(by) };
+    fn wish(&mut self, by: &[u8], at: Id, wish: &Wish) -> String {
+        let body = Deal { asks: vec![self.ask(at, wish, &[])], ..self.plan(by) };
         self.l.step_by(by, body)
     }
-    fn paying(&mut self, by: &[u8], thing: Id, wish: &Wish, to: Id) -> String {
-        let body = Deal { rows: vec![free(thing, gold())], asks: vec![self.ask(Some(thing), wish, &[to])], ..self.plan(by) };
+    fn paying(&mut self, by: &[u8], at: Id, wish: &Wish, to: Id) -> String {
+        let body = Deal { rows: vec![free(at, gold())], asks: vec![self.ask(at, wish, &[to])], ..self.plan(by) };
         self.l.step_by(by, body)
     }
-    fn pay(&mut self, by: &[u8], thing: Id, n: u64, to: Id) -> String {
-        self.paying(by, thing, &act(vec![gives(n, to)]), to)
+    fn pay(&mut self, by: &[u8], at: Id, n: u64, to: Id) -> String {
+        self.paying(by, at, &act(vec![gives(n, to)]), to)
     }
-    fn take(&mut self, by: u8, thing: Id, right_id: u8, n: u64, to: Id) -> String {
-        self.paying(&[by], thing, &Wish::Take { uses: Amount::ZERO, of: gold(), gives: vec![gives(n, to)], right: [right_id; 32] }, to)
+    fn take(&mut self, by: u8, at: Id, right_id: u8, n: u64, to: Id) -> String {
+        self.paying(&[by], at, &Wish::Take { uses: Amount::ZERO, of: gold(), gives: vec![gives(n, to)], right: [right_id; 32] }, to)
     }
 }
 fn gives(n: u64, to: Id) -> Gives {
@@ -90,8 +87,12 @@ fn as_many_as_it_takes_decide() {
     assert_eq!(a.pay(&[ALICE, DAN], board, 10, who(DAN)), NOT_DECIDED);
     assert_eq!(a.pay(&[CAROL, BOB], board, 10, who(DAN)), "accepted");
     assert_eq!((a.l.has(board, gold()), a.l.has(who(DAN), gold())), (990, 10));
-    // Can't be begun again
-    assert_eq!(a.wish(&[ALICE], board, &Wish::Begin { notes: vec![], rules: rules(1, &[ALICE]), rights: vec![] }), "no:7");
+    // Can't be begun again: the board began with the first entry, under the salt 1
+    let again = Opening { notes: vec![], rules: rules(2, &[ALICE, BOB, CAROL]), rights: vec![] };
+    let again = Ask { fuel: 500, ..begins(&a.program, 1, encode(&again), &[]) };
+    assert_eq!(again.at, board);
+    let again = Deal { asks: vec![again], ..a.plan(&[ALICE]) };
+    assert_eq!(a.l.step_by(&[ALICE], again), "program:begun");
     // Nobody makes one that can never decide, or counts somebody twice
     for bad in [rules(3, &[ALICE, BOB]), rules(0, &[ALICE]), rules(1, &[]), rules(2, &[ALICE, ALICE])] {
         assert_eq!(a.wish(&[ALICE, BOB], board, &Wish::Change { rules: bad, ends: vec![] }), "no:2");
@@ -104,7 +105,7 @@ fn an_account_is_a_member_of_another() {
     let person = a.begin(rules(1, &[BOB]), vec![]);
     let firm = a.begin(Rules { own: group(1, &[person]), wait_ms: 0, helpers: None }, vec![]);
     let both = |a: &mut Accounts, by: u8, first: Id, second: Id| {
-        let asks = vec![a.ask(Some(first), &act(vec![]), &[]), a.ask(Some(second), &act(vec![gives(5, who(by))]), &[who(by)])];
+        let asks = vec![a.ask(first, &act(vec![]), &[]), a.ask(second, &act(vec![gives(5, who(by))]), &[who(by)])];
         let body = Deal { rows: vec![free(second, gold())], asks, ..a.plan(&[by]) };
         a.l.step_by(&[by], body)
     };
@@ -146,7 +147,7 @@ fn what_is_passed_on_counts_for_both_and_ends_with_it() {
     r.terms = Terms { total: Some(Amount::of(100)), depth: 1, ..r.terms };
     let home = a.begin(rules(1, &[ALICE]), vec![r]);
     let pass = |a: &mut Accounts, by: u8, right: NewRight, of: u8| {
-        let body = Deal { asks: vec![a.ask(Some(home), &Wish::Pass { right, of: [of; 32] }, &[])], ..a.plan(&[by]) };
+        let body = Deal { asks: vec![a.ask(home, &Wish::Pass { right, of: [of; 32] }, &[])], ..a.plan(&[by]) };
         a.l.step_by(&[by], body)
     };
     assert_eq!(pass(&mut a, DAN, right(8, CAROL), 7), NOT_DECIDED);
@@ -214,7 +215,7 @@ fn who_is_away_approves_of_one_plan() {
     let board = a.begin(rules(2, &[ALICE, BOB]), vec![]);
     let paying = |a: &mut Accounts, n: u64| Deal {
         rows: vec![free(board, gold())],
-        asks: vec![a.ask(Some(board), &act(vec![gives(n, who(DAN))]), &[who(DAN)])],
+        asks: vec![a.ask(board, &act(vec![gives(n, who(DAN))]), &[who(DAN)])],
         ..a.plan(&[ALICE])
     };
     let approval = |body: &Deal, by: u8, name: &str| {
@@ -238,7 +239,7 @@ fn a_word_left_in_the_account_counts_for_one_plan() {
     let board = a.begin(rules(2, &[ALICE, BOB, CAROL]), vec![]);
     let paying = |a: &mut Accounts, once: u8, n: u64| Deal {
         rows: vec![free(board, gold())],
-        asks: vec![a.ask(Some(board), &Wish::Act { word: Some([once; 32]), gives: vec![gives(n, who(DAN))], notes: vec![], wants: vec![], rights: vec![], ends: vec![] }, &[who(DAN)])],
+        asks: vec![a.ask(board, &Wish::Act { word: Some([once; 32]), gives: vec![gives(n, who(DAN))], notes: vec![], wants: vec![], rights: vec![], ends: vec![] }, &[who(DAN)])],
         once: Once { at: board, id: deal(ALICE, once).once.id },
         ..a.plan(&[ALICE])
     };
@@ -288,7 +289,7 @@ fn a_word_in_an_account_is_not_the_accounts_word() {
     let firm = a.begin(Rules { own: group(1, &[couple]), wait_ms: 0, helpers: None }, vec![]);
     let plan = a.plan(&[ALICE]);
     let say = Wish::Say { plan: open(&plan), word: [1; 32], until_ms: a.l.now + DAY };
-    let asks = vec![a.ask(Some(couple), &say, &[]), a.ask(Some(firm), &act(vec![gives(5, who(ALICE))]), &[who(ALICE)])];
+    let asks = vec![a.ask(couple, &say, &[]), a.ask(firm, &act(vec![gives(5, who(ALICE))]), &[who(ALICE)])];
     let body = Deal { rows: vec![free(firm, gold())], asks, ..a.plan(&[ALICE]) };
     // The firm would rest on the couple, which only kept a word and agrees to nothing
     assert_eq!(a.l.step_by(&[ALICE], body), "word:not_agreed");
@@ -299,7 +300,7 @@ fn whoever_has_the_key_decides() {
     let mut a = Accounts::new();
     let office = a.begin(Rules { own: group(1, &[silver()]), wait_ms: 0, helpers: None }, vec![]);
     let mut with = |by: u8, n: Option<u64>, of: Id| {
-        let mut body = Deal { rows: vec![free(office, gold())], asks: vec![a.ask(Some(office), &act(vec![gives(5, who(by))]), &[who(by)])], ..a.plan(&[by]) };
+        let mut body = Deal { rows: vec![free(office, gold())], asks: vec![a.ask(office, &act(vec![gives(5, who(by))]), &[who(by)])], ..a.plan(&[by]) };
         if let Some(n) = n {
             body.rows.push(free(who(by), of));
             body.takes = vec![take(who(by), 1, n, Goes::One { id: who(by) })];
@@ -321,7 +322,7 @@ fn a_right_to_make_some_of_an_asset() {
     let of = coin.id();
     let made = Source::Supply { unit: None, resource_id: of };
     let give = |a: &mut Accounts, by: u8, wish: Wish, row: Source, to: Id, definitions: Vec<Definition>| {
-        let ask = Ask { pays: vec![Pays { of, to: Some(to) }], ..a.ask(Some(bank), &wish, &[]) };
+        let ask = Ask { pays: vec![Pays { of, to: Some(to) }], ..a.ask(bank, &wish, &[]) };
         let body = Deal { rows: vec![row], asks: vec![ask], definitions, ..a.plan(&[by]) };
         a.l.code(by, body)
     };

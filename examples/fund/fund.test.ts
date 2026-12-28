@@ -17,44 +17,47 @@ const [NO_DEAL, TOO_LITTLE, NOT_YOURS, NOT_THERE, NOT_CHECKED] = [3, 4, 5, 6, 7]
 function start(has = 500n, owner = A, law: FundLaw | null = null) {
   const l0 = new TestLedger(people), ku = l0.asset(alice, 'ku'), corn = l0.asset(alice, 'corn')
   const l = new TestLedger(people, { assets: [ku, corn], accounts: [{ owner: A, resourceId: ku.resourceId, amount: 1_000n }, { owner: B, resourceId: corn.resourceId, amount: 100n }, { owner: B, resourceId: ku.resourceId, amount: 1_000n }] })
-  const terms: FundTerms = { of: [ku.resourceId, corn.resourceId], law, owner }, [thing] = l.apply(newFund(fund.id, terms, A)), at = { thing: thing!, program: fund.id }
+  const terms: FundTerms = { of: [ku.resourceId, corn.resourceId], law, owner }, begins = newFund(fund.id, terms, A), [made] = l.apply(begins), at = { at: made!, program: fund.id }
   l.apply(putIntoFund(at, terms, A, 0, has))
   if (!law && owner === A) l.apply(letTrade(at, { signers: [A] }, S))
-  return { l, ku, corn, terms, at, held: (who: Uint8Array) => [l.balance(who, ku), l.balance(who, corn)] }
+  return { l, ku, corn, terms, at, begins, held: (who: Uint8Array) => [l.balance(who, ku), l.balance(who, corn)] }
 }
 
 it('trades by its strategy, and pays whoever brings something', () => {
   const { l, terms, at, held } = start(), deal = (side: 0 | 1, brings: bigint, least: bigint) => dealWithFund(at, terms, S, B, side, brings, least)
   l.apply(deal(1, 30n, 300n))
-  expect([held(B), held(at.thing)]).toEqual([[1_300n, 70n], [200n, 30n]])
+  expect([held(B), held(at.at)]).toEqual([[1_300n, 70n], [200n, 30n]])
   // It never has more than 40
   expect(l.outcome(deal(1, 11n, 1n))).toBe(NO_DEAL)
   l.apply(deal(0, 26n, 2n))
-  expect([held(B), held(at.thing)]).toEqual([[1_274n, 72n], [226n, 28n]])
+  expect([held(B), held(at.at)]).toEqual([[1_274n, 72n], [226n, 28n]])
   expect(l.outcome(deal(0, 12n, 0n))).toBe(NO_DEAL)
   expect(l.outcome(deal(0, 26n, 3n))).toBe(TOO_LITTLE)
 })
 it('never pays what it doesn\'t have, and only its owner takes anything out', () => {
-  const { l, terms, at, held } = start(50n)
+  const { l, terms, at, begins, held } = start(50n)
   expect(l.outcome(dealWithFund(at, terms, S, B, 1, 6n, 1n))).toBe(NOT_THERE)
   expect(l.outcome(withdrawFromFund(at, terms, { signers: [B] }, 0, 10n, B))).toBe(NOT_YOURS)
   expect(l.outcome(withdrawFromFund(at, terms, { signers: [A] }, 0, 51n, A))).toBe(NOT_THERE)
   l.apply(withdrawFromFund(at, terms, { signers: [A] }, 0, 10n, C))
-  expect([held(C), held(at.thing)]).toEqual([[10n, 0n], [40n, 0n]])
-  expect(l.outcome({ ...newFund(fund.id, terms, A), asks: [{ ...newFund(fund.id, terms, A).asks![0]!, thing: at.thing }] })).toBe('no:2')
+  expect([held(C), held(at.at)]).toEqual([[10n, 0n], [40n, 0n]])
+  // Nobody sets the fund up anew, and nobody else could have set it up for themselves: its id says what it began with
+  expect(l.outcome(begins)).toBe('program:begun')
+  const theirs = newFund(fund.id, { ...terms, owner: B }, B)
+  expect(l.outcome({ ...theirs, asks: [{ ...theirs.asks![0]!, at: at.at }] })).toBe('ask:malformed')
 })
 it('has an account as its owner, whose members decide', () => {
-  const { l, ku, corn } = start(), [board] = l.apply({ asks: [newAccount(account.id, rules(group(2, A, C)))], signers: [A] }), boardAt = { thing: board!, program: account.id }
-  const terms: FundTerms = { of: [ku.resourceId, corn.resourceId], law: null, owner: board! }, [thing] = l.apply(newFund(fund.id, terms, A)), at = { thing: thing!, program: fund.id }
+  const { l, ku, corn } = start(), [board] = l.apply({ asks: [newAccount(account.id, rules(group(2, A, C)))], signers: [A] }), boardAt = { at: board!, program: account.id }
+  const terms: FundTerms = { of: [ku.resourceId, corn.resourceId], law: null, owner: board! }, [made] = l.apply(newFund(fund.id, terms, A)), at = { at: made!, program: fund.id }
   // Money that somebody sent is the fund's to trade with once it is asked to count it, and no more than lies there
-  l.apply(pay({ from: A, to: at.thing, resourceId: ku.resourceId, amount: 100n }))
+  l.apply(pay({ from: A, to: at.at, resourceId: ku.resourceId, amount: 100n }))
   expect([l.outcome(putIntoFund(at, terms, null, 0, 101n)), l.outcome(putIntoFund(at, terms, null, 0, 100n))]).toEqual(['deal:not_kept', 'accepted'])
   l.apply(putIntoFund(at, terms, null, 0, 100n))
   expect(l.outcome(withdrawFromFund(at, terms, { signers: [A, C] }, 0, 10n, C))).toBe(NOT_YOURS)
   expect(l.outcome(withdrawFromFund(at, terms, { accounts: [acting(boardAt, { signers: [A] })] }, 0, 10n, C))).toBe('no:3')
   l.apply(withdrawFromFund(at, terms, { accounts: [acting(boardAt, { signers: [A, C] })] }, 0, 10n, C))
   expect(l.balance(carol, ku)).toBe(10n)
-  expect(FundTerms.decode(l.state.said(at.thing, FUND_KEY)!)).toEqual(terms)
+  expect(FundTerms.decode(l.state.said(at.at, FUND_KEY)!)).toEqual(terms)
 })
 it('lets only a strategy trade that enough checkers found to keep its law, and stops one for good that they find to break it', () => {
   // The law and the verdicts are real: Chronolog Rattle's checker gave them for these very programs

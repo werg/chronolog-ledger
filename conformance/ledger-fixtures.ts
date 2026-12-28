@@ -6,7 +6,7 @@ import {
   type Deal, type Once, type Own, type RulesConfig, type ShownPart,
 } from '@chronolog-ledger/core'
 import {
-  asset, begun, bookAsked, contentOf, DAY_MS, drawUp, entryPayload, idOf, signDrawn,
+  asset, begun, belowOf, bookAsked, contentOf, DAY_MS, drawUp, entryPayload, idOf, newContract, signDrawn,
   type AskBelow, type Asking, type AssetTerms, type Drawn, type IntentPlan, type LedgerId, type LedgerTerms, type Needs, type Party, type RowTo, type SignedEntry, type Signer, type Taking,
 } from '@chronolog-ledger/kit'
 import { program, startRows, testSigner, type Start } from '@chronolog-ledger/kit/testing'
@@ -53,9 +53,9 @@ export interface Coin extends Of { readonly issuer: Uint8Array }
 type Somebody = Uint8Array | Pick<Signer, 'principalId'>
 const personOf = (who: Somebody): Uint8Array => who instanceof Uint8Array ? who : who.principalId
 const placed = (to: Somebody | RowTo): RowTo => 'principalId' in to ? to.principalId : to
-/** Whose word it is, and whose account: a signer, or a thing that is asked. */
+/** Whose word it is, and whose account: a signer, or an account that is asked. */
 const partyOf = (who: Somebody | Asking): Party => 'program' in who ? who : personOf(who)
-const accountOf = (who: Somebody | Asking): Uint8Array => 'program' in who ? who.thing! : personOf(who)
+const accountOf = (who: Somebody | Asking): Uint8Array => 'program' in who ? who.at : personOf(who)
 
 export const coin = (issuer: Somebody, name: string, more: Partial<AssetTerms> = {}) => {
   const { definition, resourceId } = asset(LEDGER, personOf(issuer), { name, ...more })
@@ -76,7 +76,7 @@ export const destroyUnit = (from: Somebody | Asking, of: Of, n: number, more: Pa
 export const has = (who: Somebody, of: Of, amount: bigint) => ({ owner: personOf(who), resourceId: of.resourceId, amount })
 export type Holding = ReturnType<typeof has>
 
-// ---- Things -----------------------------------------------------------------------------------
+// ---- Accounts with a program ------------------------------------------------------------------
 /** The contract that says whatever its input is (`crates/obedient`), so that a scenario writes the answers itself. */
 export const obedient = program('obedient')
 export const YES: Word = { gives: [], keeps: [], wants: [], agrees: { kind: 'no' }, relies: [] }
@@ -87,9 +87,12 @@ export type Keeps = readonly (readonly [key: Uint8Array, value: Uint8Array | nul
 /** Its input: what it says, a no with its number, or nothing however long one waits (null); and what it keeps. */
 export const answer = (a: Partial<Word> | { readonly no: number } | null, keeps: Keeps = []): Uint8Array =>
   encodeLedgerCbor({ tag: 'array', items: [a === null ? toCbor(null) : 'no' in a ? toCbor(a.no) : Word.write({ ...YES, ...a }), toCbor(keeps.map(([key, value]) => ({ key, value })))] })
-/** Asks a thing that obeys: it lets go what the plan says on its word, and answers `yes` beside that. */
-export const tell = (thing: Uint8Array | null, yes: Partial<Word> = {}, { keeps = [], ...more }: Partial<Asking> & { readonly keeps?: Keeps } = {}): Asking =>
-  ({ thing, program: obedient.id, input: deal => answer({ gives: deal.gives, wants: deal.wants, ...yes }, keeps), ...more })
+let born = 0
+/** An account of `program` that begins here, and says yes at its beginning. Each call gives another one. */
+export const fresh = (program: Uint8Array = obedient.id) => newContract(program, answer({}), sha256(utf8('born ' + ++born)))
+/** Asks an account that obeys: it lets go what the plan says on its word, and answers `yes` beside that. `null`: one that begins here. */
+export const tell = (at: Uint8Array | null, yes: Partial<Word> = {}, { keeps = [], program = obedient.id, ...more }: Partial<Asking> & { readonly keeps?: Keeps } = {}): Asking =>
+  ({ ...(at ? { at, program } : fresh(program)), input: deal => answer({ gives: deal.gives, wants: deal.wants, ...yes }, keeps), ...more })
 
 /** Rows of another log, as Chronolog gives them to the program once it has checked them: `n` of them with `size` bytes each. */
 export const shownRows = (n: number, size: number, from = 0): ShownPart => ({
@@ -153,8 +156,8 @@ function carrying(input: Uint8Array, statements: readonly Uint8Array[]): Uint8Ar
   if (at < 0 || statements.length > 23) throw new TypeError('fixture: no place for statements')
   return fromHex(hex.slice(0, at + none.length - 2) + (0x80 | statements.length).toString(16) + statements.map(toHex).join('') + hex.slice(at + none.length))
 }
-/** What came of a plan: the things that began, by the places of the asks, and the row of each of the plan's takes that lays one. */
-export interface Done { readonly things: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
+/** What came of a plan: the accounts that began, in the order of the asks, and the row of each of the plan's takes that lays one. */
+export interface Done { readonly begun: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
 
 export class Scenario {
   readonly steps: Step[] = []
@@ -171,7 +174,7 @@ export class Scenario {
     for (const { owner, resourceId, unit = null } of genesis.accounts ?? []) this.touch(owner, suppliedAsset({ resourceId, unit }))
   }
   private touch(owner: Uint8Array, resourceId: Uint8Array) { this.touched.set(toHex(owner) + toHex(resourceId), { owner, resourceId, amount: 0n }) }
-  /** All that stands in it at first, also which program its book is and each of its things. */
+  /** All that stands in it at first, also which program its book is and each of its accounts has. */
   rows(checkable = false): StateRow[] {
     const is = ([t, n, k]: StateRow, [u, m, l]: StateRow) => t === u && n === m && equalBytes(k, l)
     return [bookRow(configOf(this.binding, checkable)), ...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
@@ -187,10 +190,10 @@ export class Scenario {
     return this.ledger
   }
   row(at: RowKey): Uint8Array | null { return this.state().row(...at) }
-  /** What stands in a thing's state. */
-  said(thing: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(thing, key)) }
+  /** What stands in an account's state. */
+  said(at: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(at, key)) }
   /** Which program it has. */
-  programOf(thing: Uint8Array): Uint8Array | null { const row = this.row([topic('thing', thing), 'program', new Uint8Array()]); return row && ProgramRow.decode(row).program }
+  programOf(at: Uint8Array): Uint8Array | null { const row = this.row([topic('state', at), 'program', new Uint8Array()]); return row && ProgramRow.decode(row).program }
   /** Every account that is not empty, by its key. */
   accounts(): Holding[] {
     return [...this.touched].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([, a]) => {
@@ -219,8 +222,8 @@ export class Scenario {
     if (!edit) return drawn
     edit(drawn.deal as Draft, drawn.own as Mutable<Own>)
     // What contracts need follows from the deal as it is then, but how much they may take is what it says
-    const things = drawn.deal.asks.map(({ program, input }) => this.needs({ program, input, config: new Uint8Array() }))
-    return { ...drawn, things: things.map(({ uses, signers }) => ({ uses: [...uses], signers: [...signers] })) }
+    const needs = drawn.deal.asks.map(a => this.needs(belowOf(a)))
+    return { ...drawn, needs: needs.map(({ uses, signers }) => ({ uses: [...uses], signers: [...signers] })) }
   }
   signed(plan: Plan, o: StepOptions = {}): SignedEntry {
     const entry = signDrawn(this.terms(o.author), this.drawn(plan, o.edit), SIGNERS)
@@ -236,22 +239,22 @@ export class Scenario {
   run(name: string, plan: Plan, expected: string | null = 'accepted', o: StepOptions = {}): Done {
     const entry = this.signed(plan, o)
     this.add(name, this.payloadOf(entry, o), expected, { shown: plan.shown ?? [], ...o }, contentOf(this.terms(), entry))
-    if (this.last!.code !== 'accepted') return { things: [], rows: [] }
-    const { asks } = entry.deal, tx = idOf(entry), things = begun(entry).flatMap(x => x ? [x] : []), counts = new Map<number, number>()
+    if (this.last!.code !== 'accepted') return { begun: [], rows: [] }
+    const { asks } = entry.deal, tx = idOf(entry), counts = new Map<number, number>()
     let signed = 0
-    // Signers' takes keep their order, and each thing's rows are counted by themselves
+    // Signers' takes keep their order, and each account's rows are counted by themselves
     const rows = (plan.takes ?? []).map(t => {
       if (t.by instanceof Uint8Array) return rowId(tx, signed++)
-      const { thing } = t.by, i = asks.findIndex(a => a.thing && thing ? equalBytes(a.thing, thing) : a.thing === thing), j = counts.get(i) ?? 0
+      const { at } = t.by, i = asks.findIndex(a => equalBytes(a.at, at)), j = counts.get(i) ?? 0
       if (t.laid) counts.set(i, j + 1)
       return rowId(tx, laidPlace(i, j))
     })
     for (const t of plan.takes ?? []) {
       if (t.laid || !(t.to instanceof Uint8Array) && 'supply' in t.to) continue
       const what = 'supply' in t.from ? suppliedAsset({ resourceId: t.from.supply, unit: t.from.unit ?? null }) : t.from.resourceId
-      for (const to of t.to instanceof Uint8Array ? [t.to] : things) this.touch(to, what)
+      this.touch(accountOf(t.to), what)
     }
-    return { things, rows }
+    return { begun: begun(entry), rows }
   }
   /** Add an entry from its bytes. */
   add(name: string, payload: Uint8Array, expected: string | null, o: StepOptions = {}, content: readonly Uint8Array[] = [BOOK_MODULE]): void {

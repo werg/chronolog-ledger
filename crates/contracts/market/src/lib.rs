@@ -1,7 +1,7 @@
 //! A pool of two assets (`pool` and `leaving` have the proved arithmetic).
 //! Nobody changes the program of a pool that others have money in: its owner opens another, and people move over when they like.
 use contract::{Agrees, choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
-use leaving::{announce, begin, bring, may_stop, on, take, Kept, Queue};
+use leaving::{announce, begin as empty_line, bring, may_stop, on, take, Kept, Queue};
 use pool::{leave, open, trade, Pool, Terms};
 
 record! {
@@ -35,8 +35,11 @@ choice! { Wish {
     Keep = "keep" { who: Id = "owner", shares: u64 = "shares" },
     Back = "back" { who: Id = "owner" },
     Stop = "stop" { who: Vec<Id> = "owners" },
-    Begin = "begin" {},
 } }
+record! {
+    /// What a pool begins with: who may open it. Money can lie there before it is opened.
+    Opening { owner: Id = "owner", }
+}
 
 const NOT_LET: No = No(3);
 const TOO_LITTLE: No = No(4);
@@ -53,7 +56,7 @@ impl Limited {
         if !seldom && (limit.one_in > 0 || limit.stopper.is_some()) {
             return None;
         }
-        let lines = puts.iter().map(|n| begin(limit.days.into(), day, *n).map(Line::of)).collect::<Option<_>>()?;
+        let lines = puts.iter().map(|n| empty_line(limit.days.into(), day, *n).map(Line::of)).collect::<Option<_>>()?;
         Some(Limited { open: 0, limit, lines, stopped_until: 0, stopper_from: 0 })
     }
     fn turn<T>(&mut self, i: usize, day: u64, f: impl FnOnce(Queue) -> Option<(Queue, T)>) -> Result<T, No> {
@@ -101,17 +104,25 @@ impl Terms for Swap {
     }
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(850, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(850, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { owner } = decode(first).map_err(|_| MALFORMED)?;
+    state.set(b"owner", &owner)?;
+    Ok(yes())
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let book = state.get::<Book>(b"book")?;
     let (mut said, day) = (yes(), q.at_ms / DAY_MS);
     let mut b = match (&wish, book) {
-        (Wish::Begin {}, None) => return Ok(said),
         (Wish::Open { payee, of, share, limit, puts }, None) => {
+            let owner = state.get::<Id>(b"owner")?.ok_or(MALFORMED)?;
+            if !q.speaks(&owner, mine, &mut said) {
+                return Err(NO_SAY);
+            }
             // Its shares are the one asset that is defined in its name, and it says that it decides, or the book takes no such definition
             let mut named = q.defined.iter().filter(|d| d.definition.issuer == mine.me).map(|d| d.id);
             if named.next() != Some(*share) || named.next().is_some() || of.len() != 2 || puts.len() != 2 || of[0] == of[1] || puts[1] == 0 || of.contains(share) {
@@ -126,12 +137,12 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
             said.agrees = Agrees::Deal {};
             return Ok(said);
         }
-        (Wish::Begin {} | Wish::Open { .. }, _) | (_, None) => return Err(MALFORMED),
+        (Wish::Open { .. }, _) | (_, None) => return Err(MALFORMED),
         (_, Some(book)) => book,
     };
     let pool = Pool { has: b.has.clone(), shares: b.shares };
     match wish {
-        Wish::Begin {} | Wish::Open { .. } => return Err(MALFORMED),
+        Wish::Open { .. } => return Err(MALFORMED),
         Wish::Swap { side, least, payee, brings } => {
             let (i, o) = if side == 0 { (0, 1) } else { (1, 0) };
             let mut puts = vec![0, 0];

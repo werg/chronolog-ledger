@@ -1,6 +1,6 @@
 # The base on one page
 
-Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so. **Built since:** topics with a state tree each, rows that say how they may leave, takes, things with a program, laws that a ledger checks ([03](specs/03-RESOURCES-AND-AUTHORITY.md), [04](specs/04-PROGRAMS.md), [14](specs/14-TOPICS.md), [17](specs/17-LAWS.md)). Not built: writers and readers of a topic as rows, and accounts of persons as programs. Where a spec says otherwise, the spec holds until this is agreed.
+Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so. **Built since:** topics with a state tree each, rows that say how they may leave, takes, accounts with a program, laws that a ledger checks ([03](specs/03-RESOURCES-AND-AUTHORITY.md), [04](specs/04-PROGRAMS.md), [14](specs/14-TOPICS.md), [17](specs/17-LAWS.md)). Not built: writers and readers of a topic as rows, and accounts of persons as programs. Where a spec says otherwise, the spec holds until this is agreed.
 
 **Six ideas, and each knows as little as possible of the others.** Everything else is a program on top. If something can't be said with these six, either an idea is missing or something is entangled.
 
@@ -19,10 +19,10 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 2. *It shows each topic's program what it may see,* and nothing else. That includes rows of other topics which the entry brings along, each with its path and a vote this topic accepts. Whose votes, how many and how old they may be is a setting of the topic that relies on them.
 3. *It carries out takes:* so much of this row goes to that one, if the row allows it.
 
-**What somebody has is a row, and the row says itself how it may leave:** who may let it go, for at least how much, only to whom, from and until which day. A balance is a row with nothing attached. Things hold nothing that isn't theirs, unless they are a pool.
+**What somebody has is a row, and the row says itself how it may leave:** who may let it go, for at least how much, only to whom, from and until which day. A balance is a row with nothing attached. Contracts hold nothing that isn't theirs, unless they are a pool.
 
 ```text
-{ owner, what, n, lanes, by: a thing / a person / anybody, at least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too, form: how the owner takes what they are paid }
+{ owner, what, n, lanes, by: a contract / a person / anybody, at least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too, form: how the owner takes what they are paid }
 ```
 
 **All that an entry asks are asked at once, see the same rows and answer with takes.** The kernel checks each against its row, and one line for everybody: *all that is due to me for my rows in this entry, and what I said I want in all, comes to me from others, in the form I wrote down: free, if I wrote none.* All takes are carried out, or none.
@@ -35,7 +35,7 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 
 **A proof stays needed where something is pooled or somebody is chosen:** what my share of a pot is worth, or that the highest bid wins.
 
-**What it can't say:** "buy wherever it's cheapest at this moment", where prices are computed. Things don't hear each other's answers.
+**What it can't say:** "buy wherever it's cheapest at this moment", where prices are computed. Programs don't hear each other's answers.
 
 **What that rests on:** a program really is a function of what it is asked. The conditions are in Spec 17 §3.
 
@@ -127,7 +127,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 ## Where it is entangled today
 
 1. Devices, permissions and helpers, as above.
-2. *Settled on 2026-12-24:* an object could lie with a holder *and* have a guard program. Now there are only rows and things with a program.
+2. *Settled on 2026-12-24:* an object could lie with a holder *and* have a guard program. Now there are only rows and accounts with a program.
 3. *Settled on 2026-12-27:* a vault needs no check of its own that knows what a person is. It goes by the money book and the contracts, and an account of several devices is a contract like any other (Spec 07 §8).
 4. *Settled on 2026-12-27:* the guards against "twice" were three and a bit. An entry in the log is the guard for a signature, so there are no running numbers. Who pays for an entry that others write signs that by itself, with a number of its own (Spec 15 §2).
 ## Before anything is built

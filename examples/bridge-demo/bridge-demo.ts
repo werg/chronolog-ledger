@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url'
 import { fromHex, sha256, utf8, type GenesisForm, type LogIdentity } from '@chronolog-ledger/core'
 import {
   answerFor, asset, beginClaims, claimAsset, claimBalancePath, CLAIMS_KEY, ClaimsBook, closeVault, deposit, depositRowPath, enterClaims, exitRowPath, isBridge, keySigner, leaveClaims,
-  newOnce, newVault, pay, payExit, peerOf, showState, sourceBy, takeClaim, VAULT_KEY, VaultBook, type IntentPlan, type LedgerId, type Thing,
+  newOnce, newVault, pay, payExit, peerOf, showState, sourceBy, takeClaim, VAULT_KEY, VaultBook, type IntentPlan, type LedgerId, type Contract,
 } from '@chronolog-ledger/kit'
 import {
   admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadContract, loadLedgerPrograms, openLedger, members as validatedBy, reconcilePeerSessions, showsOf, type SettlementPolicy,
@@ -61,8 +61,8 @@ async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[],
       await sync(replicas.slice(0, parties.length))
       return { outcome, begun: () => beginning(entry) }
     },
-    async state({ thing }: Thing, key: Uint8Array): Promise<Uint8Array> {
-      const value = await first.state(thing, key)
+    async state({ at }: Contract, key: Uint8Array): Promise<Uint8Array> {
+      const value = await first.state(at, key)
       ensure(value, 'no such row')
       return value
     },
@@ -115,23 +115,23 @@ export async function runBridgeDemo() {
 
   const vault = (await accepted(home, alice, { asks: [newVault(vaults.id, { peer: peerOf(away.ref, sourceBy('away')), asset: usd.resourceId, limit: 500n, waitMs: BigInt(HOUR_MS), founder: a })], signers: [a] })).begun()
   const claimed = claimAsset(away.ref, b, { name: 'usd from home', limit: 500n }), claim = claimed.resourceId
-  const there = (await accepted(away, bob, beginClaims(claims.id, claimed, { peer: peerOf(home.ref, sourceBy('home')), vault: vault.thing }, b))).begun()
+  const there = (await accepted(away, bob, beginClaims(claims.id, claimed, { peer: peerOf(home.ref, sourceBy('home')), vault: vault.at }, b))).begun()
   const book = async () => VaultBook.decode(await home.state(vault, VAULT_KEY)), claimBook = async () => ClaimsBook.decode(await away.state(there, CLAIMS_KEY))
-  await accepted(home, alice, answerFor(vault, await book(), { asset: claim, thing: there.thing }, { signers: [a] }))
-  ensure(isBridge({ ...home.ref, vault: vault.thing, book: await book() }, { ...away.ref, claims: there.thing, book: await claimBook() }), 'the ends do not belong together')
+  await accepted(home, alice, answerFor(vault, await book(), { asset: claim, at: there.at }, { signers: [a] }))
+  ensure(isBridge({ ...home.ref, vault: vault.at, book: await book() }, { ...away.ref, claims: there.at, book: await claimBook() }), 'the ends do not belong together')
 
   // Alice sends 100 to Bob on the other ledger; Bob carries the Chronolog shown proof there and has them at once
   await accepted(home, alice, deposit(vault, await book(), { name: name('one'), from: a, to: b, amount: 100n }))
-  const arrival = await home.show([{ path: depositRowPath(LEDGER_DOMAIN, vault.thing, name('one')), taker: null }], 'home')
+  const arrival = await home.show([{ path: depositRowPath(LEDGER_DOMAIN, vault.at, name('one')), taker: null }], 'home')
   await accepted(away, bob, enterClaims(there, await claimBook(), name('one'), b), [], arrival)
   const again = await away.write(alice, enterClaims(there, await claimBook(), name('one'), b), 'again', [], arrival)
 
   // Bob pays Alice 40 there; she sends them home and is paid out of the vault
   await accepted(away, bob, pay({ from: b, to: a, resourceId: claim, amount: 40n }))
   await accepted(away, alice, leaveClaims(there, await claimBook(), { name: name('two'), from: a, to: a, amount: 40n }))
-  const back = await away.show([{ path: exitRowPath(LEDGER_DOMAIN, there.thing, name('two')), taker: null }], 'away')
+  const back = await away.show([{ path: exitRowPath(LEDGER_DOMAIN, there.at, name('two')), taker: null }], 'away')
   await accepted(home, alice, payExit(vault, await book(), name('two'), a), [], back)
-  const kept = await home.balance(vault.thing, usd.resourceId), held = await away.balance(b, claim)
+  const kept = await home.balance(vault.at, usd.resourceId), held = await away.balance(b, claim)
 
   // The other ledger goes silent. Bob shows its last signed state, closes the vault, waits an hour, and takes his 60 out with `of: null`
   const lastSigned = await away.show([], 'away')
@@ -143,7 +143,7 @@ export async function runBridgeDemo() {
   await accepted(home, bob, takeClaim(vault, await book(), b, b, { signers: [b] }), [], lastUnvouched)
 
   return { home, away, vault, book: await book(), arrival, back, again: again.outcome, early: early.outcome, kept, claims: held,
-    alice: await home.balance(a, usd.resourceId), bob: await home.balance(b, usd.resourceId), left: await home.balance(vault.thing, usd.resourceId) }
+    alice: await home.balance(a, usd.resourceId), bob: await home.balance(b, usd.resourceId), left: await home.balance(vault.at, usd.resourceId) }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

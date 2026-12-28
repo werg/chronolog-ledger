@@ -102,7 +102,7 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     const lock = await sign(p.lock(sha256(utf8('One desk for 100.'))), 1), escrow = beginning(lock)
     expect((await enter(a, lock, { commandId: 'fund', authorTimeMs: ++clock.t })).outcome).toBe('accepted')
     expect((await enter(a, await sign(p.release(escrow), 2), { commandId: 'release', authorTimeMs: ++clock.t })).outcome).toBe('accepted')
-    const paid = { kind: 'state', thing: escrow.thing, rowKey: rightKey(ESCROW_RIGHTS.release) } as const
+    const paid = { kind: 'state', account: escrow.at, rowKey: rightKey(ESCROW_RIGHTS.release) } as const
     expect((await a.readFinal(paid)).kind).toBe('pending')
     await net.settle()
     for (const r of all) expect(await r.readFinal(paid)).toMatchObject({ kind: 'final', answers: await a.read(paid) })

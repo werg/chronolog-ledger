@@ -21,7 +21,7 @@ structure Yes where
   lines : List Line
 
 /-- The window works: it names just this deal, and the lines are those of its signers' takes. -/
-def Yes.Right (v : Yes) : Prop := txId v.deal v.own = .ok v.id ∧ Review.lines v.look v.deal.sources (v.deal.gos v.id) = some v.lines
+def Yes.Right (v : Yes) : Prop := txId v.deal v.own = .ok v.id ∧ Review.lines v.look v.deal.sources v.deal.gos = some v.lines
 
 /-- Whether somebody's key was used for a step: for the deal itself, or for the entry that it stands in. -/
 def Used (who : PrincipalId) (x : Step) : Prop :=
@@ -36,7 +36,7 @@ structure OnlyWindow (who : PrincipalId) (yes : List Yes) (txs : List Step) : Pr
   /-- None of these transitions has the name of another. -/
   apart : ∀ x ∈ txs, ∀ v ∈ yes, v.id = x.did.prepared.id → v.deal = x.tx.deal
   /-- It is a key: no thing has its name. -/
-  key : ∀ x ∈ txs, who ∉ x.did.loaded.things.map (·.id)
+  key : ∀ x ∈ txs, who ∉ x.did.loaded.contracts.map (·.id)
 
 theorem OnlyWindow.rest {who : PrincipalId} {yes : List Yes} {x : Step} {txs : List Step} (h : OnlyWindow who yes (x :: txs)) : OnlyWindow who yes txs :=
   ⟨h.right, fun y m => h.signs y (List.mem_cons_of_mem _ m), fun y m => h.apart y (List.mem_cons_of_mem _ m), fun y m => h.key y (List.mem_cons_of_mem _ m)⟩
@@ -69,8 +69,8 @@ theorem once_ {c : BatchContext} {s t : LedgerState} {tx : BookTx} {a : Accepted
 
 /-- One step, where nobody has to know what lies in rows: no more leaves than the lines say. -/
 theorem step_leaves {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a) (good : Good s) {who : PrincipalId}
-    (key : who ∉ a.loaded.things.map (·.id)) (r : ResourceId) :
-    balanceOf s.accounts (who, r) ≤ balanceOf a.next.accounts (who, r) + takenOut tx.deal.sources (tx.deal.gos a.prepared.id) (who, r) := by
+    (key : who ∉ a.loaded.contracts.map (·.id)) (r : ResourceId) :
+    balanceOf s.accounts (who, r) ≤ balanceOf a.next.accounts (who, r) + takenOut tx.deal.sources (tx.deal.gos) (who, r) := by
   have exact_ := (accounts_exact h good (who, r)).1
   have both : ∀ gs hs k, takenOut tx.deal.sources (gs ++ hs) k = takenOut tx.deal.sources gs k + takenOut tx.deal.sources hs k := by
     intro gs hs k; simp only [takenOut, List.flatMap_append, paidInto_append]
@@ -79,7 +79,7 @@ theorem step_leaves {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Acce
 
 /-- Without the key's word nothing leaves. -/
 theorem unsigned_leaves {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a) {who : PrincipalId}
-    (no : who ∉ tx.deal.signers) (r : ResourceId) : takenOut tx.deal.sources (tx.deal.gos a.prepared.id) (who, r) = 0 := by
+    (no : who ∉ tx.deal.signers) (r : ResourceId) : takenOut tx.deal.sources (tx.deal.gos) (who, r) = 0 := by
   refine Rows.sum_zero fun p hp => ite_eq_right fun e => ?_
   obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
   unfold Go.drawn at hp
@@ -133,7 +133,7 @@ theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : 
           · exact ⟨w, List.mem_append_right _ m, id'⟩
       have ih := never_more_than_shown r more next timely' forward less
       have shown := (only.right v hv).2
-      rw [deal, show v.id = a.prepared.id from id] at shown
+      rw [deal] at shown
       rw [← leaves_is _ shown] at one
       simp only [List.map_append, List.sum_append, List.map_cons, List.sum_cons] at ih ⊢
       omega
@@ -145,7 +145,7 @@ theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : 
     that declared `maxGives = some caps` moved at most `capOf caps asset` of any asset `asset`,
     whatever its Wasm program returned. -/
 theorem ask_gives_bounded_run {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) :
-    ∀ st ∈ txs, ∀ x ∈ st.did.heard, ∀ caps, x.thing.ask.maxGives = some caps →
+    ∀ st ∈ txs, ∀ x ∈ st.did.heard, ∀ caps, x.contract.ask.maxGives = some caps →
       ∀ asset : Rows.Asset, askMoved st.did.loaded.rows x.takes asset ≤ capOf caps asset := by
   induction run with
   | nil => intro _ h; cases h

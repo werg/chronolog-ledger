@@ -65,31 +65,34 @@ private def roundConstants : Array UInt32 := #[
 @[inline] private def rotr (x n : UInt32) : UInt32 :=
   (x >>> n) ||| (x <<< (32 - n))
 
+/- No indexing here can panic: an app that is proved computes this too, and what a panic says can't be computed there. -/
+@[inline] private def byteAt (msg : ByteArray) (i : Nat) : UInt8 := if h : i < msg.size then msg[i] else 0
+
 private def compress (state : Array UInt32) (msg : ByteArray) (start : Nat) : Array UInt32 := Id.run do
   let mut words : Array UInt32 := #[]
   for j in [:16] do
     let i := start + 4 * j
-    let w := (msg[i]!.toUInt32 <<< 24) ||| (msg[i+1]!.toUInt32 <<< 16) |||
-      (msg[i+2]!.toUInt32 <<< 8) ||| msg[i+3]!.toUInt32
+    let w := ((byteAt msg i).toUInt32 <<< 24) ||| ((byteAt msg (i+1)).toUInt32 <<< 16) |||
+      ((byteAt msg (i+2)).toUInt32 <<< 8) ||| (byteAt msg (i+3)).toUInt32
     words := words.push w
   for i in [16:64] do
-    let x := words[i-15]!
-    let y := words[i-2]!
+    let x := words.getD (i-15) 0
+    let y := words.getD (i-2) 0
     let s0 := rotr x 7 ^^^ rotr x 18 ^^^ (x >>> 3)
     let s1 := rotr y 17 ^^^ rotr y 19 ^^^ (y >>> 10)
-    words := words.push (words[i-16]! + s0 + words[i-7]! + s1)
-  let mut a := state[0]!
-  let mut b := state[1]!
-  let mut c := state[2]!
-  let mut d := state[3]!
-  let mut e := state[4]!
-  let mut f := state[5]!
-  let mut g := state[6]!
-  let mut h := state[7]!
+    words := words.push (words.getD (i-16) 0 + s0 + words.getD (i-7) 0 + s1)
+  let mut a := state.getD 0 0
+  let mut b := state.getD 1 0
+  let mut c := state.getD 2 0
+  let mut d := state.getD 3 0
+  let mut e := state.getD 4 0
+  let mut f := state.getD 5 0
+  let mut g := state.getD 6 0
+  let mut h := state.getD 7 0
   for i in [:64] do
     let s1 := rotr e 6 ^^^ rotr e 11 ^^^ rotr e 25
     let ch := (e &&& f) ^^^ ((~~~e) &&& g)
-    let t1 := h + s1 + ch + roundConstants[i]! + words[i]!
+    let t1 := h + s1 + ch + roundConstants.getD i 0 + words.getD i 0
     let s0 := rotr a 2 ^^^ rotr a 13 ^^^ rotr a 22
     let t2 := s0 + ((a &&& b) ^^^ (a &&& c) ^^^ (b &&& c))
     h := g
@@ -100,8 +103,8 @@ private def compress (state : Array UInt32) (msg : ByteArray) (start : Nat) : Ar
     c := b
     b := a
     a := t1 + t2
-  return #[state[0]! + a, state[1]! + b, state[2]! + c, state[3]! + d,
-           state[4]! + e, state[5]! + f, state[6]! + g, state[7]! + h]
+  return #[state.getD 0 0 + a, state.getD 1 0 + b, state.getD 2 0 + c, state.getD 3 0 + d,
+           state.getD 4 0 + e, state.getD 5 0 + f, state.getD 6 0 + g, state.getD 7 0 + h]
 
 /-- FIPS 180-4, sections 5.1.1 and 6.2. All round additions wrap at 32 bits. -/
 def sha256 (input : ByteArray) : ByteArray := Id.run do

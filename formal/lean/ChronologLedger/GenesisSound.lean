@@ -203,12 +203,6 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
     · rfl
     · exact unburned q
 
-private theorem startThing_ok {least : Nat} {s t : LedgerState} {x : StartThing} (h : startThing least s x = .ok t) :
-    (∀ y, s.known y → t.known y) ∧ (Starts s → Starts t) := by
-  simp only [startThing, bind_ok, Except.ok.injEq] at h
-  obtain ⟨_, _, _, _, rfl⟩ := h
-  exact ⟨fun _ h => h, fun ⟨g, u⟩ => ⟨⟨g.accounts, g.laid, g.lies, g.units, g.supply⟩, u⟩⟩
-
 theorem empty_good (logId : Digest32) (domainId : String) : Good { logId, domainId } :=
   ⟨⟨by simp, by simp⟩, ⟨by simp, by simp⟩, ⟨by simp, by simp⟩, fun _ ⟨⟨_, h, _⟩, _⟩ => (by cases h), fun _ => ⟨rfl, show 0 < maxCirculating by decide, by simp [LedgerState.held, inAccounts, inRows, LedgerState.supplyRecord, supplyOf]⟩⟩
 
@@ -225,15 +219,13 @@ private theorem steps_starts {α : Type} {f : LedgerState → α → Result Ledg
     exact ⟨fun y h => g2 y (g1 y h), fun apart start => k2 apart (k1 (apart_before g2 apart) start)⟩
 
 /-- **Every genesis `genesisState` accepts satisfies every hypothesis** of the theorems over runs:
-    whatever things, definitions and balances the ledger starts with. -/
+    whatever definitions and balances the ledger starts with. -/
 theorem genesis_sound {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) (apart : Apart s) : Good s := by
   simp only [genesisState, bind_ok] at h
-  obtain ⟨s1, h1, s2, h2, h3⟩ := h
-  obtain ⟨_, k1⟩ := steps_starts (fun h => ⟨(startThing_ok h).1, fun _ => (startThing_ok h).2⟩) h1
-  obtain ⟨g2, k2⟩ := steps_starts startResource_ok h2
+  obtain ⟨s2, h2, h3⟩ := h
+  obtain ⟨_, k2⟩ := steps_starts startResource_ok h2
   obtain ⟨g3, k3⟩ := steps_starts startAccount_ok h3
-  have a2 := apart_before g3 apart
-  exact (k3 apart (k2 a2 (k1 (apart_before g2 a2) ⟨empty_good g.logId g.domainId, fun _ => rfl⟩))).good
+  exact (k3 apart (k2 (apart_before g3 apart) ⟨empty_good g.logId g.domainId, fun _ => rfl⟩)).good
 
 /-- Whatever a genesis says, a ledger that starts satisfies every hypothesis of the theorems over runs. -/
 theorem start_sound {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) (apart : Apart s) : Good s := by

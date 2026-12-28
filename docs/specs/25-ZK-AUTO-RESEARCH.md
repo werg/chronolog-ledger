@@ -8,7 +8,7 @@ Status: design & reference example (`crates/examples/benchmark/`, `examples/benc
 
 This specification defines a **curator-operated, zero-knowledge-verified auto-research and private-task benchmark market** built strictly **on top of** Chronolog and Chronolog Ledger's existing core primitives.
 
-Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what only shows a use is in `examples/` and `crates/examples`, is never in the package, and nothing general rests on it"*), **no new kernel primitive, host import, cryptographic suite, or core package API is added** for this workload. Everything below composes Chronolog's sealed private domains, cross-domain/cross-log `shown` rows, proofs of hidden runs, and the ledger's existing `Thing` / signed-statement / `U256`-conserving transaction kernel.
+Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what only shows a use is in `examples/` and `crates/examples`, is never in the package, and nothing general rests on it"*), **no new kernel primitive, host import, cryptographic suite, or core package API is added** for this workload. Everything below composes Chronolog's sealed private domains, cross-domain/cross-log `shown` rows, proofs of hidden runs, and the ledger's existing contract / signed-statement / `U256`-conserving transaction kernel.
 
 ---
 
@@ -18,7 +18,7 @@ Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what onl
 |---|---|---|
 | **Core: Sealed Domains & Cross-Domain / Cross-Log Encryption** | Chronolog (`docs/SOVEREIGN_DOMAINS.md §6`, `docs/POST_QUANTUM_CRYPTOGRAPHY.md`, `docs/CROSS_DOMAIN.md`, `docs/SHOWN.md`) | ML-KEM-768 recipient lockboxes (`hpke-mlkem768-aes256gcm`), epoch-scoped AES-256-GCM content sealing, optional `authorTime: 'sealed'` and `author: 'pseudonym'`, sibling-domain `shown` (`of: ['self', domain]`), cross-log `shown` + asynchronous `outbox`, and Plonky3 BLAKE3 STARK `proof: ['zk', ...]`. |
 | **Core: Deterministic Private Evaluation Proofs** | Chronolog (`docs/WASM_NATIVE_PROOFS.md`, `docs/WASI_PROCESS_PROOFS.md`, `docs/WASM_RULES.md`) | Proofs of hidden runs (`posix/v1`, `chronolog-wasm-rules/v2`) binding a deterministic Wasm evaluator module, a committed VFS prolly tree (`chronolog/vfs`), salted private inputs/reads (`32`-byte private salt), exact metered fuel, and deterministic stdout. |
-| **Core: Value Conservation & Settlement** | Chronolog Ledger (`Spec 03`, `Spec 04`, `Spec 17`) | `U256` balances, conditional rows, zero-import Wasm `Thing` programs, ML-DSA-65 signed statements (`StatementCore`), and atomic all-or-nothing transitions. |
+| **Core: Value Conservation & Settlement** | Chronolog Ledger (`Spec 03`, `Spec 04`, `Spec 17`) | `U256` balances, conditional rows, zero-import Wasm contracts, ML-DSA-65 signed statements (`StatementCore`), and atomic all-or-nothing transitions. |
 | **Application Layer: Benchmark Market & Auto-Research Loop** | `crates/examples/benchmark/`, `examples/benchmark-demo/` | Curator-operated benchmark hub contract (`benchmark`), pure fixed-point scoring & anti-overfitting query-budget accounting (`scoring.rs`), Mode A (public artifact) & Mode B (private research IP atomic key-swap) settlement, salted WASI journal-to-statement bridge, and scientific lineage DAG records. |
 
 ---
@@ -27,7 +27,7 @@ Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what onl
 
 A benchmark market involves four logical roles, each operating with minimum necessary disclosure over Chronolog's existing domain-privacy and cross-log boundaries:
 
-1. **Sponsor:** Funds a bounty pool in an asset on the public (or consortium) **Ledger Domain** and specifies acceptance thresholds (`thresholdPpm`, `targetPpm`, `minImprovementPpm`, `maxFuel`, `maxQueries`, `queryFee`, `deadlineMs`). A sponsor may be an individual principal or a multi-party `account` thing (`crates/contracts/account`).
+1. **Sponsor:** Funds a bounty pool in an asset on the public (or consortium) **Ledger Domain** and specifies acceptance thresholds (`thresholdPpm`, `targetPpm`, `minImprovementPpm`, `maxFuel`, `maxQueries`, `queryFee`, `deadlineMs`). A sponsor may be an individual principal or a multi-party account under `account` (`crates/contracts/account`).
 2. **Curator:** Owns the private holdout task suite in a **Sealed Private Domain** (or separate private Chronolog) with `DomainPrivacy = { content: { group: 'curator' }, authorTime: 'sealed', author: 'pseudonym', hostView: 'opaque' }`.
    - The holdout suite lives in a committed `chronolog/vfs` prolly tree whose root hash is `suiteRoot` (32 bytes).
    - The deterministic scoring harness is a pinned, float-free or canonical-NaN Wasm module (`chronolog-wasm-rules/v2`) addressed by `evaluatorRef` (32-byte CAS digest `cas:sha256-...`).
@@ -53,7 +53,7 @@ flowchart LR
   end
 
   subgraph Ledger["Settlement Ledger Domain (crates/examples/benchmark)"]
-    Hub["Benchmark Hub Thing<br/>Query Budget + Mode A/B Escrow"]
+    Hub["Benchmark Hub contract<br/>Query Budget + Mode A/B Escrow"]
     Verifier["Proof Verifier<br/>(ML-DSA-65 ZkScoreStatement)"]
   end
 
@@ -148,7 +148,7 @@ Autonomous research loops generate branching trees of hypotheses, ablations, and
 
 All schemas use Chronolog Ledger canonical CBOR (Spec 03 / `crates/book/src/cbor.rs`): UTF-8 text map keys sorted by byte length first, then ASCII lexicographic order; unsigned integers (`u32`, `u64`); 32-byte fixed-width `Id`s; 32-byte big-endian `Amount` (`U256`); zero floats.
 
-### 7.1 State Keys (Hub Thing)
+### 7.1 State Keys (Hub)
 
 | Key | Length | Value Schema |
 |---|---|---|
@@ -232,7 +232,8 @@ Signed statement with `typeId = statement_type("chronolog-ledger/benchmark/zk-sc
 
 ### 7.7 `BenchmarkWish` (Contract Input `choice!`)
 
-- `{ "kind": "begin", "asset": Id, "proofVerifier": Id, "revealWindowMs": u64 }`
+The hub begins with `asset`, `proofVerifier` and `revealWindowMs` (its `First.input`, [Spec 03 §1.2](03-RESOURCES-AND-AUTHORITY.md)). What it is asked afterwards is one of:
+
 - `{ "kind": "createBenchmark", "bounty": Amount, "benchId": Id, "maxFuel": u64, "sponsor": Id, "queryFee": Amount, "suiteRoot": Id, "targetPpm": u64, "deadlineMs": u64, "maxQueries": u32, "evaluatorRef": Id, "thresholdPpm": u64, "minImprovementPpm": u64 }`
 - `{ "kind": "submitEval", "subId": Id, "author": Id, "benchId": Id, "candidateRef": Id, "keyCommitment": Id | null }`
 - `{ "kind": "recordZkScore", "subId": Id, "benchId": Id, "fuelUsed": u64, "scorePpm": u64 }`

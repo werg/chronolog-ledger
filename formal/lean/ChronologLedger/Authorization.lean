@@ -61,13 +61,13 @@ theorem statements_signed {c : BatchContext} {s : LedgerState} {tx : BookTx} {a 
 def Says (c : BatchContext) (tx : BookTx) (a : Accepted) (h : Heard) : Prop :=
   ∃ question mine raw,
     encodeLedgerCbor (told c tx.deal a.prepared a.statements a.loaded).question = .ok question ∧
-    encodeLedgerCbor ((told c tx.deal a.prepared a.statements a.loaded).mine h.thing) = .ok mine ∧
-    c.answers h.thing.ask.program h.thing.ask.fuel question mine = .ok raw ∧
+    encodeLedgerCbor ((told c tx.deal a.prepared a.statements a.loaded).mine h.contract) = .ok mine ∧
+    c.answers h.contract.ask.program h.contract.ask.fuel question mine = .ok raw ∧
     decodeAs Read.word raw = .ok h.said
 
 /-- `p` gave leave for this take: they agreed to the whole transition, or are a thing whose program answered with the take. -/
 def Leave (c : BatchContext) (s : LedgerState) (tx : BookTx) (a : Accepted) (g : Go) (p : PrincipalId) : Prop :=
-  (Agreed c s tx a p ∧ g ∈ tx.deal.gos a.prepared.id) ∨ ∃ h ∈ a.heard, h.thing.id = p ∧ Says c tx a h ∧ ∃ x ∈ h.said.gives, x.gives g
+  (Agreed c s tx a p ∧ g ∈ tx.deal.gos) ∨ ∃ h ∈ a.heard, h.contract.id = p ∧ Says c tx a h ∧ ∃ x ∈ h.said.gives, x.gives g
 
 section leave
 variable {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
@@ -75,11 +75,11 @@ include h
 
 /-- **A thing is what its program says**: every answer that counted came from the program that the ask agreed to. -/
 theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) :
-    Says c tx a x ∧ ∃ i, tx.deal.asks[i]? = some x.thing.ask ∧ x.thing.id = x.thing.ask.id a.prepared.id i := by
+    Says c tx a x ∧ x.contract.ask ∈ tx.deal.asks ∧ x.contract.id = x.contract.ask.at_ := by
   obtain ⟨_, each_⟩ := ask_ok h
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
   obtain ⟨t, answer, ht, put_, hears⟩ := each_ i x hi
-  have is := hears.thing
+  have is := hears.contract
   subst is
   have there := List.mem_of_getElem? ht
   refine ⟨?_, ?_⟩
@@ -87,16 +87,14 @@ theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) :
     simp only [bind_ok, recode_ok] at put_
     obtain ⟨question, hq, mine, hm, raw, hr, _, _, read⟩ := put_
     exact ⟨question, mine, raw, hq, hm, hr, hears.said ▸ read⟩
-  · obtain ⟨⟨⟨q, br⟩, j⟩, hj, ok⟩ := collect_mem h.reads.things there
-    simp only [readThing, Except.ok.injEq] at ok
+  · obtain ⟨⟨q, br⟩, hj, ok⟩ := collect_mem h.reads.contracts there
+    simp only [readContract, Except.ok.injEq] at ok
     rw [← ok]
-    have hzip := List.mk_mem_zipIdx_iff_getElem?.mp hj
-    have hget := List.getElem?_zip_eq_some.mp hzip
-    exact ⟨j, hget.1, rfl⟩
+    exact ⟨(List.of_mem_zip hj).1, rfl⟩
 
 /-- Whoever has a say in the transition agreed to it: as a signer, or as a thing that answered yes. -/
 def Spoke (c : BatchContext) (s : LedgerState) (tx : BookTx) (a : Accepted) (p : PrincipalId) : Prop :=
-  Agreed c s tx a p ∨ ∃ h ∈ a.heard, h.thing.id = p ∧ Says c tx a h
+  Agreed c s tx a p ∨ ∃ h ∈ a.heard, h.contract.id = p ∧ Says c tx a h
 
 theorem speaks_spoke {p : PrincipalId} (speaks : Speaks tx.deal a.loaded p) : Spoke c s tx a p := by
   rcases speaks with signs | asked
@@ -109,11 +107,11 @@ theorem speaks_spoke {p : PrincipalId} (speaks : Speaks tx.deal a.loaded p) : Sp
     obtain ⟨t', _, ht', _, hears⟩ := each_ i _ there
     cases hi.symm.trans ht'
     have mem := List.mem_of_getElem? there
-    exact .inr ⟨_, mem, congrArg (·.id) hears.thing, (answered_by_its_program h mem).1⟩
+    exact .inr ⟨_, mem, congrArg (·.id) hears.contract, (answered_by_its_program h mem).1⟩
 
 /-- **Nobody uses up what somebody else may want to carry out**: whoever's account the mark lies at signed, or is a thing whose program answered
     that it takes the mark. -/
-theorem once_by_leave : Agreed c s tx a tx.deal.once.at_ ∨ ∃ x ∈ a.heard, x.thing.id = tx.deal.once.at_ ∧ Says c tx a x ∧ x.said.agrees = .deal := by
+theorem once_by_leave : Agreed c s tx a tx.deal.once.at_ ∨ ∃ x ∈ a.heard, x.contract.id = tx.deal.once.at_ ∧ Says c tx a x ∧ x.said.agrees = .deal := by
   rcases h.once with signs | ⟨x, hx, is, once⟩
   · exact .inl (signers_signed h _ signs)
   · exact .inr ⟨x, hx, is, (answered_by_its_program h hx).1, once⟩
@@ -126,8 +124,8 @@ private theorem takes_are {g : Go} (hg : g ∈ a.settled.takes) : g ∈ a.loaded
   rw [h.takes] at hg
   exact List.mem_append.mp hg
 
-private theorem heard_leave {g : Go} (hg : g ∈ a.heard.flatMap (·.takes)) : ∃ x ∈ a.heard, Leave c s tx a g x.thing.id ∧
-    match g.mints with | none => g.by_ = x.thing.id | some y => mayMint (s.ledgered tx.deal) (· == x.thing.id) y g.by_ = .ok () := by
+private theorem heard_leave {g : Go} (hg : g ∈ a.heard.flatMap (·.takes)) : ∃ x ∈ a.heard, Leave c s tx a g x.contract.id ∧
+    match g.mints with | none => g.by_ = x.contract.id | some y => mayMint (s.ledgered tx.deal) (· == x.contract.id) y g.by_ = .ok () := by
   obtain ⟨i, x, y, hi, _, hy, _, al⟩ := heard_take h hg
   have mem := List.mem_of_getElem? hi
   exact ⟨x, mem, .inr ⟨x, mem, rfl, (answered_by_its_program h mem).1, y.1, hy, al.gives⟩, al.by_⟩
@@ -187,7 +185,7 @@ def RowSource.sized : RowSource → Prop
 structure Sized (d : Deal) : Prop where
   takes : ∀ t ∈ d.takes, t.by_.size = 32
   sources : ∀ x ∈ d.sources, x.sized
-  things : ∀ q ∈ d.asks, ∀ id ∈ q.thing, id.size = 32
+  asks : ∀ q ∈ d.asks, q.at_.size = 32
 
 structure SizedOwn (o : Own) : Prop where
   freezes : ∀ f ∈ o.freezes, f.of_.resourceId.size = 32
@@ -234,7 +232,7 @@ theorem read_sized {v : CborVal} {d : Deal} (h : Read.deal v = .ok d) : Sized d 
     have same : d.sources = sources ∧ d.takes = takes ∧ d.asks = asks := by
       repeat (obtain ⟨_, _, h⟩ := h)
       exact ⟨rfl, rfl, rfl⟩
-    refine ⟨fun t m => ?_, fun x m => ?_, fun q m id hid => ?_⟩
+    refine ⟨fun t m => ?_, fun x m => ?_, fun q m => ?_⟩
     · obtain ⟨w, hw⟩ := listed_read ht t (same.2.1 ▸ m)
       simp only [Read.rowTake, bind_ok] at hw
       obtain ⟨_, _, hw⟩ := hw
@@ -279,10 +277,10 @@ theorem read_sized {v : CborVal} {d : Deal} (h : Read.deal v = .ok d) : Sized d 
       split at hw
       · simp only [bind_ok] at hw
         obtain ⟨t, ht, hw⟩ := hw
-        have : q.thing = t := by
+        have : q.at_ = t := by
           repeat (obtain ⟨_, _, hw⟩ := hw)
           rfl
-        exact opt_size ht id (this ▸ hid)
+        exact this ▸ digest_size ht
       · cases hw
   · cases h
 
@@ -383,11 +381,9 @@ theorem account_by_owner {t : Go} (ht : t ∈ a.settled.takes) {k : AccountKey} 
       exact sized.takes u.1 (List.mem_of_getElem? (List.mk_mem_zipIdx_iff_getElem?.mp hu))
     · obtain ⟨x, hx, _, by_⟩ := heard_leave h m
       rw [none] at by_
-      obtain ⟨_, i, hi, is⟩ := answered_by_its_program h hx
-      rw [by_, is, Ask.id]
-      cases hq : x.thing.ask.thing with
-      | none => exact sha256_size _
-      | some id => exact sized.things _ (List.mem_of_getElem? hi) id hq
+      obtain ⟨_, asked, is⟩ := answered_by_its_program h hx
+      rw [by_, is]
+      exact sized.asks _ asked
   have one := placeOf_inj long ((sized.sources _ (List.mem_of_getElem? from_)).1) same
   exact ⟨one, one ▸ takes_by_leave h ht none⟩
 

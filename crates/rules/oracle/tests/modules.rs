@@ -32,7 +32,7 @@ fn undeclared_contract_module_is_refused() {
     let mut l = Ledger::new(&[]);
     let fake_program = bytes(b"\0asm\x01\0\0\0");
     let d = Deal {
-        asks: vec![ask(None, &fake_program, &0u64, &[])],
+        asks: vec![begins(&fake_program, 1, encode(&0u64), &[])],
         ..deal(ALICE, 1)
     };
     assert_eq!(l.code(ALICE, d), "program:none");

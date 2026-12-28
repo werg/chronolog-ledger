@@ -1,21 +1,21 @@
 //! Contracts below the money book (Spec 04 §2, Spec 07 §7.2).
 //!
-//! A contract is a Chronolog batch program at `book/thing/<id>`. It reads and writes its own state
+//! A contract is a Chronolog batch program at `book/state/<id>`. It reads and writes its own state
 //! directly via Chronolog's host words, receives `Question` (`all`) and `Mine` (`each`) from the book, and
 //! answers with a `Word` or refuses with `no:<number>`.
 use crate::cbor::place;
-use crate::ids::{asset_principal, sha256, thing_id, Amount, DomainId, Id};
-use crate::rows::{fixed, standing_ok, Go, Goes, Laid, Row, Source, To, Want, MAX_TAKES, MAX_WANTS};
-use crate::state::{refuse, require, OrRefuse, Rule};
+use crate::ids::{account_id, asset_principal, sha256, Amount, DomainId, First, Id};
+use crate::rows::{standing_ok, Go, Goes, Laid, Row, Source, To, Want, MAX_TAKES, MAX_WANTS};
+use crate::state::{require, OrRefuse, Rule};
 use crate::supply::{strictly_sorted, Definitions, Supply};
 use crate::topics::{How, Uses};
 use crate::types::{Deal, Definition, StatementCore};
 use crate::{choice, record};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 
-/// How many things an entry may ask, each once.
+/// How many accounts an entry may ask, each once.
 pub const MAX_ASKS: usize = 16;
-/// How many cross-thing rows / pays / lays all asks of an entry may name together.
+/// How many rows of other states / pays / lays all asks of an entry may name together.
 pub const MAX_ASKED_ROWS: usize = 64;
 /// Per-ask bound for lays, pays, reads, and maxGives.
 pub const MAX_OF_ASK: usize = 16;
@@ -36,15 +36,25 @@ record! {
     GivesCap { of: Id = "of", max: Amount = "max", }
 }
 record! {
-    /// One contract invocation in a `Deal` (Spec 04 §2).
+    /// What a program below is asked its bound of: what it begins with, if it begins, and what is wanted of it.
+    Told { first: Option<Rc<[u8]>> = "first", input: Option<Rc<[u8]>> = "input", }
+}
+record! {
+    /// What begins an account where it is asked: with the program of the ask, all that its id is the hash of.
+    Begins { salt: Id = "salt", input: Rc<[u8]> = "input", }
+}
+record! {
+    /// An account with a program that a `Deal` asks (Spec 04 §2).
     Ask {
+        at: Id = "at",
         fuel: u32 = "fuel",
         lays: u32 = "lays",
         pays: Vec<Pays> = "pays",
-        input: Rc<[u8]> = "input",
+        /// It begins here. Then `at` is the hash of the program, the salt and the input.
+        first: Option<Begins> = "first",
+        /// What is wanted of it. None only where it begins and that is all.
+        input: Option<Rc<[u8]>> = "input",
         reads: Vec<StateKey> = "reads",
-        /// None: a new thing begins here at `thing_id(tx, index)`.
-        thing: Option<Id> = "thing",
         /// Hash of the optional private blob in `BookInput.brings` handed only to this contract.
         brings: Option<Id> = "brings",
         /// Program hash agreed to by the asker (enforced by Chronolog's runner).
@@ -61,7 +71,7 @@ record! {
 record! { ShownTake { by: Id = "by", to: Goes = "to", row: u32 = "row", laid: Option<Laid> = "laid", owed: bool = "owed", amount: Amount = "amount", } }
 record! { ShownRead { at: Id = "at", key: Rc<[u8]> = "key", value: Option<Rc<[u8]>> = "value", } }
 record! { ShownStatement { id: Id = "id", core: StatementCore = "core", } }
-record! { ShownAsk { input: Rc<[u8]> = "input", thing: Id = "thing", program: Id = "program", } }
+record! { ShownAsk { at: Id = "at", first: Option<Begins> = "first", input: Option<Rc<[u8]>> = "input", program: Id = "program", } }
 record! { ShownDefinition { id: Id = "id", definition: Definition = "definition", } }
 
 record! {
@@ -85,7 +95,6 @@ record! {
     Mine {
         me: Id = "me",
         reads: Vec<ShownRead> = "reads",
-        begins: bool = "begins",
         brings: Option<Rc<[u8]>> = "brings",
         signers: Vec<Id> = "signers",
     }
@@ -123,9 +132,9 @@ record! {
 }
 
 impl Question {
-    /// What the entry tells the contract with id `me`.
+    /// What the entry tells the account `me`. Empty where it only begins.
     pub fn input(&self, me: &Id) -> &[u8] {
-        self.asks.iter().find(|a| a.thing == *me).map_or(&[], |a| &a.input)
+        self.asks.iter().find(|a| a.at == *me).and_then(|a| a.input.as_deref()).unwrap_or(&[])
     }
 }
 impl ShownRow {
@@ -143,27 +152,31 @@ impl ShownTake {
     }
 }
 
-/// The thing that ask `i` is for. One that begins here is called by the transaction and its place.
-pub fn thing_of(ask: &Ask, tx: &Id, i: usize) -> Id {
-    ask.thing.unwrap_or_else(|| thing_id(tx, place(i)))
-}
 /// The number that the `j`th row which ask `i` lays has among all of the transaction.
 pub fn laid_place(i: usize, j: usize) -> u32 {
     place(MAX_TAKES + MAX_OF_ASK * i + j)
 }
 
-/// Whether no contract is asked twice. Chronolog has no answer to one that is.
+/// Whether no account is asked twice. Chronolog has no answer to one that is.
 pub fn asks_once(deal: &Deal) -> bool {
-    !deal.asks.iter().enumerate().any(|(i, x)| x.thing.is_some() && deal.asks[..i].iter().any(|y| y.thing == x.thing))
+    !deal.asks.iter().enumerate().any(|(i, x)| deal.asks[..i].iter().any(|y| y.at == x.at))
+}
+/// Whether an ask that begins an account names it by what it begins with.
+fn begins_well(x: &Ask) -> bool {
+    x.first.as_ref().is_none_or(|f| {
+        f.input.len() <= MAX_INPUT_BYTES && account_id(&First { salt: f.salt, input: f.input.clone(), program: x.program }) == x.at
+    })
 }
 
 /// Stage 1: shape validation of all `asks` in a `Deal`.
 pub fn check_shapes(deal: &Deal) -> Rule<()> {
     let once = |x: &Ask, key: &StateKey, before: &[StateKey]| {
-        (1..=MAX_KEY_BYTES).contains(&key.key.len()) && x.thing != Some(key.at) && !before.contains(key)
+        (1..=MAX_KEY_BYTES).contains(&key.key.len()) && x.at != key.at && !before.contains(key)
     };
     let formed = |x: &Ask| {
-        x.input.len() <= MAX_INPUT_BYTES
+        x.input.as_ref().is_none_or(|input| input.len() <= MAX_INPUT_BYTES)
+            && (x.input.is_some() || x.first.is_some())
+            && begins_well(x)
             && x.lays as usize <= MAX_OF_ASK
             && x.pays.len() <= MAX_OF_ASK
             && x.reads.len() <= MAX_OF_ASK
@@ -214,18 +227,17 @@ const MAX_NAMED_IN_WORD: usize = MAX_ASKS;
 fn is_formed(word: &Word) -> bool {
     let Word { gives, keeps, wants, agrees, relies } = word;
     let some = |n: &Amount| *n > Amount::ZERO && n.is_u128();
-    let laid = |l: &Laid| fixed(&l.terms) && l.form.as_ref().is_none_or(fixed) && l.lanes.is_none() && l.standing.as_ref().is_none_or(standing_ok);
+    let laid = |l: &Laid| l.lanes.is_none() && l.standing.as_ref().is_none_or(standing_ok);
     let goes = |t: &Gives| match &t.to {
         Goes::One { .. } => true,
         Goes::Supply { .. } => t.laid.is_none(),
-        Goes::Ask { .. } => false,
     };
     let owed = |t: &Gives| !t.owed || t.to.supply().is_none();
     let named = |ids: &[Id]| ids.len() <= MAX_NAMED_IN_WORD && strictly_sorted(ids);
     gives.len() <= MAX_TAKES
         && gives.iter().all(|t| some(&t.amount) && goes(t) && owed(t) && t.laid.as_ref().is_none_or(laid))
         && wants.len() <= MAX_WANTS
-        && wants.iter().all(|w| some(&w.n) && w.form.as_ref().is_none_or(fixed))
+        && wants.iter().all(|w| some(&w.n))
         && keeps.len() <= MAX_WANTS
         && keeps.iter().all(|k| some(&k.amount))
         && named(relies)
@@ -236,11 +248,11 @@ fn is_formed(word: &Word) -> bool {
 }
 
 /// Validate each contract's `Word` against its `Ask` (`pays`, `lays`, `maxGives`, supply bounds) and collect takes, wants and keeps.
-pub fn hear(deal: &Deal, tx: &Id, words: Vec<Word>, rows: &[Row], uses: &Uses, definitions: &Definitions) -> Rule<Heard> {
+pub fn hear(deal: &Deal, words: Vec<Word>, rows: &[Row], uses: &Uses, definitions: &Definitions) -> Rule<Heard> {
     require(words.len() == deal.asks.len(), "ask:no_answer")?;
     let mut heard = Heard::default();
     for (i, (ask, said)) in deal.asks.iter().zip(words).enumerate() {
-        let me = thing_of(ask, tx, i);
+        let me = ask.at;
         require(is_formed(&said), "ask:no_answer")?;
         let mut lays = 0;
         let start = heard.takes.len();
@@ -267,7 +279,6 @@ pub fn hear(deal: &Deal, tx: &Id, words: Vec<Word>, rows: &[Row], uses: &Uses, d
                     require(row.what == of.what(), "supply:wrong_asset")?;
                     To::Supply(of)
                 }
-                Goes::Ask { .. } => return refuse("ask:no_answer"),
             };
             let place = laid_place(i, lays);
             if t.laid.is_some() {

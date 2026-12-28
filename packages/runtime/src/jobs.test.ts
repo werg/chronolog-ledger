@@ -16,14 +16,14 @@ it('lets a service that was away find what it is to do, and do it once it is fin
     return entry
   }
   const desk = beginning(await sent(a, from, newDesk(id, service.principalId)))
-  await sent(a, from, orderJob(desk, Desk.decode((await a.state(desk.thing, DESK_KEY))!), { from: from.principalId, what: utf8('to account 7'), pays: { sum: { resourceId: usd.resourceId, amount: 60n }, until: forDays(7) } }))
+  await sent(a, from, orderJob(desk, Desk.decode((await a.state(desk.at, DESK_KEY))!), { from: from.principalId, what: utf8('to account 7'), pays: { sum: { resourceId: usd.resourceId, amount: 60n }, until: forDays(7) } }))
   await net.settle()
   // The service knows its desk and nothing else
-  const [[name, job]] = [...openJobs(await b.stateOf(desk.thing))] as [[string, Job]], held = paidFor(job, await b.rows({ named: service.principalId }))
+  const [[name, job]] = [...openJobs(await b.stateOf(desk.at))] as [[string, Job]], held = paidFor(job, await b.rows({ named: service.principalId }))
   expect([held.length, held[0]!.row.amount]).toEqual([1, 60n])
-  const final = await b.readFinal({ kind: 'state', thing: desk.thing, rowKey: openJobKey(fromHex(name)) }, { kind: 'row', rowId: held[0]!.rowId })
+  const final = await b.readFinal({ kind: 'state', account: desk.at, rowKey: openJobKey(fromHex(name)) }, { kind: 'row', rowId: held[0]!.rowId })
   expect(final).toMatchObject({ kind: 'final', answers: [expect.any(Uint8Array), { amount: 60n }] })
   await sent(b, service, jobsDone(desk, service.principalId, [fromHex(name)], [{ held: held[0]!, amount: 60n }]))
   await net.settle()
-  expect([openJobs(await a.stateOf(desk.thing)).size, (await a.balances(service.principalId)).get(toHex(usd.resourceId))]).toEqual([0, 60n])
+  expect([openJobs(await a.stateOf(desk.at)).size, (await a.balances(service.principalId)).get(toHex(usd.resourceId))]).toEqual([0, 60n])
 })

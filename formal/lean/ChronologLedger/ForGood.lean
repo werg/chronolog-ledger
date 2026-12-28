@@ -45,13 +45,13 @@ theorem collected {f : α → Result β} : ∀ {xs : List α} {ys : List β}, co
     · exact collected more z hz
 end passes
 
-/-- The things are those that the bytes name, whatever the state. -/
-theorem things_named {thingState : ThingState} {tx : Digest32} :
-    ∀ {xs : List ((Ask × Option ByteArray) × Nat)} {ts : List Thing}, collect (readThing thingState tx) xs = .ok ts →
-    ts.map (·.id) = xs.map fun x => x.1.1.id tx x.2
+/-- The contracts are those that the bytes name, whatever the state. -/
+theorem things_named {states : States} :
+    ∀ {xs : List (Ask × Option ByteArray)} {ts : List Contract}, collect (readContract states) xs = .ok ts →
+    ts.map (·.id) = xs.map fun x => x.1.at_
   | [], _, h => by cases h; rfl
   | x :: xs, _, h => by
-    simp only [collect, readThing, bind_ok, Except.ok.injEq] at h
+    simp only [collect, readContract, bind_ok, Except.ok.injEq] at h
     obtain ⟨y, rfl, zs, more, rfl⟩ := h
     simp only [List.map_cons, things_named more]
 

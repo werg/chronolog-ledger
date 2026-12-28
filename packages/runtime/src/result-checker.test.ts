@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { encodeGenesis, onceId, sha256, utf8 } from '@chronolog-ledger/core'
-import { group, keySigner, newAccount, resultAt, rules, type Signer, type Thing } from '@chronolog-ledger/kit'
+import { group, keySigner, newAccount, resultAt, rules, type Signer, type Contract } from '@chronolog-ledger/kit'
 import { loadContract, loadLedgerPrograms } from './content.js'
 import { LEDGER_DOMAIN, type LedgerSession } from './ledger-session.js'
 import { admitAs, createLedgerLog, createLogIdentity, openLedger, reconcilePeerSessions } from './replica.js'
@@ -34,7 +34,7 @@ async function setupReplicas() {
 
   const alice = keySigner(owner), bob = keySigner(peerB), carol = keySigner(peerC)
   let seq = 0
-  const createCheckers = async (threshold: number, ...members: readonly Signer[]): Promise<Thing> => {
+  const createCheckers = async (threshold: number, ...members: readonly Signer[]): Promise<Contract> => {
     const plan = {
       asks: [newAccount(account.id, rules(group(threshold, ...members.map(m => m.principalId))))],
       signers: [alice.principalId],

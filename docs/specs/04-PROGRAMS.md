@@ -4,18 +4,18 @@ It owns the ask, the question and the answer. Contracts are ordinary WebAssembly
 
 ## 1. The idea
 
-**A contract is a *thing*: an account whose word is its program's.** It has balances like anybody, in `book/account/<id>`, and a state that only its program writes, in `book/thing/<id>`.
+**A contract is an *account* whose word is its program's.** It has balances like anybody, in `book/account/<id>`, and a state that only its program writes, in `book/state/<id>`. Its id is the hash of what it begins with ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)).
 
-**An entry asks a thing.** Its program is shown the deal and answers with
+**An entry asks such an account.** Its program is shown the deal and answers with
 
 - what it lets go of its own,
 - what it must have got by the end.
 
 What it wants to keep it writes into its own state. Or it says no, and the entry has no effect.
 
-It calls nothing: not the book, not another thing, no clock. So nothing happens in the middle of anybody's work, and there is no re-entry to defend against. **The book carries out all answers at once or none.** It checks each take against its row and the one line for everybody (Spec 17 §2). So whatever a program answers, nothing is made or lost, nobody's row leaves against its terms, and the worst a bad program can do is to give away what is its own.
+It calls nothing: not the book, not another contract, no clock. So nothing happens in the middle of anybody's work, and there is no re-entry to defend against. **The book carries out all answers at once or none.** It checks each take against its row and the one line for everybody (Spec 17 §2). So whatever a program answers, nothing is made or lost, nobody's row leaves against its terms, and the worst a bad program can do is to give away what is its own.
 
-- *Things don't hear each other's answers.* Each says what it must get, and the book sees whether that came. So the order in which they are asked can't matter. A program sees the order, and may go by it: an `account` counts only accounts that are asked before it, so that two can't each go by the other.
+- *Programs don't hear each other's answers.* Each says what it must get, and the book sees whether that came. So the order in which they are asked can't matter. A program sees the order, and may go by it: an `account` counts only accounts that are asked before it, so that two can't each go by the other.
 - *The entry doesn't write the result down beforehand.* Two people who use a pool at the same moment both get through, each at the price that holds when it is their turn, or not at all if they get less than they want.
 - **Each state has one author.** The book never writes a contract's state, and a contract never the book's.
 
@@ -23,11 +23,12 @@ It calls nothing: not the book, not another thing, no clock. So nothing happens 
 
 ```ts
 interface Ask {
-  thing: Bytes32 | null        // null: a new one begins here
+  at: Bytes32                  // the account
   program: Bytes32             // the one its asker has agreed to
-  input: Uint8Array            // what is wanted of it, in the program's own words. At most 16 KiB
+  first: { salt: Bytes32; input: Uint8Array } | null  // it begins here. Then `at` is the id of program, salt and input. At most 16 KiB
+  input: Uint8Array | null     // what is wanted of it, in the program's own words. At most 16 KiB. null only where it begins and that is all
   brings: Bytes32 | null       // the hash of what it alone is shown, which lies beside the deal
-  reads: { at: Bytes32; key: Uint8Array }[]          // rows of other things' states that it is shown. At most 16
+  reads: { at: Bytes32; key: Uint8Array }[]          // rows of other accounts' states that it is shown. At most 16
   pays: { of: Bytes32; to: Bytes32 | null }[]        // accounts that its answer may pay, each in one asset. null: its own. At most 16
   lays: U32                    // how many rows it may lay. At most 16
   fuel: U32                    // the most work it may take, all of which counts
@@ -36,14 +37,14 @@ interface Ask {
 }
 ```
 
-At most 16 asks in an entry, each thing once, and 64 rows for all of them together (`ask:malformed`).
+At most 16 asks in an entry, each account once, and 64 rows for all of them together. An ask has `first`, `input` or both (`ask:malformed`).
 
 - **Which accounts and topics an entry can reach follows from its bytes alone** ([14-TOPICS.md](14-TOPICS.md)). So the ask says whose rows are shown and who may be paid in what. A client finds that out by trying the entry on its own copy. An answer that goes beyond it is refused (`ask:beyond`, `ask:exceeded_cap`). *Its own rows a contract reads and writes without naming them,* since nobody but those who ask it waits for its topic.
-- **The program is named,** so nobody is served by code they didn't agree to. If the thing has another one by now, or there is no such thing: `program:other`. The entry declares the program as its content, so whoever gets the entry can get the program.
-- **A new thing** has the id `SHA-256("chronolog-ledger/thing/v1" || txId || uint32be(i))` for ask *i*. It is asked right away, with nothing in its state. So all that ever stands in a thing's state was written by its program. The one exception is the genesis.
-- What the signers take can go to it (`to: { kind: 'ask', index }`), so it begins with something in its account. *It can't define its own asset or own anything in the entry in which it begins*, since its id isn't known before the entry is.
+- **The program is named,** so nobody is served by code they didn't agree to. If another stands there by now, or nothing has begun there: `program:other`. The program isn't called then. The entry declares the program as its content, so whoever gets the entry can get the program.
+- **It begins where an ask has `first`.** The id fixes all of that, so anybody may bring it and chooses nothing. The book checks the id, the runner that nothing has begun there (`program:begun`). Whoever comes second sends the entry again without `first`. So all that ever stands in a contract's state was written by its program.
+- **Its id is known before it begins,** so it can be paid and named like any account: as who gets something, who may take a row, or the issuer of an asset. A signer's take can pay it in the entry in which it begins. An asset can be defined in its name there, if its word agrees to the deal.
 - **What only one contract needs lies in `brings`,** such as the evidence for a watch. Nobody else has to read it, and the deal has its hash.
-- **Whoever reads another thing's row waits for whoever writes it,** and not the other way round.
+- **Whoever reads another account's row waits for whoever writes it,** and not the other way round.
 
 ## 3. The question
 
@@ -54,17 +55,17 @@ Canonical CBOR (Spec 00 §2.3), in two parts.
 | Field | |
 |---|---|
 | `log`, `domain`, `tx`, `plan`, `atMs` | where and when. `atMs` is the time that counts, on which all devices agree |
-| `asks` | the things asked, in order, each with its program and input |
+| `asks` | the accounts asked, in order, each with its program, `first` and input |
 | `rows` | the rows that the entry takes from: whose, of what, and their terms. *Not how much is there:* a program counts that itself (§4) |
 | `takes`, `wants` | what the signers let go, to whom and on which terms, and what they must get |
 | `defined` | the assets the entry defines, with their ids |
 | `statements` | what others signed, all checked |
 
-*And each what is its own* (`Mine`): `me`, its id; `begins`, whether it begins here; `signers`, who signed for it; `reads`, the rows of others that its ask names, null where there is none; `brings`, what lies beside the deal for it alone.
+*And each what is its own* (`Mine`): `me`, its id; `signers`, who signed for it; `reads`, the rows of others that its ask names, null where there is none; `brings`, what lies beside the deal for it alone.
 
 What the entry is shown of other logs, Chronolog gives to every program itself ([06](06-COMPOSITION-AND-MINIMAL-CORE.md) §1).
 
-**What it isn't shown:** other things' answers, how much is in any account or row, and anything the entry doesn't name. A list of offers may be incomplete, and a program can't tell. Whoever needs a total keeps it in their own state.
+**What it isn't shown:** other programs' answers, how much is in any account or row, and anything the entry doesn't name. A list of offers may be incomplete, and a program can't tell. Whoever needs a total keeps it in their own state.
 
 **What a contract is told comes from the book, and never from the rules.** Else new rules could tell it of a payment that never was, and it would pay out for it ([07 §8](07-DISPUTES.md)).
 
@@ -87,8 +88,8 @@ interface Word {
 - **A want can be for anybody,** since all it can do is refuse.
 - **`agrees`** says how far the word goes beyond its own account. `deal`: it decides about everything of its account, so the mark of what the entry carries out may lie with it, assets may be defined in its name, and it freezes ([03](03-RESOURCES-AND-AUTHORITY.md) §2.1, §1.2). `to`: it has looked at what those accounts are asked here, and it is what it wants.
 - **`relies`** says: I say this if these agree. Each stands earlier in `asks` and agrees to the deal, or to this account (`word:not_agreed`), so no two rest on each other (`no_circle`). `Question::speaks` is how a program asks whether somebody speaks: a signer, or one asked before.
-- **A take in a thing's name comes from its answer and from nowhere else.** Nobody can sign for a thing. The rows it may take from are its own, or those whose terms name it.
-- *An asset whose issuer is a thing* is made by that thing's take from the supply. So assets need no program of their own.
+- **A take in a contract's name comes from its answer and from nowhere else.** Nobody can sign for it. The rows it may take from are its own, or those whose terms name it.
+- *An asset whose issuer is a contract* is made by that contract's take from the supply. So assets need no program of their own.
 - **A no has a number:** `no:1001`. The numbers are the program's, and `at` in the outcome says whose it was.
 - **Anything else is no answer.** One that isn't in this form is `ask:no_answer`. A program that traps, or takes more work or memory than it may, is stopped by the runner (`program:work_limit`), at the same place on every device.
 - **A contract that is over** drops its state, writes down that it is over and says no from then on. Its row stays, so its name is never given again. *Money that is still in its account* can't be taken out by anybody, so a program hands out everything first.
@@ -96,11 +97,14 @@ interface Word {
 ## 5. How it is written and run
 
 ```rust
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs                                       // from what it is asked alone: how much work, and whose keys it looks at
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs         // from what it is begun and asked with alone: how much work, and whose keys it looks at
+fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
 ```
 
+- **The macro calls `begin` where the ask has `first`, then `run` where it has `input`,** and puts the two words together: the gives, keeps and wants of both, what either agrees to, and whom either relies on. A no from either is the answer. A program that keeps nothing to begin with takes empty first words (`solver_auction`).
+- **What a program is asked its needs with** (`bound`) is `{ first: bstr | null; input: bstr | null }` (`Told`): the input of `first`, and the ask's `input`.
 - **The macro is a thin shell** around Chronolog's words. What decides stays plain Rust without them, so its laws can be proved over that very source (§7). One in another language says the same words itself.
 - *Its state* are rows: keys from 1 to 64 bytes, values to 4,096.
 - **It has no imports but those words, and a fresh memory for each call.** So an answer depends on the question, the state and what the runner checked, and on nothing else.
@@ -113,8 +117,8 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
 ## 6. A contract's program stays
 
 - **No contract can change its program, and the stock rules give nobody the right to.** They have no word for it. *The owner, 2026-12-27.* So a contract is unchangeable as long as the rules stay as they are.
-- **The members can give their rules that right,** by the process that a change of the rules takes, for the ledger is governed by all of it together and by nobody below or beside it. The book passes such a change on (`RulesToBook.changes`), for the things that the entry itself names (`program:invalid_change`), and the runner carries it out. What that process asks for is the strength of the promise: how many votes, and how long a notice. A client says just that before somebody puts money in, and never "nobody can change this".
-- **It is announced first.** It stands in the state with its time, not before the notice in force is over, and Chronolog's runner holds to that whatever the rules say (`program:early`). Ending a contract, setting another config and shortening the notice wait as long, and the book is under a notice itself. Else a vote for rules without a notice would exchange every contract the same minute. Every thing begins with the book's notice, four days unless a ledger says otherwise.
+- **The members can give their rules that right,** by the process that a change of the rules takes, for the ledger is governed by all of it together and by nobody below or beside it. The book passes such a change on (`RulesToBook.changes`), for the contracts that the entry itself names (`program:invalid_change`), and the runner carries it out. What that process asks for is the strength of the promise: how many votes, and how long a notice. A client says just that before somebody puts money in, and never "nobody can change this".
+- **It is announced first.** It stands in the state with its time, not before the notice in force is over, and Chronolog's runner holds to that whatever the rules say (`program:early`). Ending a contract, setting another config and shortening the notice wait as long, and the book is under a notice itself. Else a vote for rules without a notice would exchange every contract the same minute. Every contract begins with the book's notice, four days unless a ledger says otherwise.
 - **The new program has to say that it goes on from the old one's state** (`adopts`, `program:follows`). The contracts there are say that of none.
 - **What a notice can't do:** those above can refuse entries while it runs, and money that is bound in a contract for longer can't leave in time. For money that has its home in another log there is a way out that doesn't go through them ([07 §8](07-DISPUTES.md)). For money that is the ledger's own there is none.
 
@@ -122,7 +126,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
 
 ### 6.1 Contracts that have parts
 
-**Whatever the book does for contracts, a contract can do for topics below itself:** hand down a question, hear what they say, and answer for all of it (`program_with_parts!`, with `admit` and `settle` in place of `run`). A part has a program and a state of its own, and none below it. The [fund](../../examples/fund/README.md) is the first: its owner's rules are the program at the thing, and strategies stand at `strategies/<name>`. What a contract demands of its parts, and who may put one there, is [17 §13](17-LAWS.md).
+**Whatever the book does for contracts, a contract can do for topics below itself:** hand down a question, hear what they say, and answer for all of it (`program_with_parts!`, with `begin`, and `admit` and `settle` in place of `run`). Where it only begins, nothing is handed down. A part has a program and a state of its own, and none below it. The [fund](../../examples/fund/README.md) is the first: its owner's rules are the program at the account, and strategies stand at `strategies/<name>`. What a contract demands of its parts, and who may put one there, is [17 §13](17-LAWS.md).
 
 ### 6.2 When somebody else checks a step
 
@@ -134,7 +138,7 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 
 | Program | What it is for |
 |---|---|
-| `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. Each right says whether the members gave it (`agreed`): anybody can begin an account for somebody and put a right for themselves in it, so whoever takes an account for a person's own looks at that. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. Who agrees one after the other leaves their word in it, with the whole plan for the others to look at: it counts for just that plan and until its time, can be taken back, and is gone once the plan is carried out. What is left of others any member clears away after its time. It keeps notes |
+| `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. The rules, rights and notes that it begins with are in its id, so whoever takes one for theirs compares that. Whatever came later its members gave. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. Who agrees one after the other leaves their word in it, with the whole plan for the others to look at: it counts for just that plan and until its time, can be taken back, and is gone once the plan is carried out. What is left of others any member clears away after its time. It keeps notes |
 | `jobs` | What somebody is to do outside the ledger, such as a payout: each job stands there until its keeper says it is done. No money lies with it ([Spec 15 §1](15-ONE-WAY-FOR-EACH-THING.md)) |
 | `vesting` | Something that becomes somebody's over time, or is locked until a day. Somebody may be able to stop it. What anybody pays to it beside that is the beneficiary's at once: whoever claims says how much |
 | `market` | A pool of two assets, with shares. Its first owner can choose that only so much of it leaves in a day, and who can stop its trading ([17-LAWS.md](17-LAWS.md) §9). Nobody changes its program: an owner opens another pool, and people move over when they like |
@@ -166,7 +170,7 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 
 All of the above, on a log (`examples/fund/fund-log.test.ts`, `packages/runtime/src/ordered-ledger.test.ts`) and in the suites, in Chronolog's runner in both. In Lean a contract is a given function from question to answer, so what is proved about the ledger holds whatever contracts there are (`answered_by_its_program`, Spec 03 §6). Lean works out each question itself, and has to have asked the same one as the Rust (`conformance/kit-parity.test.ts`, `transition-parity.test.ts`).
 
-*Not yet:* laws for what stands below a contract ([17 §13](17-LAWS.md)). Until when a thing's state serves as its outbox ([15](15-ONE-WAY-FOR-EACH-THING.md) §1). Drawing who checks the result of a process (§7).
+*Not yet:* laws for what stands below a contract ([17 §13](17-LAWS.md)). Until when a contract's state serves as its outbox ([15](15-ONE-WAY-FOR-EACH-THING.md) §1). Drawing who checks the result of a process (§7).
 
 ## 9. Where the abilities of CRL, objects and capabilities went
 
@@ -174,18 +178,18 @@ All of the above, on a log (`examples/fund/fund-log.test.ts`, `packages/runtime/
 |---|---|
 | A language with bounds of its own, a type checker, an encoding, an evaluator in Rust and one in Lean | WebAssembly, and any language that gives it |
 | Sure to end, and at a known cost | the fuel an entry names |
-| An object under a program, with a version and a datum | a thing with its state, at a topic of its own. No version, so nobody's entry fails because somebody else was first |
+| An object under a program, with a version and a datum | an account under a program, with its state at a topic of its own. No version, so nobody's entry fails because somebody else was first |
 | An object with an owner: a record, a document | a note in the state of their `account` |
 | Redeemers for inputs, outputs, takes, supplies, grants, revocations | one ask, with one input |
 | `guards`, the list of programs to be asked | the asks name them |
 | A new contract is let in by its program | it is asked when it begins, and writes its own state |
-| An asset with a program that decides over making it | an asset whose issuer is a thing |
+| An asset with a program that decides over making it | an asset whose issuer is a contract |
 | The same program deciding over destroying it | gone: whoever has something may destroy it. Who wants to hear of it takes it in and destroys it |
 | Capabilities to act or to mint, with limits, periods, delegation, revocation | rights in the state of an `account`, also for the assets it issues |
 | Offices given out by the log's authority | an `account` whose members are accounts or keys |
-| `ledger.consumed`, an effect for each contract that was used | a row in the thing's state; a job |
+| `ledger.consumed`, an effect for each contract that was used | a row in the contract's state; a job |
 | Escrow, treasury, office, person, hold, offer, vesting, vault, checked vault as programs | §7, and rows with terms |
-| A thing that exchanges its own program or laws (`becomes`, `laws`, `nextLaws`), or answers by another one after a conviction (`instead`) | the rules' `changes`, for a ledger whose members want that (§6). A contract with parts stops asking one (§6.1) |
+| A contract that exchanges its own program or laws (`becomes`, `laws`, `nextLaws`), or answers by another one after a conviction (`instead`) | the rules' `changes`, for a ledger whose members want that (§6). A contract with parts stops asking one (§6.1) |
 | Rows of its state that the ask names and the answer writes, `over` | the contract reads and writes its own state |
 | Theorems about contracts in CRL | proofs about the Rust, for those that pool or choose. About the others nothing is proved |
 

@@ -1,4 +1,4 @@
-//! The state tree of a whole ledger (`frozen/<id>`, `book`, `book/account|asset|row|supply|thing/<id>`), as Chronolog's runner has it.
+//! The state tree of a whole ledger (`frozen/<id>`, `book`, `book/account|asset|row|state|supply/<id>`), as Chronolog's runner has it.
 use book::cbor::encode;
 use book::ids::Id;
 use book::paths::{named_row_path, row_path, table_step, value};
@@ -59,13 +59,13 @@ pub struct StateRows {
 }
 impl StateRows {
     fn topics(&self) -> BTreeSet<LedgerTopic> {
-        let programs = self.programs.keys().map(|at| at.map_or(LedgerTopic::TheBook, |id| LedgerTopic::Book(Topic::Thing(id))));
+        let programs = self.programs.keys().map(|at| at.map_or(LedgerTopic::TheBook, |id| LedgerTopic::Book(Topic::State(id))));
         self.book.keys().map(|(t, ..)| LedgerTopic::Book(*t)).chain(self.frozen.keys().map(|id| LedgerTopic::Frozen(*id))).chain(programs).collect()
     }
     fn program_at(&self, topic: &LedgerTopic) -> Option<&ProgramRow> {
         match topic {
             LedgerTopic::TheBook => self.programs.get(&None),
-            LedgerTopic::Book(Topic::Thing(id)) => self.programs.get(&Some(*id)),
+            LedgerTopic::Book(Topic::State(id)) => self.programs.get(&Some(*id)),
             _ => None,
         }
     }

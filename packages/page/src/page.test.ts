@@ -113,34 +113,34 @@ describe('the ledger a page ships', () => {
     type Plan = Parameters<Client.LedgerClient['send']>[0]
     const tries = async (d: typeof home, plan: Plan) => (await d!.ledger.send(plan, yes))!.outcome
     expect(await tries(home, { asks: [page.newAccount(accountProgram!, page.rules(page.group(1, me.principalId)))], signers: [me.principalId] })).toBe('accepted')
-    const [[id, itsProgram]] = await home!.ledger.things() as unknown as [[string, string]], at = { thing: page.fromHex(id), program: page.fromHex(itsProgram) }, person = { signers: [me.principalId] }
-    await home!.ledger.send(page.defineAsset(points, me.principalId, [{ to: at.thing, amount: 1000n }]), yes)
+    const [[id, itsProgram]] = await home!.ledger.contracts() as unknown as [[string, string]], joint = { at: page.fromHex(id), program: page.fromHex(itsProgram) }, person = { signers: [me.principalId] }
+    await home!.ledger.send(page.defineAsset(points, me.principalId, [{ to: joint.at, amount: 1000n }]), yes)
     const has = async (of: typeof home, who: Uint8Array) => (await of!.ledger.balances(who)).get(page.toHex(points.resourceId)) ?? 0n
     const keys = await Promise.all([one, two].map(async d => (await d!.ledger.status()).me.principalId)), mallory = new Uint8Array(32).fill(9), name = (n: number) => new Uint8Array(32).fill(n)
 
     // Before anybody allowed it something, the page gets nothing, whatever it approves
     await sync()
-    const straight = (key: Uint8Array) => page.pay({ from: page.acting(at, { signers: [key] }), to: mallory, ...asset, amount: 1n })
+    const straight = (key: Uint8Array) => page.pay({ from: page.acting(joint, { signers: [key] }), to: mallory, ...asset, amount: 1n })
     expect(await tries(one, straight(keys[0]!))).toBe('no:3')
 
     // One allowance for the page. Its devices have parts of it, each as much as the whole
     const [whole, parts] = [name(1), [name(2), name(3)]], limit = { total: 20n }
-    expect(await tries(home, page.decide(at, person, { rights: [page.right(whole, points.resourceId, me.principalId, { ...limit, depth: 1 })] }))).toBe('accepted')
-    for (const [i, key] of keys.entries()) expect(await tries(home, page.passOn(at, person, whole, page.right(parts[i]!, points.resourceId, key, limit)))).toBe('accepted')
+    expect(await tries(home, page.decide(joint, person, { rights: [page.right(whole, points.resourceId, me.principalId, { ...limit, depth: 1 })] }))).toBe('accepted')
+    for (const [i, key] of keys.entries()) expect(await tries(home, page.passOn(joint, person, whole, page.right(parts[i]!, points.resourceId, key, limit)))).toBe('accepted')
     await sync()
-    const draw = (i: number, amount: bigint, by = parts[i]!) => page.pay({ from: page.byRight(at, { signers: [keys[i]!] }, points.resourceId, by), to: mallory, ...asset, amount })
+    const draw = (i: number, amount: bigint, by = parts[i]!) => page.pay({ from: page.byRight(joint, { signers: [keys[i]!] }, points.resourceId, by), to: mallory, ...asset, amount })
     expect(await tries(one, draw(0, 21n))).toBe('no:5')
     // Both at once, in small payments, and twice as much together
     for (let n = 0; n < 5; n++) await Promise.all([one, two].map((d, i) => tries(d, draw(i, 4n))))
     await sync()
     for (const [i, d] of [one, two].entries()) expect(await tries(d, draw(i, 1n))).toBe('no:5')
     await sync()
-    for (const d of [home, one, two]) expect([await has(d, mallory), await has(d, at.thing)]).toEqual([20n, 980n])
+    for (const d of [home, one, two]) expect([await has(d, mallory), await has(d, joint.at)]).toEqual([20n, 980n])
 
     // Nor does it get a larger one, or onto the list of who may spend without any
     const mine = { signers: [keys[0]!] }, larger = page.right(name(4), points.resourceId, keys[0]!, { total: 500n })
-    for (const plan of [draw(0, 1n), draw(0, 1n, whole), straight(keys[0]!), page.passOn(at, mine, parts[0]!, larger), page.decide(at, mine, { rights: [larger] }),
-      page.join(at, mine, { who: keys[0]!, weight: 1n })]) expect(await tries(one, plan)).toMatch(/^no:/)
+    for (const plan of [draw(0, 1n), draw(0, 1n, whole), straight(keys[0]!), page.passOn(joint, mine, parts[0]!, larger), page.decide(joint, mine, { rights: [larger] }),
+      page.join(joint, mine, { who: keys[0]!, weight: 1n })]) expect(await tries(one, plan)).toMatch(/^no:/)
     await sync()
     expect(await has(home, mallory)).toBe(20n)
   })
@@ -157,9 +157,9 @@ describe('the ledger a page ships', () => {
     const points = page.asset(ref!, device.principalId, { name: 'points', decimals: 1 }), asset = { resourceId: points.resourceId }, id = page.toHex(points.resourceId), names = { [id]: 'points' }
     await a!.ledger.send(page.defineAsset(points, device.principalId, [{ to: device.principalId, amount: 1000n }]), yes)
     await a!.ledger.send({ asks: [page.newAccount(accountProgram!, page.rules(page.group(1, who)))], signers: [device.principalId] }, yes)
-    const [[thing, itsProgram]] = await a!.ledger.things() as unknown as [[string, string]], at = { thing: page.fromHex(thing), program: page.fromHex(itsProgram) }
-    await a!.ledger.send(page.pay({ from: device.principalId, to: at.thing, ...asset, amount: 990n }), yes)
-    const has = async (whose: Uint8Array) => (await a!.ledger.balances(whose)).get(id) ?? 0n, out = (amount: bigint) => page.pay({ from: page.acting(at, person), to: mallory, ...asset, amount })
+    const [[made, itsProgram]] = await a!.ledger.contracts() as unknown as [[string, string]], joint = { at: page.fromHex(made), program: page.fromHex(itsProgram) }
+    await a!.ledger.send(page.pay({ from: device.principalId, to: joint.at, ...asset, amount: 990n }), yes)
+    const has = async (whose: Uint8Array) => (await a!.ledger.balances(whose)).get(id) ?? 0n, out = (amount: bigint) => page.pay({ from: page.acting(joint, person), to: mallory, ...asset, amount })
 
     // The page has no way of its own to that money
     const alone = await a!.ledger.propose(out(500n))
@@ -183,10 +183,10 @@ describe('the ledger a page ships', () => {
     expect(await has(mallory)).toBe(500n)
 
     // An allowance is one more thing that only the window signs. Up to it the page pays by itself
-    const allow = page.decide(at, person, { rights: [page.right(new Uint8Array(32).fill(1), points.resourceId, device.principalId, { total: 20n })] })
+    const allow = page.decide(joint, person, { rights: [page.right(new Uint8Array(32).fill(1), points.resourceId, device.principalId, { total: 20n })] })
     await a!.ledger.approveIn(open(), (await a!.ledger.propose(allow)).id, who, { names })
     expect(seen.at(-1)!.facts.find(([name]) => name === 'New right')![1]).toBe(`${page.toHex(device.principalId)} may take at most 2 “points” [1] in all, until you end it`)
-    const draw = (amount: bigint) => page.pay({ from: page.byRight(at, { signers: [device.principalId] }, points.resourceId, new Uint8Array(32).fill(1)), to: mallory, ...asset, amount })
+    const draw = (amount: bigint) => page.pay({ from: page.byRight(joint, { signers: [device.principalId] }, points.resourceId, new Uint8Array(32).fill(1)), to: mallory, ...asset, amount })
     expect([(await a!.ledger.send(draw(20n), yes))!.outcome, (await a!.ledger.send(draw(1n), yes))!.outcome, await has(mallory)]).toEqual(['accepted', 'no:5', 520n])
 
     // Something that was laid is shown by the word of the ledger's signers

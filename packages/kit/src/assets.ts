@@ -3,7 +3,7 @@ import { accountOf } from './accounts.js'
 import type { Asking, IntentPlan, LedgerId, Party, Taking } from './intent.js'
 
 /**
- * Assets: money, points, shares (amounts), and tickets, credentials, works (units). Only its issuer makes more of one. That is a key, or a thing: then others make
+ * Assets: money, points, shares (amounts), and tickets, credentials, works (units). Only its issuer makes more of one. That is a key, or a contract: then others make
  * some of it by a right within limits (`mints`), and its program can ask for whatever it likes. Whoever has something may destroy it.
  */
 export interface AssetTerms {

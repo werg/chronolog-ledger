@@ -75,11 +75,11 @@ export type Row = readonly [...RowKey, row: Uint8Array]
 type Written = readonly [...RowKey, Uint8Array | null]
 /** The writer's names for topics are these with `AT` in front. */
 const ROWS = 'ledger/writer/1', AT = 'at/', NOWHERE = { logId: NOBODY, domainId: 'world' }, { id, raw, record, u64 } = codec
-/** Which program a thing has, in the table `program` and under no key: Chronolog's runner writes it, and no program can. */
+/** Which program an account has, in the table `program` and under no key: Chronolog's runner writes it, and no program can. */
 export const ProgramRow = record({ program: id, config: raw, notice: u64 })
 /** The row of the money book that stands from the ledger's beginning. */
 export const bookRow = ({ book: program, bookConfig: config, noticeMs: notice }: RulesConfig): Row => [BOOK, 'program', NOTHING, ProgramRow.encode({ program, config, notice })]
-export const programRow = (thing: Bytes32, program: Bytes32, notice: bigint): Row => [topic('thing', thing), 'program', NOTHING, ProgramRow.encode({ program, config: NOTHING, notice })]
+export const programRow = (at: Bytes32, program: Bytes32, notice: bigint): Row => [topic('state', at), 'program', NOTHING, ProgramRow.encode({ program, config: NOTHING, notice })]
 /** What the writer is told to ask the book, with all that Chronolog's runner has to know of it. */
 const ToldBook = record({ book: record({ fuel: codec.u32, uses: codec.list(TopicUse), input: raw, program: id, signers: codec.list(id) }), given: raw })
 /** The names of the rules' own topics are as the rules say them. All others are the book's, which stand below it. */
@@ -187,7 +187,7 @@ export class LedgerState {
     if (typeof empty === 'string') throw new Error('world: ' + empty)
     return empty.with(...rows)
   }
-  /** The same with these rows put in or taken out, whatever they say. A thing begins with the row that says which program it has. */
+  /** The same with these rows put in or taken out, whatever they say. A contract begins with the row that says which program it has. */
   with(...rows: readonly Written[]): LedgerState {
     const begin = rows.filter(([name, table]) => table === 'program' && name !== BOOK), others = rows.filter(([, table]) => table !== 'program')
     let is: LedgerState = this
@@ -281,10 +281,10 @@ export class LedgerState {
   get balances(): ReadonlyMap<string, bigint> { return this.held ??= this.table('balances', (who, asset) => who + toHex(asset), decodeBalance) }
   get supply(): ReadonlyMap<string, SupplyRecord> { return this.table('supply', asset => asset, row => SupplyRecord.decode(row)) }
   balance(who: Uint8Array, asset: Uint8Array): bigint { return this.balances.get(toHex(who) + toHex(asset)) ?? 0n }
-  /** What stands in a thing's state. */
-  said(thing: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(thing, key)) }
-  /** Which program a thing has. */
-  programOf(thing: Uint8Array): Uint8Array | null { const row = this.row([topic('thing', thing), 'program', NOTHING]); return row && ProgramRow.decode(row).program }
+  /** What stands in the state of an account's program. */
+  said(at: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(at, key)) }
+  /** Which program an account has. */
+  programOf(at: Uint8Array): Uint8Array | null { const row = this.row([topic('state', at), 'program', NOTHING]); return row && ProgramRow.decode(row).program }
   /** What was laid under terms and lies there still. */
   lying(id: Uint8Array): LaidRow | null { const row = this.row(rowKey(id)); return row && LaidRow.decode(row) }
 
@@ -297,12 +297,12 @@ export class LedgerState {
     const topics = rulesTopicsAsked(questions).map(name => ({ name, state: this.topics.get(name) ?? null }))
     return decodeRulesAnswers(questions, programOf(rules.module).query(contextOf(rules), topics, RULES_QUESTIONS, encodeRulesQuestions(questions), host))
   }
-  /** What is another than in `from`, in the words of `name`. A thing's own topic only its contract can tell of. */
+  /** What is another than in `from`, in the words of `name`. An account's state only its program can tell of. */
   changes(rules: LedgerRules, from: LedgerState | null, name: string, take: (topic: string, part: BatchChanges) => void): void {
     const book = bookOfRules(rules)
     for (const full of new Set([...from?.topics.keys() ?? [], ...this.topics.keys()])) {
       const was = from?.topics.get(full) ?? null, state = this.topics.get(full) ?? null, own = inBook(full)
-      if (toHex(was?.root ?? NOTHING) === toHex(state?.root ?? NOTHING) || own === '' || own?.startsWith('thing/')) continue
+      if (toHex(was?.root ?? NOTHING) === toHex(state?.root ?? NOTHING) || own === '' || own?.startsWith('state/')) continue
       const [program, context] = own === null ? [programOf(rules.module), contextOf(rules)] : [programOf(book.program), contextOf(book)]
       program.changes(context, was, { name: own ?? full, state }, name, host, part => { take(own ?? full, part) })
     }

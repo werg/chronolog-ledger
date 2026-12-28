@@ -4,7 +4,7 @@
 //! What is decided here is `Rows.Ok` of `formal/lean/ChronologLedger/Rows.lean`, about which the laws are proved: nothing is made or lost, nobody gets
 //! less than their rows say, and everybody can take their own back. `conformance/row-scenarios.ts` compares the two.
 use crate::cbor::{Cbor, Malformed, Read, Reader};
-use crate::ids::{asset_principal, thing_id, Amount, Id};
+use crate::ids::{asset_principal, Amount, Id};
 use crate::state::{refuse, require, OrRefuse, Rule, State};
 use crate::supply::{self, Definitions, Supply};
 use crate::types::Deal;
@@ -25,9 +25,8 @@ pub const MIN_STANDING_PERIOD_MS: u64 = 60_000;
 const DAY_MS: u64 = 86_400_000;
 
 choice! {
-    /// Somebody a row's terms name: one by their principal, whoever lays the row, or the thing that begins with ask `index` of the same transition. The
-    /// last two are filled in when it is laid.
-    Named { Ask = "ask" { index: u32 = "index" }, One = "one" { id: Id = "principalId" }, Layer = "layer" {}, }
+    /// Somebody a row's terms name: one by their id, or whoever lays the row, which is filled in when it is laid.
+    Named { One = "one" { id: Id = "principalId" }, Layer = "layer" {}, }
 }
 choice! {
     /// From when on only the owner may touch a row: a day, or so many days after the one on which it is laid.
@@ -116,9 +115,8 @@ impl Source {
     }
 }
 choice! {
-    /// Where a take goes: to somebody, to the thing that begins with ask `index` of the same transition, or back to the supply, which destroys it.
+    /// Where a take goes: to somebody, or back to the supply, which destroys it.
     Goes {
-        Ask = "ask" { index: u32 = "index" },
         One = "one" { id: Id = "principalId" },
         Supply = "supply" { unit: Option<Id> = "unit", resource_id: Id = "resourceId" },
     }
@@ -191,16 +189,8 @@ pub fn lane_amounts(n: u128, per: Option<Piece>, lanes: u32) -> Vec<(u32, u128)>
 /// Stage 1: every source once, and every take and want of something.
 pub fn check_shapes(b: &Deal) -> Rule<()> {
     let some = |n: &Amount| *n > Amount::ZERO && n.is_u128();
-    let begins = |i: u32| b.asks.get(i as usize).is_some_and(|x| x.thing.is_none());
-    let named = |n: &Option<Named>| match n {
-        Some(Named::Ask { index }) => begins(*index),
-        _ => true,
-    };
     let laid = |l: &Laid| {
-        named(&l.terms.by)
-            && named(&l.terms.only)
-            && l.form.as_ref().is_none_or(fixed)
-            && lanes_ok(l.lanes)
+        lanes_ok(l.lanes)
             // Each lane would have the whole limit
             && (l.lanes.is_none() || l.standing.is_none())
             && l.standing.as_ref().is_none_or(standing_ok)
@@ -209,7 +199,6 @@ pub fn check_shapes(b: &Deal) -> Rule<()> {
         let from = b.rows.get(t.row as usize);
         let goes = match &t.to {
             Goes::One { .. } => true,
-            Goes::Ask { index } => begins(*index),
             Goes::Supply { .. } => t.laid.is_none() && from.is_some_and(|r| r.supply().is_none()),
         };
         let owed = !t.owed || t.to.supply().is_none();
@@ -217,12 +206,8 @@ pub fn check_shapes(b: &Deal) -> Rule<()> {
     };
     let ok = !b.rows.iter().enumerate().any(|(i, r)| b.rows[..i].contains(r))
         && b.takes.iter().all(take)
-        && b.wants.iter().all(|w| some(&w.n) && w.form.as_ref().is_none_or(fixed));
+        && b.wants.iter().all(|w| some(&w.n));
     require(ok, "row:malformed")
-}
-/// Terms that name nobody by a place in the transition.
-pub fn fixed(t: &Terms) -> bool {
-    ![&t.by, &t.only].into_iter().any(|n| matches!(n, Some(Named::Ask { .. })))
 }
 /// A take with everybody it names.
 #[derive(Clone, Debug)]
@@ -262,27 +247,16 @@ impl To {
     }
 }
 /// Its takes, once their form is right.
-pub fn takes(b: &Deal, tx: &Id) -> Vec<Go> {
-    let named = |n: &Option<Named>| match n {
-        Some(Named::Ask { index }) => Some(Named::One { id: thing_id(tx, *index) }),
-        n => n.clone(),
-    };
-    let laid = |l: &Laid| Laid {
-        terms: Terms { by: named(&l.terms.by), only: named(&l.terms.only), ..l.terms.clone() },
-        form: l.form.clone(),
-        lanes: l.lanes,
-        standing: l.standing.clone(),
-    };
+pub fn takes(b: &Deal) -> Vec<Go> {
     let go = |(i, t): (usize, &Take)| Go {
         by: t.by,
         to: match &t.to {
             Goes::One { id } => To::One(*id),
-            Goes::Ask { index } => To::One(thing_id(tx, *index)),
             Goes::Supply { unit, resource_id } => To::Supply(Supply { resource_id: *resource_id, unit: *unit }),
         },
         row: t.row as usize,
         n: t.n.low(),
-        laid: t.laid.as_ref().map(laid),
+        laid: t.laid.clone(),
         owed: t.owed,
         mints: b.rows.get(t.row as usize).and_then(Source::supply),
         place: crate::cbor::place(i),

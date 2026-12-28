@@ -28,7 +28,6 @@ import {
   sell,
   trade,
   type IntentPlan,
-  type Thing,
 } from '@chronolog-ledger/kit'
 import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { boundOf } from '@chronolog-ledger/ledger-program/world'
@@ -168,18 +167,11 @@ const accountLedger = new TestLedger([alice, bob, carol, dan], {
   assets: [usd],
   accounts: [{ owner: A, resourceId: usd.resourceId, amount: 100_000_000n }],
 })
-const [accountThingId] = accountLedger.apply(
-  pay({
-    from: A,
-    to: newAccount(accountProgram.id, rules(group(2, A, B, C))),
-    resourceId: usd.resourceId,
-    amount: 50_000_000n,
-  }),
-)
-const accountThing: Thing = { thing: accountThingId!, program: accountProgram.id }
+const shared = newAccount(accountProgram.id, rules(group(2, A, B, C)))
+accountLedger.apply(pay({ from: A, to: shared, resourceId: usd.resourceId, amount: 50_000_000n }))
 const accountRow = measureWorkload('account contract payment', accountLedger, i =>
   pay({
-    from: acting(accountThing, { signers: [A, B] }),
+    from: acting(shared, { signers: [A, B] }),
     to: D,
     resourceId: usd.resourceId,
     amount: BigInt(i + 1),
@@ -194,11 +186,11 @@ const poolLedger = new TestLedger([alice, bob, carol, dan], {
     { owner, resourceId: art.resourceId, amount: 100_000_000n },
   ]),
 })
-const [poolThingId] = poolLedger.apply(newPool(marketProgram.id, A))
-const poolThing: Thing = { thing: poolThingId!, program: marketProgram.id }
-const poolShare = poolLedger.asset(poolThing.thing, 'lp-share')
+const created = newPool(marketProgram.id, A), pool = created.asks![0]!
+poolLedger.apply(created)
+const poolShare = poolLedger.asset(pool.at, 'lp-share')
 poolLedger.apply(
-  openPool(poolThing, poolShare, A, [
+  openPool(pool, poolShare, A, [
     { resourceId: usd.resourceId, amount: 10_000_000n },
     { resourceId: art.resourceId, amount: 10_000_000n },
   ]),
@@ -207,9 +199,9 @@ const poolRow = measureWorkload(
   'pool swap',
   poolLedger,
   i => {
-    const book = PoolBook.decode(poolLedger.state.said(poolThing.thing, BOOK_KEY)!)
+    const book = PoolBook.decode(poolLedger.state.said(pool.at, BOOK_KEY)!)
     const side: 0 | 1 = i % 2 === 0 ? 0 : 1
-    return trade(poolThing, book, B, side, 10_000n, 1n)
+    return trade(pool, book, B, side, 10_000n, 1n)
   },
   true,
 )

@@ -122,18 +122,12 @@ record! {
     }
 }
 
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { asset: Id = "asset", dispute_ms: u64 = "disputeMs", arbitrator: Id = "arbitrator", challenge_ms: u64 = "challengeMs", challenger_bps: u64 = "challengerBps", challenge_bond_bps: u64 = "challengeBondBps", bond_multiplier_bps: u64 = "bondMultiplierBps", max_fingerprint_fails: u64 = "maxFingerprintFails", }
+}
 choice! {
     Wish {
-        Begin = "begin" {
-            asset: Id = "asset",
-            dispute_ms: u64 = "disputeMs",
-            arbitrator: Id = "arbitrator",
-            challenge_ms: u64 = "challengeMs",
-            challenger_bps: u64 = "challengerBps",
-            challenge_bond_bps: u64 = "challengeBondBps",
-            bond_multiplier_bps: u64 = "bondMultiplierBps",
-            max_fingerprint_fails: u64 = "maxFingerprintFails"
-        },
         RegisterProvider = "registerProvider" {
             provider: Id = "provider",
             longest_ms: u64 = "longestMs",
@@ -226,33 +220,28 @@ fn has_fingerprint_audit(q: &Question, me: &Id, auditor: &Id, provider: &Id, num
     })
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(900, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(600, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
-    let market = state.get::<MarketConfig>(b"market")?;
-    let mut said = yes();
-    match (wish, market) {
-        (
-            Wish::Begin { asset, dispute_ms, arbitrator, challenge_ms, challenger_bps, challenge_bond_bps, bond_multiplier_bps, max_fingerprint_fails },
-            None,
-        ) => {
-            if challenger_bps > 10_000 || (challenge_ms > 0 && (dispute_ms == 0 || challenge_bond_bps == 0)) {
-                return Err(MALFORMED);
-            }
-            state.set(b"market", &MarketConfig { asset, dispute_ms, arbitrator, challenge_ms, challenger_bps, challenge_bond_bps, bond_multiplier_bps, max_fingerprint_fails })?;
-        }
-        (Wish::Begin { .. }, Some(_)) | (_, None) => return Err(MALFORMED),
-        (wish, Some(cfg)) => handle(q, mine, state, &cfg, wish, &mut said)?,
+fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { asset, dispute_ms, arbitrator, challenge_ms, challenger_bps, challenge_bond_bps, bond_multiplier_bps, max_fingerprint_fails } = decode(first).map_err(|_| MALFORMED)?;
+    if challenger_bps > 10_000 || (challenge_ms > 0 && (dispute_ms == 0 || challenge_bond_bps == 0)) {
+        return Err(MALFORMED);
     }
+    state.set(b"market", &MarketConfig { asset, dispute_ms, arbitrator, challenge_ms, challenger_bps, challenge_bond_bps, bond_multiplier_bps, max_fingerprint_fails })?;
+    Ok(yes())
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+    let cfg = state.get::<MarketConfig>(b"market")?.ok_or(MALFORMED)?;
+    let mut said = yes();
+    handle(q, mine, state, &cfg, wish, &mut said)?;
     Ok(said)
 }
 
 fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish: Wish, said: &mut Word) -> Result<(), No> {
     match wish {
-        Wish::Begin { .. } => return Err(MALFORMED),
         Wish::RegisterProvider { provider, longest_ms, least_per_1k, bond_deposit } => {
             if !q.speaks(&provider, mine, said) { return Err(NOT_AUTHORIZED); }
             if !bond_deposit.is_u128() { return Err(MALFORMED); }

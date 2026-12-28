@@ -71,5 +71,5 @@ it('a member who may only write brings programs nobody has seen and starts a con
   await run(putIntoFund(at, terms, B, 0, 30n))
   await run(letTrade(at, mine, S))
   await run(withdrawFromFund(at, terms, mine, 0, 5n, B))
-  for (const r of all) expect([(await r.balances(at.thing)).get(toHex(coin.resourceId)), (await r.balances(B)).get(toHex(coin.resourceId))]).toEqual([25n, 15n])
+  for (const r of all) expect([(await r.balances(at.at)).get(toHex(coin.resourceId)), (await r.balances(B)).get(toHex(coin.resourceId))]).toEqual([25n, 15n])
 }, 60_000)

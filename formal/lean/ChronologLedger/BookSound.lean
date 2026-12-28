@@ -36,7 +36,7 @@ def Accepted.booked (a : Accepted) (c : BatchContext) (tx : BookTx) : Accepted :
     prepared := { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id }
     settled := { a.settled with frozen := [] } }
 
-private theorem hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Thing} {i : Nat} {x : Gives × Nat} {g : Go}
+private theorem hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Contract} {i : Nat} {x : Gives × Nat} {g : Go}
     (h : hearTake ⟨l, u1, srcs, rows, ag⟩ t i x = .ok g)
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
     hearTake ⟨l, u2, srcs, rows, ag⟩ t i x = .ok g := by
@@ -51,14 +51,13 @@ private theorem hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSour
     unfold heardTo at hto ⊢
     cases hg : x.1.to_ with
     | one id => rw [hg] at hto; exact hto
-    | ask _ => rw [hg] at hto; cases hto
     | supply y =>
       rw [hg] at hto
       simp only [bind_ok, require_ok] at hto ⊢
       obtain ⟨_, ⟨hw, hm⟩, rest2⟩ := hto
       exact ⟨(), ⟨hsup y.resourceId hw, hm⟩, rest2⟩
 
-private theorem collect_hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Thing} {i : Nat}
+private theorem collect_hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Contract} {i : Nat}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
     ∀ {xs : List (Gives × Nat)} {gs : List Go}, collect (hearTake ⟨l, u1, srcs, rows, ag⟩ t i) xs = .ok gs →
       collect (hearTake ⟨l, u2, srcs, rows, ag⟩ t i) xs = .ok gs
@@ -68,25 +67,25 @@ private theorem collect_hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List
     obtain ⟨g, hg, gs, hgs, e⟩ := h
     exact ⟨g, hearTake_book hg hsup, gs, collect_hearTake_book hsup hgs, e⟩
 
-private theorem hearThing_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
+private theorem hearContract_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write)
-    (x : (Thing × Word) × Nat) (h : Heard) (ok : hearThing ⟨l, u1, srcs, rows, ag⟩ x = .ok h) :
-    hearThing ⟨l, u2, srcs, rows, ag⟩ x = .ok h := by
-  unfold hearThing at ok ⊢
+    (x : (Contract × Word) × Nat) (h : Heard) (ok : hearContract ⟨l, u1, srcs, rows, ag⟩ x = .ok h) :
+    hearContract ⟨l, u2, srcs, rows, ag⟩ x = .ok h := by
+  unfold hearContract at ok ⊢
   simp only [bind_ok] at ok ⊢
   obtain ⟨u, formed, gs, hgs, rest⟩ := ok
   exact ⟨u, formed, gs, collect_hearTake_book hsup hgs, rest⟩
 
-private theorem collect_hearThing_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
+private theorem collect_hearContract_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
-    ∀ {xs : List ((Thing × Word) × Nat)} {hs : List Heard},
-      collect (hearThing ⟨l, u1, srcs, rows, ag⟩) xs = .ok hs →
-      collect (hearThing ⟨l, u2, srcs, rows, ag⟩) xs = .ok hs
+    ∀ {xs : List ((Contract × Word) × Nat)} {hs : List Heard},
+      collect (hearContract ⟨l, u1, srcs, rows, ag⟩) xs = .ok hs →
+      collect (hearContract ⟨l, u2, srcs, rows, ag⟩) xs = .ok hs
   | [], _, h => h
   | x :: xs, _, h => by
     simp only [collect, bind_ok] at h ⊢
     obtain ⟨y, hy, ys, hys, e⟩ := h
-    exact ⟨y, hearThing_book hsup x y hy, ys, collect_hearThing_book hsup hys, e⟩
+    exact ⟨y, hearContract_book hsup x y hy, ys, collect_hearContract_book hsup hys, e⟩
 
 private theorem find_append_other {all : Uses} {x : Topic × How} {t : Topic} (ne : x.1 ≠ t) :
     (all ++ [x]).find? (·.1 = t) = all.find? (·.1 = t) := by
@@ -204,12 +203,12 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
     simp [tx, Entry.toBookTx, hp]
   have readsOk : bookReads s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } = .ok a.loaded := by
     simp only [bookReads, readStage, bind_ok, each_ok, Except.ok.injEq]
-    exact ⟨_, reads.things, (), reads.defined, _, reads.takes ▸ reads.rows, (), reads.takes ▸ reads.leave, by rw [← reads.takes]⟩
+    exact ⟨_, reads.contracts, (), reads.defined, _, reads.takes ▸ reads.rows, (), reads.takes ▸ reads.leave, by rw [← reads.takes]⟩
   have asksOk : bookAsks c s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } a.statements a.loaded = .ok a.heard := by
     simp only [bookAsks, askStage, bind_ok, each_ok, require_ok, Except.ok.injEq]
     refine ⟨answers, asked, a.heard, ?_, (), once, (), defines, rfl⟩
     rw [← heard_agrees heard]
-    refine collect_hearThing_book (fun r hr => ?_) heard
+    refine collect_hearContract_book (fun r hr => ?_) heard
     rw [hf.uses, BatchContext.uses, topicsOf_supply] at hr
     exact hr
   have dealsOk : bookDeals c s.book tx.deal a.loaded a.heard = .ok { a.settled with frozen := [] } := by
@@ -257,7 +256,7 @@ def Step.agreed (x : Step) (who : PrincipalId) : Prop :=
   agreedBy x.context x.tx.signatures (sigPayload x.tx.deal.logId x.tx.deal.domainId x.did.prepared.id) who
 instance (x : Step) (who : PrincipalId) : Decidable (x.agreed who) := by unfold Step.agreed; infer_instance
 /-- A thing was asked in a step, and answered. -/
-def Step.asked (x : Step) (id : PrincipalId) : Prop := ∃ h ∈ x.did.heard, h.thing.id = id
+def Step.asked (x : Step) (id : PrincipalId) : Prop := ∃ h ∈ x.did.heard, h.contract.id = id
 instance (x : Step) (id : PrincipalId) : Decidable (x.asked id) := by unfold Step.asked; infer_instance
 
 /-- **Whoever signed nothing keeps what they have**, and so does a contract that nobody asked: no rules and no committee can take it. -/

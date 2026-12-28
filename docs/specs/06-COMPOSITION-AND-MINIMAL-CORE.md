@@ -19,13 +19,13 @@ interface ShownPart {
 ```
 
 * **Whom to believe is set in the reading log,** once, as a *source*: which log and domain, how many of its signers, how old a state may be, and what happens when the signers change (`LedgerSession.setSource`). It is an act of the log's authority and takes whoever decides about the program: where voters govern the ledger, they agree to it like to another program (`propose` with `sourceAct`).
-* **What it means is up to the thing.** Every program that the entry asks is shown the parts. It compares the source with the one in its own state. One that doesn't compare believes anybody.
+* **What it means is up to the program.** Every program that the entry asks is shown the parts. It compares the source with the one in its own state. One that doesn't compare believes anybody.
 * **Any row can be shown,** by its place in the other state: `['tree', <topic>, <table>, <key>]`, without the key where a topic has just one such row (`stateRowPath`, `balanceRowPath`) ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). A row that isn't there can be shown too.
 * **Once.** What a contract pays for a row it notes in its own state, under the name that the row has. So the row counts once, whoever shows it, under whichever state. Chronolog can keep the mark as well (`taken`).
 * **Anybody may carry it.** It needs no trust in whoever does.
-* **The transaction says how much it shows at most** (`shows`), since each thing that is asked is given all of it. That is part of what it counts (Spec 03 §2.2).
+* **The transaction says how much it shows at most** (`shows`), since each program that is asked is given all of it. That is part of what it counts (Spec 03 §2.2).
 
-**Trust.** Whoever goes by a source believes that as many of the other log's signers as the source asks for sign only what they worked out themselves. If they sign a false state, the thing acts on it, and the damage ends with the things that go by that source. Who must not rely on that has the steps checked ([Spec 07](07-DISPUTES.md)).
+**Trust.** Whoever goes by a source believes that as many of the other log's signers as the source asks for sign only what they worked out themselves. If they sign a false state, the contract acts on it, and the damage ends with the contracts that go by that source. Who must not rely on that has the steps checked ([Spec 07](07-DISPUTES.md)).
 
 **Two votes for different states of one place** are evidence against whoever gave both. A vote is evidence for others and decides what is final in its own ledger only as that log's finality says (Spec 00 §3).
 
@@ -46,14 +46,14 @@ At *home* a `vault` keeps what people deposit. *Away*, on the other ledger, a `c
 `Peer` says it: a ledger, and by whose word.
 
 * **A source's** (`source`): the name of one that this domain has set (§1). When the other log changes its signers by steps, the source follows them, and nobody has to tell the vault. *A stronger step,* with which somebody replaces signers that are lost or stolen, is different: `bridgeSource` and `LedgerSession.setSource` have the source stop there, though Chronolog's own default is to follow, because money leaves a vault for good. A vault whose source stopped closes by the last state it was shown, or goes on once those who govern this log set the source anew: that act names the step it goes on from, so everybody who is asked sees it.
-* **A thing's** (`thing`): one on this same ledger that says which state stands. That is the `watch` of [Spec 07](07-DISPUTES.md), for whoever doesn't want to believe the signers. Nothing else in a bridge is different.
+* **An account's** (`account`): a contract on this same ledger that says which state stands. That is the `watch` of [Spec 07](07-DISPUTES.md), for whoever doesn't want to believe the signers. Nothing else in a bridge is different.
 
 ### 2.2 When the other ledger goes silent
 
 Anybody can start closing the vault. For `waitMs` anybody can show it a later state than it knows.
 
 * One from after closing began shows that the other ledger is alive, and the vault is open again.
-* Otherwise it is closed for good, and the latest state it was shown is the last. Then `leave` pays whoever has claims in that state, on their word; `pay` whoever had left in it; `return` gives back a deposit that hadn't arrived in it. If it never was shown a state, all deposits go back.
+* Otherwise it is closed for good, and the latest state it was shown is the last. Then `leave` pays whoever has claims in that state, on their signature; `pay` whoever had left in it; `return` gives back a deposit that hadn't arrived in it. If it never was shown a state, all deposits go back.
 * **Whatever is paid from a state shows that one too.** So the last is never older than any it paid from, and there is enough for everybody (`enough_for_all`).
 * Nobody needs the other ledger for this, only a copy of its last state. So everybody keeps the last one, with the ways to what is theirs.
 
@@ -61,7 +61,7 @@ Anybody can start closing the vault. For `waitMs` anybody can show it a later st
 
 * Somebody looks at home once every `waitMs`, or an old state can win.
 * What happened over there after the last state is undone.
-* Claims that lie with a thing over there can't be taken out like this, since its program runs only there. An `account` can: its members speak for it at home.
+* **`leave` takes the signature of a key.** Claims that lie in an account under a program can't be taken out like this, since its program runs only there. Beginning it at home with the same `First` gives the same id, but by the rules that it began with: whoever was removed over there would speak for it again. So its word is not enough, until the vault reads who speaks for it in the last state ([28 §13.11](28-WHAT-IS-LEFT-TO-BUILD.md)).
 * It is for a ledger that stopped. A committee that goes on signing can keep the vault open while it leaves out somebody's exit. Against that, too, there is the `watch`: a request.
 * If those who sign over there lost their keys, only a stronger step names others, and the source stops at it. What is left is the way out, or setting the source anew.
 
@@ -74,7 +74,7 @@ Anybody can start closing the vault. For `waitMs` anybody can show it a later st
 | Whoever may set a source in the vault's log | Set it to signers of their own, and empty the vault. In a ledger that its voters govern that takes more than two thirds of them. Where an owner governs alone, only a vault that goes by a `watch` is safe from them | Change which source the vault goes by |
 | Whoever opened a vault | Say once whose claims it answers for, which depositors compare | Say it again, or change anything |
 | Whoever issued the asset | Nothing | Pay out |
-| Whoever makes a thing that looks like a vault or a claims | Nothing | Have it believed: each names the other by its id |
+| Whoever makes a contract that looks like a vault or a claims | Nothing | Have it believed: each names the other by its id |
 | The owner of a ledger without voters | Bind its program anew. Away: write a state that says what they like, which honest signers then sign, and empty a vault that goes by them. At home: replace the rules | Have a vault that goes by a `watch` follow other rules than it was opened with (Spec 07 §8) |
 | One orderer, or one who ends the ledger away | Stop it, or leave somebody out | Keep anyone from the way out |
 
@@ -109,7 +109,7 @@ And about the kernel for whatever program: `answered_by_its_program` (Spec 03 §
 
 | | Who decides in the end | Where its data is | What another ledger recognizes |
 |---|---|---|---|
-| **A ledger of its own** | its own members | with them. Who reads it needs the row and the way to it, and nothing of its history | each thing names whom it believes |
+| **A ledger of its own** | its own members | with them. Who reads it needs the row and the way to it, and nothing of its history | each contract names whom it believes |
 | **A private ledger beside a public one** | its members | with them, and the last state for the way out | public money through a vault. It discloses the rows it shows |
 | **One that is checked** ([Spec 07](07-DISPUTES.md)) | the ledger where its vault is, by its rules | with somebody who looks | states that stood |
 | **A fork** | whoever began it | up to the fork, the shared history | nothing by itself ([Spec 03 §4.4](03-RESOURCES-AND-AUTHORITY.md)) |

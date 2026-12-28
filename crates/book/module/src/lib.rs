@@ -1,17 +1,17 @@
 //! Layer-2 money book batch program (Spec 05 §1, Spec 04 §6).
 //!
-//! `about`: `functions: ["admit", "settle"]`, `below: ["thing/*"]`, `amounts: ["balances"]`.
-//! - `start`: writes genesis assets/supplies/balances and returns `done.begins` for genesis things.
-//! - `bound`: computes fuel, book-owned topic uses, signers, and `asks` for `thing/<id>`.
+//! `about`: `functions: ["admit", "settle"]`, `below: ["state/*"]`, `amounts: ["balances"]`.
+//! - `start`: writes genesis assets, supplies and balances.
+//! - `bound`: computes fuel, book-owned topic uses, signers, and `asks` for `state/<id>`.
 //! - `admit`: verifies syntax, time, `once`, signatures, statements, definitions, rows, and hands `Question`/`Mine` to contracts. Writes nothing.
 //! - `settle`: hears contracts' `Said`, strikes the deal, writes book state, returns `BookToRules` in `up` and passes through `changes`.
 #[allow(dead_code)]
 mod words;
 
-use book::ask::thing_of;
+use book::ask::Told;
 use book::cbor::{Cbor, decode, encode, ensure, write_bytes, write_text, Malformed};
 use book::deal::{self, BookCall, ACCEPTED};
-use book::genesis::{self, BeginThing, Place};
+use book::genesis::{self, Place};
 use book::ids::{DomainId, Id};
 use book::imports::read_shown_parts;
 use book::maps::{Fields, Map};
@@ -24,7 +24,7 @@ use words::{differ, At, Path, Runner, Soon, Topics};
 
 const INTERFACES: [&str; 2] = [query::BOOK_READ, query::BOOK_ROWS];
 const ADOPTS: [Id; 0] = [];
-const BELOW: [&str; 1] = ["thing/*"];
+const BELOW: [&str; 1] = ["state/*"];
 const FUNCTIONS: [&str; 2] = ["admit", "settle"];
 
 door::door!(|message: &[u8]| answer(message).unwrap_or_else(|no| match no {
@@ -81,9 +81,8 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
         "start" => {
             let genesis_bytes = f.bytes("genesis")?;
             f.end()?;
-            let started = genesis::start(&place, &config, genesis_bytes)?;
-            Topics::default().begin(&started.rows);
-            Ok(done_with_begins(&started.begins))
+            Topics::default().begin(&genesis::start(&place, genesis_bytes)?);
+            Ok(Map::of("done").encode())
         }
         "admit" => {
             let (at_ms, author, payload, shown) = f.map("fact", |fact| {
@@ -174,23 +173,6 @@ fn about() -> Vec<u8> {
         .encode()
 }
 
-fn done_with_begins(begins: &[BeginThing]) -> Vec<u8> {
-    let map = Map::of("done");
-    if begins.is_empty() {
-        return map.encode();
-    }
-    map.list("begins", begins, |b, out| {
-        Map::new()
-            .text("topic", &b.topic)
-            .bytes("program", &b.program)
-            .bytes("config", &b.config)
-            .number("notice", b.notice)
-            .bytes("genesis", &b.genesis)
-            .write(out);
-    })
-    .encode()
-}
-
 fn bound(config: &BookConfig, payload: &[u8]) -> Vec<u8> {
     let empty = |fuel: u64| {
         Map::of("bound")
@@ -202,7 +184,7 @@ fn bound(config: &BookConfig, payload: &[u8]) -> Vec<u8> {
     let Ok(input) = decode::<BookInput>(payload) else {
         return empty(work::of_bytes(payload.len()));
     };
-    let Some((tx_id, needs)) = deal::needs(&input, payload.len(), config) else {
+    let Some((_, needs)) = deal::needs(&input, payload.len(), config) else {
         return empty(work::of_bytes(payload.len()));
     };
     let own_fuel = work::book_fuel(&input, payload.len());
@@ -211,25 +193,25 @@ fn bound(config: &BookConfig, payload: &[u8]) -> Vec<u8> {
         topic: String,
         program: Id,
         fuel: u64,
-        input: &'a [u8],
+        input: Vec<u8>,
         uses: Vec<&'a TopicUse>,
         signers: Vec<Id>,
         begins: bool,
     }
     let mut asks: Vec<AskOut<'_>> = Vec::with_capacity(input.deal.asks.len());
-    for (i, (ask, below)) in input.deal.asks.iter().zip(&input.things).enumerate() {
-        let me = thing_of(ask, &tx_id, i);
+    for (ask, below) in input.deal.asks.iter().zip(&input.needs) {
+        let me = ask.at;
         let mut child_signers = below.signers.clone();
         child_signers.sort();
         child_signers.dedup();
         asks.push(AskOut {
-            topic: Topic::Thing(me).name(),
+            topic: Topic::State(me).name(),
             program: ask.program,
             fuel: work::ask_fuel(ask.fuel, payload.len(), input.deal.shows),
-            input: &ask.input,
+            input: encode(&Told { first: ask.first.as_ref().map(|f| f.input.clone()), input: ask.input.clone() }),
             uses: TopicUse::in_order(&below.uses),
             signers: child_signers,
-            begins: ask.thing.is_none(),
+            begins: ask.first.is_some(),
         });
     }
     asks.sort_by(|a, b| a.topic.as_bytes().cmp(b.topic.as_bytes()));
@@ -246,7 +228,7 @@ fn bound(config: &BookConfig, payload: &[u8]) -> Vec<u8> {
             .text("topic", &a.topic)
             .bytes("program", &a.program)
             .number("fuel", a.fuel)
-            .bytes("input", a.input)
+            .bytes("input", &a.input)
             .list("uses", &a.uses, |u, out| u.write(out));
         if !a.signers.is_empty() {
             m = m.list("signers", &a.signers, |id, out| write_bytes(out, id));

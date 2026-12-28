@@ -13,7 +13,7 @@ import {
   signZkComputeReceipt, TeeComputeAttestation, verdictFromFingerprintAudit,
   withdrawBond, ZkComputeReceipt, type ProviderOffer,
 } from './compute.js'
-import type { Thing } from './intent.js'
+import type { Contract } from './intent.js'
 import { program, TestLedger, testSigner } from './testing.js'
 import { asAPrice } from './payouts.fixture.js'
 
@@ -67,11 +67,11 @@ function start(overrides: Partial<ComputeMarketConfig> = {}) {
     maxFingerprintFails: 2n,
     ...overrides,
   }
-  const [thing] = l.apply(newComputeMarket(compute.id, cfg, B))
-  const market: Thing = { thing: thing!, program: compute.id }
-  const readProvider = (who = P) => ComputeProvider.decode(l.state.said(market.thing, providerKey(who))!)
+  const [made] = l.apply(newComputeMarket(compute.id, cfg, B))
+  const market: Contract = { at: made!, program: compute.id }
+  const readProvider = (who = P) => ComputeProvider.decode(l.state.said(market.at, providerKey(who))!)
   const readJob = (id: Uint8Array) => {
-    const raw = l.state.said(market.thing, jobKey(id))
+    const raw = l.state.said(market.at, jobKey(id))
     return raw ? ComputeJob.decode(raw) : null
   }
   return { l, usd, cfg, market, readProvider, readJob }
@@ -79,7 +79,7 @@ function start(overrides: Partial<ComputeMarketConfig> = {}) {
 
 it('manages provider bonding, top-ups, collateral locks, and withdrawal bounds', () => {
   const { l, usd, cfg, market, readProvider, readJob } = start()
-  expect(ComputeMarketConfig.decode(l.state.said(market.thing, MARKET_KEY)!)).toEqual(cfg)
+  expect(ComputeMarketConfig.decode(l.state.said(market.at, MARKET_KEY)!)).toEqual(cfg)
 
   l.apply(registerProvider(market, cfg, P, 10_000n, offer))
   expect(readProvider()).toEqual({
@@ -97,7 +97,7 @@ it('manages provider bonding, top-ups, collateral locks, and withdrawal bounds',
     registeredMs: 1_000n,
   })
   expect(reputationBps(readProvider())).toBe(5_000n)
-  expect([l.balance(provider, usd), l.balance(market.thing, usd)]).toEqual([40_000n, 10_000n])
+  expect([l.balance(provider, usd), l.balance(market.at, usd)]).toEqual([40_000n, 10_000n])
 
   l.apply(registerProvider(market, cfg, P, 5_000n, offer))
   expect(readProvider().bond).toBe(15_000n)
@@ -107,7 +107,7 @@ it('manages provider bonding, top-ups, collateral locks, and withdrawal bounds',
   expect([readProvider().bond, l.balance(provider, usd)]).toEqual([12_000n, 38_000n])
 
   // Tier 3 job locks 1.5x escrow = 6_000n from provider's 12_000n bond.
-  const id = computeJobId(market.thing, B, 0n)
+  const id = computeJobId(market.at, B, 0n)
   const pc = commitPrompt(digest('llama-3-70b'), utf8('prompt-bytes'), digest('salt-1'))
   l.apply(openComputeJob(market, cfg, {
     buyer: B, number: 0n, provider: P, tier: 3, modelDigest: pc.modelDigest, promptCommitment: pc.commitment,
@@ -134,7 +134,7 @@ it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refu
 
   const modelDigest = digest('wasi-reward-verifier-v1')
   const pc = commitPrompt(modelDigest, utf8('deterministic-eval-input'), digest('salt-t1'))
-  const job1 = computeJobId(market.thing, B, 0n)
+  const job1 = computeJobId(market.at, B, 0n)
 
   l.apply(openComputeJob(market, cfg, {
     buyer: B, number: 0n, provider: P, tier: 1, modelDigest, promptCommitment: pc.commitment,
@@ -163,13 +163,13 @@ it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refu
   l.apply(settleTier1Job(market, cfg, opened1, {
     jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P,
   }))
-  expect([l.balance(provider, usd), l.balance(buyer, usd), l.balance(market.thing, usd)]).toEqual([50_751n, 99_249n, 0n])
+  expect([l.balance(provider, usd), l.balance(buyer, usd), l.balance(market.at, usd)]).toEqual([50_751n, 99_249n, 0n])
   expect(readJob(job1)).toBeNull()
   expect(readProvider()).toMatchObject({ completedJobs: 1n, totalTokensServed: 1_501n, slaMisses: 0n })
   expect(reputationBps(readProvider())).toBe(10_000n)
 
   // Second Tier 1 job breaches SLA latency: 25% of provider pay shifts to buyer refund, slaMisses increments.
-  const job2 = computeJobId(market.thing, B, 1n)
+  const job2 = computeJobId(market.at, B, 1n)
   l.apply(openComputeJob(market, cfg, {
     buyer: B, number: 1n, provider: P, tier: 1, modelDigest, promptCommitment: pc.commitment,
     maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 12_500n, slaMs: 1_000n, penaltyBps: 2_500n,
@@ -185,7 +185,7 @@ it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refu
   l.apply(settleTier1Job(market, cfg, opened2, {
     jobId: job2, tokensUsed: 1_600n, outputCommitment: out2, receipt: valid2, submitter: P,
   }))
-  expect([l.balance(provider, usd), l.balance(buyer, usd), l.balance(market.thing, usd)]).toEqual([51_951n, 98_049n, 0n])
+  expect([l.balance(provider, usd), l.balance(buyer, usd), l.balance(market.at, usd)]).toEqual([51_951n, 98_049n, 0n])
   expect(readJob(job2)).toBeNull()
   expect(readProvider()).toMatchObject({ completedJobs: 2n, totalTokensServed: 3_101n, slaMisses: 1n })
   expect(reputationBps(readProvider())).toBe(5_000n)
@@ -197,7 +197,7 @@ it('settles Tier 2 TEE-attested jobs across dstack, nvidia-nvat, and turnkey pro
   instant.l.apply(registerProvider(instant.market, instant.cfg, P, 0n, offer))
   const modelDigest = digest('frontier-70b-fp8')
   const pc = commitPrompt(modelDigest, utf8('confidential-prompt'), digest('salt-t2'))
-  const jobInstant = computeJobId(instant.market.thing, B, 0n)
+  const jobInstant = computeJobId(instant.market.at, B, 0n)
 
   instant.l.apply(openComputeJob(instant.market, instant.cfg, {
     buyer: B, number: 0n, provider: P, tier: 2, modelDigest, promptCommitment: pc.commitment,
@@ -223,7 +223,7 @@ it('settles Tier 2 TEE-attested jobs across dstack, nvidia-nvat, and turnkey pro
   expect([
     instant.l.balance(provider, instant.usd),
     instant.l.balance(buyer, instant.usd),
-    instant.l.balance(instant.market.thing, instant.usd),
+    instant.l.balance(instant.market.at, instant.usd),
   ]).toEqual([50_800n, 99_200n, 0n])
   expect(instant.readJob(jobInstant)).toBeNull()
   expect(instant.readProvider()).toMatchObject({ completedJobs: 1n, totalTokensServed: 2_000n, slaMisses: 0n })
@@ -231,7 +231,7 @@ it('settles Tier 2 TEE-attested jobs across dstack, nvidia-nvat, and turnkey pro
   // Challengeable Tier 2 delivery using NVIDIA NVAT adapter, finalized after challengeMs.
   const delayed = start({ challengeMs: 10_000n })
   delayed.l.apply(registerProvider(delayed.market, delayed.cfg, P, 0n, offer))
-  const jobNvat = computeJobId(delayed.market.thing, B, 0n)
+  const jobNvat = computeJobId(delayed.market.at, B, 0n)
   delayed.l.apply(openComputeJob(delayed.market, delayed.cfg, {
     buyer: B, number: 0n, provider: P, tier: 2, modelDigest, promptCommitment: pc.commitment,
     maxTokens: 2_000n, pricePer1k: 500n, escrow: 1_000n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
@@ -270,7 +270,7 @@ it('completes Tier 3 TOPLOC optimistic delivery and releases provider bond upon 
 
   const modelDigest = digest('qwen-72b-q4')
   const pc = commitPrompt(modelDigest, utf8('optimistic-prompt'), digest('salt-t3'))
-  const jobId = computeJobId(market.thing, B, 0n)
+  const jobId = computeJobId(market.at, B, 0n)
 
   l.apply(openComputeJob(market, cfg, {
     buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
@@ -308,7 +308,7 @@ it('completes Tier 3 TOPLOC optimistic delivery and releases provider bond upon 
 
   // Unlocked bond can now be withdrawn cleanly.
   l.apply(withdrawBond(market, cfg, P, 3_000n))
-  expect([l.balance(provider, usd), l.balance(market.thing, usd)]).toEqual([51_000n, 0n])
+  expect([l.balance(provider, usd), l.balance(market.at, usd)]).toEqual([51_000n, 0n])
 })
 
 it('resolves Tier 3 challenges for cheating (slashing + bond ratchet) and honest providers', () => {
@@ -317,7 +317,7 @@ it('resolves Tier 3 challenges for cheating (slashing + bond ratchet) and honest
   cheat.l.apply(registerProvider(cheat.market, cheat.cfg, P, 3_000n, offer))
   const modelDigest = digest('closed-frontier-reseller-model')
   const pc = commitPrompt(modelDigest, utf8('disputed-prompt'), digest('salt-dispute'))
-  const jobCheat = computeJobId(cheat.market.thing, B, 0n)
+  const jobCheat = computeJobId(cheat.market.at, B, 0n)
 
   cheat.l.apply(openComputeJob(cheat.market, cheat.cfg, {
     buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
@@ -340,7 +340,7 @@ it('resolves Tier 3 challenges for cheating (slashing + bond ratchet) and honest
 
   // Auditor runs MET statistical fingerprint probe and converts failed audit to a signed dispute verdict.
   const failedProbe = buildFingerprintAudit({
-    market: cheat.market.thing, number: 0n,
+    market: cheat.market.at, number: 0n,
     provider: P,
     modelDigest,
     method: 'met',
@@ -364,7 +364,7 @@ it('resolves Tier 3 challenges for cheating (slashing + bond ratchet) and honest
     cheat.l.balance(buyer, cheat.usd),
     cheat.l.balance(challenger, cheat.usd),
     cheat.l.balance(provider, cheat.usd),
-    cheat.l.balance(cheat.market.thing, cheat.usd),
+    cheat.l.balance(cheat.market.at, cheat.usd),
   ]).toEqual([101_500n, 21_500n, 47_000n, 0n])
   expect(cheat.readProvider()).toMatchObject({ bond: 0n, lockedBond: 0n, slashes: 1n })
   expect(cheat.readJob(jobCheat)).toBeNull()
@@ -387,7 +387,7 @@ it('resolves Tier 3 challenges for cheating (slashing + bond ratchet) and honest
   // Case B: Honest provider wins dispute via direct arbitrator signature and keeps forfeited challengeBond.
   const honest = start()
   honest.l.apply(registerProvider(honest.market, honest.cfg, P, 3_000n, offer))
-  const jobHonest = computeJobId(honest.market.thing, B, 0n)
+  const jobHonest = computeJobId(honest.market.at, B, 0n)
   honest.l.apply(openComputeJob(honest.market, honest.cfg, {
     buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
     maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
@@ -412,7 +412,7 @@ it('resolves Tier 3 challenges for cheating (slashing + bond ratchet) and honest
     honest.l.balance(provider, honest.usd),
     honest.l.balance(buyer, honest.usd),
     honest.l.balance(challenger, honest.usd),
-    honest.l.balance(honest.market.thing, honest.usd),
+    honest.l.balance(honest.market.at, honest.usd),
   ]).toEqual([49_000n, 98_500n, 19_500n, 3_000n])
   expect(honest.readProvider()).toMatchObject({ bond: 3_000n, lockedBond: 0n, completedJobs: 1n, slashes: 0n })
   expect(honest.readJob(jobHonest)).toBeNull()
@@ -425,7 +425,7 @@ it('records statistical fingerprint audits, updates reputation, and auto-suspend
 
   // Passing single-token JSD probe boosts reputation and satisfies strict routing policy.
   const passAudit = buildFingerprintAudit({
-    market: market.thing, number: 0n, provider: P, modelDigest, method: 'single-token', sampleCount: 32n,
+    market: market.at, number: 0n, provider: P, modelDigest, method: 'single-token', sampleCount: 32n,
     scorePpm: 4_200n, thresholdPpm: 15_000n, probeTranscriptBytes: utf8('single-token-jsd-pass'),
   })
   const signedPass = signFingerprintAudit(l.ref, passAudit, arbitrator)
@@ -439,7 +439,7 @@ it('records statistical fingerprint audits, updates reputation, and auto-suspend
 
   // First failure (AgentProv MMD) penalizes reputation and ratchets bond, but provider stays active.
   const fail1 = buildFingerprintAudit({
-    market: market.thing, number: 1n, provider: P, modelDigest, method: 'agent-prov', sampleCount: 50n,
+    market: market.at, number: 1n, provider: P, modelDigest, method: 'agent-prov', sampleCount: 50n,
     scorePpm: 90_000n, thresholdPpm: 30_000n, probeTranscriptBytes: utf8('agent-prov-drift-1'),
   })
   l.apply(recordFingerprintAudit(market, {
@@ -451,7 +451,7 @@ it('records statistical fingerprint audits, updates reputation, and auto-suspend
 
   // Second failure (logprob-drift) breaches maxFingerprintFails == 2 -> automatic suspension!
   const fail2 = buildFingerprintAudit({
-    market: market.thing, number: 2n, provider: P, modelDigest, method: 'logprob-drift', sampleCount: 100n,
+    market: market.at, number: 2n, provider: P, modelDigest, method: 'logprob-drift', sampleCount: 100n,
     scorePpm: 120_000n, thresholdPpm: 20_000n, probeTranscriptBytes: utf8('logprob-drift-2'),
   })
   l.apply(recordFingerprintAudit(market, {
@@ -476,7 +476,7 @@ it('refunds expired open jobs unconditionally to the buyer and unlocks provider 
   l.apply(registerProvider(market, cfg, P, 3_000n, offer))
   const modelDigest = digest('timeout-model')
   const pc = commitPrompt(modelDigest, utf8('timeout-prompt'), digest('salt-timeout'))
-  const jobId = computeJobId(market.thing, B, 0n)
+  const jobId = computeJobId(market.at, B, 0n)
 
   l.apply(openComputeJob(market, cfg, {
     buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
@@ -494,7 +494,7 @@ it('refunds expired open jobs unconditionally to the buyer and unlocks provider 
 
   // Buyer recovers full escrow with no provider or arbitrator signature required.
   l.apply(refundExpiredJob(market, cfg, opened, jobId, B))
-  expect([l.balance(buyer, usd), l.balance(market.thing, usd)]).toEqual([100_000n, 3_000n])
+  expect([l.balance(buyer, usd), l.balance(market.at, usd)]).toEqual([100_000n, 3_000n])
   expect(readProvider()).toMatchObject({ bond: 3_000n, lockedBond: 0n })
   expect(readJob(jobId)).toBeNull()
 })
@@ -537,7 +537,7 @@ it('slashes nobody with a word about another job, not even the same buyer\'s nex
   const { l, cfg, market, readProvider, readJob } = start()
   l.apply(registerProvider(market, cfg, P, 6_000n, offer))
   const terms = { buyer: B, provider: P, tier: 3 as const, modelDigest: digest('m'), promptCommitment: digest('pc'), maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n }
-  const [first, second] = [0n, 1n].map(n => computeJobId(market.thing, B, n)) as [Uint8Array, Uint8Array]
+  const [first, second] = [0n, 1n].map(n => computeJobId(market.at, B, n)) as [Uint8Array, Uint8Array]
   const verdict = signComputeDisputeVerdict(l.ref, { jobId: first, evidenceDigest: digest('e'), providerCheated: true }, arbitrator)
   const dispute = (jobId: Uint8Array) => {
     l.apply(deliverJob(market, cfg, readJob(jobId)!, { jobId, tokensUsed: 2_000n, outputCommitment: digest('o'), by: P }))
@@ -562,7 +562,7 @@ it('ends a dispute that the arbitrator never decides, and lets nobody dispute fo
     buyer: B, number: 0n, provider: P, tier: 3, modelDigest: digest('m'), promptCommitment: digest('pc'),
     maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n,
   }))
-  const jobId = computeJobId(market.thing, B, 0n)
+  const jobId = computeJobId(market.at, B, 0n)
   l.apply(deliverJob(market, cfg, readJob(jobId)!, { jobId, tokensUsed: 2_000n, outputCommitment: digest('o'), by: P }))
   expect(l.outcome(challengeJob(market, cfg, readJob(jobId)!, { jobId, challenger: P }))).toBe(NOT_AUTHORIZED)
   l.apply(challengeJob(market, cfg, readJob(jobId)!, { jobId, challenger: C }))
@@ -584,7 +584,7 @@ it('counts an audit once and only in its own market', () => {
     }), arbitrator),
   })
   expect(l.outcome(recordFingerprintAudit(market, audit(digest('another market'), 0n)))).toBe(NOT_AUTHORIZED)
-  const once = audit(market.thing, 0n)
+  const once = audit(market.at, 0n)
   l.apply(recordFingerprintAudit(market, once))
   l.now += 1n
   expect(l.outcome(recordFingerprintAudit(market, { ...once, submitter: B }))).toBe(NOT_AUTHORIZED)

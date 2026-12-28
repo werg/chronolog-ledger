@@ -42,9 +42,9 @@ pub fn is_formed(d: &Deal, signatures: &[Option<Signature>]) -> Rule<()> {
         && !d.statements.iter().enumerate().any(|(i, x)| d.statements[..i].contains(x));
     require(formed, "intent:malformed_inputs")
 }
-/// Every balance source and `once.at` belongs to a signer or an asked thing.
-pub fn has_say(d: &Deal, tx: &Id) -> Rule<()> {
-    let says = |id: &Id| d.signed_by(id) || d.asks.iter().enumerate().any(|(i, x)| ask::thing_of(x, tx, i) == *id);
+/// Every balance source and `once.at` belongs to a signer or an asked account.
+pub fn has_say(d: &Deal) -> Rule<()> {
+    let says = |id: &Id| d.signed_by(id) || d.asks.iter().any(|x| x.at == *id);
     let owned = |r: &Source| !matches!(r, Source::Balance { owner, .. } if !says(owner));
     require(says(&d.once.at) && d.rows.iter().all(owned), "intent:no_say")
 }

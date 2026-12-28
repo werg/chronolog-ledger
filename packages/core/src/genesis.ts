@@ -12,8 +12,6 @@ export class GenesisName {
   private constructor(readonly parts: readonly (string | number)[]) {}
   static readonly log = new GenesisName(['log'])
   static readonly creator = new GenesisName(['creator'])
-  static readonly domain = new GenesisName(['domain'])
-  static thing(i: number) { return new GenesisName(['thing', i]) }
   static resource(j: number) { return new GenesisName(['resource', j]) }
 }
 type Id = Bytes32 | GenesisName
@@ -26,12 +24,6 @@ export interface GenesisForm {
     readonly freezer?: Id | null
   })[]
   readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256; readonly unit?: Id | null }[]
-  readonly things?: readonly {
-    readonly program: Bytes32
-    readonly config?: Uint8Array | null
-    readonly notice?: bigint | null
-    readonly state?: readonly { readonly key: Uint8Array; readonly value: unknown }[]
-  }[]
 }
 
 function head(major: number, n: number): Uint8Array {
@@ -60,16 +52,10 @@ function write(x: unknown, out: Uint8Array[], depth: number): void {
 }
 const amount = (n: U256 | null) => (n === null ? null : u256ToBytes(n))
 
-/** Encode a money-book genesis (3 fields: `things`, `resources`, `accounts`; mirrors `crates/book/src/genesis.rs`). */
+/** Encode a money-book genesis (2 fields: `resources`, `accounts`; mirrors `crates/book/src/genesis.rs`). */
 export function encodeGenesis(form: GenesisForm): Uint8Array {
   const out: Uint8Array[] = []
   write({
-    things: (form.things ?? []).map(t => ({
-      program: t.program,
-      config: t.config ?? null,
-      notice: t.notice ?? null,
-      state: [...t.state ?? []].sort((a, b) => compareBytes(a.key, b.key)),
-    })),
     resources: (form.resources ?? []).map(r => ({ ...r, freezer: r.freezer ?? null, maxSupply: amount(r.maxSupply) })),
     accounts: (form.accounts ?? []).map(a => ({ ...a, unit: a.unit ?? null, amount: amount(a.amount) })),
   }, out, 0)

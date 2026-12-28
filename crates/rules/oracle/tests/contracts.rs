@@ -24,47 +24,68 @@ struct Market {
     share: Id,
 }
 
+/// What a pool begins with: who may open it.
+fn begins_pool(program: &Bytes, owner: u8) -> Ask {
+    let mut first = Vec::new();
+    first.push(0xa1);
+    write_text(&mut first, "owner");
+    who(owner).write(&mut first);
+    Ask { fuel: 500, ..begins(program, 1, first, &[]) }
+}
+
 fn market() -> (Ledger, Market) {
     let program = module("market");
     let mut l = Ledger::new(std::slice::from_ref(&program));
-    let own_hash = NOTHING_TOLD;
-    let d0 = deal(ALICE, 1);
-    let placeholder_tx = d0.tx_id(&own_hash);
-    let _ = placeholder_tx;
-    // Two-step open: define share issued by the pool's `thing_id` computed from the open deal itself.
-    let make_open = |share: Id, defs: Vec<Definition>| Deal {
-        definitions: defs,
-        rows: vec![free(who(ALICE), gold()), free(who(ALICE), silver()), Source::Supply { unit: None, resource_id: share }],
-        takes: vec![
-            take(who(ALICE), 0, 100_000, Goes::Ask { index: 0 }),
-            take(who(ALICE), 1, 50_000, Goes::Ask { index: 0 }),
-        ],
-        asks: vec![ask(
-            None,
-            &program,
-            &Wish::Open { payee: who(ALICE), share, of: vec![gold(), silver()], limit: None, puts: vec![100_000, 50_000] },
-            &[(share, Some(who(ALICE)))],
-        )],
-        ..deal(ALICE, 1)
-    };
-    // First begin the pool thing with an empty open? No — market opens on creation when share is defined by a second tx,
-    // OR open on creation with Alice as issuer? Let's check: market requires `pool` to mint shares, so open in 2 steps:
-    // Actually in `market`, `Open` expects the share's issuer to be `pool` (`me`), so begin `pool` via `Begin` first!
-    let begin_wish_raw = book::maps::Map::of("begin").encode();
-    let mut begin_ask = ask(None, &program, &0u64, &[]);
-    begin_ask.input = begin_wish_raw.into();
-    let begin = Deal { asks: vec![begin_ask], ..deal(ALICE, 1) };
-    let pool = thing_id(&begin.tx_id(&own_hash), 0);
-    assert_eq!(l.code(ALICE, begin), "accepted");
+    // The pool has its id before it begins, so its shares can be defined with it as their issuer in the entry that opens it
+    let mut opening = begins_pool(&program, ALICE);
+    let pool = opening.at;
     let shares = defined(3, pool, MintedBy::Issuer);
     let share = shares.id();
-    let mut open_deal = make_open(share, vec![shares]);
-    open_deal.once = deal(ALICE, 2).once;
-    open_deal.asks[0].thing = Some(pool);
-    open_deal.takes[0].to = Goes::One { id: pool };
-    open_deal.takes[1].to = Goes::One { id: pool };
+    let open = Wish::Open { payee: who(ALICE), share, of: vec![gold(), silver()], limit: None, puts: vec![100_000, 50_000] };
+    opening.input = Some(encode(&open).into());
+    opening.pays = vec![Pays { of: share, to: Some(who(ALICE)) }];
+    let open_deal = Deal {
+        definitions: vec![shares],
+        rows: vec![free(who(ALICE), gold()), free(who(ALICE), silver()), Source::Supply { unit: None, resource_id: share }],
+        takes: vec![take(who(ALICE), 0, 100_000, Goes::One { id: pool }), take(who(ALICE), 1, 50_000, Goes::One { id: pool })],
+        asks: vec![opening],
+        ..deal(ALICE, 2)
+    };
     assert_eq!(l.code(ALICE, open_deal), "accepted");
     (l, Market { program, pool, share })
+}
+
+/// What the plan calls done before an account begins: it is paid, it issues an asset and it is named. And nobody but whom its id stands for opens it.
+#[test]
+fn money_lies_at_a_pool_before_it_begins_and_only_its_owner_opens_it() {
+    let program = module("market");
+    let mut l = Ledger::new(std::slice::from_ref(&program));
+    let pool = begins_pool(&program, ALICE).at;
+    let coin = defined(9, pool, MintedBy::Issuer);
+    let paid = Deal { rows: vec![free(who(ALICE), gold())], takes: vec![take(who(ALICE), 0, 10, Goes::One { id: pool })], ..deal(ALICE, 1) };
+    assert_eq!(l.code(ALICE, paid), "accepted");
+    assert_eq!(l.has(pool, gold()), 10);
+    // Named as the issuer of an asset, which it says nothing about until it is asked
+    let named = Deal { definitions: vec![coin], rows: vec![free(who(ALICE), gold())], takes: vec![take(who(ALICE), 0, 1, Goes::One { id: pool })], ..deal(ALICE, 2) };
+    assert_eq!(l.code(ALICE, named), "resource:issuer_unsigned");
+    // Somebody else may begin it, and can't open it
+    let mut opening = begins_pool(&program, ALICE);
+    let shares = defined(3, pool, MintedBy::Issuer);
+    let share = shares.id();
+    opening.input = Some(encode(&Wish::Open { payee: who(BOB), share, of: vec![gold(), silver()], limit: None, puts: vec![1, 1] }).into());
+    opening.pays = vec![Pays { of: share, to: Some(who(BOB)) }];
+    let theirs = Deal {
+        definitions: vec![shares],
+        rows: vec![free(who(BOB), gold()), free(who(BOB), silver()), Source::Supply { unit: None, resource_id: share }],
+        takes: vec![take(who(BOB), 0, 1, Goes::One { id: pool }), take(who(BOB), 1, 1, Goes::One { id: pool })],
+        asks: vec![opening],
+        ..deal(BOB, 3)
+    };
+    assert_eq!(l.code(BOB, theirs), "no:6");
+    // Whoever's id it is not, can't be asked to begin
+    let mut wrong = begins_pool(&program, BOB);
+    wrong.at = pool;
+    assert_eq!(l.code(ALICE, Deal { asks: vec![wrong], ..deal(ALICE, 4) }), "ask:malformed");
 }
 
 impl Market {
@@ -74,7 +95,7 @@ impl Market {
             takes: vec![take(who(by), 0, brings, Goes::One { id: self.pool })],
             wants: vec![Want { of: silver(), to: who(by), form: None, n: Amount::of(least) }],
             asks: vec![ask(
-                Some(self.pool),
+                self.pool,
                 &self.program,
                 &Wish::Swap { side: 0, least: 0, payee: who(by), brings },
                 &[(silver(), Some(who(by)))],
@@ -99,7 +120,7 @@ fn a_pool_from_its_beginning_to_the_last_one_who_leaves() {
         rows: vec![free(who(ALICE), m.share), free(m.pool, gold()), free(m.pool, silver())],
         takes: vec![take(who(ALICE), 0, 100_000, Goes::Supply { unit: None, resource_id: m.share })],
         asks: vec![ask(
-            Some(m.pool),
+            m.pool,
             &m.program,
             &Wish::Leave { payee: who(ALICE), shares: 100_000, ticket: None },
             &[(gold(), Some(who(ALICE))), (silver(), Some(who(ALICE)))],
@@ -121,7 +142,7 @@ fn nobody_opens_a_pool_twice() {
     let shares = defined(4, m.pool, MintedBy::Issuer);
     let share = shares.id();
     let again = ask(
-        Some(m.pool),
+        m.pool,
         &m.program,
         &Wish::Open { payee: who(BOB), share, of: vec![gold(), silver()], limit: None, puts: vec![1, 1] },
         &[(share, Some(who(BOB)))],
@@ -146,19 +167,21 @@ fn what_a_program_cannot_do() {
     };
     let cases: Vec<(Deal, &str)> = vec![
         // The program's own no, with its number (Spec 03 §2.2: `no:<number>`)
-        (swap(&|b| b.asks[0].input = encode(&Wish::Swap { side: 0, least: 494, payee: who(BOB), brings: 1_000 }).into()), "no:4"),
+        (swap(&|b| b.asks[0].input = Some(encode(&Wish::Swap { side: 0, least: 494, payee: who(BOB), brings: 1_000 }).into())), "no:4"),
         // It wants more than comes
-        (swap(&|b| b.asks[0].input = encode(&Wish::Swap { side: 0, least: 0, payee: who(BOB), brings: 1_001 }).into()), "row:underpaid"),
+        (swap(&|b| b.asks[0].input = Some(encode(&Wish::Swap { side: 0, least: 0, payee: who(BOB), brings: 1_001 }).into())), "row:underpaid"),
         (swap(&|b| b.asks[0].pays.clear()), "ask:beyond"),
         (swap(&|b| b.asks[0].program = [7; 32]), "program:other"),
-        (swap(&|b| b.asks.push(Ask { thing: Some(who(ALICE)), ..b.asks[0].clone() })), "program:other"),
+        (swap(&|b| b.asks.push(Ask { at: who(ALICE), ..b.asks[0].clone() })), "program:other"),
         (swap(&|b| b.asks.push(b.asks[0].clone())), "ask:malformed"),
         (swap(&|b| b.asks[0].reads.push(StateKey { at: m.pool, key: bytes(b"x") })), "ask:malformed"),
         (swap(&|b| b.asks[0].reads.push(StateKey { at: who(ALICE), key: bytes(&[]) })), "ask:malformed"),
         (swap(&|b| b.asks[0].lays = 17), "ask:malformed"),
+        // Something is wanted of it, or it begins
+        (swap(&|b| b.asks[0].input = None), "ask:malformed"),
         // Nobody says it for the pool
         (swap(&|b| b.asks.clear()), "intent:no_say"),
-        (swap(&|b| b.asks[0].thing = Some(who(ALICE))), "intent:no_say"),
+        (swap(&|b| b.asks[0].at = who(ALICE)), "intent:no_say"),
         (swap(&|b| b.takes.push(take(m.pool, 1, 400, Goes::One { id: who(BOB) }))), "row:not_signed"),
         // A pool takes nobody's mark
         (swap(&|b| b.once.at = m.pool), "once:not_by_its_account"),
@@ -186,16 +209,15 @@ fn open_to_all(asset: Id) -> Laid {
 fn whatever_a_program_answers_it_gives_away_only_its_own() {
     let program = module("obedient");
     let mut l = Ledger::new(std::slice::from_ref(&program));
-    let own_hash = NOTHING_TOLD;
     let say = |s: Word| says(&s);
     let yes = |gives: Vec<Gives>| Word { gives, keeps: vec![], wants: vec![], agrees: Agrees::No {}, relies: vec![] };
-    let asks = |thing: Option<Id>, s: Word, pays: &[(Id, Option<Id>)]| {
-        let mut x = ask(thing, &program, &0u64, pays);
-        x.input = say(s);
+    let thing = begins(&program, 1, say(yes(vec![])), &[]).at;
+    let asks = |at: Id, s: Word, pays: &[(Id, Option<Id>)]| {
+        let mut x = ask(at, &program, &0u64, pays);
+        x.input = Some(say(s));
         vec![x]
     };
-    let begin = Deal { asks: asks(None, yes(vec![]), &[]), ..deal(ALICE, 1) };
-    let thing = thing_id(&begin.tx_id(&own_hash), 0);
+    let begin = Deal { asks: vec![begins(&program, 1, say(yes(vec![])), &[])], ..deal(ALICE, 1) };
     assert_eq!(l.code(ALICE, begin), "accepted");
     let fill = Deal {
         rows: vec![free(who(ALICE), gold())],
@@ -208,13 +230,13 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
     let rows = vec![free(thing, gold()), free(who(ALICE), gold()), Source::Supply { unit: None, resource_id: gold() }];
     let mut check = |rows: Vec<Source>, s: Word, change: &dyn Fn(&mut Deal), code: &str| {
         l = at.clone();
-        let mut body = Deal { rows, asks: asks(Some(thing), s, &[(gold(), Some(who(BOB)))]), ..deal(BOB, 3) };
+        let mut body = Deal { rows, asks: asks(thing, s, &[(gold(), Some(who(BOB)))]), ..deal(BOB, 3) };
         change(&mut body);
         if body.rows.contains(&free(who(ALICE), gold())) {
             body.signers = vec![who(ALICE), who(BOB)];
             body.signers.sort();
         }
-        let tx = body.tx_id(&own_hash);
+        let tx = body.tx_id(&NOTHING_TOLD);
         assert_eq!(l.step_by(&[BOB, ALICE], body), code);
         (
             l.has(thing, gold()),

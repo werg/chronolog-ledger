@@ -37,14 +37,14 @@ export async function exportRecord(ledger: LedgerSession): Promise<Uint8Array> {
 }
 
 /**
- * All parts of the programs and data that the ledger was run with: every one of its own that it had, what it started from, and what its things and its entries name. `collectSubgraph`
+ * All parts of the programs and data that the ledger was run with: every one of its own that it had, what it started from, and what its contracts and its entries name. `collectSubgraph`
  * leaves out what it lacks or what passes its bounds, so completeness is checked here.
  */
 async function contentOf(ledger: LedgerSession, { entries }: DomainHistory) {
   const { session, cas, domain } = ledger, bindings = session.authority!.replacedBindings(domain)
   const bound = bindings.flatMap(b => [b.module, ...(typeof b.initialState === 'string' ? [b.initialState] : [])]).map(ref => ref.slice('cas:sha256-'.length))
   const books = bindings.map(b => toHex(RulesConfig.decode(fromHex((b.config as { readonly program: string }).program)).book))
-  const roots = [...bound, ...books, ...(await ledger.things()).values(), ...entries.flatMap(entry => declaredBy({ label: 'public', entry }))]
+  const roots = [...bound, ...books, ...(await ledger.contracts()).values(), ...entries.flatMap(entry => declaredBy({ label: 'public', entry }))]
   const nodes = await cas.collectSubgraph([...new Set(roots)], { allowedPartition: 'public', maxNodes: 1 << 20, maxBytes: 256 << 20 }), held = new Set(nodes.map(n => n.hash))
   if (![...roots, ...nodes.flatMap(n => decodeCasNode(n.bytes).links)].every(h => held.has(h))) throw new Error('RECORD_CONTENT_MISSING')
   return nodes

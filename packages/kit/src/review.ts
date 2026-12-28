@@ -1,5 +1,5 @@
-import { equalBytes, fromHex, suppliedAsset, thingId, toHex, type Freeze, type GivesCap, type Goes, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
-import { AccountWish } from './account.js'
+import { equalBytes, fromHex, suppliedAsset, toHex, type Freeze, type GivesCap, type Goes, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
+import { AccountOpening, AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
 import { idOf, type Signable } from './intent.js'
 import { assetsOf, net, type Move } from './sums.js'
@@ -39,13 +39,15 @@ export interface Line extends Sum {
 export interface LaidPart extends Sum { readonly owner: Uint8Array; readonly from: Uint8Array | null; readonly laid: Laying }
 /** What somebody has to get from others, or nothing of all this happens. `form`: the terms under which they take it, null if it has to be free. */
 export interface WantedPart extends Sum { readonly to: Uint8Array; readonly form: RowTerms | null }
-/** A thing that is asked. */
+/** A contract that is asked. */
 export interface AskedPart {
-  readonly thing: Uint8Array
+  readonly at: Uint8Array
   readonly program: Uint8Array
   /** It begins here. */
   readonly begins: boolean
-  /** Where it is an account that several decide about. */
+  /** What it begins with, where that is an account that several decide about. */
+  readonly opening: AccountOpening | null
+  /** What is wanted of it, where it is such an account. */
   readonly wish: AccountWish | null
   /** Optional per-asset spend ceiling declared on this ask (Spec 18 §6). */
   readonly maxGives: readonly GivesCap[] | null
@@ -110,7 +112,7 @@ export function sheet(lines: readonly Line[], self: readonly Uint8Array[]): { re
 
 /** `who` is the person: their key, and any other account that is known to be theirs alone, such as the one their devices share. */
 export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly Uint8Array[], find: Known): IntentReview {
-  const concerns: Concern[] = [], self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p)), tx = idOf({ deal, own })
+  const concerns: Concern[] = [], self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p))
   const rows = deal.rows.map((r): { from: Origin; resourceId: Uint8Array } | null => {
     if (r.kind === 'supply') return { from: { kind: 'made' }, resourceId: suppliedAsset(r) }
     if (r.kind === 'balance') return { from: { kind: 'free', owner: r.owner }, resourceId: r.resourceId }
@@ -119,18 +121,21 @@ export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly
     return row ? { from: { kind: 'laid', owner: row.owner }, resourceId: row.resourceId } : null
   })
   const asks = deal.asks.map((a, i): AskedPart => {
-    const thing = a.thing ?? thingId(tx, i)
     const speaksToMe = a.forSigners === null ? deal.signers.some(s => me(s)) : a.forSigners.some(s => me(s))
-    let wish: AccountWish | null = null
-    if (find.isAccount(a.program)) try { wish = AccountWish.decode(a.input) } catch { /* Nothing its program would do */ }
-    if (!wish && me(thing) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
-    const rights = !wish || !a.thing || !me(thing) || !speaksToMe ? [] : 'rights' in wish ? wish.rights : wish.kind === 'pass' ? [wish.right] : []
+    const reads = <T>(codec: { decode(bytes: Uint8Array): T }, bytes: Uint8Array | null | undefined): T | null => {
+      if (bytes && find.isAccount(a.program)) try { return codec.decode(bytes) } catch { /* Nothing its program would do */ }
+      return null
+    }
+    const opening = reads(AccountOpening, a.first?.input), wish = reads(AccountWish, a.input)
+    if ((a.first && !opening || a.input !== null && !wish) && me(a.at) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
+    const given = wish && 'rights' in wish ? wish.rights : wish?.kind === 'pass' ? [wish.right] : []
+    const rights = !me(a.at) || !speaksToMe ? [] : [...opening?.rights ?? [], ...given]
     for (const { id, terms: t } of rights) if (t.total === null && t.period === null) concerns.push({ kind: 'unlimited-right', ask: i, right: toHex(id) })
-    return { thing, program: a.program, begins: !a.thing, wish, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe }
+    return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe }
   })
   const lineOf = (t: { row: number; amount: bigint; to: Goes; laid: Laying | null }): Line[] => {
     const row = rows[t.row]
-    return row ? [{ ...row, amount: t.amount, to: t.to.kind === 'one' ? t.to.principalId : t.to.kind === 'ask' ? asks[t.to.index]!.thing : null, laid: t.laid }] : []
+    return row ? [{ ...row, amount: t.amount, to: t.to.kind === 'one' ? t.to.principalId : null, laid: t.laid }] : []
   }
   deal.takes.forEach(({ row, laid }, take) => {
     const from = rows[row]?.from

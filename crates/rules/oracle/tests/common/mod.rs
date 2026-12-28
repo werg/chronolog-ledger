@@ -1,9 +1,9 @@
 //! What the tests here share: a ledger with its rules, its money book and contracts.
 #![allow(dead_code, unused_imports)]
-pub use book::ask::{Agrees, Ask, Gives, Keep, Pays, StateKey, Word};
+pub use book::ask::{Agrees, Ask, Begins, Gives, Keep, Pays, StateKey, Word};
 pub use book::cbor::{decode, encode, write_text, Canonical, Cbor};
 pub use book::genesis;
-pub use book::ids::{row_id, sha256, signed_payload, statement_type, thing_id, Amount, DomainId, Id, Signature, NOTHING_TOLD};
+pub use book::ids::{account_id, row_id, sha256, signed_payload, statement_type, Amount, First, DomainId, Id, Signature, NOTHING_TOLD};
 pub use book::maps::Map;
 pub use book::rows::{Goes, Laid, Source, Take, Terms, Until, Want};
 pub use book::state::{Balance, Rows, State, Table, Topic};
@@ -14,7 +14,7 @@ pub use book::types::{
 pub use book::{choice, record};
 pub use rules::config::{Home, RulesConfig, RulesConfigFormat};
 pub use rules::types::{Below, Own, Payload};
-pub use rules_oracle::things::{self, module, run_contract, ContractOutcome};
+pub use rules_oracle::contracts::{self, module, run_contract, ContractOutcome};
 pub use rules_oracle::tree::StateRows;
 pub use rules_oracle::{sign, Ran, DOUBLE};
 pub use std::collections::BTreeMap;
@@ -90,7 +90,6 @@ pub fn start() -> StateRows {
     };
     let accounts = [(ALICE, 0), (ALICE, 1), (BOB, 0), (BOB, 1)];
     let raw = Map::new()
-        .list("things", &[0u8; 0], |_, _| {})
         .list("resources", &[resource(1), resource(2)], |r, out| out.extend(r))
         .list("accounts", &accounts, |(n, asset), out| {
             Map::new()
@@ -101,9 +100,8 @@ pub fn start() -> StateRows {
                 .write(out);
         })
         .encode();
-    let bc = BookConfig { format: BookConfigFormat::V1, max_fuel: 800_000, notice_ms: DEFAULT_NOTICE_MS, checkable: false };
-    let started = genesis::start(&genesis::Place { log_id: LOG, domain_id: domain(), creator: who(0) }, &bc, &raw).unwrap();
-    StateRows { book: started.rows, frozen: BTreeMap::new(), programs: BTreeMap::new() }
+    let rows = genesis::start(&genesis::Place { log_id: LOG, domain_id: domain(), creator: who(0) }, &raw).unwrap();
+    StateRows { book: rows, frozen: BTreeMap::new(), programs: BTreeMap::new() }
 }
 
 pub fn free(owner: Id, asset: Id) -> Source {
@@ -112,14 +110,21 @@ pub fn free(owner: Id, asset: Id) -> Source {
 pub fn take(by: Id, row: u32, n: u64, to: Goes) -> Take {
     Take { by, to, row, laid: None, owed: false, n: Amount::of(n) }
 }
-pub fn ask(thing: Option<Id>, program: &Bytes, input: &impl Cbor, pays: &[(Id, Option<Id>)]) -> Ask {
+/// The account that begins here with `first`, asked nothing else.
+pub fn begins(program: &Bytes, salt: u8, first: impl Into<Bytes>, pays: &[(Id, Option<Id>)]) -> Ask {
+    let (salt, input, program_id) = ([salt; 32], first.into(), sha256(program));
+    let at = account_id(&First { salt, input: input.clone(), program: program_id });
+    Ask { first: Some(Begins { salt, input }), input: None, ..ask(at, program, &0u64, pays) }
+}
+pub fn ask(at: Id, program: &Bytes, input: &impl Cbor, pays: &[(Id, Option<Id>)]) -> Ask {
     let pays = pays.iter().map(|(of, to)| Pays { of: *of, to: *to }).collect();
     Ask {
         lays: 0,
         pays,
-        input: encode(input).into(),
+        at,
+        first: None,
+        input: Some(encode(input).into()),
         reads: vec![],
-        thing,
         fuel: 500,
         program: sha256(program),
         brings: None,
@@ -156,8 +161,8 @@ pub fn pack_deal(d: Deal, statements: Vec<SignedStatement>) -> Vec<u8> {
     let tx = d.tx_id(&NOTHING_TOLD);
     let msg = signed_payload(&d.log_id, &d.domain_id, &tx);
     let signatures: Vec<Option<Signature>> = d.signers.iter().map(|id| Some(encode_sig(&sign(id, &msg)))).collect();
-    let things: Vec<NeedsBelow> = d.asks.iter().map(|_| NeedsBelow { uses: vec![], signers: vec![] }).collect();
-    let input = BookInput { own: None, deal: d, brings: vec![], things, changes: vec![], statements, freeze_assets: vec![] };
+    let needs: Vec<NeedsBelow> = d.asks.iter().map(|_| NeedsBelow { uses: vec![], signers: vec![] }).collect();
+    let input = BookInput { own: None, deal: d, needs, brings: vec![], changes: vec![], statements, freeze_assets: vec![] };
     let input_bytes = encode(&input);
     let book_fuel = book::work::total_book_fuel(&input, input_bytes.len()) as u32;
     let payload = Payload {

@@ -62,8 +62,11 @@ record! {
     }
 }
 
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { asset: Id = "asset", proof_verifier: Id = "proofVerifier", reveal_window_ms: u64 = "revealWindowMs", }
+}
 choice! { Wish {
-    Begin = "begin" { asset: Id = "asset", proof_verifier: Id = "proofVerifier", reveal_window_ms: u64 = "revealWindowMs" },
     CreateBenchmark = "createBenchmark" {
         bounty: Amount = "bounty", bench_id: Id = "benchId", max_fuel: u64 = "maxFuel", sponsor: Id = "sponsor",
         query_fee: Amount = "queryFee", suite_root: Id = "suiteRoot", target_ppm: u64 = "targetPpm", deadline_ms: u64 = "deadlineMs",
@@ -76,19 +79,21 @@ choice! { Wish {
     ReclaimExpired = "reclaimExpired" { bench_id: Id = "benchId" },
 } }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(1_000, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(1_000, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { asset, proof_verifier, reveal_window_ms } = decode(first).map_err(|_| MALFORMED)?;
+    if reveal_window_ms == 0 { return Err(MALFORMED); }
+    state.set(b"hub", &HubConfig { asset, proof_verifier, reveal_window_ms })?;
+    Ok(yes())
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let hub = state.get::<HubConfig>(b"hub")?;
     let mut said = yes();
     match (wish, hub) {
-        (Wish::Begin { asset, proof_verifier, reveal_window_ms }, None) => {
-            if reveal_window_ms == 0 { return Err(MALFORMED); }
-            state.set(b"hub", &HubConfig { asset, proof_verifier, reveal_window_ms })?;
-        }
         (
             Wish::CreateBenchmark { bounty, bench_id, max_fuel, sponsor, query_fee, suite_root, target_ppm, deadline_ms, max_queries, evaluator_ref, threshold_ppm, min_improvement_ppm },
             Some(hub),

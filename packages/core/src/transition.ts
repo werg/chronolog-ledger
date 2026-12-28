@@ -1,7 +1,7 @@
 import { decodeCanonicalCbor, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor } from '@chronolog/peer-session/canonical'
 import { array, expectTag, text, uint } from './cbor.js'
 import { amount, canonical, choice, Codec, domainId, flag, id, list, nullable, oneOf, raw, record, signature, str, u32, u64, where, type Of } from './codec.js'
-import { compareBytes, concatBytes, encodeUtf8LenPrefixed, equalBytes, fixedBytes, laneRowId, prefixedHash, rowId, sha256, thingId, toHex } from './ids.js'
+import { compareBytes, concatBytes, encodeUtf8LenPrefixed, equalBytes, fixedBytes, laneRowId, prefixedHash, rowId, sha256, toHex } from './ids.js'
 import type { Bytes32 } from './types.js'
 import type { U256 } from './u256.js'
 
@@ -17,7 +17,7 @@ export const Definition = record({
   kind: oneOf('fungible', 'non-fungible'),
   originLogId: id,
   originDomainId: domainId,
-  /** Somebody, or a thing. */
+  /** Somebody, or an account with a program. */
   issuerPrincipalId: id,
   /** Who can freeze what others have of it: somebody who signs, or a thing that is asked. Null: nobody ever. */
   freezer: nullable(id),
@@ -45,8 +45,8 @@ export const assetId = (d: Definition): Bytes32 => marked(prefixedHash('chronolo
 export const SupplyRecord = record({ totalMinted: amount, totalBurned: amount, circulating: amount })
 export type SupplyRecord = Of<typeof SupplyRecord>
 
-/** Somebody the terms of a row name: one, whoever lays it, or the thing that begins with an ask of the same transition. */
-export const Named = choice({ one: { principalId: id }, layer: {}, ask: { index: u32 } })
+/** Somebody the terms of a row name: one, or whoever lays it. */
+export const Named = choice({ one: { principalId: id }, layer: {} })
 export type Named = Of<typeof Named>
 const some = where(amount, n => n > 0n, 'a piece of nothing')
 
@@ -78,8 +78,8 @@ export interface SupplyOf { readonly resourceId: Bytes32; readonly unit: Bytes32
 export const RowSource = choice({ balance: { owner: id, resourceId: id }, row: { rowId: id }, supply: SUPPLY })
 export type RowSource = Of<typeof RowSource>
 
-/** Where a take goes: to somebody, to a thing begun in this deal, or back to supply (burning). */
-export const Goes = choice({ one: { principalId: id }, ask: { index: u32 }, supply: SUPPLY })
+/** Where a take goes: to somebody, or back to supply (burning). */
+export const Goes = choice({ one: { principalId: id }, supply: SUPPLY })
 export type Goes = Of<typeof Goes>
 
 /** `owed`: it is theirs already, by the word of who gives it, such as what comes back to them: it pays for nothing that is asked for them (Spec 28 §13). */
@@ -92,7 +92,7 @@ export type RowWant = Of<typeof RowWant>
 export const LaidRow = record({ owner: id, resourceId: id, amount, laid: Laying })
 export type LaidRow = Of<typeof LaidRow>
 
-/** A row of *another* thing's state (contracts read their own state directly, Spec 03 §2.2). */
+/** A row of another account's state (a program reads its own directly, Spec 03 §2.2). */
 export const StateKey = record({ at: id, key: raw })
 export type StateKey = Of<typeof StateKey>
 
@@ -102,7 +102,7 @@ export type Pays = Of<typeof Pays>
 export const Gives = record({ row: u32, amount, to: Goes, laid: nullable(Laying), owed: flag })
 export type Gives = Of<typeof Gives>
 
-/** At least so much of this asset is left with the thing once the deal is through. */
+/** At least so much of this asset is left in the account once the deal is through. */
 export const Keep = record({ of: id, amount })
 export type Keep = Of<typeof Keep>
 
@@ -118,13 +118,27 @@ export type Word = Of<typeof Word>
 export const GivesCap = record({ of: id, max: amount })
 export type GivesCap = Of<typeof GivesCap>
 
+/** All that an account with a program begins with: the program, a salt that sets two equal ones apart, and what the program is told then (Spec 28 §13.4). */
+export const First = record({ program: id, salt: id, input: raw })
+export type First = Of<typeof First>
+/** What an account with a program is called, by all that it begins with. So its id is known before it begins, and whoever begins it can choose nothing in it. */
+export const accountId = (first: First): Bytes32 => prefixedHash('chronolog-ledger/account', First.encode(first))
+/** What begins an account where it is asked: with the program of the ask, all that its id is the hash of. */
+export const Begins = record({ salt: id, input: raw })
+export type Begins = Of<typeof Begins>
+/** What a program below is asked its bound of: what it begins with, if it begins, and what is wanted of it. */
+export const Told = record({ first: nullable(raw), input: nullable(raw) })
+export type Told = Of<typeof Told>
+
 /**
- * One contract invocation in a `Deal` (Spec 04, Spec 03 §2.1).
+ * An account with a program that a `Deal` asks (Spec 04, Spec 03 §2.1). `first`: it begins here, and `at` is the hash of the program, the salt and the input.
+ * `input`: what is wanted of it, null only where it begins and that is all.
  */
 export const Ask = record({
-  thing: nullable(id),
+  at: id,
   program: id,
-  input: raw,
+  first: nullable(Begins),
+  input: nullable(raw),
   brings: nullable(id),
   reads: list(StateKey),
   pays: list(Pays),
@@ -245,7 +259,8 @@ export const BookInput = record({
   own: nullable(id),
   deal: Deal,
   brings: list(raw),
-  things: list(NeedsBelow),
+  /** What each ask needs, in the order of the asks, as its program says it. */
+  needs: list(NeedsBelow),
   changes: list(id),
   statements: list(SignedStatement),
   freezeAssets: list(id),

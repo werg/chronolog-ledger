@@ -38,8 +38,11 @@ choice! { Asks {
 } }
 record! { Asked { by: Id = "by", asks: Asks = "asks", at_ms: u64 = "atMs", name: Id = "name", post: Id = "post", } }
 
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { start: Tip = "start", terms: Terms = "terms", }
+}
 choice! { Wish {
-    Begin = "begin" { start: Tip = "start", terms: Terms = "terms" },
     Post = "post" { name: Id = "name", after: Option<Id> = "after", claim: Claim = "claim", poster: Id = "poster" },
     Ask = "ask" { name: Id = "name", asker: Id = "asker", wants: Asks = "wants", question: Id = "question" },
     Answer = "answer" { name: Id = "name", signers: Vec<Id> = "signers", question: Id = "question" },
@@ -85,18 +88,31 @@ impl Terms {
     }
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    match decode::<Wish>(input) {
-        Ok(Wish::Answer { signers, .. }) => Needs::of(250_000, input).signed_by(signers),
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    match input.map_or(Err(contract::Malformed), decode::<Wish>) {
+        Ok(Wish::Answer { signers, .. }) => Needs::of(250_000, first, input).signed_by(signers),
         // This log has their keys from then on, so that whoever has to can show why it was refused
-        Ok(Wish::Request { signers, .. }) => Needs::of(1_300, input).signed_by(signers),
-        _ => Needs::of(1_300, input),
+        Ok(Wish::Request { signers, .. }) => Needs::of(1_300, first, input).signed_by(signers),
+        _ => Needs::of(1_300, first, input),
     }
 }
 
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+fn begin(first: &[u8], q: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { terms, start } = decode(first).map_err(|_| MALFORMED)?;
+    let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0;
+    if !sound || start.through_ms > q.at_ms || start.clock_ms > start.through_ms {
+        return Err(MALFORMED);
+    }
+    if can_freeze(&terms.asset) {
+        return Err(CAN_BE_FROZEN);
+    }
+    state.set(STANDS, &Shown { root: start.root, through_ms: start.through_ms })?;
+    state.set(b"watch", &Watch { tip: start, terms })?;
+    Ok(yes())
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let mut said = yes();
     if let Wish::Request { input, signers } = wish {
         let wk = row_of(b"want/", &input);
@@ -110,23 +126,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
         state.set(&wk, &q.at_ms)?;
         return Ok(said);
     }
-    let watch = state.get::<Watch>(b"watch")?;
-    let (wish, mut w) = match (wish, watch) {
-        (Wish::Begin { terms, start }, None) => {
-            let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0;
-            if !sound || start.through_ms > q.at_ms || start.clock_ms > start.through_ms {
-                return Err(MALFORMED);
-            }
-            if can_freeze(&terms.asset) {
-                return Err(CAN_BE_FROZEN);
-            }
-            state.set(STANDS, &Shown { root: start.root, through_ms: start.through_ms })?;
-            state.set(b"watch", &Watch { tip: start, terms })?;
-            return Ok(said);
-        }
-        (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
-        (wish, Some(w)) => (wish, w),
-    };
+    let mut w = state.get::<Watch>(b"watch")?.ok_or(MALFORMED)?;
     match wish {
         Wish::Post { name, after, claim: c, poster } => {
             let pk = row_of(b"post/", &name);
@@ -234,7 +234,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
             w.terms.pay(q, &mine.me, &mut said, End::Kept, &p.by, &p.by)?;
             state.drop(&pk);
         }
-        Wish::Begin { .. } | Wish::Request { .. } => return Err(MALFORMED),
+        Wish::Request { .. } => return Err(MALFORMED),
     }
     Ok(said)
 }

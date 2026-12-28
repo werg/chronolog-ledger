@@ -31,9 +31,7 @@ export function prefixedHash(prefix: string, ...parts: Uint8Array[]): Uint8Array
 /** `['ml-dsa-65', key]` as canonical CBOR, up to the key. */
 const SCHEME = concatBytes(Uint8Array.of(0x82, 0x69), utf8('ml-dsa-65'), Uint8Array.of(0x59, 0x07, 0xa0))
 export const principalId = (key: Uint8Array) => prefixedHash('chronolog/principal/v2', SCHEME, fixedBytes(key, 1952))
-/** The thing that begins with ask `index` of a transaction, which a genesis is too. */
-export const thingId = (tx: Uint8Array, index: number) => prefixedHash('chronolog-ledger/thing/v1', fixedBytes(tx), uint32be(index))
-/** The row that take `index` of a transition lays. Those that things lay are counted after all takes (`laidPlace`). */
+/** The row that take `index` of a transition lays. Those that programs lay are counted after all takes (`laidPlace`). */
 export const rowId = (tx: Uint8Array, index: number) => prefixedHash('chronolog-ledger/row/v1', fixedBytes(tx), uint32be(index))
 /** Lane `lane` of the row that take `index` of a transition lays (`lanes` in `2..=64`). */
 export const laneRowId = (tx: Uint8Array, index: number, lane: number) =>

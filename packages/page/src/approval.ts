@@ -10,7 +10,7 @@ import { checkedRows, approvalPurpose, NotShown, type ApprovalKind, type ShownWr
 import {
   assetId, Deal, equalBytes, LaidRow, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8, type Goes, type Laying, type Named, type RowTerms,
 } from '@chronolog-ledger/core'
-import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, toSign, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
+import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, toSign, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
 import { rowPath, TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
@@ -61,7 +61,7 @@ export function describe({ deal, own }: Signable, who: Uint8Array, accountProgra
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
   for (const ask of deal.asks) {
     // The same for each part of an ask. What it may do at most (`fuel`, `reads`, `pays`, `lays`, `maxGives`) only holds its program back
-    const { thing: _thing, program, input: _input, brings: _brings, fuel: _fuel, reads: _reads, pays: _pays, lays: _lays, maxGives: _maxGives, forSigners, ...more } = ask
+    const { at: _at, program, first: _first, input: _input, brings: _brings, fuel: _fuel, reads: _reads, pays: _pays, lays: _lays, maxGives: _maxGives, forSigners, ...more } = ask
     more satisfies Record<string, never>
     const speaksHere = forSigners === null || forSigners.some(s => equalBytes(s, who))
     if (!speaksHere) continue
@@ -69,17 +69,17 @@ export function describe({ deal, own }: Signable, who: Uint8Array, accountProgra
   }
   // Every account to which this signature speaks may act on it, whether or not the page says it is theirs.
   // Asks whose `forSigners` explicitly excludes `who` never see `who` in `Question.signers` (`signature_scope_isolated`).
-  const accounts = deal.asks.flatMap(a => (a.thing && (a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)))) ? [a.thing] : [])
+  const accounts = deal.asks.flatMap(a => a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)) ? [a.at] : [])
   const review = reviewIntent({ deal, own }, [who, ...accounts], { row: id => look.row(toHex(id)), isAccount })
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
-  if (review.asks.some(a => a.speaksToMe && a.wish === null)) throw new NotShown(WHY_NOT['unknown-program'])
-  // Somebody's key is no thing (`no_more_leaves` asks for that)
-  if (review.asks.some(a => equalBytes(a.thing, who))) throw unreadable()
+  if (review.asks.some((a, i) => a.speaksToMe && (deal.asks[i]!.input !== null && a.wish === null || a.begins && a.opening === null))) throw new NotShown(WHY_NOT['unknown-program'])
+  // Somebody's key is no contract (`no_more_leaves` asks for that)
+  if (review.asks.some(a => equalBytes(a.at, who))) throw unreadable()
 
   const sum = (s: Sum) => some(s.amount, s.resourceId)
-  const person = (id: Uint8Array): string => equalBytes(id, who) ? 'you' : review.asks.some(a => equalBytes(a.thing, id)) ? `the account ${toHex(id)}` : toHex(id)
-  const named = (n: Named, layer: string): string => n.kind === 'one' ? person(n.principalId) : n.kind === 'layer' ? layer : `the account that begins here as number ${n.index + 1}`
+  const person = (id: Uint8Array): string => equalBytes(id, who) ? 'you' : review.asks.some(a => equalBytes(a.at, id)) ? `the account ${toHex(id)}` : toHex(id)
+  const named = (n: Named, layer: string): string => n.kind === 'one' ? person(n.principalId) : layer
   const terms = (t: RowTerms, layer: string): string => [
     t.by === null ? 'anybody may take it' : `${named(t.by, layer)} may take it`,
     ...t.least > 0n ? [`for at least ${some(t.least, t.of)}${t.per === null ? '' : ` for each ${t.per} (in its smallest parts)`}`] : [],
@@ -116,11 +116,14 @@ export function describe({ deal, own }: Signable, who: Uint8Array, accountProgra
     return [`${t.holder === null ? 'anybody' : person(t.holder)} may ${t.mints ? 'make' : 'take'} ${limits.length > 0 ? `at most ${limits.join(' and ')}` : `as much ${label(t.of)} as they like`}`, ...t.to === null ? [] : [`only for ${person(t.to)}`], ...t.buys ? ['also to pay for things'] : [],
       ...t.fromMs > 0n ? [`from ${timeText(t.fromMs)}`] : [], t.untilMs === null ? 'until you end it' : `until ${timeText(t.untilMs)}`, ...t.depth > 0 ? [`and pass it on ${t.depth} times`] : []].join(', ')
   }
+  const granted = (rights: AccountOpening['rights']) => { for (const r of rights) fact('New right', right(r.terms)) }
+  const noted = (notes: AccountOpening['notes']) => { for (const n of notes) words.push({ who: `Kept in the account as ${textOf(n.key)}`, text: n.value === null ? '(taken away)' : textOf(n.value) }) }
+  const opened = (o: AccountOpening) => { ruled(o.rules); granted(o.rights); noted(o.notes) }
   const wished = (w: AccountWish) => {
     if ('rules' in w && w.kind !== 'propose') ruled(w.rules)
-    if ('rights' in w) for (const r of w.rights) fact('New right', right(r.terms))
+    if ('rights' in w) granted(w.rights)
     if ('revokes' in w) for (const r of w.revokes) fact('Ends the right', toHex(r))
-    if ('notes' in w) for (const n of w.notes) words.push({ who: `Kept in the account as ${textOf(n.key)}`, text: n.value === null ? '(taken away)' : textOf(n.value) })
+    if ('notes' in w) noted(w.notes)
     switch (w.kind) {
       case 'take': fact('Takes by the right', toHex(w.right)); if (w.uses > 0n) throw new NotShown('It uses a right for something that this window can\'t show.'); break
       case 'pass': fact('Passes on the right', toHex(w.source)); fact('New right', right(w.right.terms)); break
@@ -136,10 +139,10 @@ export function describe({ deal, own }: Signable, who: Uint8Array, accountProgra
   const { lines, wants, pays, lays, makes, destroys, asks } = review, mine = sheet(lines, [who]), isMe = (p: Uint8Array | null) => p !== null && equalBytes(p, who)
   for (const s of mine.gives) fact('You give', sum(s))
   for (const s of mine.receives) fact('You get', sum(s))
-  for (const { thing } of asks) {
-    const its = sheet(lines, [thing])
-    for (const s of its.gives) fact('Leaves an account', `${toHex(thing)}: ${sum(s)}`)
-    for (const s of its.receives) fact('Comes into an account', `${toHex(thing)}: ${sum(s)}`)
+  for (const { at } of asks) {
+    const its = sheet(lines, [at])
+    for (const s of its.gives) fact('Leaves an account', `${toHex(at)}: ${sum(s)}`)
+    for (const s of its.receives) fact('Comes into an account', `${toHex(at)}: ${sum(s)}`)
   }
   for (const w of wants) fact(isMe(w.to) ? 'You get at least' : 'An account gets at least', `${isMe(w.to) ? '' : `${toHex(w.to)}: `}${sum(w)}${w.form === null ? '' : `, under terms: ${terms(w.form, 'whoever pays')}`}`)
   for (const p of pays) fact('Goes to', `${person(p.to)}: ${sum(p)}${isMe(p.from) ? '' : p.from === null ? ', which is made here' : `, from ${person(p.from)}`}`)
@@ -152,9 +155,11 @@ export function describe({ deal, own }: Signable, who: Uint8Array, accountProgra
     fact('Defines', `${label(id)}, ${d.mintedBy === 'nobody' ? 'never more than is made here' : 'its issuer can make more'}${d.maxSupply === null ? '' : `, at most ${formatAmount(d.maxSupply, d.displayDecimals)}`}`)
   }
   for (const f of review.freezes) fact(f.freeze ? 'Freezes' : 'Releases', `what ${person(f.owner)} ${isMe(f.owner) ? 'have' : 'has'} of ${label(f.unit ? unitAsset(f.resourceId, f.unit) : f.resourceId)}. The reason is the text with the hash ${toHex(f.reason)}`)
-  for (const { thing, begins, wish, speaksToMe } of asks) {
-    if (!speaksToMe) { fact('Other account (not signed by you)', toHex(thing)); continue }
-    fact(begins ? 'Begins the account' : 'In the account', toHex(thing)); wished(wish!)
+  for (const { at, begins, opening, wish, speaksToMe } of asks) {
+    if (!speaksToMe) { fact('Other account (not signed by you)', toHex(at)); continue }
+    fact(begins ? 'Begins the account' : 'In the account', toHex(at))
+    if (opening) opened(opening)
+    if (wish) wished(wish)
   }
   const others = deal.signers.filter(s => !equalBytes(s, who))
   if (others.length > 0) fact('Signs too', others.map(toHex).join(', '))
@@ -166,7 +171,7 @@ export function describe({ deal, own }: Signable, who: Uint8Array, accountProgra
 
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
   const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
-  const plain = only && lines.length === 1 && lays.length === 0 && (asks.length === 0 ? isMe(only.from) : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.thing) && justPays(asks[0]!.wish))
+  const plain = only && lines.length === 1 && lays.length === 0 && (asks.length === 0 ? isMe(only.from) : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.at) && !asks[0]!.begins && justPays(asks[0]!.wish))
   const yes = plain ? `Pay ${sum(only)}` : lines.length + review.freezes.length > 0 || review.book ? 'Sign this transaction' : 'Change the account'
   return { title: `${yes}?`, yes, facts, words, warnings }
 }

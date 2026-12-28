@@ -24,8 +24,11 @@ record! { Keeps { law: Id = "law", marks: Id = "marks", proof: Id = "proof", pro
 const BREAKS: &str = "chronolog-ledger/example/breaks-law/v1";
 record! { Breaks { law: Id = "law", program: Id = "program", } }
 
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { terms: Fund = "terms", }
+}
 choice! { Wish {
-    Begin = "begin" { terms: Fund = "terms" },
     /// Money for the fund to trade with, which comes with this entry or came before. What it wasn't asked to count, it doesn't trade with.
     Put = "put" { side: u32 = "side", amount: u64 = "amount" },
     /// `units`: what the strategy may take of the entry's fuel.
@@ -52,7 +55,7 @@ const NOT_YOURS: No = No(5);
 const NOT_THERE: No = No(6);
 const NOT_CHECKED: No = No(7);
 
-contract::program_with_parts!(&["strategies/*"], needs, admit, settle);
+contract::program_with_parts!(&["strategies/*"], needs, begin, admit, settle);
 
 fn place(program: &Id) -> String {
     format!("strategies/{}", program.iter().map(|b| format!("{b:02x}")).collect::<String>())
@@ -62,14 +65,15 @@ const NOTICE_MS: u64 = 600_000;
 /// What one may take that begins and isn't asked anything yet: the 300 that it says (`crates/examples/strategy`), and some 50 for asking it that.
 const BEGINS: u32 = 400;
 
-fn needs(input: &[u8]) -> NeedsWithParts {
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> NeedsWithParts {
+    let (begun, input) = (first.map_or(0, <[u8]>::len), input.unwrap_or(&[]));
     let ask = |program: Id, fuel: u32, begins| ChildAsk { topic: place(&program), program, fuel: fuel.into(), input: Vec::new(), begins };
     let asks = match decode(input) {
         Ok(Wish::Deal { program, units, .. }) => vec![ask(program, units, None)],
         Ok(Wish::Trades { program, begins: true }) => vec![ask(program, BEGINS, Some((Vec::new(), NOTICE_MS)))],
         _ => Vec::new(),
     };
-    NeedsWithParts { fuel: 900 + input.len() as u64, signers: Vec::new(), asks }
+    NeedsWithParts { fuel: 900 + (begun + input.len()) as u64, signers: Vec::new(), asks }
 }
 
 fn has(state: &State) -> Result<[u64; 2], No> {
@@ -80,8 +84,8 @@ fn side_of(side: u32) -> Result<usize, No> {
     usize::try_from(side).ok().filter(|i| *i < 2).ok_or(MALFORMED)
 }
 
-fn admit(q: &Question, mine: &Mine, state: &State) -> Result<AdmitParts, No> {
-    let Wish::Deal { program, note, side, brings, .. } = decode(q.input(&mine.me)).map_err(|_| MALFORMED)? else { return Ok(AdmitParts::default()) };
+fn admit(input: &[u8], _: &Question, _: &Mine, state: &State) -> Result<AdmitParts, No> {
+    let Wish::Deal { program, note, side, brings, .. } = decode(input).map_err(|_| MALFORMED)? else { return Ok(AdmitParts::default()) };
     if state.get::<Id>(STRATEGY)? != Some(program) {
         return Err(NO_DEAL);
     }
@@ -104,21 +108,20 @@ fn sound(law: &Law) -> bool {
     law.checkers.len() <= 64 && law.checkers.windows(2).all(|two| two[0] < two[1]) && law.checkers.len() > law.liars as usize
 }
 
-fn settle(q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer], state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
-    let (mut said, there) = (yes(), state.get::<Fund>(FUND)?);
-    let mut fund = match (&wish, there) {
-        (Wish::Begin { terms }, None) if terms.of.len() == 2 && terms.of[0] != terms.of[1] && terms.law.as_ref().is_none_or(sound) => {
-            state.set(FUND, terms)?;
-            state.set(HAS, &vec![0u64, 0])?;
-            return Ok(said);
-        }
-        (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
-        (_, Some(fund)) => fund,
-    };
+fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { terms } = decode(first).map_err(|_| MALFORMED)?;
+    if terms.of.len() != 2 || terms.of[0] == terms.of[1] || !terms.law.as_ref().is_none_or(sound) {
+        return Err(MALFORMED);
+    }
+    state.set(FUND, &terms)?;
+    state.set(HAS, &vec![0u64, 0])?;
+    Ok(yes())
+}
+fn settle(input: &[u8], q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer], state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+    let (mut said, mut fund) = (yes(), state.get::<Fund>(FUND)?.ok_or(MALFORMED)?);
     let owners = |fund: &Fund, said: &mut Word| if q.speaks(&fund.owner, mine, said) { Ok(()) } else { Err(NOT_YOURS) };
     match wish {
-        Wish::Begin { .. } => return Err(MALFORMED),
         Wish::Put { side, amount } => {
             let (i, mut holds) = (side_of(side)?, has(state)?);
             holds[i] = holds[i].checked_add(amount).filter(|_| amount > 0).ok_or(MALFORMED)?;

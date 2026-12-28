@@ -30,7 +30,7 @@ function largest(more: number): Plan {
   }
 }
 const genesis = {
-  assets: COINS, things: [{ thing: SHELF, program: obedient.id, state: times(64, i => [key(i), value] as const) }],
+  assets: COINS, standing: [{ at: SHELF, program: obedient.id, state: times(64, i => [key(i), value] as const) }],
   accounts: SIGNERS.flatMap(who => COINS.map(of => has(who, of, 100n))),
 }
 /** How much of that the book counts beside what is brought. */
@@ -47,7 +47,7 @@ it('gives every contract all that the largest entry has for it, and says no to a
 }, 240_000)
 
 it('hears the longest answer that a contract can give', () => {
-  const chest = fixed(41), s = new Scenario('the longest answer', { ...genesis, things: [{ thing: chest, program: obedient.id }], accounts: COINS.map(of => has(chest, of, 100n)) }, { maxFuel: DEEP, bookMaxFuel: DEEP })
+  const chest = fixed(41), s = new Scenario('the longest answer', { ...genesis, standing: [{ at: chest, program: obedient.id }], accounts: COINS.map(of => has(chest, of, 100n)) }, { maxFuel: DEEP, bookMaxFuel: DEEP })
   s.run('16 rows', { takes: times(16, i => give(tell(chest), COINS[i % 8]!, 1n, chest, { laid: { terms: TERMS, form: TERMS } })) }, 'accepted')
   expect(inRunner(s)[0]!.came.code).toBe('accepted')
 }, 60_000)

@@ -27,7 +27,7 @@ need(ledger.outcome(send(8n)) === 'row:too_little', 'an account pays what it doe
 need(ledger.balance(bob, usd) === 3n, 'a payment changed nothing')
 // A contract
 const price = { resourceId: usd.resourceId, amount: 5n }, [locked] = ledger.apply(escrow(account, alice.principalId, { buyer: alice.principalId, seller: bob.principalId, ...price, deadlineMs: 1_000_000n, document: fromHex('ab'.repeat(32)) })) as [Uint8Array]
-ledger.apply(pay({ from: byRight({ thing: locked, program: account }, { signers: [alice.principalId] }, usd.resourceId, ESCROW_RIGHTS.release), to: bob.principalId, ...price }))
+ledger.apply(pay({ from: byRight({ at: locked, program: account }, { signers: [alice.principalId] }, usd.resourceId, ESCROW_RIGHTS.release), to: bob.principalId, ...price }))
 need(ledger.state.said(locked, rightKey(ESCROW_RIGHTS.release)), 'the escrow says nothing')
 need(ledger.balance(bob, usd) === 8n, 'the escrow did not pay the seller')
 // @ts-expect-error the types must be the real ones and not `any`

@@ -48,7 +48,7 @@ describe('an agent economy of five contracts', () => {
     expect(report.guards.postKillSpendRefused).toBe(AGENT_REFUSAL.frozen)
     expect(report.guards.postKillRefillRefused).toBe(AGENT_REFUSAL.frozen)
 
-    // Exact global supply conservation across all principals & contract things
+    // Exact global supply conservation across all principals & contracts
     expect(report.finalTotalUsd).toBe(report.initialTotalUsd)
     expect(report.finalTotalTok).toBe(report.initialTotalTok)
   })

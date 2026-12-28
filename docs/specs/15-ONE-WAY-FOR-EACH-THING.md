@@ -1,6 +1,6 @@
 # One way for each thing
 
-Status: design of 2026-12-23. **Built since:** `once`, rows of another ledger shown in Chronolog's one way, and one permission: a right that an `account` gives ([Spec 04 §7](04-PROGRAMS.md)). Objects with versions are gone altogether: value lies in rows, and what several decide about is a thing ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)). So are messages between ledgers, whose rows go once they are taken, the two presets, and open jobs. The running number of a device was planned here and is **not needed** (section 2). **Not built:** what section 6 lists, which waits for Chronolog. Where this page differs from another one about those, this one holds.
+Status: design of 2026-12-23. **Built since:** `once`, rows of another ledger shown in Chronolog's one way, and one permission: a right that an `account` gives ([Spec 04 §7](04-PROGRAMS.md)). Objects with versions are gone altogether: value lies in rows, and what several decide about is an account under a program ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)). So are messages between ledgers, whose rows go once they are taken, the two presets, and open jobs. The running number of a device was planned here and is **not needed** (section 2). **Not built:** what section 6 lists, which waits for Chronolog. Where this page differs from another one about those, this one holds.
 
 The ledger and Chronolog have grown several mechanisms for the same job. This page names one for each job, says what goes, and where each of its abilities went. **Nothing anybody can do today may be lost.**
 
@@ -54,7 +54,7 @@ What the third one replaces:
 - **`plan/<id>`, `requests` and `receipts` go.** `at` stands in the body, so it is the same whoever signs or enters. The mark goes when no try can be valid any more, so the state does not grow with every payment.
 - *What a transaction did* is answered from the log's list of outcomes, one item for each entry, refused ones too. It stands under the same root as the state, which a vote names, so that a payment can be shown to another log.
 
-**A message to another log is a row too,** `out/<receiver>/<id>`, like an open job. Whoever takes it leaves a mark with that id, as `once` does, and a path to that mark under a final root lets the sender take the row away. *Built for the bridge* ([06](06-COMPOSITION-AND-MINIMAL-CORE.md) §2), the one place where such messages carry value: `in/` and `out/` with the name of the one crossing, since each end is a thing that knows its receiver. There are no running numbers: they would make all entries for one receiver wait for each other.
+**A message to another log is a row too,** `out/<receiver>/<id>`, like an open job. Whoever takes it leaves a mark with that id, as `once` does, and a path to that mark under a final root lets the sender take the row away. *Built for the bridge* ([06](06-COMPOSITION-AND-MINIMAL-CORE.md) §2), the one place where such messages carry value: `in/` and `out/` with the name of the one crossing, since each end is a contract that knows its receiver. There are no running numbers: they would make all entries for one receiver wait for each other.
 
 **A message with value has no end.** It can always be taken, nobody loses money by being late, and its mark stays for good: a row of 32 bytes. One without value may have an end, and `once` covers it.
 
@@ -101,7 +101,7 @@ The ledger's rules depend on neither. Batches of an agreed order keep their cert
 | Topic | Rows |
 |---|---|
 | `account/<id>` | balances, what has been carried out; of persons and contracts alike |
-| `thing/<id>` | a contract: its program, its state |
+| `state/<id>` | a contract: its program, its state |
 | `asset/<id>`, `frozen/<id>`, `supply/<id>` | definition; whether one holder is frozen in it; what circulates |
 | `row/<id>` | a row that was laid |
 
@@ -111,7 +111,7 @@ Specs 03 and 13 had eighteen tables together. The four for messages and points a
 
 Gone are `objects`, `grants`, `consumed`, `receipts`, `requests` and `imports` as tables of their own, `intentions`, `numbers`, `charges0`, `charges1`, and the lists of assets, accounts and devices by number.
 
-**What is somebody's own is a balance or a row; what a program decides about is a thing.** Nothing is both.
+**What is somebody's own is a balance or a row; what a program decides about is an account under that program.** Nothing is both.
 
 ## 6. What goes from the code
 

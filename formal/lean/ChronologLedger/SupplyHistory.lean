@@ -186,11 +186,7 @@ private theorem defined_as {s : LedgerState} {x : SupplyOf} {d : ResourceDescrip
 
 theorem genesis_governed {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) : Governed s := by
   simp only [genesisState, bind_ok] at h
-  obtain ⟨s1, h1, s2, h2, h3⟩ := h
-  have kt : Governed s1 := steps_invariant Governed (fun s x t _ k e => by
-    simp only [startThing, bind_ok, Except.ok.injEq] at e
-    obtain ⟨_, _, _, _, rfl⟩ := e
-    exact ⟨k.described, k.within⟩) ⟨fun _ h => (by cases h), fun _ _ h => (by cases h)⟩ h1
+  obtain ⟨s2, h2, h3⟩ := h
   have k2 : Governed s2 := steps_invariant Governed (fun s d t _ k e => by
     simp only [startResource, bind_ok, Except.ok.injEq] at e
     obtain ⟨_, checked, _, _, rfl⟩ := e
@@ -201,7 +197,7 @@ theorem genesis_governed {g : Genesis} {s : LedgerState} (h : genesisState g = .
     · by_cases same : d.resourceId = r
       · simp [LedgerState.supplyRecord, supplyOf, same]
       · have := k.within r x (by simpa [LedgerState.definition?, same] using hx) m hm
-        simpa [LedgerState.supplyRecord, supplyOf, same] using this) kt h2
+        simpa [LedgerState.supplyRecord, supplyOf, same] using this) ⟨fun _ h => (by cases h), fun _ _ h => (by cases h)⟩ h2
   exact steps_invariant Governed (fun s w t _ k e => by
     simp only [startAccount, bind_ok, require_ok, Except.ok.injEq] at e
     obtain ⟨d, defined, _, _, _, ⟨_, most⟩, rfl⟩ := e

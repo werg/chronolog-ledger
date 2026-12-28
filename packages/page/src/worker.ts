@@ -2,7 +2,7 @@ import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { contentRef, equalBytes, principalId, rulesHash, toHex, type GenesisForm, type LaidRow } from '@chronolog-ledger/core'
 import { idOf, keySigner, Wallet, type AskBelow, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Needs, type Principal, type Signable } from '@chronolog-ledger/kit'
-import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type LedgerPrograms, type RowFilter, type RulesForm, type RulesStand, type SubmitResult, type ThingFilter } from '@chronolog-ledger/runtime/page'
+import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type LedgerPrograms, type RowFilter, type RulesForm, type RulesStand, type SubmitResult, type ContractFilter } from '@chronolog-ledger/runtime/page'
 
 import type { TransactionAsked } from './asked.js'
 
@@ -44,10 +44,10 @@ export interface LedgerCalls {
   assets(): Promise<Asset[]>
   /** What a principal's accounts hold, by resource id (hex). */
   balances(who: Uint8Array): Promise<Map<string, bigint>>
-  /** The things that match, by id (hex), each with its program (hex): accounts several decide about, pools, vaults. */
-  things(filter?: ThingFilter): Promise<Map<string, string>>
-  /** What stands in a thing's state, or under an empty key which program it has. */
-  state(thing: Uint8Array, key: Uint8Array): Promise<Uint8Array | null>
+  /** The accounts with a program that match, by id (hex), each with its program (hex): accounts several decide about, pools, vaults. */
+  contracts(filter?: ContractFilter): Promise<Map<string, string>>
+  /** What stands in the state of an account's program, or under an empty key which program it has. */
+  state(at: Uint8Array, key: Uint8Array): Promise<Uint8Array | null>
   /** What people set aside, hold for somebody or offer, by id (hex): whose it is, whom it names, and of which asset. */
   rows(filter?: RowFilter): Promise<Map<string, LaidRow>>
   row(id: string): Promise<LaidRow | null>
@@ -79,7 +79,7 @@ export interface LedgerCalls {
 export type { AskingMore } from './asking.js'
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
-const ACCESS = { status: 'read', assets: 'read', balances: 'read', things: 'read', state: 'read', rows: 'read', row: 'read', fact: 'read', dispute: 'read', rules: 'read',
+const ACCESS = { status: 'read', assets: 'read', balances: 'read', contracts: 'read', state: 'read', rows: 'read', row: 'read', fact: 'read', dispute: 'read', rules: 'read',
   needs: 'read', bring: 'write', propose: 'write', approve: 'write', consider: 'write', sign: 'write', asking: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
 /** Proposals nobody answered; the oldest go first. */
 const WAITING = 32
@@ -118,8 +118,8 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       },
       assets: () => ledger.assets(),
       balances: who => ledger.balances(who),
-      things: filter => ledger.things(filter),
-      state: (thing, key) => ledger.state(thing, key),
+      contracts: filter => ledger.contracts(filter),
+      state: (at, key) => ledger.state(at, key),
       rows: filter => ledger.rows(filter),
       row: id => ledger.row(id),
       needs: below => ledger.needs(below),

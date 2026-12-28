@@ -39,12 +39,12 @@ describe('a ledger in Lean and in Rust', () => {
   }, 240_000)
 
   it('take a request of 16 MiB and no more', () => {
-    // A genesis with one thing that keeps nothing but zeros, and as long as fits
-    const [, , , row] = bookRow(configOf(new Scenario('any', {}).binding)), keeping = (n: number) => encodeGenesis({ things: [{ program: fixed(1), state: [{ key: Uint8Array.of(1), value: new Uint8Array(n) }] }] })
+    // A genesis with one account whose owner is nothing but zeros, and as long as fits
+    const [, , , row] = bookRow(configOf(new Scenario('any', {}).binding)), keeping = (n: number) => encodeGenesis({ accounts: [{ owner: new Uint8Array(n), resourceId: fixed(1), amount: 1n }] })
     const zeros = (n: number) => encodeLedgerCbor(array([bytes(LEDGER.logId), text(LEDGER.domainId), bytes(alice.principalId), bytes(row), bytes(keeping(n))]))
     const n = MAX_CBOR_BYTES - (zeros(1 << 20).length - (1 << 20)), largest = zeros(n)
     expect(largest.length).toBe(MAX_CBOR_BYTES)
-    expect(oracle('genesis', [largest])).toEqual([{ code: 'thing:malformed' }])
+    expect(oracle('genesis', [largest])).toEqual([{ code: 'genesis:malformed' }])
     // One byte more, which the encoder here does not make: a zero more, and the length before the zeros and before the genesis one higher
     expect(() => zeros(n + 1)).toThrow('byte cap')
     const lengthAt = (size: number) => { const head = Buffer.alloc(5); head[0] = 0x5a; head.writeUInt32BE(size, 1); return Buffer.from(largest.subarray(0, 4096)).indexOf(head) + 1 }
@@ -66,7 +66,7 @@ describe('a ledger in Lean and in Rust', () => {
     }))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
     // Those of a genesis (`genesis.test.ts`), of a ledger that others check, and of rules that change programs (both `changes.test.ts`)
-    for (const elsewhere of ['genesis:malformed', 'thing:malformed', 'account:malformed', 'import:not_checkable', 'program:invalid_change']) covered.add(elsewhere)
+    for (const elsewhere of ['genesis:malformed', 'account:malformed', 'import:not_checkable', 'program:invalid_change']) covered.add(elsewhere)
     expect([...codes].filter(c => !covered.has(c)).sort()).toEqual([])
   })
 

@@ -16,14 +16,14 @@ export const DAY_MS = 86_400_000n
 export const dayOf = (ms: bigint): bigint => ms / DAY_MS
 export const untilDay = (ms: bigint): Until => ({ kind: 'day', number: dayOf(ms) })
 export const FOR_GOOD: Until = { kind: 'day', number: (1n << 64n) - 1n }
-/** Somebody by name. `me`: whoever lays the row. A number: the thing that begins with that one of the plan's `asks`. */
-export const named = (who: Uint8Array | 'me' | number): Named => who === 'me' ? { kind: 'layer' } : typeof who === 'number' ? { kind: 'ask', index: who } : { kind: 'one', principalId: who }
+/** Somebody by name, a contract by its account's id. `me`: whoever lays the row. */
+export const named = (who: Uint8Array | 'me'): Named => who === 'me' ? { kind: 'layer' } : { kind: 'one', principalId: who }
 type Who = Parameters<typeof named>[0]
 
 export interface SetAside {
   from: Party
   sum: Sum
-  /** Who decides: a person or a thing. */
+  /** Who decides: a person or a contract. */
   by: Who
   /** Where alone it may go, besides back. */
   only?: Who

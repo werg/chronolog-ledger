@@ -3,7 +3,7 @@ import {
   type Of, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { accountOf } from './accounts.js'
-import { signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Thing } from './intent.js'
+import { newContract, signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Contract } from './intent.js'
 import { bondRequired, reputation } from './sums.js'
 
 /**
@@ -183,8 +183,8 @@ export const PromptCommitment = record({
 })
 export type PromptCommitment = Of<typeof PromptCommitment>
 
-export const ComputeWish = choice({
-  begin: {
+/** What a market for compute begins with. */
+export const MarketOpening = record({
     asset: id,
     arbitrator: id,
     challengeMs: u64,
@@ -193,7 +193,8 @@ export const ComputeWish = choice({
     bondMultiplierBps: u64,
     challengerBps: u64,
     maxFingerprintFails: u64,
-  },
+})
+export const ComputeWish = choice({
   registerProvider: {
     provider: id,
     longestMs: u64,
@@ -391,7 +392,7 @@ const partyAuth = (party: Party): { readonly signers: readonly Uint8Array[]; rea
   party instanceof Uint8Array ? { signers: [party], after: [] } : { signers: [], after: [party] }
 
 const marketAsk = (
-  at: Thing | { readonly thing: null; readonly program: Uint8Array },
+  at: Contract,
   wish: ComputeWish,
   more: Partial<Asking> = {},
 ): Asking => ({
@@ -400,9 +401,9 @@ const marketAsk = (
   ...more,
 })
 
-/** Creates a new Verified Compute Market thing. */
+/** Creates a new Verified Compute Market. */
 export const newComputeMarket = (program: Uint8Array, cfg: ComputeMarketConfig, by: Uint8Array): IntentPlan => ({
-  asks: [marketAsk({ thing: null, program }, { kind: 'begin', ...cfg })],
+  asks: [newContract(program, MarketOpening.encode(cfg))],
   signers: [by],
 })
 
@@ -414,7 +415,7 @@ export interface ProviderOffer {
 
 /** Registers a compute provider, or changes its offer and adds to its bond. */
 export function registerProvider(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   provider: Party,
   bondDeposit: bigint,
@@ -422,21 +423,21 @@ export function registerProvider(
 ): IntentPlan {
   const who = accountOf(provider)
   const auth = partyAuth(provider)
-  const ask = marketAsk(at, { kind: 'registerProvider', provider: who, longestMs: offer.longestMs, leastPer1k: offer.leastPer1k, bondDeposit }, {
+  const ask = marketAsk(it, { kind: 'registerProvider', provider: who, longestMs: offer.longestMs, leastPer1k: offer.leastPer1k, bondDeposit }, {
     signers: bondDeposit === 0n ? auth.signers : [],
     after: auth.after,
   })
   return {
     asks: [ask],
     takes: bondDeposit > 0n
-      ? [{ from: { owner: who, resourceId: cfg.asset }, amount: bondDeposit, to: at.thing, by: provider }]
+      ? [{ from: { owner: who, resourceId: cfg.asset }, amount: bondDeposit, to: it.at, by: provider }]
       : [],
   }
 }
 
 /** Withdraws unlocked collateral bond back to the provider. */
 export function withdrawBond(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   provider: Party,
   amountValue: bigint,
@@ -444,8 +445,8 @@ export function withdrawBond(
   const who = accountOf(provider)
   const auth = partyAuth(provider)
   return {
-    asks: [marketAsk(at, { kind: 'withdrawBond', provider: who, amount: amountValue }, {
-      rows: [{ owner: at.thing, resourceId: cfg.asset }],
+    asks: [marketAsk(it, { kind: 'withdrawBond', provider: who, amount: amountValue }, {
+      rows: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: who }],
       signers: auth.signers,
       after: auth.after,
@@ -455,11 +456,11 @@ export function withdrawBond(
 
 /** Opens a Tier 1, Tier 2, or Tier 3 compute job and escrows the buyer's maximum budget. */
 export function openComputeJob(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   params: {
     readonly buyer: Party
-    /** `JobCount` of the buyer as it stands, 0 for the first. The job is then called `computeJobId(at.thing, buyer, number)`. */
+    /** `JobCount` of the buyer as it stands, 0 for the first. The job is then called `computeJobId(it.at, buyer, number)`. */
     readonly number: bigint
     readonly provider: Uint8Array
     readonly tier: 1 | 2 | 3
@@ -475,7 +476,7 @@ export function openComputeJob(
 ): IntentPlan {
   const buyerId = accountOf(params.buyer)
   const auth = partyAuth(params.buyer)
-  const ask = marketAsk(at, {
+  const ask = marketAsk(it, {
     kind: 'openJob',
     buyer: buyerId,
     number: params.number,
@@ -494,13 +495,13 @@ export function openComputeJob(
   })
   return {
     asks: [ask],
-    takes: [{ from: { owner: buyerId, resourceId: cfg.asset }, amount: params.escrow, to: at.thing, by: params.buyer }],
+    takes: [{ from: { owner: buyerId, resourceId: cfg.asset }, amount: params.escrow, to: it.at, by: params.buyer }],
   }
 }
 
 /** Atomically settles a Tier 1 job with a verified ZK receipt statement and updates provider reputation. */
 export function settleTier1Job(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   job: Pick<ComputeJob, 'buyer' | 'provider'>,
   params: {
@@ -512,13 +513,13 @@ export function settleTier1Job(
   },
 ): IntentPlan {
   return {
-    asks: [marketAsk(at, {
+    asks: [marketAsk(it, {
       kind: 'settleTier1',
       jobId: params.jobId,
       tokensUsed: params.tokensUsed,
       outputCommitment: params.outputCommitment,
     }, {
-      rows: [{ owner: at.thing, resourceId: cfg.asset }],
+      rows: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: job.provider }, { of: cfg.asset, to: job.buyer }],
     })],
     statements: [params.receipt],
@@ -531,7 +532,7 @@ export function settleTier1Job(
  * When `tier === 2` and `cfg.challengeMs === 0n`, settles atomically and updates provider reputation in the same transaction.
  */
 export function deliverJob(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   job: Pick<ComputeJob, 'buyer' | 'provider' | 'tier'>,
   params: {
@@ -546,14 +547,14 @@ export function deliverJob(
   const signerParty = params.by ?? (job.tier === 3 ? job.provider : undefined)
   const auth = signerParty ? partyAuth(signerParty) : { signers: [], after: [] }
   return {
-    asks: [marketAsk(at, {
+    asks: [marketAsk(it, {
       kind: 'deliver',
       jobId: params.jobId,
       tokensUsed: params.tokensUsed,
       outputCommitment: params.outputCommitment,
     }, {
       ...(instantSettle ? {
-        rows: [{ owner: at.thing, resourceId: cfg.asset }],
+        rows: [{ owner: it.at, resourceId: cfg.asset }],
         pays: [{ of: cfg.asset, to: job.provider }, { of: cfg.asset, to: job.buyer }],
       } : {}),
       signers: auth.signers,
@@ -565,15 +566,15 @@ export function deliverJob(
 
 /** Pays for a delivery that nobody challenged within `challengeMs`, or about whose challenge the arbitrator said nothing within `disputeMs`. */
 export function finalizeJob(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   job: Pick<ComputeJob, 'buyer' | 'provider' | 'challenger'>,
   jobId: Uint8Array,
   submitter?: Uint8Array,
 ): IntentPlan {
   return {
-    asks: [marketAsk(at, { kind: 'finalize', jobId }, {
-      rows: [{ owner: at.thing, resourceId: cfg.asset }],
+    asks: [marketAsk(it, { kind: 'finalize', jobId }, {
+      rows: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [job.provider, job.buyer, ...(job.challenger ? [job.challenger] : [])].map(to => ({ of: cfg.asset, to })),
     })],
     signers: submitter ? [submitter] : [],
@@ -582,7 +583,7 @@ export function finalizeJob(
 
 /** Disputes a delivery within `challengeMs`. The challenger puts down `challengeBondBps` of the escrow, and loses it if the arbitrator says that they were wrong. */
 export function challengeJob(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   job: Pick<ComputeJob, 'escrow'>,
   params: {
@@ -593,20 +594,20 @@ export function challengeJob(
   const challengerId = accountOf(params.challenger)
   const auth = partyAuth(params.challenger)
   return {
-    asks: [marketAsk(at, {
+    asks: [marketAsk(it, {
       kind: 'challenge',
       jobId: params.jobId,
       challenger: challengerId,
     }, {
       after: auth.after,
     })],
-    takes: [{ from: { owner: challengerId, resourceId: cfg.asset }, amount: bondRequired(job.escrow, cfg.challengeBondBps), to: at.thing, by: params.challenger }],
+    takes: [{ from: { owner: challengerId, resourceId: cfg.asset }, amount: bondRequired(job.escrow, cfg.challengeBondBps), to: it.at, by: params.challenger }],
   }
 }
 
 /** Resolves a challenged job via arbitrator signature or a signed `chronolog-ledger/compute/dispute-verdict/v1` statement. */
 export function resolveComputeDispute(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   job: Pick<ComputeJob, 'buyer' | 'provider' | 'challenger'>,
   params: {
@@ -623,12 +624,12 @@ export function resolveComputeDispute(
   ]
   const signers = params.verdict ? (params.by ? [params.by] : []) : [params.by ?? cfg.arbitrator]
   return {
-    asks: [marketAsk(at, {
+    asks: [marketAsk(it, {
       kind: 'resolveDispute',
       jobId: params.jobId,
       providerCheated: params.providerCheated,
     }, {
-      rows: [{ owner: at.thing, resourceId: cfg.asset }],
+      rows: [{ owner: it.at, resourceId: cfg.asset }],
       pays,
     })],
     statements: params.verdict ? [params.verdict] : [],
@@ -638,7 +639,7 @@ export function resolveComputeDispute(
 
 /** Records a signed statistical fingerprint audit on a provider's on-log reputation state. */
 export function recordFingerprintAudit(
-  at: Thing,
+  it: Contract,
   params: {
     readonly provider: Uint8Array
     readonly passed: boolean
@@ -647,7 +648,7 @@ export function recordFingerprintAudit(
   },
 ): IntentPlan {
   return {
-    asks: [marketAsk(at, {
+    asks: [marketAsk(it, {
       kind: 'recordFingerprintAudit',
       provider: params.provider,
       passed: params.passed,
@@ -660,15 +661,15 @@ export function recordFingerprintAudit(
 
 /** Unconditionally refunds an expired open job to its buyer and unlocks any provider collateral. */
 export function refundExpiredJob(
-  at: Thing,
+  it: Contract,
   cfg: ComputeMarketConfig,
   job: Pick<ComputeJob, 'buyer' | 'provider' | 'bondLocked'>,
   jobId: Uint8Array,
   submitter?: Uint8Array,
 ): IntentPlan {
   return {
-    asks: [marketAsk(at, { kind: 'refundExpired', jobId }, {
-      rows: [{ owner: at.thing, resourceId: cfg.asset }],
+    asks: [marketAsk(it, { kind: 'refundExpired', jobId }, {
+      rows: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: job.buyer }],
     })],
     signers: submitter ? [submitter] : [],

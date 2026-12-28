@@ -6,7 +6,7 @@
 //! `BookToRules { left, freezes }` upward to `rules`, and produces `Writes` for book-owned topics only.
 use crate::accounts::{self, Touched};
 use crate::ask::{
-    self, thing_of, Agrees, Keep, Mine, Question, Word, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement, ShownTake,
+    self, Agrees, Keep, Mine, Question, Word, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement, ShownTake,
 };
 use crate::cbor::{decode, encode};
 use crate::ids::{can_freeze, lane_row_id, row_id, Amount, Id};
@@ -102,7 +102,7 @@ const MAX_LOOKED_AT: usize = 64;
 /// Check that a `Deal` + `BookInput` meets static bounds before `admit`.
 pub fn check_bounds(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<(Id, Uses, u64)> {
     let deal = &input.deal;
-    if !signed::fits(deal) || deal.asks.len() != input.things.len() {
+    if !signed::fits(deal) || deal.asks.len() != input.needs.len() {
         return None;
     }
     let tx_id = deal.tx_id(&input.told());
@@ -119,17 +119,17 @@ pub fn needs(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Opti
 }
 /// The same with all that the contracts it asks need, summed up as Chronolog's runner does it. The rules that name this book know it by this, so that an entry doesn't have to say it.
 pub fn needs_in_all(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<NeedsBelow> {
-    let (tx_id, NeedsBelow { mut uses, mut signers }) = needs(input, input_bytes, config)?;
+    let (_, NeedsBelow { mut uses, mut signers }) = needs(input, input_bytes, config)?;
     // What is asked comes after all that the book uses itself
     let after = 1 + uses.iter().map(|u| u.turn).max().unwrap_or(0);
-    for (i, (ask, below)) in input.deal.asks.iter().zip(&input.things).enumerate() {
-        let name = Topic::Thing(thing_of(ask, &tx_id, i)).name();
+    for (ask, below) in input.deal.asks.iter().zip(&input.needs) {
+        let name = Topic::State(ask.at).name();
         let mut add = |name: Rc<str>, how: &str, turn: u64| match uses.iter_mut().find(|u| u.name == name) {
             Some(known) => (known.how, known.turn) = (if *known.how == *how { how } else { "write" }.into(), known.turn.max(turn)),
             None => uses.push(TopicUse { name, how: how.into(), turn }),
         };
         // Its own row
-        add(name.as_str().into(), if ask.thing.is_none() { "write" } else { "read" }, after);
+        add(name.as_str().into(), if ask.first.is_some() { "write" } else { "read" }, after);
         for TopicUse { name: own, how, turn } in &below.uses {
             add(if own.is_empty() { name.as_str().into() } else { format!("{name}/{own}").into() }, how, after + turn);
         }
@@ -173,7 +173,7 @@ fn admit_inner(
     signed::is_formed(deal, &call.rules.signatures)?;
     rows::check_shapes(deal)?;
     ask::check_shapes(deal)?;
-    signed::has_say(deal, &tx_id)?;
+    signed::has_say(deal)?;
     let brings = ask::resolve_brings(deal, &input.brings)?;
     signed::is_new(deal, &state)?;
 
@@ -181,8 +181,8 @@ fn admit_inner(
     let statements = signed::authenticate(deal, &tx_id, &call.rules.signatures, call.said_by(), &input.statements, host)?;
 
     *stage = 3;
-    let definitions = open_definitions(&state, deal, &tx_id)?;
-    let takes = rows::takes(deal, &tx_id);
+    let definitions = open_definitions(&state, deal)?;
+    let takes = rows::takes(deal);
     let lying = rows::load(&state, &definitions, deal, &takes)?;
     check_take_signers(deal, &definitions, &takes)?;
 
@@ -196,8 +196,7 @@ fn admit_inner(
         asks: deal
             .asks
             .iter()
-            .enumerate()
-            .map(|(i, a)| ShownAsk { input: a.input.clone(), thing: ask::thing_of(a, &tx_id, i), program: a.program })
+            .map(|a| ShownAsk { at: a.at, first: a.first.clone(), input: a.input.clone(), program: a.program })
             .collect(),
         at_ms: call.at_ms,
         plan: deal.plan_id(&input.told()),
@@ -214,21 +213,20 @@ fn admit_inner(
     };
 
     let mut each = Vec::with_capacity(deal.asks.len());
-    for (i, (a, bring)) in deal.asks.iter().zip(brings).enumerate() {
-        let me = ask::thing_of(a, &tx_id, i);
+    for (a, bring) in deal.asks.iter().zip(brings) {
+        let me = a.at;
         let mut reads = Vec::with_capacity(a.reads.len());
         for key in &a.reads {
-            let value = state.thing_row(&key.at, &key.key)?;
+            let value = state.state_row_of(&key.at, &key.key)?;
             reads.push(ShownRead { at: key.at, key: key.key.clone(), value });
         }
         let mine = Mine {
             me,
             reads,
-            begins: a.thing.is_none(),
             brings: bring,
             signers: a.for_signers.clone().unwrap_or_else(|| deal.signers.clone()),
         };
-        each.push((Topic::Thing(me).name(), encode(&mine)));
+        each.push((Topic::State(me).name(), encode(&mine)));
     }
     each.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
 
@@ -262,25 +260,25 @@ fn settle_inner(
     let tx_id = deal.tx_id(&input.told());
     let uses = Uses::of_input(input, &tx_id);
     let definitions = Definitions::new(&deal.definitions, state);
-    let takes = rows::takes(deal, &tx_id);
+    let takes = rows::takes(deal);
     let lying = rows::load(&state, &definitions, deal, &takes)?;
 
-    // Decode each contract's `Word` from `below` (matched by topic name `thing/<hex>`).
+    // Decode each program's `Word` from `below` (matched by topic name `state/<hex>`).
     let by_topic: BTreeMap<&str, Option<&[u8]>> = below.iter().map(|(t, up)| (t.as_str(), up.as_deref())).collect();
     let mut words = Vec::with_capacity(deal.asks.len());
-    for (i, a) in deal.asks.iter().enumerate() {
-        let me = ask::thing_of(a, &tx_id, i);
-        let topic = Topic::Thing(me).name();
+    for a in &deal.asks {
+        let me = a.at;
+        let topic = Topic::State(me).name();
         let bytes = by_topic.get(topic.as_str()).and_then(|o| *o).or_refuse("ask:no_answer")?;
         let word: Word = decode(bytes).or_refuse("ask:no_answer")?;
         words.push(word);
     }
 
-    let heard = ask::hear(deal, &tx_id, words, &lying, &uses, &definitions)?;
-    // Signed, or a thing that agrees to the whole deal
+    let heard = ask::hear(deal, words, &lying, &uses, &definitions)?;
+    // Signed, or an account that agrees to the whole deal
     let decides = |id: &Id| deal.signed_by(id) || heard.agrees.iter().any(|(who, a)| who == id && *a == Agrees::Deal {});
     require(decides(&deal.once.at), "once:not_by_its_account")?;
-    // To be asked is not to agree: a thing is the issuer of a new asset only where it decides
+    // To be asked is not to agree: an account is the issuer of a new asset only where it decides
     for (_, d) in definitions.brought() {
         require(decides(&d.issuer), "resource:issuer_unsigned")?;
     }
@@ -316,8 +314,8 @@ fn settle_inner(
     Ok(SettledBook { tx_id, writes, up: BookToRules { left, freezes: freezes.into() }, changes })
 }
 
-fn open_definitions<'a>(state: &State<'a>, deal: &'a Deal, tx_id: &Id) -> Rule<Definitions<'a>> {
-    let asked = |id: &Id| deal.asks.iter().enumerate().any(|(i, a)| ask::thing_of(a, tx_id, i) == *id);
+fn open_definitions<'a>(state: &State<'a>, deal: &'a Deal) -> Rule<Definitions<'a>> {
+    let asked = |id: &Id| deal.asks.iter().any(|a| a.at == *id);
     let definitions = Definitions::new(&deal.definitions, *state);
     for (i, (id, d)) in definitions.brought().iter().enumerate() {
         require(d.origin_log_id == deal.log_id && d.origin_domain_id == deal.domain_id, "resource:invalid_descriptor")?;
@@ -390,7 +388,7 @@ fn check_freezes(definitions: &Definitions, reqs: &[CheckFreeze], decides: &impl
     Ok(out)
 }
 
-/// Only pass through program changes whose target `thing/<id>` was declared in `BookInput.changes`.
+/// Only pass through program changes whose target `state/<id>` was declared in `BookInput.changes`.
 fn validate_changes(input: &BookInput, changes: &[ProgramChange]) -> Rule<Vec<ProgramChange>> {
     if changes.is_empty() {
         return Ok(Vec::new());
@@ -399,7 +397,7 @@ fn validate_changes(input: &BookInput, changes: &[ProgramChange]) -> Rule<Vec<Pr
         let topic = match c {
             ProgramChange::Next { topic, .. } | ProgramChange::Notice { topic, .. } | ProgramChange::Stays { topic } => topic.as_ref(),
         };
-        let Some(Topic::Thing(id)) = Topic::read(topic) else {
+        let Some(Topic::State(id)) = Topic::read(topic) else {
             return refuse("program:invalid_change");
         };
         require(input.changes.contains(&id), "program:invalid_change")?;

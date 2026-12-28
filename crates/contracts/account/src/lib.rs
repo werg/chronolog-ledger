@@ -1,6 +1,6 @@
 //! An account about which several decide: a joint account, a board, an office, or one person with several devices.
 //! Who has decided, and how much a right still allows, is counted by `rights`, about which the laws are proved.
-use contract::account::{From, Group, Note, OpenBody, OpenWord, Pending, Right, Rules, Taken, Terms, Wish};
+use contract::account::{From, Group, Note, OpenBody, OpenWord, Opening, Pending, Right, Rules, Taken, Terms, Wish};
 use contract::{asset_principal, decode, record, statement_type, yes, Agrees, Amount, Gives, Goes, Id, Mine, Needs, No, Question, State, Word, MALFORMED};
 use rights::{decided, take, Limit, Used};
 use std::cell::RefCell;
@@ -94,7 +94,7 @@ impl Account<'_> {
     fn need(&self, ok: bool) -> Result<(), No> {
         if ok { Ok(()) } else { Err(NOT_DECIDED) }
     }
-    fn give(&mut self, id: &Id, terms: Terms, from: Option<From>, agreed: bool) -> Result<(), No> {
+    fn give(&mut self, id: &Id, terms: Terms, from: Option<From>) -> Result<(), No> {
         let key = right_key(id);
         if self.state.has(&key) {
             return Err(THERE_ALREADY);
@@ -104,7 +104,7 @@ impl Account<'_> {
             return Err(MALFORMED);
         }
         let taken = Taken { all: Amount::ZERO, latest: Amount::ZERO, period: 0 };
-        self.state.set(&key, &Right { tx: self.q.tx, from, taken, terms, agreed })
+        self.state.set(&key, &Right { tx: self.q.tx, from, taken, terms })
     }
     fn end(&mut self, id: &Id) -> Result<(), No> {
         let key = right_key(id);
@@ -168,12 +168,22 @@ impl Account<'_> {
     }
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(700, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(700, first, input)
 }
-pub fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { notes, rules, rights } = decode(first).map_err(|_| MALFORMED)?;
+    let mut a = Account { q, said: Voices::new(q, mine, state, None), state, out: yes() };
+    a.state.set(b"rules", &checked(rules)?)?;
+    for r in rights {
+        a.give(&r.id, r.terms, None)?;
+    }
+    a.keep(notes)?;
+    Ok(a.out)
+}
+pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let said = Voices::new(q, mine, state, if let Wish::Act { word, .. } = &wish { *word } else { None });
     let mut a = Account { q, said, state, out: yes() };
     match wish {
@@ -186,8 +196,8 @@ pub fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
             if t.of != p.of || t.mints != p.mints || t.buys && !p.buys || t.depth >= p.depth || line.len() >= MAX_LINE {
                 return Err(NO_RIGHT);
             }
-            let (from, agreed) = (Some(From { id: *id, tx: parent.tx }), parent.agreed);
-            a.give(&right.id, right.terms, from, agreed)?;
+            let from = Some(From { id: *id, tx: parent.tx });
+            a.give(&right.id, right.terms, from)?;
         }
         Wish::End { by, id } => {
             let line = a.line(&id)?;
@@ -212,21 +222,7 @@ fn everybody(r: &Rules) -> Vec<Id> {
 }
 
 fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
-    let there = a.state.get::<Rules>(b"rules")?;
-    let (wish, rules) = match (wish, there) {
-        (Wish::Begin { notes, rules, rights }, None) => {
-            let rules = checked(rules)?;
-            let agreed = a.said.group(&rules.own);
-            a.state.set(b"rules", &rules)?;
-            for r in rights {
-                a.give(&r.id, r.terms, None, agreed)?;
-            }
-            return a.keep(notes);
-        }
-        (Wish::Begin { .. }, Some(_)) => return Err(THERE_ALREADY),
-        (_, None) => return Err(MALFORMED),
-        (wish, Some(rules)) => (wish, rules),
-    };
+    let rules = a.state.get::<Rules>(b"rules")?.ok_or(MALFORMED)?;
     let (own, helpers) = (a.said.group(&rules.own), a.said.helpers(&rules));
     a.out.agrees = if own || helpers { Agrees::Deal {} } else { Agrees::No {} };
     if own || helpers {
@@ -272,7 +268,7 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
                 a.end(&id)?;
             }
             for r in rights {
-                a.give(&r.id, r.terms, None, true)?;
+                a.give(&r.id, r.terms, None)?;
             }
             a.out.gives = gives;
             a.out.wants = wants;

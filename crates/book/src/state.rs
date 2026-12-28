@@ -1,7 +1,7 @@
 //! The money book's state (Spec 05 §1): topics below `book`, each with tables, and their rows read one at a time.
 //!
-//! Contracts own their own topics (`book/thing/<id>`); rules own theirs (`frozen/<id>`). The book owns only:
-//! `account/<id>`, `asset/<id>`, `row/<id>`, `supply/<id>`, and reads cross-contract state from `thing/<id>`.
+//! Contracts own their own topics (`book/state/<id>`); rules own theirs (`frozen/<id>`). The book owns only:
+//! `account/<id>`, `asset/<id>`, `row/<id>`, `supply/<id>`, and reads cross-contract state from `state/<id>`.
 use crate::cbor::{decode, encode, whole, write_whole, Cbor};
 use crate::ids::{hex, unhex, Amount, Id};
 use crate::rows::Lying;
@@ -52,10 +52,10 @@ pub enum Topic {
     Asset(Id),
     /// A laid row with its terms; gone once empty.
     Row(Id),
+    /// What an account's program keeps (`book/state/<id>`): the book only reads it, for another account's `reads`.
+    State(Id),
     /// Circulating / minted / burned supply and unit marks of an asset.
     Supply(Id),
-    /// A contract topic below `book` (`book/thing/<id>`): read-only from the book for cross-thing `reads`.
-    Thing(Id),
 }
 
 /// The name in its log's tree of what the program at `place` calls `name`.
@@ -68,16 +68,16 @@ pub fn name_below<'a>(place: &str, name: &'a str) -> Option<&'a str> {
 }
 
 impl Topic {
-    /// In lexicographical order of topic prefixes.
+    /// In the order of their names, as the order of the variants is: a list of topics that is sorted is sorted by name.
     const KINDS: [(&'static str, fn(Id) -> Self); 5] = [
         ("account/", Self::Account),
         ("asset/", Self::Asset),
         ("row/", Self::Row),
+        ("state/", Self::State),
         ("supply/", Self::Supply),
-        ("thing/", Self::Thing),
     ];
     pub fn id(&self) -> &Id {
-        let (Self::Account(id) | Self::Asset(id) | Self::Row(id) | Self::Supply(id) | Self::Thing(id)) = self;
+        let (Self::Account(id) | Self::Asset(id) | Self::Row(id) | Self::State(id) | Self::Supply(id)) = self;
         id
     }
     pub fn name(&self) -> String {
@@ -85,8 +85,8 @@ impl Topic {
             Self::Account(id) => (0, id),
             Self::Asset(id) => (1, id),
             Self::Row(id) => (2, id),
-            Self::Supply(id) => (3, id),
-            Self::Thing(id) => (4, id),
+            Self::State(id) => (3, id),
+            Self::Supply(id) => (4, id),
         };
         [Self::KINDS[kind].0, &hex(id)].concat()
     }
@@ -125,7 +125,7 @@ tables! {
     Rows = "rows",
     /// Of a supply, its one row.
     Supply = "supply",
-    /// All that a contract keeps in its topic `thing/<id>`: a row's key is its whole path there, and the name of the table is only how others call it.
+    /// All that a contract keeps in its topic `state/<id>`: a row's key is its whole path there, and the name of the table is only how others call it.
     State = "state",
 }
 impl Table {
@@ -247,8 +247,8 @@ impl State<'_> {
     pub fn supply(&self, asset: &Id) -> Rule<Option<SupplyRecord>> {
         self.read(Topic::Supply(*asset), Table::Supply, &[])
     }
-    /// Cross-thing read of a raw key stored directly in `thing/<id>`'s topic tree.
-    pub fn thing_row(&self, id: &Id, key: &[u8]) -> Rule<Option<Rc<[u8]>>> {
-        Ok(self.tables.get(&(Topic::Thing(*id), Table::State, key.to_vec()))?.map(Rc::from))
+    /// Another account's row: a raw key stored directly in `state/<id>`'s topic tree.
+    pub fn state_row_of(&self, id: &Id, key: &[u8]) -> Rule<Option<Rc<[u8]>>> {
+        Ok(self.tables.get(&(Topic::State(*id), Table::State, key.to_vec()))?.map(Rc::from))
     }
 }

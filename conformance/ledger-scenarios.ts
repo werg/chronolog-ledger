@@ -1,5 +1,5 @@
 import {
-  assetPrincipal, BookInput, codec, compareBytes, EMPTY_OWN_BYTES, equalBytes, fromHex, onceId, Own, ownOf, Payload, rulesHash, sha256, shownSize, statementDigest, statementType, thingId, toCbor, toHex, txId, utf8,
+  assetPrincipal, BookInput, codec, compareBytes, EMPTY_OWN_BYTES, equalBytes, fromHex, onceId, Own, ownOf, Payload, rulesHash, sha256, shownSize, statementDigest, statementType, toCbor, toHex, txId, utf8,
   type Definition, type Freeze, type RowTerms, type SignedStatement, type Word,
 } from '@chronolog-ledger/core'
 import { rulesOf } from '@chronolog-ledger/ledger-program/world'
@@ -17,7 +17,7 @@ import {
 export const U64_MAX = 2n ** 64n - 1n
 const MOST = 2n ** 128n - 1n, MINUTE = 60_000n
 const NOTE = statementType('chronolog-ledger/conformance/note/v1')
-/** Things that are there from the start: one with money, one with nothing. */
+/** Accounts that have their program from the start: one with money, one with nothing. */
 export const CHEST = fixed(41), SHELF = fixed(42)
 const [NAME, OTHER] = [utf8('name'), utf8('other')]
 /** The name of a program that nobody has. */
@@ -29,7 +29,7 @@ export const NO_PROGRAM = fixed(8)
  */
 export function world() {
   const usd = coin(alice, 'usd'), art = coin(alice, 'art', { kind: 'non-fungible' }), capped = coin(alice, 'capped', { supply: 50n }), gold = coin(bob, 'gold', { supply: 'fixed' }), points = coin(CHEST, 'points')
-  const genesis = { assets: [usd, art, capped, gold, points], things: [{ thing: CHEST, program: obedient.id, state: [[NAME, encode('chest')]] }, { thing: SHELF, program: obedient.id }],
+  const genesis = { assets: [usd, art, capped, gold, points], standing: [{ at: CHEST, program: obedient.id, state: [[NAME, encode('chest')]] }, { at: SHELF, program: obedient.id }],
     accounts: [has(alice, usd, 100n), has(carol, usd, 20n), has(bob, gold, 7n), has(CHEST, usd, 9n), has(CHEST, gold, 4n), ...[1, 2].map(n => ({ ...has(alice, art, 1n), unit: unitId(n) }))] } satisfies Start
   return { usd, art, capped, gold, points, genesis }
 }
@@ -150,7 +150,8 @@ export function marks(): Scenario[] {
   s.run('that again', asked, done)
   s.run('that again by somebody', { ...asked, ...by(alice) }, done)
   s.run('of a signer beside it', { ...asked, ...by(alice), once: { ...onceOf(78), at: alice.principalId } })
-  s.run('of a thing that begins here', { ...nothing, asks: [tell(null)] }, 'intent:no_say@1', { edit: b => { b.once.at = thingId(txId(b), 0) } })
+  const young = tell(null, DECIDES)
+  s.run('of one that begins here and takes it', { ...nothing, asks: [young], once: { ...onceOf(79), at: young.at } })
 
   const t = new Scenario('marks', w.genesis), PERIOD = 32 * 24 * 60, ms = (minute: number) => BigInt(minute) * MINUTE
   const one = (until: number, n: number, more: Partial<Plan> = {}): Plan => ({ ...nothing, once: onceOf(n, until), validUntilMs: ms(until), ...more })
@@ -277,13 +278,13 @@ export function accounts(): Scenario {
 }
 
 const free = (of: { resourceId: Uint8Array }, more: Partial<RowTerms> = {}): RowTerms => ({ by: null, of: of.resourceId, least: 0n, per: null, only: null, from: 0n, until: { kind: 'days', number: 30n }, bound: false, ...more })
-/** Things: what an entry may ask of them, and that whatever they answer they give away their own and nothing else (Spec 04). */
-export function things(): Scenario[] {
-  const w = world(), s = new Scenario('things', w.genesis), shape = 'ask:malformed@1', beyond = 'ask:beyond@4', none = 'ask:no_answer@4', chest = tell(CHEST)
+/** Contracts: what an entry may ask of them, and that whatever they answer they give away their own and nothing else (Spec 04). */
+export function contracts(): Scenario[] {
+  const w = world(), s = new Scenario('contracts', w.genesis), shape = 'ask:malformed@1', beyond = 'ask:beyond@4', none = 'ask:no_answer@4', chest = tell(CHEST)
   const bad = (name: string, code: string, edit: (b: Draft) => void, a: Asking = chest) => s.run(name, { asks: [a] }, code, { edit })
   const limit = 'program:work_limit@4', other = 'program:other@4', reads = [{ at: SHELF, key: NAME }, { at: SHELF, key: OTHER }]
   bad('asked twice', shape, b => { b.asks.push(b.asks[0]!) })
-  bad('17 of them', 'bounds:exceeded@1', b => { for (let i = 0; i < 16; i++) b.asks.push({ ...b.asks[0]!, thing: fixed(60 + i) }) })
+  bad('17 of them', 'bounds:exceeded@1', b => { for (let i = 0; i < 16; i++) b.asks.push({ ...b.asks[0]!, at: fixed(60 + i) }) })
   bad('told 16 KiB and a byte', shape, b => { b.asks[0]!.input = new Uint8Array((16 << 10) + 1) })
   bad('a row under no key', shape, b => { b.asks[0]!.reads = [{ at: SHELF, key: new Uint8Array() }] })
   bad('a key of 65 bytes', shape, b => { b.asks[0]!.reads = [{ at: SHELF, key: new Uint8Array(65) }] })
@@ -295,7 +296,7 @@ export function things(): Scenario[] {
   s.run('65 rows for all of them', { asks: [chest, tell(SHELF), ...times(3, () => tell(null))] }, shape, { edit: b => { b.asks.forEach((a, i) => { a.lays = i === 4 ? 1 : 16 }) } })
   s.run('something that is no thing', { asks: [tell(alice.principalId)] }, other)
   s.run('one that has another program', { asks: [{ ...chest, program: NO_PROGRAM }] }, other)
-  s.run('a new one of a program that nobody has', { ...nothing, asks: [{ ...tell(null), program: NO_PROGRAM }] }, 'program:none@4')
+  s.run('a new one of a program that nobody has', { ...nothing, asks: [tell(null, {}, { program: NO_PROGRAM })] }, 'program:none@4')
   s.run('it says no, with its number', { asks: [tell(CHEST, {}, { input: answer({ no: 1505 }) })] }, 'no:1505@4')
   s.run('two of them, and the second says no', { asks: [chest, tell(SHELF, {}, { input: answer({ no: 2 }) })] }, 'no:2@4')
   s.run('it can\'t read what it is asked', { asks: [tell(CHEST, {}, { input: encode('yes') })] }, 'no:1@4')
@@ -313,17 +314,15 @@ export function things(): Scenario[] {
   s.run('from a row the entry does not name', rows({ gives: [gives({ row: 1 })] }, { rows: [own] }), beyond)
   s.run('what is Alice\'s', rows({ gives: [gives()] }, { rows: [{ ...own, owner: alice.principalId }] }), 'row:not_allowed@5')
   s.run('nothing', rows({ gives: [gives({ amount: 0n })] }, { rows: [own] }), none)
-  s.run('to the place of an ask', rows({ gives: [gives({ to: { kind: 'ask', index: 0 } })] }, { rows: [own] }), none)
   s.run('two at once, each its own', { takes: [give(chest, w.usd, 4n, bob), give(chest, w.usd, 2n, SHELF)] })
   s.run('to itself', { takes: [give(chest, w.usd, 1n, CHEST)] })
-  s.run('of two things that trade', { takes: [give(tell(SHELF), w.usd, 1n, CHEST), give(chest, w.gold, 1n, SHELF)] })
+  s.run('of two contracts that trade', { takes: [give(tell(SHELF), w.usd, 1n, CHEST), give(chest, w.gold, 1n, SHELF)] })
   s.run('to a thing that begins here', { takes: [give(alice, w.usd, 1n, tell(null))] })
   s.run('of one that begins here, which has nothing yet', { ...nothing, asks: [tell(null, {}, { input: answer({ gives: [gives()] }), rows: [{ ...own, owner: alice.principalId }], pays: [{ of: w.usd.resourceId, to: bob.principalId }] })] }, 'row:not_allowed@5')
 
   // Rows it lays, and what it must get
   const laid = { terms: free(w.gold), form: null }
   s.run('a row more than it may lay', pays(1n, CHEST, { laid }), beyond, { edit: b => { b.asks[0]!.lays = 0 } })
-  s.run('a row whose terms name an ask', rows({ gives: [gives({ laid: { terms: free(w.gold, { by: { kind: 'ask', index: 0 } }), form: null, lanes: null, standing: null } })] }, { rows: [own], lays: 1 }), none)
   const [, row] = s.run('a row it lays, beside one that Alice does', { takes: [give(alice, w.usd, 1n, alice, { laid }), give(chest, w.usd, 1n, CHEST, { laid })] }).rows
   if (!s.lying(row!)) throw new Error('not laid')
   s.run('Bob takes that', { takes: [{ from: { rowId: row!, resourceId: w.usd.resourceId }, amount: 1n, by: bob.principalId, to: bob.principalId }] })
@@ -357,7 +356,7 @@ export function things(): Scenario[] {
   s.run('told of rows of another one, of which none is there', { asks: [tell(CHEST, {}, { reads })] })
   s.run('and what the other one writes in the same entry', { asks: [tell(CHEST, {}, { reads }), tell(SHELF, {}, { keeps: [[NAME, NAME]] })] })
   s.run('told of that', { asks: [tell(CHEST, {}, { reads })] })
-  const [born] = s.run('one that begins with a state', { ...nothing, asks: [tell(null, {}, { keeps: [[NAME, NAME]] })] }).things
+  const [born] = s.run('one that begins with a state', { ...nothing, asks: [tell(null, {}, { keeps: [[NAME, NAME]] })] }).begun
   if (!equalBytes(s.programOf(born!)!, obedient.id) || !equalBytes(s.said(born!, NAME)!, NAME)) throw new Error('not begun')
   s.run('and is asked', { asks: [tell(born!, {}, { keeps: [[NAME, null]] })] })
   return [s]
@@ -450,7 +449,7 @@ export function counted(): Scenario[] {
   at('a thing that may pay two and lay a row, and is told of two', { ...nothing, asks: [tell(CHEST, {}, { reads: [NAME, OTHER].map(key => ({ at: SHELF, key })), pays, lays: 1 })] }, { parts: 1n, pays: 2n, laid: 3n, signers: 1n })
   const seen = [shownRows(3, 200), shownRows(0, 0)], size = BigInt(shownSize(seen))
   at('rows of another log that nobody is told', { ...nothing, shown: seen }, { signers: 1n }, { shown: size })
-  at('rows of another log for two things', { ...nothing, asks: [chest, shelf], shown: seen }, { parts: 2n, signers: 1n }, { shown: size })
+  at('rows of another log for two contracts', { ...nothing, asks: [chest, shelf], shown: seen }, { parts: 2n, signers: 1n }, { shown: size })
   at('room for rows that never came', { ...nothing, asks: [chest], shows: 70_000 }, { parts: 1n, signers: 1n }, { shown: 70_000n })
   const note = coin(alice, 'note', { freezer: alice.principalId })
   at('somebody frozen', { ...nothing, definitions: [note.definition], freezes: [{ owner: bob.principalId, resourceId: note.resourceId, unit: null, freeze: true, reason: fixed(77) }] }, { definitions: 1n, signers: 1n }, { own: 1n })
@@ -518,7 +517,7 @@ export function freezes(): Scenario[] {
 }
 
 /** Every scenario with an expected outcome for each step. */
-export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), words(), encodings(), ...counted(), ...freezes()]
+export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...contracts(), words(), encodings(), ...counted(), ...freezes()]
 
 // ---- Generated entries ------------------------------------------------------------------------
 
@@ -526,9 +525,9 @@ export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(),
 export function generated(seed: number, length: number): Scenario {
   const r = random(seed), known = world(), note = coin(alice, 'note', { freezer: alice.principalId }), w = { ...known, note, genesis: { ...known.genesis, assets: [...known.genesis.assets, note] } }, entering = random(seed + 0x20000)
   const s = new Scenario('generated ' + seed, { ...w.genesis, accounts: [...w.genesis.accounts.map(a => ({ ...a, amount: 'unit' in a ? 1n : a.amount * 5n })), ...[carol, dave].map(who => has(who, w.gold, 30n)), ...[bob, carol, dave, CHEST].map(who => has(who, note, 40n))] })
-  const things: Uint8Array[] = [CHEST, SHELF], minted = { unit: 10 }, past: Plan[] = []
+  const standing: Uint8Array[] = [CHEST, SHELF], minted = { unit: 10 }, past: Plan[] = []
   for (let i = 0; i < length; i++) {
-    const plan = past.length && r.chance(0.04) ? r.pick(past) : generatedPlan(r, w, things, s.accounts().filter(x => [...things, ...SIGNERS.map(p => p.principalId)].some(id => equalBytes(id, x.owner))), minted), edit = r.chance(0.12) ? change(r) : undefined
+    const plan = past.length && r.chance(0.04) ? r.pick(past) : generatedPlan(r, w, standing, s.accounts().filter(x => [...standing, ...SIGNERS.map(p => p.principalId)].some(id => equalBytes(id, x.owner))), minted), edit = r.chance(0.12) ? change(r) : undefined
     s.now += BigInt(r.below(300))
     const signs = s.drawn(plan).deal.signers
     // Mostly somebody who signs it enters it, and now and then a signature is there that should not be, or none where one should
@@ -537,22 +536,22 @@ export function generated(seed: number, length: number): Scenario {
     const done = s.run('step', plan, null, { ...(edit ? { edit } : {}), ...(author ? { author } : {}), ...(slip ? { tamper: (e: SignedEntry) => ({ ...e, signatures: e.signatures.map(slip) }) } : {}) })
     if (s.last?.code !== 'accepted') continue
     if (!edit) past.push(plan)
-    things.push(...done.things)
+    standing.push(...done.begun)
   }
   return s
 }
-function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof coin> }, things: readonly Uint8Array[], held: readonly Holding[], minted: { unit: number }): Plan {
-  // The question for each thing is made once, with all that this plan wants of it
-  const asked = new Map<string, Asking>(), thing = (id: Uint8Array) => things.find(t => equalBytes(t, id))
+function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof coin> }, standing: readonly Uint8Array[], held: readonly Holding[], minted: { unit: number }): Plan {
+  // The question for each account is made once, with all that this plan wants of it
+  const asked = new Map<string, Asking>(), thing = (id: Uint8Array) => standing.find(t => equalBytes(t, id))
   const ask = (id: Uint8Array): Asking => {
     const known = asked.get(toHex(id))
     if (known) return known
-    const keeps: Keeps = !r.chance(0.3) ? [] : [[NAME, r.chance(0.7) ? encode(r.below(5)) : null]], no = r.chance(0.04) ? { no: 7 } : r.chance(0.02) ? null : undefined, from = r.pick(things)
+    const keeps: Keeps = !r.chance(0.3) ? [] : [[NAME, r.chance(0.7) ? encode(r.below(5)) : null]], no = r.chance(0.04) ? { no: 7 } : r.chance(0.02) ? null : undefined, from = r.pick(standing)
     const a = tell(id, {}, { keeps, reads: r.chance(0.3) && !equalBytes(from, id) ? [{ at: from, key: NAME }] : [], ...(no === undefined ? {} : { input: () => answer(no) }) })
     asked.set(toHex(id), a)
     return a
   }
-  const party = (id: Uint8Array) => thing(id) ? ask(id) : { principalId: id }, somebody = () => r.chance(0.25) && things.length ? r.pick(things) : r.pick(SIGNERS).principalId
+  const party = (id: Uint8Array) => thing(id) ? ask(id) : { principalId: id }, somebody = () => r.chance(0.25) && standing.length ? r.pick(standing) : r.pick(SIGNERS).principalId
   // Mostly within what an account holds, and one more now and then
   const takes = (r.chance(0.8) ? r.some(held, 3) : []).flatMap((x): Taking[] => {
     const all = r.chance(0.06) ? x.amount + 1n : 1n + BigInt(r.below(Number(x.amount))), collection = [1, 2, ...times(minted.unit, i => i)].find(n => equalBytes(unit(w.art, n).resourceId, x.resourceId))
@@ -566,7 +565,7 @@ function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof 
     if (of === w.points) { if (thing(CHEST)) takes.push({ ...make(of, BigInt(1 + r.below(30)), somebody()), by: ask(CHEST) }) }
     else takes.push(of === w.art ? makeUnit(of, r.chance(0.9) ? minted.unit++ : 1, somebody()) : make(of, BigInt(1 + r.below(30)), somebody()))
   }
-  const asks = things.length && r.chance(0.3) ? [ask(r.pick(things))] : [], definitions = r.chance(0.05) ? [coin(alice, 'made ' + r.below(4)).definition] : []
+  const asks = standing.length && r.chance(0.3) ? [ask(r.pick(standing))] : [], definitions = r.chance(0.05) ? [coin(alice, 'made ' + r.below(4)).definition] : []
   if (r.chance(0.12)) {
     const begins = tell(null, {}, { keeps: [[NAME, encode('new')]] })
     asks.push(begins)
@@ -588,13 +587,14 @@ const change = (r: Random) => r.pick<NonNullable<StepOptions['edit']>>([
   b => { b.rows.reverse() },
   b => { b.rows.push(...b.rows.slice(0, 1)) },
   b => { for (const t of b.takes) t.by = r.pick(SIGNERS).principalId },
-  b => { for (const t of b.takes) t.to = { kind: 'ask', index: r.below(3) } },
+  b => { for (const a of b.asks) a.first = r.pick([null, { salt: fixed(r.below(2)), input: answer({}) }]) },
+  b => { for (const a of b.asks) a.input = null },
   b => { b.asks.pop() },
   b => { b.asks.reverse() },
   b => { for (const a of b.asks) a.pays.pop() },
   b => { for (const a of b.asks) a.reads = [] },
   b => { for (const a of b.asks) a.program = fixed(9) },
-  b => { for (const a of b.asks) a.thing = r.pick([null, CHEST, r.pick(SIGNERS).principalId]) },
+  b => { for (const a of b.asks) a.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },
   b => { for (const a of b.asks) a.fuel = r.below(50) },
   b => { b.wants.push({ to: r.pick(SIGNERS).principalId, of: fixed(9), amount: 1n, form: null }) },
   b => { b.once.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },

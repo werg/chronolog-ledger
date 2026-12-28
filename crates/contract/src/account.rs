@@ -52,9 +52,6 @@ record! {
         from: Option<From> = "from",
         taken: Taken = "taken",
         terms: Terms = "terms",
-        /// Whether the account's members gave it, or it comes from one that they gave. Anybody can begin an account for others and write a right of
-        /// their own into it: whoever takes an account for theirs, and puts money there, goes by this.
-        agreed: bool = "agreed",
     }
 }
 record! { NewRight { id: Id = "id", terms: Terms = "terms", } }
@@ -89,9 +86,12 @@ record! {
     }
 }
 
+record! {
+    /// What an account begins with, and so what its id stands for: whoever takes one for theirs compares that. Whatever came later its members gave.
+    Opening { notes: Vec<Note> = "notes", rules: Rules = "rules", rights: Vec<NewRight> = "rights", }
+}
+
 choice! { Wish {
-    /// It begins.
-    Begin = "begin" { notes: Vec<Note> = "notes", rules: Rules = "rules", rights: Vec<NewRight> = "rights" },
     /// Whatever its members decide. With nothing in it: they agree to the entry. `word`: where some of them left theirs for it (`OpenWord`).
     Act = "act" { word: Option<Id> = "word", gives: Vec<Gives> = "gives", notes: Vec<Note> = "notes", wants: Vec<Want> = "wants", rights: Vec<NewRight> = "rights", ends: Vec<Id> = "revokes" },
     /// By a right. `uses`: so much of what isn't an asset.

@@ -1,6 +1,7 @@
+import { newContract } from './intent.js'
 import { codec, concatBytes, fixedBytes, prefixedHash, utf8, type Of } from '@chronolog-ledger/core'
 import { accountOf } from './accounts.js'
-import type { Asking, IntentPlan, Party, Thing } from './intent.js'
+import type { Asking, IntentPlan, Party, Contract } from './intent.js'
 import { bidCost } from './sums.js'
 
 /**
@@ -56,7 +57,6 @@ export type AuctionRound = Of<typeof AuctionRound>
 
 /** Canonical CBOR codec matching `solver_auction::Wish`. */
 export const SolverAuctionWish = choice({
-  begin: {},
   openRound: {
     seller: id,
     supply: u64,
@@ -109,14 +109,14 @@ export function computeBidCommitment(
 }
 
 const askedAuction = (
-  at: Thing | { readonly thing: null; readonly program: Uint8Array },
+  at: Contract,
   wish: SolverAuctionWish,
   more: Partial<Asking> = {},
 ): Asking => ({ ...at, input: SolverAuctionWish.encode(wish), ...more })
 
-/** Deploy/initialize a new `solver_auction` thing. */
+/** A new `solver_auction`, which keeps nothing to begin with. */
 export const newSolverAuction = (program: Uint8Array, by: Uint8Array): IntentPlan => ({
-  asks: [askedAuction({ thing: null, program }, { kind: 'begin' })],
+  asks: [newContract(program, new Uint8Array())],
   signers: [by],
 })
 
@@ -135,10 +135,10 @@ export interface OpenRoundParams {
 }
 
 /** Seller deposits `supply` of `sellAsset` and opens a commit-reveal batch auction round. */
-export function openAuctionRound(at: Thing, params: OpenRoundParams): IntentPlan {
+export function openAuctionRound(it: Contract, params: OpenRoundParams): IntentPlan {
   const seller = accountOf(params.seller)
   return {
-    asks: [askedAuction(at, {
+    asks: [askedAuction(it, {
       kind: 'openRound',
       seller,
       supply: params.supply,
@@ -153,7 +153,7 @@ export function openAuctionRound(at: Thing, params: OpenRoundParams): IntentPlan
     takes: [{
       from: { owner: seller, resourceId: params.sellAsset },
       amount: params.supply,
-      to: at.thing,
+      to: it.at,
       by: params.seller,
     }],
   }
@@ -174,7 +174,7 @@ export interface CommitBidParams {
  * The bidder pays in a deposit and says only the hash of their bid, before `commitEndMs`. In a full round, a deposit larger than the smallest takes its place, and
  * whoever had it is paid back at once. A bid that could never be revealed is not made: its deposit would lie there until the round ends.
  */
-export function commitAuctionBid(at: Thing, params: CommitBidParams): IntentPlan {
+export function commitAuctionBid(it: Contract, params: CommitBidParams): IntentPlan {
   const bidder = accountOf(params.bidder)
   const { round, bid: { maxPriceNum, quantity, salt } } = params, cost = bidCost(quantity, maxPriceNum)
   if (quantity <= 0n || maxPriceNum <= 0n || maxPriceNum < round.reservePrice) throw new RangeError(`auction: nobody sells below ${round.reservePrice}`)
@@ -182,19 +182,19 @@ export function commitAuctionBid(at: Thing, params: CommitBidParams): IntentPlan
   if (params.deposit < cost) throw new RangeError(`auction: this bid costs up to ${cost}, and the deposit is ${params.deposit}`)
   const gives = round.bids.length < AUCTION_MAX_BIDDERS ? null : round.bids.reduce((least, bid) => bid.deposit < least.deposit ? bid : least)
   return {
-    asks: [askedAuction(at, {
+    asks: [askedAuction(it, {
       kind: 'commitBid',
       bidder,
       deposit: params.deposit,
       roundId: params.roundId,
       commitHash: computeBidCommitment(params.roundId, bidder, maxPriceNum, quantity, salt),
     }, {
-      ...(gives ? { rows: [{ owner: at.thing, resourceId: round.payAsset }], pays: [{ of: round.payAsset, to: gives.bidder }] } : {}),
+      ...(gives ? { rows: [{ owner: it.at, resourceId: round.payAsset }], pays: [{ of: round.payAsset, to: gives.bidder }] } : {}),
     })],
     takes: [{
       from: { owner: bidder, resourceId: round.payAsset },
       amount: params.deposit,
-      to: at.thing,
+      to: it.at,
       by: params.bidder,
     }],
   }
@@ -212,9 +212,9 @@ export interface RevealBidParams {
  * Bidder reveals `(maxPriceNum, quantity, salt)` during `[commitEndMs, revealEndMs)`, and only when all that was written before `commitEndMs` is final on the log: otherwise somebody who
  * sees it could still date a bid back to before then.
  */
-export function revealAuctionBid(at: Thing, params: RevealBidParams): IntentPlan {
+export function revealAuctionBid(it: Contract, params: RevealBidParams): IntentPlan {
   return {
-    asks: [askedAuction(at, {
+    asks: [askedAuction(it, {
       kind: 'revealBid',
       salt: params.salt,
       bidder: params.bidder,
@@ -229,21 +229,21 @@ export function revealAuctionBid(at: Thing, params: RevealBidParams): IntentPlan
 
 /** Permissionless uniform-price batch clearing at `atMs >= revealEndMs`. */
 export function clearAuctionRound(
-  at: Thing,
+  it: Contract,
   roundId: Uint8Array,
   round: AuctionRound,
   caller: Uint8Array,
 ): IntentPlan {
   const rows = round.bids.length > 0
-    ? [{ owner: at.thing, resourceId: round.sellAsset }, { owner: at.thing, resourceId: round.payAsset }]
-    : [{ owner: at.thing, resourceId: round.sellAsset }]
+    ? [{ owner: it.at, resourceId: round.sellAsset }, { owner: it.at, resourceId: round.payAsset }]
+    : [{ owner: it.at, resourceId: round.sellAsset }]
   const pays = [
     { of: round.sellAsset, to: round.seller },
     ...(round.bids.length > 0 ? [{ of: round.payAsset, to: round.seller }] : []),
     ...round.bids.flatMap(b => [{ of: round.sellAsset, to: b.bidder }, { of: round.payAsset, to: b.bidder }]),
   ]
   return {
-    asks: [askedAuction(at, { kind: 'clearRound', roundId }, {
+    asks: [askedAuction(it, { kind: 'clearRound', roundId }, {
       rows,
       pays,
       signers: [caller],

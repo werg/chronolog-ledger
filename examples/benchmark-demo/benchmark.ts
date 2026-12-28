@@ -2,13 +2,13 @@ import {
   codec, concatBytes, equalBytes, fixedBytes, fromHex, sha256, statementType, toHex, uint32be, utf8,
   type Of, type SignedStatement,
 } from '@chronolog-ledger/core'
-import { accountOf, signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Thing } from '@chronolog-ledger/kit'
+import { accountOf, newContract, signStatement, type Asking, type Contract, type IntentPlan, type LedgerId, type Party, type Signer } from '@chronolog-ledger/kit'
 
 /**
  * Application-layer SDK for curator-operated ZK-verified auto-research and private-task benchmark
  * markets (Spec 25, `crates/examples/benchmark`).
  *
- * How a score comes out of a proof is in `run.ts`. Everything else is the ledger's: things, signed statements, and a kernel by which nothing is made or lost.
+ * How a score comes out of a proof is in `run.ts`. Everything else is the ledger's: accounts with programs, signed statements, and a kernel by which nothing is made or lost.
  */
 const { amount, choice, flag, id, list, nullable, raw, record, u32, u64 } = codec
 
@@ -19,6 +19,7 @@ export const MAX_SCORE_PPM = 1_000_000n
 export const ZK_SCORE_STATEMENT_NAME = 'chronolog-ledger/benchmark/zk-score/v1'
 export const ZK_SCORE_STATEMENT_TYPE = statementType(ZK_SCORE_STATEMENT_NAME)
 
+/** What a hub begins with, and so what its id stands for. */
 export const BenchmarkHubConfig = record({
   asset: id,
   proofVerifier: id,
@@ -75,7 +76,6 @@ export const ZkScoreStatement = record({
 export type ZkScoreStatement = Of<typeof ZkScoreStatement>
 
 export const BenchmarkWish = choice({
-  begin: { asset: id, proofVerifier: id, revealWindowMs: u64 },
   createBenchmark: {
     bounty: amount,
     benchId: id,
@@ -148,14 +148,14 @@ export const signZkScoreStatement = (
 ): SignedStatement => signStatement(ledger, ZK_SCORE_STATEMENT_TYPE, ZkScoreStatement, statement, verifiers)
 
 const askHub = (
-  at: Thing | { readonly thing: null; readonly program: Uint8Array },
+  at: Contract,
   wish: BenchmarkWish,
   more: Partial<Asking> = {},
 ): Asking => ({ ...at, input: BenchmarkWish.encode(wish), ...more })
 
-/** Creates a new benchmark hub thing configured with settlement asset, proof verifier, and Mode B reveal window. */
+/** Creates a new benchmark hub configured with settlement asset, proof verifier, and Mode B reveal window. */
 export const newBenchmarkHub = (program: Uint8Array, config: BenchmarkHubConfig, by: Uint8Array): IntentPlan => ({
-  asks: [askHub({ thing: null, program }, { kind: 'begin', ...config })],
+  asks: [newContract(program, BenchmarkHubConfig.encode(config))],
   signers: [by],
 })
 
@@ -175,7 +175,7 @@ export interface CreateBenchmarkParams {
 }
 
 /** Creates and funds a new private-task benchmark pool on the hub. */
-export function createBenchmark(hub: Thing, config: BenchmarkHubConfig, p: CreateBenchmarkParams): IntentPlan {
+export function createBenchmark(hub: Contract, config: BenchmarkHubConfig, p: CreateBenchmarkParams): IntentPlan {
   const sponsor = accountOf(p.sponsor)
   const wish: BenchmarkWish = {
     kind: 'createBenchmark',
@@ -195,7 +195,7 @@ export function createBenchmark(hub: Thing, config: BenchmarkHubConfig, p: Creat
   return {
     // A sponsor that is an account speaks to the hub by being asked before it
     asks: [askHub(hub, wish, { after: p.sponsor instanceof Uint8Array ? [] : [p.sponsor] })],
-    takes: [{ from: { owner: sponsor, resourceId: config.asset }, amount: p.bounty, to: hub.thing, by: p.sponsor }],
+    takes: [{ from: { owner: sponsor, resourceId: config.asset }, amount: p.bounty, to: hub.at, by: p.sponsor }],
   }
 }
 
@@ -209,7 +209,7 @@ export interface SubmitEvalParams {
 
 /** Submits a Mode A (`keyCommitment: null`) or Mode B (`keyCommitment: SHA-256(key)`) candidate, paying `queryFee` to sponsor and consuming 1 query credit. */
 export function submitEval(
-  hub: Thing,
+  hub: Contract,
   config: BenchmarkHubConfig,
   benchmark: Pick<BenchmarkRecord, 'sponsor' | 'queryFee'>,
   p: SubmitEvalParams,
@@ -244,7 +244,7 @@ export interface RecordZkScoreParams {
 }
 
 /** Records a verified `ZkScoreStatement`; pays Mode A milestone immediately or locks Mode B bounty until key reveal. */
-export function recordZkScore(hub: Thing, config: BenchmarkHubConfig, p: RecordZkScoreParams): IntentPlan {
+export function recordZkScore(hub: Contract, config: BenchmarkHubConfig, p: RecordZkScoreParams): IntentPlan {
   const wish: BenchmarkWish = {
     kind: 'recordZkScore',
     subId: p.subId,
@@ -253,7 +253,7 @@ export function recordZkScore(hub: Thing, config: BenchmarkHubConfig, p: RecordZ
     scorePpm: p.scorePpm,
   }
   const payout = p.payoutRecipient
-    ? { rows: [{ owner: hub.thing, resourceId: config.asset }], pays: [{ of: config.asset, to: p.payoutRecipient }] }
+    ? { rows: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.payoutRecipient }] }
     : {}
   return {
     asks: [askHub(hub, wish, payout)],
@@ -264,7 +264,7 @@ export function recordZkScore(hub: Thing, config: BenchmarkHubConfig, p: RecordZ
 
 /** Mode B atomic fair exchange: reveals decryption key matching `pendingKeyCommitment` before deadline, paying `lockedBounty` to `winner`. */
 export function revealBenchmarkKey(
-  hub: Thing,
+  hub: Contract,
   config: BenchmarkHubConfig,
   p: { readonly benchId: Uint8Array; readonly secretKey: Uint8Array; readonly winner: Uint8Array; readonly caller: Uint8Array },
 ): IntentPlan {
@@ -273,7 +273,7 @@ export function revealBenchmarkKey(
       askHub(
         hub,
         { kind: 'revealKey', benchId: p.benchId, secretKey: p.secretKey },
-        { rows: [{ owner: hub.thing, resourceId: config.asset }], pays: [{ of: config.asset, to: p.winner }] },
+        { rows: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.winner }] },
       ),
     ],
     signers: [p.caller],
@@ -282,7 +282,7 @@ export function revealBenchmarkKey(
 
 /** Returns an unrevealed Mode B lock back into `bountyRemaining` once `pendingRevealDeadlineMs` has passed. */
 export function forfeitUnrevealed(
-  hub: Thing,
+  hub: Contract,
   p: { readonly benchId: Uint8Array; readonly caller: Uint8Array },
 ): IntentPlan {
   return {
@@ -293,7 +293,7 @@ export function forfeitUnrevealed(
 
 /** Unconditionally returns `bountyRemaining` to `sponsor` once `deadlineMs` has elapsed and no Mode B lock is active. */
 export function reclaimExpiredBenchmark(
-  hub: Thing,
+  hub: Contract,
   config: BenchmarkHubConfig,
   p: { readonly benchId: Uint8Array; readonly sponsor: Uint8Array; readonly caller: Uint8Array },
 ): IntentPlan {
@@ -302,7 +302,7 @@ export function reclaimExpiredBenchmark(
       askHub(
         hub,
         { kind: 'reclaimExpired', benchId: p.benchId },
-        { rows: [{ owner: hub.thing, resourceId: config.asset }], pays: [{ of: config.asset, to: p.sponsor }] },
+        { rows: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.sponsor }] },
       ),
     ],
     signers: [p.caller],

@@ -14,7 +14,7 @@ export const BookQuestion = choice({
   balance: { owner: id, resourceId: id },
   resource: { resourceId: id },
   mark: { mark: Mark, topic: str },
-  state: { thing: id, rowKey: raw },
+  state: { account: id, rowKey: raw },
   row: { rowId: id },
   limits: {},
 })

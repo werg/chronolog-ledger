@@ -241,7 +241,7 @@ pub fn parse_branch_row<'a>(path: &'a [PathStep]) -> Option<(Topic, Table, &'a [
     }
     let topic = Topic::read(&name)?;
     let at = &path[sep + 1..];
-    if matches!(topic, Topic::Thing(_)) {
+    if matches!(topic, Topic::State(_)) {
         let [PathStep::Bytes { value: key }] = at else { return None };
         return Some((topic, Table::State, key));
     }
@@ -285,9 +285,9 @@ pub fn parse_tree_row<'a>(place: &str, path: &'a [PathStep]) -> Option<(Topic, T
     parse_branch_row(rest)
 }
 
-/// Whether this is the path of that row of a contract's state (`book/thing/<thing>`).
-pub fn is_state_row(place: &str, path: &[PathStep], thing: &Id, key: &[u8]) -> bool {
-    matches!(parse_tree_row(place, path), Some((Topic::Thing(id), Table::State, k)) if id == *thing && k == key)
+/// Whether this is the path of that row of a contract's state (`book/state/<id>`).
+pub fn is_state_row(place: &str, path: &[PathStep], at: &Id, key: &[u8]) -> bool {
+    matches!(parse_tree_row(place, path), Some((Topic::State(id), Table::State, k)) if id == *at && k == key)
 }
 
 /// What `principal` has of `asset`, if this row says that (`book/account/<principal>`).
@@ -300,10 +300,10 @@ pub fn parse_balance_row(place: &str, row: &ShownEntryRow, principal: &Id, asset
     }
 }
 
-/// Extracts `(thing, key)` if `path` is a state row of a contract under `book/thing/<id>`.
+/// Extracts `(account, key)` if `path` is a state row of a contract under `book/state/<id>`.
 pub fn state_row_at(place: &str, path: &[PathStep]) -> Option<(Id, Rc<[u8]>)> {
     match parse_tree_row(place, path) {
-        Some((Topic::Thing(id), Table::State, k)) => Some((id, k.into())),
+        Some((Topic::State(id), Table::State, k)) => Some((id, k.into())),
         _ => None,
     }
 }

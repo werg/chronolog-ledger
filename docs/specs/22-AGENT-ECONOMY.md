@@ -25,11 +25,11 @@ For lightweight or short-lived agents that only need a bounded allowance out of 
 
 ### 2.2 Sovereign Agent Treasuries (`agent.wasm` + `runway`)
 
-When an agent holds its own balance, earns revenue from third parties, manages a dedicated compute runway, and hires sub-agents with proof-gated bounties, its capital lives in an `agent.wasm` thing. The thing's state is governed by limits that its owner sets and nobody else can change, checked by the pure `#![no_std]` Rust crate `crates/contracts/runway`.
+When an agent holds its own balance, earns revenue from third parties, manages a dedicated compute runway, and hires sub-agents with proof-gated bounties, its capital lives in an account under `agent.wasm`. That account's state is governed by limits that its owner sets and nobody else can change, checked by the pure `#![no_std]` Rust crate `crates/contracts/runway`.
 
 | Capability | Revocable Purse (`account.wasm` Right) | Sovereign Agent Treasury (`agent.wasm`) |
 |---|---|---|
-| Capital custody | Remains in human's `account.wasm` | Held in agent thing's own balance row |
+| Capital custody | Remains in human's `account.wasm` | Held in the balance of the agent's own account |
 | Revenue inflow | Goes to human account | Anyone may pay it; `fund` counts it in, and only what is counted is spent |
 | Runway reserve protection | None (allowance can hit 0) | Hard floor `minRunwayReserve` for non-compute spends |
 | Separate compute lane | Shares single right limit | Dedicated `maxComputePerEpoch` + provider allowlist |
@@ -43,7 +43,7 @@ When an agent holds its own balance, earns revenue from third parties, manages a
 
 Every economic decision of `agent.wasm` delegates its numerical checks to the pure `#![no_std]`, zero-dependency crate `crates/contracts/runway`. Its arithmetic is strictly whole-number (`u128` amounts, `u64` millisecond timestamps), and overflow-free. Laws 1 to 3 and what is paid out in Law 5 are proved about that Rust itself: a payment goes through just where it keeps to every limit (`ordinary_says`, `computing_says`), none touches what is promised (`what_is_promised_stays`), all payments of one epoch together keep to its limits whatever times they say (`never_more_in_an_epoch`), other limits forget nothing (`other_limits_forget_nothing`), and all that isn't promised comes back (`the_rest_comes_back`). That the program asks this base, and who may ask for what, is read and tested.
 
-Let $B$ be what the treasury holds (`state.held`: what was counted with `begin` and `fund` and hasn't left. A program is told no balance: money that somebody simply pays lies there until anybody asks it to `fund` that much, which then `keeps` what it holds, so it counts no more than is there), $E$ be `state.encumbered`, and $F = B - E$ (when $B \ge E$) be the unencumbered balance.
+Let $B$ be what the treasury holds (`state.held`: what was counted when it began and with `fund`, and hasn't left. A program is told no balance: money that somebody simply pays lies there until anybody asks it to `fund` that much, which then `keeps` what it holds, so it counts no more than is there), $E$ be `state.encumbered`, and $F = B - E$ (when $B \ge E$) be the unencumbered balance.
 
 ### Law 1 · Runway Reserve Conservation
 
@@ -111,7 +111,7 @@ Because `SubtaskVerdict` statements are domain-separated and bound to `(logId, d
 
 All records use canonical ledger CBOR (`00-CHRONOLOG-REFACTORS.md`, `crates/book/src/cbor.rs`): text map keys sorted shortest-first, then lexicographically; `Amount` encoded as 32-byte big-endian `U256` (constrained to `< 2^128` for balances and limits); `Id` as 32-byte byte strings; `u64` as minimal unsigned CBOR integers; zero floats.
 
-The records, the wishes and the refusals are those of `crates/contracts/agent/src/lib.rs`; `packages/kit/src/agent.ts` has the same codecs. State: `agent` (the constitution and what is spent), and `task/` with the task's number as 8 bytes, big-endian. The verdict's statement type is `chronolog-ledger/agent/subtask-verdict/v1`.
+The records, the wishes and the refusals are those of `crates/contracts/agent/src/lib.rs`; `packages/kit/src/agent.ts` has the same codecs. What it begins with is `Opening`: the constitution, the agent, the owner, the asset and the amount. State: `agent` (the constitution and what is spent), and `task/` with the task's number as 8 bytes, big-endian. The verdict's statement type is `chronolog-ledger/agent/subtask-verdict/v1`.
 
 ---
 

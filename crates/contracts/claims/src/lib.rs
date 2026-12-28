@@ -7,30 +7,36 @@ record! { Book {
     asset: Id = "asset",
     vault: Id = "vault",
 } }
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", vault: Id = "vault", }
+}
 choice! { Wish {
-    Begin = "begin" { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", vault: Id = "vault" },
     Enter = "enter" { name: Id = "name" },
     Leave = "leave" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount" },
     Paid = "paid" { name: Id = "name" },
 } }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(550, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(600, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { peer, asset, limit, vault } = decode(first).map_err(|_| MALFORMED)?;
+    let mut said = yes();
+    let all = q.defined.iter().any(|d| d.id == asset && d.definition.minted_by == MintedBy::Nobody && d.definition.max_supply == Some(limit));
+    if !all || !limit.is_u128() {
+        return Err(MALFORMED);
+    }
+    said.want(mine.me, asset, limit.low());
+    state.set(b"claims", &Book { peer, asset, vault })?;
+    Ok(said)
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let book = state.get::<Book>(b"claims")?;
     let mut said = yes();
     match (wish, book) {
-        (Wish::Begin { peer, asset, limit, vault }, None) => {
-            let all = q.defined.iter().any(|d| d.id == asset && d.definition.minted_by == MintedBy::Nobody && d.definition.max_supply == Some(limit));
-            if !all || !limit.is_u128() {
-                return Err(MALFORMED);
-            }
-            said.want(mine.me, asset, limit.low());
-            state.set(b"claims", &Book { peer, asset, vault })?;
-        }
         (Wish::Enter { name }, Some(b)) => {
             let key = row_of(IN, &name);
             if state.has(&key) {

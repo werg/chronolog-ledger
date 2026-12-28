@@ -6,7 +6,7 @@ export const LEDGER_DOMAIN = 'ledger'
 
 /**
  * What the rules of the ledger at `domain` are bound to (Spec 05 §1): `frozen/<id>`, which is theirs, and the money book at `book` with all below it: `book/<kind>/<id>`, and
- * `book/thing/<id>/<place>/<name>` for the parts of a contract. The first stands for the rules, wherever one topic has to: it isn't in the book.
+ * `book/state/<id>/<place>/<name>` for the parts of a contract. The first stands for the rules, wherever one topic has to: it isn't in the book.
  */
 export const ledgerTopics = (domain = LEDGER_DOMAIN): string[] =>
   domain === '/' ? ['frozen/*', 'book', 'book/*/*', 'book/*/*/*/*'] : [1, 2, 3, 5].map(parts => domain + '/*'.repeat(parts))

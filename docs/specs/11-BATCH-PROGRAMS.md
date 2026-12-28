@@ -6,7 +6,7 @@ A ledger is WebAssembly modules, one below the other: its rules, its money book,
 |---|---|---|
 | the rules | `crates/rules`, `crates/rules/module` | the ledger's own |
 | the money book | `crates/book`, `crates/book/module` | `book` |
-| a contract | any language; the kit's in `crates/contracts` on `crates/contract` | `book/thing/<id>` |
+| a contract | any language; the kit's in `crates/contracts` on `crates/contract` | `book/state/<id>` |
 
 ## 1. The idea
 
@@ -22,11 +22,11 @@ An entry goes down through the layers and up again. On the way down (`admit`) ea
 
 | Asked | The rules | The book |
 |---|---|---|
-| `about` | `ledger/rules/1` for `query`, `ledger/rows/1` for `changes`, `ledger/transaction/1`, the form of what they take; `book` stands below; `approves: true`: no entry counts unless its author agreed to its command | `ledger/book/1`, `ledger/rows/1`; its table of `amounts` (`balances`); `thing/*` stand below |
+| `about` | `ledger/rules/1` for `query`, `ledger/rows/1` for `changes`, `ledger/transaction/1`, the form of what they take; `book` stands below; `approves: true`: no entry counts unless its author agreed to its command | `ledger/book/1`, `ledger/rows/1`; its table of `amounts` (`balances`); `state/*` stand below |
 | `bound` | from the entry's bytes alone: `fuel`, the most it may take, with all below; `uses`, their own topics, each with `read` or `write`; that they ask the `book` | the same for the topics of the book, some with `add`; `signers`, by id, whose signatures it holds beside its author's; which contracts it asks, with what and how much fuel |
 | `admit` | the form, and which rules the entry was signed for; the signatures and announcements go down | who signed, for which ledger and time, that it is new; what each contract is told goes down |
 | `settle` | whom of those that money left somebody has frozen; freezes and releases | what the contracts answered; the deal is struck and written |
-| `start` | the book begins, with its genesis | the first state, from a genesis ([Spec 05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md)); the contracts in it begin |
+| `start` | the book begins, with its genesis | the first state, from a genesis ([Spec 05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md)) |
 | `query` | [Spec 05 §5](05-AUTHENTICATED-STATE-AND-WITNESSES.md) | the same |
 | `changes` | the freezes that differ between two states of a topic | the rows that differ, table by table, 256 at a time |
 

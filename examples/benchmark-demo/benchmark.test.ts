@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { equalBytes, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { acting, group, newAccount, rules, type LedgerId, type Thing } from '@chronolog-ledger/kit'
+import { acting, group, newAccount, rules, type Contract, type LedgerId } from '@chronolog-ledger/kit'
 import { program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { asAPrice } from '../../packages/kit/src/payouts.fixture.js'
 import { programRef, type HandedProof } from '@chronolog-ledger/runtime'
@@ -68,12 +68,12 @@ function setupWorld() {
     revealWindowMs: REVEAL_WINDOW_MS,
   }
   const [hubId] = ledger.apply(newBenchmarkHub(benchmarkProgram.id, config, S))
-  const hub: Thing = { thing: hubId!, program: benchmarkProgram.id }
+  const hub: Contract = { at: hubId!, program: benchmarkProgram.id }
 
-  const readBench = (benchId: Uint8Array): BenchmarkRecord => BenchmarkRecord.decode(ledger.state.said(hub.thing, benchKey(benchId))!)
-  const readSub = (subId: Uint8Array): EvalSubmission => EvalSubmission.decode(ledger.state.said(hub.thing, subKey(subId))!)
+  const readBench = (benchId: Uint8Array): BenchmarkRecord => BenchmarkRecord.decode(ledger.state.said(hub.at, benchKey(benchId))!)
+  const readSub = (subId: Uint8Array): EvalSubmission => EvalSubmission.decode(ledger.state.said(hub.at, subKey(subId))!)
   const readQueries = (benchId: Uint8Array, who: Uint8Array): number => {
-    const raw = ledger.state.said(hub.thing, queryKey(benchId, who))
+    const raw = ledger.state.said(hub.at, queryKey(benchId, who))
     return raw ? QueryCount.decode(raw).used : 0
   }
 
@@ -115,7 +115,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
 
   it('enforces benchmark funding, query fees, and anti-overfitting per-principal query budget caps', () => {
     const { ledger, usdc, config, hub, readBench, readQueries } = setupWorld()
-    expect(BenchmarkHubConfig.decode(ledger.state.said(hub.thing, HUB_KEY)!)).toEqual(config)
+    expect(BenchmarkHubConfig.decode(ledger.state.said(hub.at, HUB_KEY)!)).toEqual(config)
 
     const benchId = idOf('bench-budget')
     const suiteRoot = idOf('suite-holdout-1')
@@ -142,7 +142,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
       }),
     )
     expect(ledger.balance(S, usdc)).toBe(9_000n)
-    expect(ledger.balance(hub.thing, usdc)).toBe(1_000n)
+    expect(ledger.balance(hub.at, usdc)).toBe(1_000n)
     expect(readBench(benchId).bountyRemaining).toBe(1_000n)
 
     // Duplicate benchmark id is refused
@@ -257,7 +257,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     expect(readBench(benchId).bountyRemaining).toBe(0n)
     expect(readBench(benchId).bestScorePpm).toBe(1_000_000n)
     expect(equalBytes(readBench(benchId).bestWinner!, RB)).toBe(true)
-    expect(ledger.balance(hub.thing, usdc)).toBe(0n)
+    expect(ledger.balance(hub.at, usdc)).toBe(0n)
   })
 
   it('executes Mode B private-IP atomic ZK fair exchange (wrong key refused, valid key swaps key for bounty)', async () => {
@@ -323,7 +323,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     expect(equalBytes(revealed.bestWinner!, RA)).toBe(true)
     expect(equalBytes(revealed.revealedKey!, secretKey)).toBe(true)
     expect(ledger.balance(RA, usdc)).toBe(raAfterFee + 833n)
-    expect(ledger.balance(hub.thing, usdc)).toBe(167n)
+    expect(ledger.balance(hub.at, usdc)).toBe(167n)
 
     // Then the rival has their turn, with what is left of the prize
     const rbBefore = ledger.balance(RB, usdc)
@@ -338,10 +338,10 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     const evaluatorRef = idOf('eval-forfeit')
     const deadlineMs = ledger.now + 5_000_000n
 
-    // Sponsor can also be a multi-party account thing (`account` contract)
+    // Sponsor can also be a multi-party account (`account` contract)
     const [daoId] = ledger.apply({ asks: [newAccount(accountProgram.id, rules(group(1, S)))], signers: [S] })
-    const dao: Thing = { thing: daoId!, program: accountProgram.id }
-    ledger.apply({ takes: [{ from: { owner: S, resourceId: usdc.resourceId }, amount: 1_000n, to: dao.thing, by: S }] })
+    const dao: Contract = { at: daoId!, program: accountProgram.id }
+    ledger.apply({ takes: [{ from: { owner: S, resourceId: usdc.resourceId }, amount: 1_000n, to: dao.at, by: S }] })
 
     ledger.apply(
       createBenchmark(hub, config, {
@@ -366,7 +366,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     expect(readBench(benchId).bountyRemaining).toBe(100n)
 
     // Reclaim before deadline is refused
-    expect(ledger.outcome(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.thing, caller: X }))).toBe(NOT_EXPIRED)
+    expect(ledger.outcome(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.at, caller: X }))).toBe(NOT_EXPIRED)
 
     // Advance past BOTH reveal deadline and benchmark deadline
     ledger.now = deadlineMs
@@ -377,7 +377,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
       ledger.outcome(submitEval(hub, config, readBench(benchId), { subId: idOf('sub-late'), benchId, author: RB, candidateRef: idOf('late'), keyCommitment: null })),
     ).toBe(EXPIRED)
     // Reclaim while Mode B lock is still present is refused until forfeited
-    expect(ledger.outcome(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.thing, caller: X }))).toBe(LOCKED)
+    expect(ledger.outcome(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.at, caller: X }))).toBe(LOCKED)
 
     // Forfeit restores the 900n lock back into bountyRemaining (= 1_000n) without polluting bestScorePpm
     ledger.apply(forfeitUnrevealed(hub, { benchId, caller: X }))
@@ -388,13 +388,13 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     expect(afterForfeit.pendingWinner).toBe(null)
 
     // Unconditional sponsor reclaim (callable even by stranger X) returns all 1_000n exclusively to sponsor (dao)
-    ledger.apply(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.thing, caller: X }))
-    expect(ledger.balance(dao.thing, usdc)).toBe(1_000n)
-    expect(ledger.balance(hub.thing, usdc)).toBe(0n)
+    ledger.apply(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.at, caller: X }))
+    expect(ledger.balance(dao.at, usdc)).toBe(1_000n)
+    expect(ledger.balance(hub.at, usdc)).toBe(0n)
     expect(readBench(benchId).bountyRemaining).toBe(0n)
 
     // Second reclaim with 0 remaining is refused
-    expect(ledger.outcome(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.thing, caller: X }))).toBe(NOTHING_TO_RECLAIM)
+    expect(ledger.outcome(reclaimExpiredBenchmark(hub, config, { benchId, sponsor: dao.at, caller: X }))).toBe(NOTHING_TO_RECLAIM)
 
     // Unknown benchmark is refused with NOT_FOUND
     expect(ledger.outcome(forfeitUnrevealed(hub, { benchId: idOf('missing'), caller: X }))).toBe(NOT_FOUND)

@@ -22,7 +22,7 @@ describe('escrow on a hostless page log', () => {
     expect(sent).toEqual({ to: toHex(winner.principalId), amount: 100n })
     // The escrow is empty and the money is the beneficiary's, on both replicas
     for (const r of [alice, bob]) {
-      expect([await held(r, winner.principalId, world), await held(r, other.principalId, world), await held(r, funded.escrow.thing, world)]).toEqual([100n, 0n, 0n])
+      expect([await held(r, winner.principalId, world), await held(r, other.principalId, world), await held(r, funded.escrow.at, world)]).toEqual([100n, 0n, 0n])
       // The document's domain is final under the same owners' votes
       expect(r.session.finality('collab').finalThroughMs).not.toBeNull()
     }
@@ -130,7 +130,7 @@ describe('the ledger on a sovereign domain', () => {
   async function failsClosed(r: LedgerSession, world: Purchase) {
     const code = 'LEDGER_UNBOUND', entry = await signed(world.alice, { once: { at: world.p.buyer.principalId, id: newOnce(undefined, world.clock.t) } })
     expect(await r.refusal()).toBe(code)
-    for (const ask of [() => r.terms(), () => r.things(), () => r.balances(world.p.buyer.principalId), () => r.readFinal({ kind: 'limits' }), () => r.submit(entry, { commandId: 'x' })])
+    for (const ask of [() => r.terms(), () => r.contracts(), () => r.balances(world.p.buyer.principalId), () => r.readFinal({ kind: 'limits' }), () => r.submit(entry, { commandId: 'x' })])
       await expect(ask()).rejects.toThrow(code)
   }
 

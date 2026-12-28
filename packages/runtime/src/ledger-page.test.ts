@@ -42,14 +42,14 @@ describe('the ledger of an app\'s page', () => {
     const lock = await sign(a.ledger, p.lock(sha256(utf8('Purchase one desk.')))), escrow = beginning(lock)
     expect((await enter(a.ledger, lock, { commandId: 'fund-1' })).outcome).toBe('accepted')
     await sync()
-    expect(await b.ledger.balances(escrow.thing)).toEqual(new Map([[toHex(p.usd.resourceId), 100n]]))
+    expect(await b.ledger.balances(escrow.at)).toEqual(new Map([[toHex(p.usd.resourceId), 100n]]))
     // The other device enters what the buyer signed
     const released = await enter(b.ledger, await sign(b.ledger, p.release(escrow)), { commandId: 'release-1', keys: [p.buyer.publicKey] })
     expect(released.outcome).toBe('accepted')
     expect((await enter(b.ledger, await sign(b.ledger, p.release(escrow)), { commandId: 'release-2', keys: [p.buyer.publicKey] })).outcome).toBe('row:too_little')
     await sync()
     expect(await a.ledger.balances(p.seller.principalId)).toEqual(await b.ledger.balances(p.seller.principalId))
-    const paid = { kind: 'state', thing: escrow.thing, rowKey: rightKey(ESCROW_RIGHTS.release) } as const
+    const paid = { kind: 'state', account: escrow.at, rowKey: rightKey(ESCROW_RIGHTS.release) } as const
     expect([a.ledger.status(released.factId), (await a.ledger.readFinal(paid)).kind]).toEqual(['provisional', 'pending'])
     // The page's service makes it final; nobody waited for it above
     await expect.poll(async () => { await sync(); return [a, b].map(x => x.ledger.status(released.factId)) }, { timeout: 60_000 }).toEqual(['final', 'final'])

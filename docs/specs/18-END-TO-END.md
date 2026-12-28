@@ -46,7 +46,7 @@ A proof about a contract doesn't help somebody whose page shows one thing and si
 | The window shows the lines of the bytes that it signs | the window's code: compared today, to be the same code as the rules' (§6) |
 | The key signs nothing else, and nobody signs without it | the passkey, the window's origin, ML-DSA |
 | None of these transactions has the name of another | SHA-256 |
-| The key's name is no thing's | SHA-256; the window refuses it as well |
+| The key's name is no account's with a program | SHA-256; the window refuses it as well |
 
 And, as for every run: the state it begins with is sound, ids don't collide (`NoCollision`), and time doesn't run back.
 

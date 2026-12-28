@@ -15,15 +15,15 @@ it('tells what a ledger holds, by the program every replica runs', () => {
   const own = rules(group(1, A)), begins = newAccount(account.id, own, { notes: { deed: utf8('a house') } }), made = (amount: bigint, to: Uint8Array) => ({ from: { supply: usd.resourceId }, amount, to, by: A })
   const t = l.sign({ asks: [begins], once: { id: first, at: A }, definitions: [usd.definition, art.definition], takes: [made(100n, A), made(50n, B), { from: { supply: art.resourceId, unit }, amount: 1n, to: B, by: A }] })
   expect(ask(once, { kind: 'resource', resourceId: usd.resourceId })).toEqual([{ mark: null, known: true }, null])
-  const [thing] = l.submit(t) as [Uint8Array]
+  const [deeds] = l.submit(t) as [Uint8Array]
 
   expect(ask({ kind: 'balance', owner: B, resourceId: usd.resourceId }, { kind: 'balance', owner: C, resourceId: usd.resourceId }, { kind: 'balance', owner: B, resourceId: unitAsset(art.resourceId, unit) }, once, unitMade(unit), unitMade(nobody)))
     .toEqual([50n, 0n, 1n, ...[1, 2].map(() => ({ mark: { txId: idOf(t) }, known: true })), { mark: null, known: true }])
   expect(ask({ kind: 'resource', resourceId: usd.resourceId })[0]).toEqual({ definition: usd.definition, supply: { totalMinted: 150n, totalBurned: 0n, circulating: 150n } })
   expect(ask({ kind: 'limits' })[0]).toMatchObject({ maxFuel: l.ref.maxFuel, bounds: { asks: 16n, partBytes: 1_048_576n } })
-  // A thing: which program it has, and what stands in its state
-  const said = (thing: Uint8Array, rowKey: Uint8Array) => ({ kind: 'state', thing, rowKey }) as const, [rulesOfIt, deed, ...none] = ask(said(thing, RULES_KEY), said(thing, noteKey('deed')), said(thing, noteKey('will')), said(A, RULES_KEY))
-  expect([l.state.programOf(thing), AccountRules.decode(rulesOfIt!), deed, none]).toEqual([account.id, own, utf8('a house'), [null, null]])
+  // An account with a program: which one, and what stands in its state
+  const said = (account: Uint8Array, rowKey: Uint8Array) => ({ kind: 'state', account, rowKey }) as const, [rulesOfIt, deed, ...none] = ask(said(deeds, RULES_KEY), said(deeds, noteKey('deed')), said(deeds, noteKey('will')), said(A, RULES_KEY))
+  expect([l.state.programOf(deeds), AccountRules.decode(rulesOfIt!), deed, none]).toEqual([account.id, own, utf8('a house'), [null, null]])
 
   // Half of Bob's money, for somebody else within two days, and what is left of it
   const terms: RowTerms = { by: null, of: art.resourceId, least: 0n, per: 1n, only: { kind: 'layer' }, from: 0n, until: { kind: 'days', number: 2n }, bound: false }, mine = { owner: B, resourceId: usd.resourceId }

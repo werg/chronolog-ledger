@@ -11,7 +11,7 @@
 
 ## 1. Whose word a vault takes
 
-A vault ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)) goes by the word of the other ledger's signers (a source), or by that of a thing on its own ledger: a **watch**. That is the only difference between the two, so there is one kind of vault.
+A vault ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)) goes by the word of the other ledger's signers (a source), or by that of a contract on its own ledger: a **watch**. That is the only difference between the two, so there is one kind of vault.
 
 | | A committee | A watch |
 |---|---|---|
@@ -132,14 +132,14 @@ A claim is about the money book and names its module. The rules above the book a
 | Which program a contract has | its row in the state before the step | an exchange that the away ledger's rules announced, once the whole notice is over (§8.3) |
 | What the rules handed down (`given`) | the book believes none of it (§8.2) | that they said no. Then there is no step, and it is a thing left out (§5) |
 | Statements, keys | their own signatures and hashes | nothing |
-| A row of home's state, such as a deposit | home looks at its own state: that thing says exactly that there now. The certificate alone is not enough | nothing. Not even home's own quorum can invent a deposit |
+| A row of home's state, such as a deposit | home looks at its own state: that contract says exactly that there now. The certificate alone is not enough | nothing. Not even home's own quorum can invent a deposit |
 | Anything else about home (a balance, a row that isn't there) | it counts as not so, since it changes, and home could not look it up later | nothing |
 | Something of a third ledger | the votes of that ledger's signers, and the source that the away ledger set for it | whatever those signers could do anyway |
 | Time | not before the step ahead of it, and not after the state's own time, which is not after home's | moving a transaction within those bounds: a row could be taken after its day, if a party to it helps. Who depends on time needs a margin of one posting interval |
 | Which entry it was | nothing, and it makes no difference: ids follow from the deal | nothing. One that is entered twice counts once, by its `once` |
 | Order | nothing | any order of transactions people signed (§5) |
 
-**So a thing whose rows steps elsewhere rest on must leave them as they are.** A vault never changes or removes a deposit while the other ledger may still show a step that let it in; it removes one only when it is closed.
+**So a contract whose rows steps elsewhere rest on must leave them as they are.** A vault never changes or removes a deposit while the other ledger may still show a step that let it in; it removes one only when it is closed.
 
 The clock counts the steps and not the state's own time, because a committee can sign a state long after its last step. Counting from there would shut out what people did meanwhile.
 
@@ -155,7 +155,7 @@ A dispute shows that a state follows from *some* transactions its people signed,
 * **For which transactions a request is a promise.** Only for those which nobody but their signers can make refusable: a payment or an exit from one's own account. If a transaction depends on something others can change, such as an order somebody else may take first, the committee can have it changed and then show truthfully that it is refused. And it must have no time limits, since waiting would make it void, nor name rules or tell them anything, since home can't know what they would say.
 * **When no post stands any more**, for silence or for this, `stands` keeps the last tip, and anybody can close the vaults that go by it ([Spec 06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). They pay by that state: every balance people hold in it, the exits in it, and deposits it had not let in. A post that stands meanwhile, with a state from after closing began, opens a vault again once that is shown.
 * **How long a vault has to wait.** At least `includeMs + 2·(askMs + answerMs)` (`leastWait`), so that a state from after closing began can stand in time, even if all its steps are asked for first. Otherwise a living ledger could be closed. No program compares the two. Whoever opens a vault does, and whoever deposits.
-* **Loss on the way out:** what happened away after the tip is undone. Claims that lie with things away cannot be taken out this way, but for those of an `account`.
+* **Loss on the way out:** what happened away after the tip is undone. Claims that lie with contracts away cannot be taken out this way, but for those of an `account` ([06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ## 6. How each part of a vault works with posts
 
@@ -372,7 +372,7 @@ About the Rust that decides (`dispute`, `proof/DisputeProof.lean`), for whatever
 | `answer_or_strike` | An open question can be answered or can strike at each moment, and never both |
 | `always_kept` | What was put up is there to the last coin, and the post counts its open questions rightly |
 
-About the kernel (Lean's model, whatever programs there are): a thing's state changes only by its program's word ([Spec 03 §6](03-RESOURCES-AND-AUTHORITY.md)). About vaults: [Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md).
+About the kernel (Lean's model, whatever programs there are): a contract's state changes only by its program's word ([Spec 03 §6](03-RESOURCES-AND-AUTHORITY.md)). About vaults: [Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md).
 
 **Not proved:**
 
@@ -383,7 +383,7 @@ About the kernel (Lean's model, whatever programs there are): a thing's state ch
 
 ### 11.2 When two things happen in one entry
 
-There used to be a table of all pairs, since each object had a guard that judged alone and could rely on another by mistake. Two attacks came from that (rows 29 and 30 below). Now one program is asked once in an entry, with one wish. So two things about one watch can't happen in one entry at all, and the table is gone with what it was for. What is left is between things: a watch and a vault that reads it in the same entry are shown the state from before it, both.
+There used to be a table of all pairs, since each object had a guard that judged alone and could rely on another by mistake. Two attacks came from that (rows 29 and 30 below). Now one program is asked once in an entry, with one wish. So two things about one watch can't happen in one entry at all, and the table is gone with what it was for. What is left is between contracts: a watch and a vault that reads it in the same entry are shown the state from before it, both.
 
 ## 12. Attacks considered, and who found them
 

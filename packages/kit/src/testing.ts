@@ -8,9 +8,9 @@ import {
 } from '@chronolog-ledger/ledger-program/world'
 import type { Sum } from './accounts.js'
 import { asset, type Asset, type AssetTerms } from './assets.js'
-import {
+import { belowOf,
   begun, bookAsked, contentOf, drawUp, entryPayload, keySigner, signDrawn,
-  type Drawn, type IntentPlan, type LedgerId, type LedgerTerms, type NeedsOf, type SignedEntry, type Signer, type Thing,
+  type Drawn, type IntentPlan, type LedgerId, type LedgerTerms, type NeedsOf, type SignedEntry, type Signer, type Contract,
 } from './intent.js'
 
 /** Somebody who is told of all that ledgers here run (`conformance/kit-parity.test.ts`). */
@@ -33,13 +33,14 @@ export function program(name: string): { readonly id: Uint8Array; readonly bytes
 /** What a ledger starts from. */
 export interface Start {
   readonly assets?: readonly Asset[]
-  readonly things?: readonly (Thing & { readonly state?: readonly (readonly [key: Uint8Array, value: Uint8Array])[] })[]
+  /** Accounts that have their program already, with what it keeps. */
+  readonly standing?: readonly (Contract & { readonly state?: readonly (readonly [key: Uint8Array, value: Uint8Array])[] })[]
   /** So much of an asset, or one `unit` of a collection. */
   readonly accounts?: readonly (Sum & { readonly owner: Uint8Array; readonly unit?: Uint8Array })[]
 }
 
 const NO_KEY = new Uint8Array()
-export function startRows({ assets = [], accounts = [], things = [] }: Start): Row[] {
+export function startRows({ assets = [], accounts = [], standing = [] }: Start): Row[] {
   const supply = new Map(assets.map(a => [toHex(a.resourceId), 0n]))
   for (const { resourceId, amount } of accounts) supply.set(toHex(resourceId), (supply.get(toHex(resourceId)) ?? 0n) + amount)
   return [
@@ -50,13 +51,13 @@ export function startRows({ assets = [], accounts = [], things = [] }: Start): R
     }),
     ...accounts.map((a): Row => [...balanceKey(a.owner, suppliedAsset({ resourceId: a.resourceId, unit: a.unit ?? null })), encodeBalance(a.amount)]),
     ...accounts.flatMap(({ resourceId, unit }): Row[] => unit ? [[...markKey(topic('supply', resourceId), { kind: 'unit', unit }), Marked.encode({ txId: new Uint8Array(32) })]] : []),
-    ...things.flatMap(({ thing, program, state = [] }): Row[] => [programRow(thing, program, DEFAULT_NOTICE_MS), ...state.map(([key, value]): Row => [...stateKey(thing, key), value])]),
+    ...standing.flatMap(({ at, program, state = [] }): Row[] => [programRow(at, program, DEFAULT_NOTICE_MS), ...state.map(([key, value]): Row => [...stateKey(at, key), value])]),
   ]
 }
 
 export interface TestResult extends Outcome {
-  /** The things that began, in the order of the asks. */
-  readonly things: readonly Uint8Array[]
+  /** The accounts that began, in the order of their asks. */
+  readonly begun: readonly Uint8Array[]
 }
 /** An entry as a ledger takes it, with all that it was made of. */
 export interface TestEntry extends SignedEntry { readonly payload: Uint8Array; readonly shown: readonly ShownPart[] }
@@ -119,22 +120,22 @@ export class TestLedger {
     const fact: Entered = { payload, shown, id: sha256(utf8('entry ' + ++this.count)), atMs: this.now, author: this.author?.principalId, content: contentOf(this.ref, entry) }
     const r = step && this.history ? this.history.add(fact) : this.state.run(this.rules, fact)
     suite.ran?.(this, fact, r)
-    return { ...r, things: r.ok ? begun(entry).flatMap(x => x ? [x] : []) : [] }
+    return { ...r, begun: r.ok ? begun(entry) : [] }
   }
   /** What a plan would do. Nothing of it stays. */
   try(plan: IntentPlan): TestResult { return this.run(this.sign(plan)) }
-  /** Enter it for good. It throws the code of a refusal, and gives the things that began. */
+  /** Enter it for good. It throws the code of a refusal, and gives the accounts that began. */
   submit(entry: TestEntry): readonly Uint8Array[] {
     const r = this.run(entry, true)
     if (!r.ok) throw new Error(r.code)
     this.state = r.state
-    return r.things
+    return r.begun
   }
   apply(plan: IntentPlan): readonly Uint8Array[] { return this.submit(this.sign(plan)) }
   /** The code of a deal that somebody made by hand, signed by all it names. */
   enters(what: Pick<Drawn, 'deal'> & Partial<Drawn>, keeps = false): string {
-    const needs = what.deal.asks.map(({ program, input }) => this.needs({ program, input, config: new Uint8Array() }))
-    const drawn: Drawn = { own: EMPTY_OWN, brings: [], statements: [], content: what.deal.asks.map(a => a.program), things: needs.map(({ uses, signers }) => ({ uses: [...uses], signers: [...signers] })), ...what }
+    const needs = what.deal.asks.map(a => this.needs(belowOf(a)))
+    const drawn: Drawn = { own: EMPTY_OWN, brings: [], statements: [], content: what.deal.asks.map(a => a.program), needs: needs.map(({ uses, signers }) => ({ uses: [...uses], signers: [...signers] })), ...what }
     const r = this.run(this.entry(signDrawn(this.ref, drawn, this.signers)), keeps)
     if (keeps && r.ok) this.state = r.state
     return r.code

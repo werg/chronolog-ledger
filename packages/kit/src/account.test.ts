@@ -1,9 +1,9 @@
 import { onceId, rowId, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
-import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, goesIn, group, join, newAccount, openPlan, openPlans, passOn, propose, Right, right, rightKey, RULES_KEY, rules, say, stop, unsay, votesOf, wordKey } from './account.js'
+import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, goesIn, group, join, newAccount, openPlan, openPlans, passOn, propose, right, RULES_KEY, rules, say, stop, unsay, votesOf, wordKey } from './account.js'
 import { pay } from './accounts.js'
 import { defineAsset, issue } from './assets.js'
-import { idOf, type IntentPlan, type Party, type Thing } from './intent.js'
+import { idOf, type IntentPlan, type Party, type Contract } from './intent.js'
 import { BOOK_KEY, leavePool, newPool, openPool, PoolBook, trade } from './market.js'
 import { sell, setAside, takeFrom, untilDay } from './rows.js'
 import { program, TestLedger, testSigner } from './testing.js'
@@ -19,35 +19,35 @@ function start() {
 }
 /** An account with 500 dollars. */
 function shared(own: AccountRules, more: Parameters<typeof newAccount>[2] = {}) {
-  const s = start(), [thing] = s.l.apply(pay({ from: A, to: newAccount(account.id, own, more), ...s.dollars(500n) }))
-  return { ...s, at: { thing: thing!, program: account.id } satisfies Thing }
+  const s = start(), [id] = s.l.apply(pay({ from: A, to: newAccount(account.id, own, more), ...s.dollars(500n) }))
+  return { ...s, joint: { at: id!, program: account.id } satisfies Contract }
 }
-const NOT_DECIDED = 'no:3', NOT_YET = 'no:4', TOO_MUCH = 'no:5', NO_RIGHT = 'no:6'
+const NOT_DECIDED = 'no:3', NOT_YET = 'no:4', TOO_MUCH = 'no:5', NO_RIGHT = 'no:6', NOT_ITS_OWN = 'ask:malformed'
 
 it('pays, sells and trades on the word of as many as it takes', () => {
-  const { l, usd, art, dollars, at } = shared(rules(group(2, A, B, C)))
-  const board = (...signers: Uint8Array[]) => acting(at, { signers })
+  const { l, usd, art, dollars, joint } = shared(rules(group(2, A, B, C)))
+  const board = (...signers: Uint8Array[]) => acting(joint, { signers })
   expect(l.outcome(pay({ from: board(A), to: D, ...dollars(10n) }))).toBe(NOT_DECIDED)
   l.apply(pay({ from: board(B, C), to: D, ...dollars(10n) }))
-  expect([l.balance(at.thing, usd), l.balance(dan, usd)]).toEqual([490n, 10n])
+  expect([l.balance(joint.at, usd), l.balance(dan, usd)]).toEqual([490n, 10n])
   // The same words as for a key: a row that whoever pays may have
   const offer = l.sign(sell({ from: board(A, B), sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: untilDay(9n * DAY) }))
   l.submit(offer)
   const row = rowId(idOf(offer), 32), lying = { rowId: row, row: l.state.lying(row)! }
-  expect(lying.row).toMatchObject({ owner: at.thing, amount: 100n })
+  expect(lying.row).toMatchObject({ owner: joint.at, amount: 100n })
   l.apply(takeFrom(lying, 100n, B))
-  expect([l.balance(at.thing, art), l.balance(bob, usd)]).toEqual([7n, 1_100n])
+  expect([l.balance(joint.at, art), l.balance(bob, usd)]).toEqual([7n, 1_100n])
   // And in the other place: the account buys
   const laid = l.sign(sell({ from: B, sum: { resourceId: art.resourceId, amount: 3n }, price: dollars(30n), until: untilDay(9n * DAY) }))
   l.submit(laid)
   const bobs = rowId(idOf(laid), 0)
   l.apply(takeFrom({ rowId: bobs, row: l.state.lying(bobs)! }, 3n, board(A, C)))
-  expect([l.balance(at.thing, art), l.balance(at.thing, usd)]).toEqual([10n, 360n])
+  expect([l.balance(joint.at, art), l.balance(joint.at, usd)]).toEqual([10n, 360n])
 })
 
 it('holds the word of whoever is away for just one plan', () => {
-  const { l, dollars, at } = shared(rules(group(2, A, B)))
-  const plan = (amount: bigint): IntentPlan => ({ ...pay({ from: acting(at, { signers: [A] }), to: D, ...dollars(amount) }), once: { id: onceId(null, name('one').slice(4)) } })
+  const { l, dollars, joint } = shared(rules(group(2, A, B)))
+  const plan = (amount: bigint): IntentPlan => ({ ...pay({ from: acting(joint, { signers: [A] }), to: D, ...dollars(amount) }), once: { id: onceId(null, name('one').slice(4)) } })
   const said = approve(l.ref, l.draw(plan(5n)), bob)
   expect(l.outcome({ ...plan(6n), statements: [said] })).toBe(NOT_DECIDED)
   l.apply({ ...plan(5n), statements: [said] })
@@ -55,140 +55,146 @@ it('holds the word of whoever is away for just one plan', () => {
 })
 
 it('goes on as cheaply as ever, however many of its members\' words wait in it', () => {
-  const { l, dollars, at } = shared(rules(group(2, A, B)))
-  const cost = (n: number) => { const r = l.run(l.sign({ ...pay({ from: acting(at, { signers: [A, B] }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('pays').slice(4)) } })); expect(r.code, `${n} words`).toBe('accepted'); return r.fuel }
+  const { l, dollars, joint } = shared(rules(group(2, A, B)))
+  const cost = (n: number) => { const r = l.run(l.sign({ ...pay({ from: acting(joint, { signers: [A, B] }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('pays').slice(4)) } })); expect(r.code, `${n} words`).toBe('accepted'); return r.fuel }
   const few = cost(0)
   for (let i = 0; i < 60; i++) {
-    const word = name('waits ' + i), plan = l.draw({ ...pay({ from: acting(at, {}, { word }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('later ' + i).slice(4)) } })
-    l.apply(say(at, { signers: [A] }, openPlan(word, plan)))
+    const word = name('waits ' + i), plan = l.draw({ ...pay({ from: acting(joint, {}, { word }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('later ' + i).slice(4)) } })
+    l.apply(say(joint, { signers: [A] }, openPlan(word, plan)))
   }
   // Each word is a row of its own: what a payment looks up is a few steps further down in a larger tree, and nothing more
   expect(cost(60)).toBeLessThan(few + few / 4n)
 })
 
 it('gathers their words one after the other, each for just one plan', () => {
-  const THERE = 'no:7', { l, usd, art, dollars, at } = shared(rules(group(3, A, B, C))), word = name('word'), until = 60_000n * 100n
-  const paying = (amount: bigint, more: { readonly word?: Uint8Array } = { word }) => openPlan(word, l.draw({ ...pay({ from: acting(at, {}, more), to: D, ...dollars(amount) }), once: { id: onceId(100, name('rent').slice(4)) } }))
+  const THERE = 'no:7', { l, usd, art, dollars, joint } = shared(rules(group(3, A, B, C))), word = name('word'), until = 60_000n * 100n
+  const paying = (amount: bigint, more: { readonly word?: Uint8Array } = { word }) => openPlan(word, l.draw({ ...pay({ from: acting(joint, {}, more), to: D, ...dollars(amount) }), once: { id: onceId(100, name('rent').slice(4)) } }))
   const open = paying(20n), by = (...signers: Uint8Array[]) => ({ signers })
-  const left = () => openPlans(new Map(['word', 'other', 'third'].flatMap(w => { const key = wordKey(name(w)), row = l.state.said(at.thing, key); return row ? [[toHex(key), row] as const] : [] })))
-  expect(l.outcome(say(at, by(D), open))).toBe(NOT_DECIDED)
-  l.apply(say(at, by(A), open))
+  const left = () => openPlans(new Map(['word', 'other', 'third'].flatMap(w => { const key = wordKey(name(w)), row = l.state.said(joint.at, key); return row ? [[toHex(key), row] as const] : [] })))
+  expect(l.outcome(say(joint, by(D), open))).toBe(NOT_DECIDED)
+  l.apply(say(joint, by(A), open))
   // The others find the plan in the account, and what they agree to is what they read there
   expect(left()).toEqual([{ ...open, said: [A] }])
   expect(votesOf(group(3, A, B, C), [A, B, D])).toBe(2n)
-  expect([l.outcome(say(at, by(A), open)), l.outcome(say(at, by(B), paying(21n))), l.enters(goesIn(open, B))]).toEqual([NOT_DECIDED, THERE, NOT_DECIDED])
-  l.apply(say(at, by(B), left()[0]!))
+  expect([l.outcome(say(joint, by(A), open)), l.outcome(say(joint, by(B), paying(21n))), l.enters(goesIn(open, B))]).toEqual([NOT_DECIDED, THERE, NOT_DECIDED])
+  l.apply(say(joint, by(B), left()[0]!))
   // Two of three: the third enters it. Nobody else can, and no other plan goes by their words
   expect([l.enters(goesIn(open, D)), l.enters(goesIn(paying(21n), C)), l.enters(goesIn(paying(20n, {}), C))]).toEqual([NOT_DECIDED, NOT_DECIDED, NOT_DECIDED])
   // Whoever doesn't agree any more says so, and may think again
-  l.apply(unsay(at, by(B), word))
-  expect([left()[0]!.said, l.enters(goesIn(open, C)), l.outcome(unsay(at, by(B), word)), l.outcome(unsay(at, by(D), word))]).toEqual([[A], NOT_DECIDED, NOT_DECIDED, NOT_DECIDED])
-  l.apply(say(at, by(B), open))
+  l.apply(unsay(joint, by(B), word))
+  expect([left()[0]!.said, l.enters(goesIn(open, C)), l.outcome(unsay(joint, by(B), word)), l.outcome(unsay(joint, by(D), word))]).toEqual([[A], NOT_DECIDED, NOT_DECIDED, NOT_DECIDED])
+  l.apply(say(joint, by(B), open))
   expect(l.enters(goesIn(open, C), true)).toBe('accepted')
   expect([l.balance(dan, usd), left(), l.enters(goesIn(open, C))]).toEqual([20n, [], 'once:done'])
 
   // Anything that an account does can wait so: here a sale, and other rules. Who left has no say in it any more
   const other = name('other'), third = name('third'), end = { id: onceId(100, name('sale').slice(4)) }
-  const sale = openPlan(other, l.draw({ ...sell({ from: acting(at, {}, { word: other }), sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: untilDay(9n * DAY) }), once: end }))
-  l.apply(say(at, by(A, B), sale))
-  l.apply(change(at, by(A, B, C), rules(group(2, A, C))))
-  expect([l.enters(goesIn(sale, B)), l.enters(goesIn(sale, C), true), l.balance(at.thing, usd)]).toEqual([NOT_DECIDED, 'accepted', 380n])
+  const sale = openPlan(other, l.draw({ ...sell({ from: acting(joint, {}, { word: other }), sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: untilDay(9n * DAY) }), once: end }))
+  l.apply(say(joint, by(A, B), sale))
+  l.apply(change(joint, by(A, B, C), rules(group(2, A, C))))
+  expect([l.enters(goesIn(sale, B)), l.enters(goesIn(sale, C), true), l.balance(joint.at, usd)]).toEqual([NOT_DECIDED, 'accepted', 380n])
   // One that nobody needs is cleared away by any member after its time, and by nobody before
-  const late = openPlan(third, l.draw({ ...pay({ from: acting(at, {}, { word: third }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('late').slice(4)) } }))
-  l.apply(say(at, by(A), late))
-  expect(l.outcome(unsay(at, by(C), third))).toBe(NOT_DECIDED)
+  const late = openPlan(third, l.draw({ ...pay({ from: acting(joint, {}, { word: third }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('late').slice(4)) } }))
+  l.apply(say(joint, by(A), late))
+  expect(l.outcome(unsay(joint, by(C), third))).toBe(NOT_DECIDED)
   l.now = until
-  expect(l.outcome(say(at, by(C), late))).toBe('no:2')
-  l.apply(unsay(at, by(C), third))
+  expect(l.outcome(say(joint, by(C), late))).toBe('no:2')
+  l.apply(unsay(joint, by(C), third))
   expect(left()).toEqual([])
 })
 
 it('lets only those who decide use up an id in its name', () => {
-  const anybodys = name('anybodys'), { l, usd, dollars, at } = shared(rules(group(1, A)))
-  l.apply(decide(at, { signers: [A] }, { rights: [right(anybodys, usd.resourceId, null, { total: 100n })] }))
+  const anybodys = name('anybodys'), { l, usd, dollars, joint } = shared(rules(group(1, A)))
+  l.apply(decide(joint, { signers: [A] }, { rights: [right(anybodys, usd.resourceId, null, { total: 100n })] }))
   // The bill's number, which anybody can guess
-  const bill = { id: onceId(null, name('bill 7').slice(4)), at: at.thing }
-  const trifle: IntentPlan = pay({ from: byRight(at, { signers: [D] }, usd.resourceId, anybodys), to: D, ...dollars(1n) })
+  const bill = { id: onceId(null, name('bill 7').slice(4)), at: joint.at }
+  const trifle: IntentPlan = pay({ from: byRight(joint, { signers: [D] }, usd.resourceId, anybodys), to: D, ...dollars(1n) })
   expect(l.outcome({ ...trifle, once: bill })).toBe('once:not_by_its_account')
   l.apply({ ...trifle, once: { id: bill.id } })
-  const pays: IntentPlan = { ...pay({ from: acting(at, { signers: [A] }), to: C, ...dollars(20n) }), once: { id: bill.id } }
+  const pays: IntentPlan = { ...pay({ from: acting(joint, { signers: [A] }), to: C, ...dollars(20n) }), once: { id: bill.id } }
   l.apply(pays)
   expect(l.outcome(pays)).toBe('once:done')
   // Nor is anything defined in its name on the word of who holds a right: being asked is not agreeing
-  const forged = l.asset(at.thing, 'its coin').definition, small = pay({ from: byRight(at, { signers: [D] }, usd.resourceId, anybodys), to: D, ...dollars(1n) })
+  const forged = l.asset(joint.at, 'its coin').definition, small = pay({ from: byRight(joint, { signers: [D] }, usd.resourceId, anybodys), to: D, ...dollars(1n) })
   expect(l.outcome({ ...small, definitions: [forged] })).toBe('resource:issuer_unsigned')
-  expect(l.outcome({ ...pay({ from: acting(at, { signers: [A] }), to: C, ...dollars(1n) }), definitions: [forged] })).toBe('accepted')
+  expect(l.outcome({ ...pay({ from: acting(joint, { signers: [A] }), to: C, ...dollars(1n) }), definitions: [forged] })).toBe('accepted')
 })
 
 it('has accounts and keys for members', () => {
-  const { l, art, dollars, at } = shared(rules(group(1, A)))
-  const [firm] = l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, at.thing, art.resourceId))), ...dollars(50n) })), f = { thing: firm!, program: account.id }
+  const { l, art, dollars, joint } = shared(rules(group(1, A)))
+  const [firm] = l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, joint.at, art.resourceId))), ...dollars(50n) })), f = { at: firm!, program: account.id }
   const out = (by: Parameters<typeof acting>[1]) => l.outcome(pay({ from: acting(f, by), to: D, ...dollars(1n) }))
   expect(out({ signers: [A] })).toBe(NOT_DECIDED)
-  expect(out({ accounts: [acting(at, { signers: [A] })] })).toBe('accepted')
-  expect(out({ accounts: [acting(at, { signers: [D] })] })).toBe(NOT_DECIDED)
+  expect(out({ accounts: [acting(joint, { signers: [A] })] })).toBe('accepted')
+  expect(out({ accounts: [acting(joint, { signers: [D] })] })).toBe(NOT_DECIDED)
   expect(out({ keys: [{ holder: B, resourceId: art.resourceId, amount: 1n }] })).toBe('accepted')
   expect(out({ keys: [{ holder: D, resourceId: art.resourceId, amount: 1n }] })).not.toBe('accepted')
 })
 
 it('gives rights within limits, which can be passed on and ended', () => {
-  const spend = name('spend'), part = name('part'), { l, usd, dollars, at } = shared(rules(group(1, A)))
-  l.apply(decide(at, { signers: [A] }, { rights: [right(spend, usd.resourceId, B, { total: 100n, period: { ms: DAY, amount: 60n }, depth: 1 })] }))
-  const spending = (by: Uint8Array, id: Uint8Array, amount: bigint) => pay({ from: byRight(at, { signers: [by] }, usd.resourceId, id), to: by, ...dollars(amount) })
+  const spend = name('spend'), part = name('part'), { l, usd, dollars, joint } = shared(rules(group(1, A)))
+  l.apply(decide(joint, { signers: [A] }, { rights: [right(spend, usd.resourceId, B, { total: 100n, period: { ms: DAY, amount: 60n }, depth: 1 })] }))
+  const spending = (by: Uint8Array, id: Uint8Array, amount: bigint) => pay({ from: byRight(joint, { signers: [by] }, usd.resourceId, id), to: by, ...dollars(amount) })
   expect(l.outcome(spending(C, spend, 1n))).toBe(NOT_DECIDED)
   expect(l.outcome(spending(B, spend, 61n))).toBe(TOO_MUCH)
-  l.apply(passOn(at, { signers: [B] }, spend, right(part, usd.resourceId, C, { total: 50n })))
+  l.apply(passOn(joint, { signers: [B] }, spend, right(part, usd.resourceId, C, { total: 50n })))
   l.apply(spending(C, part, 50n))
   expect(l.outcome(spending(B, spend, 11n))).toBe(TOO_MUCH)
   l.now += DAY
   expect(l.outcome(spending(C, part, 1n))).toBe(TOO_MUCH)
-  l.apply(endRight(at, { signers: [B] }, part, spend))
+  l.apply(endRight(joint, { signers: [B] }, part, spend))
   expect(l.outcome(spending(C, part, 1n))).toBe(NO_RIGHT)
   l.apply(spending(B, spend, 50n))
-  expect(l.balance(at.thing, usd)).toBe(400n)
+  expect(l.balance(joint.at, usd)).toBe(400n)
 })
 
-it('says which rights the members gave, and which somebody else wrote in as they began it for them', () => {
-  const { l, usd, dollars, at } = shared(rules(group(1, A))), mine = name('mine'), theirs = name('theirs'), part = name('part')
-  const agreed = (thing: Uint8Array, id: Uint8Array) => Right.decode(l.state.said(thing, rightKey(id))!).agreed
-  l.apply(decide(at, { signers: [A] }, { rights: [right(mine, usd.resourceId, B, { total: 5n, depth: 1 })] }))
-  l.apply(passOn(at, { signers: [B] }, mine, right(part, usd.resourceId, C, { total: 1n })))
-  // Alice begins one for herself, and Bob one for Alice, with a right for himself in it
-  const [own] = l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, A)), { rights: [right(mine, usd.resourceId, D, { total: 5n })] }), ...dollars(5n) }))
-  const [trap] = l.apply({ asks: [newAccount(account.id, rules(group(1, A)), { rights: [right(theirs, usd.resourceId, B)] })], signers: [B] })
-  expect([agreed(at.thing, mine), agreed(at.thing, part), agreed(own!, mine), agreed(trap!, theirs)]).toEqual([true, true, true, false])
+it('lets nobody write a right into an account that another takes for theirs, since its id says what it began with', () => {
+  const { l, usd, dollars } = start(), mine = name('mine'), theirs = name('theirs'), salt = name('salt'), rights = [right(mine, usd.resourceId, D, { total: 5n })]
+  const own = newAccount(account.id, rules(group(1, A)), { salt, rights })
+  // Bob knows all that Alice will begin hers with, and adds a right for himself: that is another account
+  const trap = newAccount(account.id, rules(group(1, A)), { salt, rights: [...rights, right(theirs, usd.resourceId, B)] })
+  expect(trap.at).not.toEqual(own.at)
+  expect(l.outcome({ asks: [{ ...trap, at: own.at }], signers: [B] })).toBe(NOT_ITS_OWN)
+  // Money goes there before it begins. Whoever begins it can only do so with just what she would
+  l.apply(pay({ from: A, to: own.at, ...dollars(5n) }))
+  expect(l.apply({ asks: [own], signers: [B] })).toEqual([own.at])
+  const mineAt = { at: own.at, program: account.id }, taking = (by: Uint8Array, id: Uint8Array) => pay({ from: byRight(mineAt, { signers: [by] }, usd.resourceId, id), to: by, ...dollars(1n) })
+  expect([l.outcome(taking(B, theirs)), l.outcome(taking(D, mine))]).toEqual([NO_RIGHT, 'accepted'])
+  // And it begins once
+  expect(l.outcome({ asks: [own], signers: [A] })).toBe('program:begun')
+  expect(l.balance(own.at, usd)).toBe(5n)
 })
 
 it('issues an asset, and lets others make some of it', () => {
-  const { l, at } = shared(rules(group(1, A))), coin = l.asset(at.thing, 'coin'), mint = name('mint'), id = coin.resourceId
-  l.apply(defineAsset(coin, acting(at, { signers: [A] }, { rights: [right(mint, id, B, { mints: true, total: 100n })] }), [{ to: C, amount: 5n }]))
-  const making = (amount: bigint, by: Party = byRight(at, { signers: [B] }, id, mint)) => issue(coin, by, [{ to: B, amount }])
+  const { l, joint } = shared(rules(group(1, A))), coin = l.asset(joint.at, 'coin'), mint = name('mint'), id = coin.resourceId
+  l.apply(defineAsset(coin, acting(joint, { signers: [A] }, { rights: [right(mint, id, B, { mints: true, total: 100n })] }), [{ to: C, amount: 5n }]))
+  const making = (amount: bigint, by: Party = byRight(joint, { signers: [B] }, id, mint)) => issue(coin, by, [{ to: B, amount }])
   expect([l.outcome(making(101n)), l.outcome(making(1n, B))]).toEqual([TOO_MUCH, 'supply:not_allowed'])
   l.apply(making(100n))
   expect([l.balance(bob, coin), l.balance(carol, coin)]).toEqual([100n, 5n])
 })
 
 it('lets a person back in, and shuts nobody out at once', () => {
-  const mine = (...own: Uint8Array[]) => rules(group(1, ...own), { waitMs: 3n * DAY, helpers: group(1, C) }), { l, at } = shared(mine(A, B)), by = (...signers: Uint8Array[]) => ({ signers })
-  expect(l.outcome(change(at, by(B), mine(B)))).toBe(NOT_DECIDED)
-  l.apply(propose(at, by(B), mine(B)))
-  expect(l.outcome(finish(at, B))).toBe(NOT_YET)
-  l.apply(stop(at, by(A)))
-  l.apply(change(at, by(A, C), mine(A)))
-  l.apply(join(at, by(A), { who: D, weight: 1n }))
-  expect(AccountRules.decode(l.state.said(at.thing, RULES_KEY)!)).toEqual(mine(A, D))
+  const mine = (...own: Uint8Array[]) => rules(group(1, ...own), { waitMs: 3n * DAY, helpers: group(1, C) }), { l, joint } = shared(mine(A, B)), by = (...signers: Uint8Array[]) => ({ signers })
+  expect(l.outcome(change(joint, by(B), mine(B)))).toBe(NOT_DECIDED)
+  l.apply(propose(joint, by(B), mine(B)))
+  expect(l.outcome(finish(joint, B))).toBe(NOT_YET)
+  l.apply(stop(joint, by(A)))
+  l.apply(change(joint, by(A, C), mine(A)))
+  l.apply(join(joint, by(A), { who: D, weight: 1n }))
+  expect(AccountRules.decode(l.state.said(joint.at, RULES_KEY)!)).toEqual(mine(A, D))
   // Both are lost: the friend brings in Bob, and three days later he is
-  l.apply(propose(at, by(C), mine(B)))
+  l.apply(propose(joint, by(C), mine(B)))
   l.now += 3n * DAY
-  l.apply(finish(at, B))
-  expect(AccountRules.decode(l.state.said(at.thing, RULES_KEY)!)).toEqual(mine(B))
+  l.apply(finish(joint, B))
+  expect(AccountRules.decode(l.state.said(joint.at, RULES_KEY)!)).toEqual(mine(B))
 })
 
 it('keeps a deal between two and an arbiter', () => {
-  const { l, usd, dollars } = start(), R = ESCROW_RIGHTS, [thing] = l.apply(escrow(account.id, A, { buyer: A, seller: B, arbiter: C, ...dollars(100n), deadlineMs: 9n * DAY })), at = { thing: thing!, program: account.id }
-  const go = (who: Uint8Array, by: Uint8Array, to: Uint8Array) => pay({ from: byRight(at, { signers: [who] }, usd.resourceId, by), to, ...dollars(100n) })
+  const { l, usd, dollars } = start(), R = ESCROW_RIGHTS, [id] = l.apply(escrow(account.id, A, { buyer: A, seller: B, arbiter: C, ...dollars(100n), deadlineMs: 9n * DAY })), joint = { at: id!, program: account.id }
+  const go = (who: Uint8Array, by: Uint8Array, to: Uint8Array) => pay({ from: byRight(joint, { signers: [who] }, usd.resourceId, by), to, ...dollars(100n) })
   expect([l.outcome(go(A, R.release, B)), l.outcome(go(C, R.award, B)), l.outcome(go(B, R.refund, A))]).toEqual(['accepted', 'accepted', 'accepted'])
-  expect([l.outcome(go(B, R.release, B)), l.outcome(go(C, R.award, C)), l.outcome(go(D, R.expire, A)), l.outcome(pay({ from: acting(at, { signers: [A] }), to: A, ...dollars(1n) }))]).toEqual([NOT_DECIDED, NO_RIGHT, NOT_YET, NOT_DECIDED])
+  expect([l.outcome(go(B, R.release, B)), l.outcome(go(C, R.award, C)), l.outcome(go(D, R.expire, A)), l.outcome(pay({ from: acting(joint, { signers: [A] }), to: A, ...dollars(1n) }))]).toEqual([NOT_DECIDED, NO_RIGHT, NOT_YET, NOT_DECIDED])
   l.now = 9n * DAY
   expect([l.outcome(go(A, R.release, B)), l.outcome(go(D, R.expire, A))]).toEqual([NOT_YET, 'accepted'])
   // Anybody may send the money back, and nobody can make it pay the buyer for something of theirs
@@ -196,19 +202,19 @@ it('keeps a deal between two and an arbiter', () => {
 })
 
 it('trades in a pool, for a person and for an account', () => {
-  const { l, usd, art, dollars, at } = shared(rules(group(2, A, B)), {}), [thing] = l.apply(newPool(market.id, A)), pool = { thing: thing!, program: market.id }, share = l.asset(pool.thing, 'share')
-  const book = () => PoolBook.decode(l.state.said(pool.thing, BOOK_KEY)!)
+  const { l, usd, art, dollars, joint } = shared(rules(group(2, A, B)), {}), [id] = l.apply(newPool(market.id, A)), pool = { at: id!, program: market.id }, share = l.asset(pool.at, 'share')
+  const book = () => PoolBook.decode(l.state.said(pool.at, BOOK_KEY)!)
   l.apply(openPool(pool, share, A, [dollars(400n), { resourceId: art.resourceId, amount: 400n }]))
   const shares = l.balance(alice, share)
   expect(l.outcome(trade(pool, book(), B, 0, 100n, 90n))).toBe('no:4')
   l.apply(trade(pool, book(), B, 0, 100n, 70n))
   expect(l.balance(bob, art)).toBe(1_079n)
-  l.apply(trade(pool, book(), acting(at, { signers: [A, B] }), 0, 100n, 50n))
-  expect([l.balance(at.thing, usd), l.balance(at.thing, art) > 50n]).toEqual([400n, true])
+  l.apply(trade(pool, book(), acting(joint, { signers: [A, B] }), 0, 100n, 50n))
+  expect([l.balance(joint.at, usd), l.balance(joint.at, art) > 50n]).toEqual([400n, true])
   l.apply(leavePool(pool, book(), A, shares))
-  expect([l.balance(pool.thing, usd), l.balance(pool.thing, art)]).toEqual([0n, 0n])
+  expect([l.balance(pool.at, usd), l.balance(pool.at, art)]).toEqual([0n, 0n])
   // Money set aside for somebody by an account
-  const laying = l.sign(setAside({ from: acting(at, { signers: [A, B] }), sum: dollars(40n), by: C, until: untilDay(5n * DAY) }))
+  const laying = l.sign(setAside({ from: acting(joint, { signers: [A, B] }), sum: dollars(40n), by: C, until: untilDay(5n * DAY) }))
   l.submit(laying)
   const row = rowId(idOf(laying), 32)
   l.apply(takeFrom({ rowId: row, row: l.state.lying(row)! }, 15n, C))

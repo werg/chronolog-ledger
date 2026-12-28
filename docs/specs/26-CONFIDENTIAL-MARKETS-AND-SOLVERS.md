@@ -12,7 +12,7 @@ Three problems sit at the frontier of resource-oriented ledgers for humans and a
 
 1. **Hidden Amounts without Classical Crypto:** Public balance rows expose wealth, salaries, and agent treasury positions. `CORE.md` leaves hidden amounts open ("*A hidden amount would be a second form of the same row, with its proof. Open.*"). Classical Pedersen/ElGamal commitments and Groth16/Bulletproofs are forbidden by the post-quantum rule: every commitment and balance proof MUST rely exclusively on symmetric hash functions (BLAKE3 / SHA-256) and hash-based STARKs with zero trusted setup, matching Chronolog's `PROOFS_BY_DESIGN.md`.
 2. **MEV-Resistant Price Discovery on Flat Member Consensus:** Sequential AMM swaps let fast observers or adversarial proposers reorder or sandwich trades. Batching demand into a **uniform-clearing batch auction** whose outcome is mathematically invariant under any permutation of bids (`order_independence`) removes ordering advantage completely.
-3. **Cross-Pool Routing Without Reentrancy:** `CORE.md` notes a deliberate architectural boundary of non-reentrant programs: *"What it can't say: 'buy wherever it's cheapest at this moment', where prices are computed. Things don't hear each other's answers."* Instead of adding reentrancy or cross-contract callbacks (which break atomic conservation laws and bounded work), somebody puts in what they have and says the least they want for it, **solvers** outside the log find a way and offer what they would pay, and whoever offers most does it in one transaction (§4).
+3. **Cross-Pool Routing Without Reentrancy:** `CORE.md` notes a deliberate architectural boundary of non-reentrant programs: *"What it can't say: 'buy wherever it's cheapest at this moment', where prices are computed. Programs don't hear each other's answers."* Instead of adding reentrancy or cross-contract callbacks (which break atomic conservation laws and bounded work), somebody puts in what they have and says the least they want for it, **solvers** outside the log find a way and offer what they would pay, and whoever offers most does it in one transaction (§4).
 
 ### Target Consensus Model (Flat Member Consensus vs. Committee-Ordered Lanes)
 
@@ -184,7 +184,7 @@ A person who only wants to sell at a price they know needs none of this: they la
 
 ### 4.2 How a job goes
 
-Each is a thing of its own (`crates/contracts/solvers`, `packages/kit/src/solvers.ts`), which holds all its money and is over at the end.
+Each is an account of its own (`crates/contracts/solvers`, `packages/kit/src/solvers.ts`), which holds all its money and is over at the end.
 
 1. **Begin.** The owner puts in all of what they sell, and says what they want, the `least` of it, the smallest bond, and three times.
 2. **Offer**, before `offersEndMs`. A solver lays down a bond and says only a hash:

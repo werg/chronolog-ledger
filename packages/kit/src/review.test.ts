@@ -34,22 +34,26 @@ describe('review before signing', () => {
     expect(review(buy)).toMatchObject({ gives: [$(60n)], receives: [], concerns: [{ kind: 'unknown-row', rowId: toHex(lying.rowId) }] })
   })
   it('shows what an account does on somebody\'s word, and asks about a program it cannot read', () => {
-    const { l, $, review, rows } = world(), own = rules(group(1, a)), begin = newAccount(account.id, own), [thing] = l.apply(pay({ from: a, to: begin, ...$(20n) })), at = { thing: thing!, program: account.id }
+    const { l, $, review, rows } = world(), own = rules(group(1, a)), begin = newAccount(account.id, own), [id] = l.apply(pay({ from: a, to: begin, ...$(20n) })), joint = { at: id!, program: account.id }
     expect(rows.size).toBe(0)
-    expect(review(pay({ from: a, to: begin, ...$(9n) }))).toMatchObject({ gives: [$(9n)], asks: [{ begins: true, wish: { kind: 'begin', rules: own } }], concerns: [] })
-    const out = pay({ from: acting(at, { signers: [a] }), to: b, ...$(5n) })
-    expect(review(out)).toMatchObject({ gives: [], pays: [{ to: b, ...$(5n) }], asks: [{ thing, begins: false, wish: { kind: 'act' } }], concerns: [] })
+    expect(review(pay({ from: a, to: newAccount(account.id, own), ...$(9n) }))).toMatchObject({ gives: [$(9n)], asks: [{ begins: true, opening: { rules: own }, wish: null }], concerns: [] })
+    const out = pay({ from: acting(joint, { signers: [a] }), to: b, ...$(5n) })
+    expect(review(out)).toMatchObject({ gives: [], pays: [{ to: b, ...$(5n) }], asks: [{ at: id, begins: false, wish: { kind: 'act' } }], concerns: [] })
     // The same where the account is hers, and for Bob
-    expect([review(out, [a, thing!]).gives, review(out, b).receives]).toEqual([[$(5n)], [$(5n)]])
-    const other = { asks: [{ thing: thing!, program: new Uint8Array(32), input: new Uint8Array(), signers: [a] }] }
-    expect([review(other).concerns, review(other, [a, thing!]).concerns]).toEqual([[], [{ kind: 'unknown-program', ask: 0 }]])
+    expect([review(out, [a, id!]).gives, review(out, b).receives]).toEqual([[$(5n)], [$(5n)]])
+    const other = { asks: [{ at: id!, program: new Uint8Array(32), input: new Uint8Array(), signers: [a] }] }
+    expect([review(other).concerns, review(other, [a, id!]).concerns]).toEqual([[], [{ kind: 'unknown-program', ask: 0 }]])
   })
   it('raises what it cannot vouch for', () => {
-    const { $, review } = world(), thing = new Uint8Array(32).fill(5), kinds = (plan: IntentPlan) => review(plan, [a, thing]).concerns.map(x => x.kind)
+    const { $, review } = world(), theirs = new Uint8Array(32).fill(5), kinds = (plan: IntentPlan) => review(plan, [a, theirs]).concerns.map(x => x.kind)
     // Something anybody may have for nothing
     const free = setAside({ from: a, sum: $(5n), by: b, until: forDays(1) }), [t] = free.takes!
     expect([kinds(free), kinds({ takes: [{ ...t!, laid: { ...t!.laid!, terms: { ...t!.laid!.terms, by: null } } }] })]).toEqual([[], ['for-anybody']])
-    const giving = (more: object) => decide({ thing, program: account.id }, { signers: [a] }, { rights: [right(new Uint8Array(32), $(0n).resourceId, b, more)] })
+    const giving = (more: object) => decide({ at: theirs, program: account.id }, { signers: [a] }, { rights: [right(new Uint8Array(32), $(0n).resourceId, b, more)] })
     expect([{}, { total: 5n }, { period: { ms: 9n, amount: 5n } }].map(more => kinds(giving(more)))).toEqual([['unlimited-right'], [], []])
+    // The same for a right that an account begins with, which they take for theirs
+    const beginning = newAccount(account.id, rules(group(1, a)), { rights: [right(new Uint8Array(32), $(0n).resourceId, b)] })
+    const own = review({ asks: [{ ...beginning, signers: [a] }] }, [a, beginning.at])
+    expect([own.concerns.map(x => x.kind), own.asks[0]!.opening!.rights.map(x => x.terms.total)]).toEqual([['unlimited-right'], [null]])
   })
 })

@@ -19,7 +19,7 @@
  */
 import { pathToFileURL } from 'node:url'
 import { equalBytes, fromHex, sha256, toHex, utf8, type LogIdentity } from '@chronolog-ledger/core'
-import { ESCROW_RIGHTS, keySigner, newOnce, noteKey, Right, rightKey, type IntentPlan, type Thing } from '@chronolog-ledger/kit'
+import { ESCROW_RIGHTS, keySigner, newOnce, noteKey, Right, rightKey, type IntentPlan, type Contract } from '@chronolog-ledger/kit'
 import {
   admitAs, committeePolicy, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadLedgerPrograms, notaryPolicy, openLedger, reconcilePeerSessions, type SettlementPolicy, type SubmitResult,
 } from '@chronolog-ledger/runtime'
@@ -166,13 +166,13 @@ export async function fund(world: Purchase, agreement: Uint8Array, authorTimeMs 
 }
 
 /** Settle the escrow: Release to Bob, or Refund to Alice from the deadline on. Alice signs either. */
-export async function settleEscrowed({ clock, p, ...world }: Purchase, escrow: Thing, branch: 'Release' | 'Refund', authorTimeMs: number, on: LedgerSession = world.alice): Promise<SubmitResult> {
+export async function settleEscrowed({ clock, p, ...world }: Purchase, escrow: Contract, branch: 'Release' | 'Refund', authorTimeMs: number, on: LedgerSession = world.alice): Promise<SubmitResult> {
   clock.t = Math.max(clock.t, authorTimeMs)
   return enter(on, await agreed({ clock, p, ...world }, branch === 'Release' ? p.release(escrow) : p.expire(escrow), on), { commandId: branch.toLowerCase() + '-' + authorTimeMs, authorTimeMs })
 }
 
 /** The row in which an escrow says how much went out by one way. */
-export const payout = (escrow: Thing, branch: 'Release' | 'Refund') => ({ kind: 'state', thing: escrow.thing, rowKey: rightKey(branch === 'Release' ? ESCROW_RIGHTS.release : ESCROW_RIGHTS.expire) } as const)
+export const payout = (escrow: Contract, branch: 'Release' | 'Refund') => ({ kind: 'state', account: escrow.at, rowKey: rightKey(branch === 'Release' ? ESCROW_RIGHTS.release : ESCROW_RIGHTS.expire) } as const)
 /** Whom that was paid to and how much, from the row. */
 export const paidTo = (row: Uint8Array): { readonly to: string; readonly amount: bigint } => { const { terms, taken } = Right.decode(row); return { to: toHex(terms.to!), amount: taken.all } }
 /** All of a replica's log in one hash: what came of each entry, the refused ones too, and the state. */
@@ -186,7 +186,7 @@ export async function runEscrowDemo(branch: 'Release' | 'Refund' = 'Release') {
   const { agreement, document } = await draftAgreement(world)
   const funded = await fund(world, agreement)
   ensure(funded.result.outcome === 'accepted', funded.result.outcome)
-  const { escrow } = funded, said = () => alice.state(escrow.thing, noteKey('document'))
+  const { escrow } = funded, said = () => alice.state(escrow.at, noteKey('document'))
 
   // A later edit changes the document, not what the escrow says they agreed on
   world.clock.t = 230

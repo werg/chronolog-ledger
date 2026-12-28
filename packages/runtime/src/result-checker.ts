@@ -1,7 +1,7 @@
 import { equalBytes, ownHash, planId, statementDigest, toHex, type SignedStatement } from '@chronolog-ledger/core'
 import {
   approve, draw, idOf, keySigner, recordResult, resultAt, signDrawn,
-  type IntentPlan, type Signer, type Speaking, type Thing,
+  type IntentPlan, type Signer, type Speaking, type Contract,
 } from '@chronolog-ledger/kit'
 import type { LedgerSession } from './ledger-session.js'
 
@@ -11,7 +11,7 @@ export type ProcessResultEvaluator = (run: Uint8Array) => Promise<Uint8Array | n
 export interface CheckProcessResultOptions {
   readonly ledger: LedgerSession
   /** The checker account (`crates/contracts/account`) that holds recorded process results as notes. */
-  readonly checkers: Thing & { readonly thing: Uint8Array }
+  readonly checkers: Contract
   /** Chronolog derivation id identifying the program, inputs and limits. */
   readonly run: Uint8Array
   /** Local evaluator for `run`. */
@@ -177,7 +177,7 @@ export async function checkProcessResult(options: CheckProcessResultOptions): Pr
 
 export interface ResultCheckerOptions {
   readonly ledger: LedgerSession
-  readonly checkers: Thing & { readonly thing: Uint8Array }
+  readonly checkers: Contract
   readonly evaluate: ProcessResultEvaluator
   readonly by?: Speaking
   readonly signer?: Signer

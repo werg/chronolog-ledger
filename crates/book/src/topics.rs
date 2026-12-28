@@ -1,7 +1,7 @@
 //! What topics below `book` a `Deal` touches, determined from its bytes alone (Spec 14 §3, Spec 05 §1).
-use crate::ask::{laid_place, thing_of, MAX_OF_ASK};
+use crate::ask::{laid_place, MAX_OF_ASK};
 use crate::cbor::place;
-use crate::ids::{lane_row_id, row_id, thing_id, Id};
+use crate::ids::{lane_row_id, row_id, Id};
 use crate::rows::{Goes, Source, MAX_LANES};
 use crate::state::Topic;
 use crate::supply::Supply;
@@ -36,12 +36,12 @@ impl Uses {
         self.all.entry(topic).and_modify(|old| *old = if *old == how { how } else { How::Write }).or_insert(how);
     }
 
-    /// Topics the money book itself reads, writes, or adds to for `deal` (plus `thing/<at>` for cross-thing reads).
-    /// Note: asked things' own `thing/<id>` topics are declared in `bound.asks`, NOT in book's own `uses`, unless
-    /// also read as cross-thing `reads` or changed by `changes`.
+    /// Topics the money book itself reads, writes, or adds to for `deal` (plus `state/<at>` for reads of others).
+    /// Note: asked accounts' own `state/<id>` topics are declared in `bound.asks`, NOT in book's own `uses`, unless
+    /// also read by another ask (`reads`) or changed by `changes`.
     pub fn of(d: &Deal, tx: &Id) -> Self {
         let mut all = Self {
-            asked: d.asks.iter().enumerate().map(|(i, x)| thing_of(x, tx, i)).collect(),
+            asked: d.asks.iter().map(|x| x.at).collect(),
             looked: d.asks.iter().flat_map(|x| x.reads.iter().map(|r| r.at)).collect(),
             ..Self::default()
         };
@@ -68,19 +68,17 @@ impl Uses {
             } else {
                 match &t.to {
                     Goes::One { id } => note(account(id), How::Add),
-                    Goes::Ask { index } => note(account(&thing_id(tx, *index)), How::Add),
                     Goes::Supply { .. } => {}
                 }
             }
         }
         for (i, x) in d.asks.iter().enumerate() {
-            let me = thing_of(x, tx, i);
-            // Cross-thing reads read directly from `thing/<at>`
+            // What an ask reads of another account comes from `state/<at>`
             for r in &x.reads {
-                note(Topic::Thing(r.at), How::Read);
+                note(Topic::State(r.at), How::Read);
             }
             for p in &x.pays {
-                note(account(&p.to.unwrap_or(me)), How::Add);
+                note(account(&p.to.unwrap_or(x.at)), How::Add);
             }
             for j in 0..(x.lays as usize).min(MAX_OF_ASK) {
                 note(Topic::Row(row_id(tx, laid_place(i, j))), How::Add);
@@ -98,21 +96,21 @@ impl Uses {
         all
     }
 
-    /// Topics touched by a full `BookInput` (including extra read assets for freeze checks and write things for program changes).
+    /// Topics touched by a full `BookInput` (including extra read assets for freeze checks and write accounts for program changes).
     pub fn of_input(input: &BookInput, tx: &Id) -> Self {
         let mut all = Self::of(&input.deal, tx);
         for asset in &input.freeze_assets {
             all.note(Topic::Asset(*asset), How::Read);
         }
         for thing in &input.changes {
-            all.note(Topic::Thing(*thing), How::Write);
+            all.note(Topic::State(*thing), How::Write);
         }
         all
     }
 
     /// How many topics a step touches in all, those of the contracts that are asked among them.
     pub fn count(&self) -> usize {
-        self.all.len() + self.asked.iter().filter(|id| !self.all.contains_key(&Topic::Thing(**id))).count()
+        self.all.len() + self.asked.iter().filter(|id| !self.all.contains_key(&Topic::State(**id))).count()
     }
     pub fn how(&self, topic: &Topic) -> Option<How> {
         self.all.get(topic).copied()
@@ -131,7 +129,7 @@ impl Uses {
                 (Topic::Asset(_), How::Read) => "fixed",
                 (_, How::Read) => "read",
                 (Topic::Account(id), How::Write) if self.asked.contains(id) || self.looked.contains(id) => "write",
-                (Topic::Thing(_), How::Write) => "write",
+                (Topic::State(_), How::Write) => "write",
                 (_, How::Write) => "spend",
             };
             let turn = match topic {

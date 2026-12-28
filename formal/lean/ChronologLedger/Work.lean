@@ -54,10 +54,10 @@ def Ask.work (a : Ask) : Nat := partWork + laidWork * (a.lays + a.reads.length) 
 structure Brings where
   bytes : Nat := 0
   statements : List (List PrincipalId) := []
-  things : List (List PrincipalId) := []
+  contracts : List (List PrincipalId) := []
 
 /-- All whose signature is looked at, each once. -/
-def Deal.lookedAt (d : Deal) (b : Brings) : List PrincipalId := (d.signers ++ b.statements.flatten ++ b.things.flatten).eraseDups
+def Deal.lookedAt (d : Deal) (b : Brings) : List PrincipalId := (d.signers ++ b.statements.flatten ++ b.contracts.flatten).eraseDups
 
 /-- The most keys that Chronolog has ready for an entry. -/
 def maxLookedAt : Nat := 64

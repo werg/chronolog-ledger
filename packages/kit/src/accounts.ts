@@ -3,9 +3,7 @@ import type { Asking, IntentPlan, Party } from './intent.js'
 
 /** Whose account it is, on whose word something is. */
 export function accountOf(p: Party): Uint8Array {
-  const who = p instanceof Uint8Array ? p : p.thing
-  if (!who) throw new TypeError('account: it begins only here, and has nothing yet')
-  return who
+  return p instanceof Uint8Array ? p : p.at
 }
 /** So much of one asset. A unit of a collection is an asset by itself, of which there is 1 (`unitOf`). */
 export interface Sum { readonly resourceId: Uint8Array; readonly amount: bigint }
@@ -14,9 +12,9 @@ export interface Sum { readonly resourceId: Uint8Array; readonly amount: bigint 
  * makes change. Two equal payments are two payments, since the wallet gives each its own `once`; a retry has the `once` of the first try.
  */
 export interface Payment extends Sum {
-  /** A key's account, or a thing's, such as one several decide about (`acting`) or one where you have a right (`byRight`). */
+  /** A key's account, or a contract's, such as one several decide about (`acting`) or one where you have a right (`byRight`). */
   readonly from: Party
-  /** Somebody, or a thing that begins in the plan. */
+  /** Somebody, or a contract that the plan asks. */
   readonly to: Uint8Array | Asking
   readonly once?: IntentPlan['once']
 }

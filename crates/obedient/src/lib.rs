@@ -3,7 +3,7 @@
 use contract::{record, whole, Cbor, Mine, Needs, No, Question, Read, Reader, State, Word};
 use std::rc::Rc;
 
-contract::program!(needs, run);
+contract::program!(needs, run, run);
 
 record! { Kept { key: Rc<[u8]> = "key", value: Option<Rc<[u8]>> = "value", } }
 enum Says {
@@ -22,13 +22,13 @@ impl Says {
     }
 }
 
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(1_500, input)
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(1_500, first, input)
 }
 
-/// `[what it says, what it keeps from then on]`
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let (says, kept) = whole(q.input(&mine.me), |r| {
+/// `[what it says, what it keeps from then on]`, at its beginning and whenever it is asked
+fn run(input: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let (says, kept) = whole(input, |r| {
         r.tuple(2)?;
         Ok((Says::read(r)?, Vec::<Kept>::read(r)?))
     })

@@ -91,7 +91,7 @@ it('finds no step that went by something of home which isn\'t so there', () => {
   w.wait(3n * DAY)
   w.home.apply(w.stand(1))
   // Over there they all say that home had let in as much again under another name
-  const key = (n: number) => stateKey(w.vault.thing, inKey(name(n))), false_ = w.home.state.with([...key(5), w.home.state.said(w.vault.thing, inKey(name(1)))!])
+  const key = (n: number) => stateKey(w.vault.at, inKey(name(n))), false_ = w.home.state.with([...key(5), w.home.state.said(w.vault.at, inKey(name(1)))!])
   const enters = (state: LedgerState) => {
     const history = new History(w.away.rules, w.away.state, w.history.clock(), () => state), entry = w.away.sign(enterClaims(w.claims, w.b, name(5), B, w.home.show([key(5)], { as: 'home', state })))
     const did = history.add({ payload: entry.payload, shown: entry.shown, id: name(77), atMs: w.away.now, author: w.away.signers[0]!.principalId, content: contentOf(w.away.ref, entry) })
@@ -104,7 +104,7 @@ it('finds no step that went by something of home which isn\'t so there', () => {
   w.home.apply(w.ask(2, 1, { kind: 'step', index: 0n }))
   expect(w.code(w.answer(2, 1, evidence))).toBe(NOT_FOUND)
   // It is only that: where home did let it in, the same step is one
-  w.home.state = w.home.state.with([...key(5), w.home.state.said(w.vault.thing, inKey(name(1)))!])
+  w.home.state = w.home.state.with([...key(5), w.home.state.said(w.vault.at, inKey(name(1)))!])
   expect(w.code(w.answer(2, 1, evidence))).toBe('accepted')
 })
 

@@ -3,15 +3,15 @@ import {
   asRecord, codec, decodeLedgerCbor, Definition, expectTag, fromHex, LaidRow, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
 } from '@chronolog-ledger/core'
 
-/** Which things to find. A thing must match all that is given; nothing given is all of them. */
-export interface ThingFilter {
-  readonly thing?: Bytes32
+/** Which contracts to find, which are accounts with a program. One must match all that is given; nothing given is all of them. */
+export interface ContractFilter {
+  readonly at?: Bytes32
   /** With this program, by its id. */
   readonly program?: Bytes32
-  /** With this person, thing or asset somewhere in its state, as far as that is written in canonical CBOR. */
+  /** With this person, account or asset somewhere in its state, as far as that is written in canonical CBOR. */
   readonly named?: Bytes32
 }
-/** Which of the rows that were laid to find (`ThingFilter`). */
+/** Which of the rows that were laid to find. */
 export interface RowFilter {
   readonly owner?: Bytes32
   /** Somebody its terms name: who may take from it, or to whom alone it may go. */
@@ -19,11 +19,11 @@ export interface RowFilter {
   readonly asset?: Bytes32
 }
 
-/** What a device has at hand by more than its place. Whoever knows the place asks the program (`LedgerSession.read`). `things`: the program of each. */
-interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord; rows: LaidRow; state: Uint8Array; things: Uint8Array }
+/** What a device has at hand by more than its place. Whoever knows the place asks the program (`LedgerSession.read`). `contracts`: the program of each. */
+interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord; rows: LaidRow; state: Uint8Array; contracts: Uint8Array }
 type Table = keyof Kept
 /** The money book's own tables, whose rows say themselves whose they are. */
-const READ: { readonly [T in Exclude<Table, 'state' | 'things'>]: (row: CborVal) => Kept[T] } = {
+const READ: { readonly [T in Exclude<Table, 'state' | 'contracts'>]: (row: CborVal) => Kept[T] } = {
   balances: v => codec.amount.read(v), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v), rows: v => LaidRow.read(v) }
 const isKept = (table: string): table is keyof typeof READ => Object.hasOwn(READ, table)
 /** `key`: the parts of the row's key, as a program of this interface gives them. */
@@ -96,14 +96,14 @@ export class LedgerTables<State> {
   }
   /** What a contract says of its own topic. Its parts keep what is theirs to themselves. */
   private takeState(topic: string, { emptied, rows }: BatchChanges, by: { readonly topic: string; readonly program: string }) {
-    const of = topic.slice(topic.lastIndexOf('/') + 1), thing = fromHex(of)
-    if (by.topic !== topic || !topic.endsWith(`thing/${of}`)) return
-    if (emptied.length) for (const name of [...this.by.get(`state/thing/${of}`) ?? []]) this.drop(name)
+    const of = topic.slice(topic.lastIndexOf('/') + 1), at = fromHex(of)
+    if (by.topic !== topic || !topic.endsWith(`state/${of}`)) return
+    if (emptied.length) for (const name of [...this.by.get(`state/at/${of}`) ?? []]) this.drop(name)
     const program = fromHex(by.program)
-    this.put(`things/${of}`, [thing], program, ['things', `things/thing/${of}`, `things/program/${by.program}`])
+    this.put(`contracts/${of}`, [at], program, ['contracts', `contracts/at/${of}`, `contracts/program/${by.program}`])
     for (const { key, value, labels } of rows) {
       const name = `state/${of}/${toHex(key)}`
-      if (value) this.put(name, [thing, key], value, ['state', `state/thing/${of}`, ...labelled('state', labels)])
+      if (value) this.put(name, [at, key], value, ['state', `state/at/${of}`, ...labelled('state', labels)])
       else this.drop(name)
     }
   }

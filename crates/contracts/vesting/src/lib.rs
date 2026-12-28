@@ -13,8 +13,11 @@ record! { Terms {
     beneficiary: Id = "beneficiary",
 } }
 record! { Vesting { paid: Amount = "paid", terms: Terms = "terms", } }
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { terms: Terms = "terms", }
+}
 choice! { Wish {
-    Begin = "begin" { terms: Terms = "terms" },
     Claim = "claim" { more: Amount = "more" },
     Cancel = "cancel" {},
 } }
@@ -22,27 +25,28 @@ choice! { Wish {
 const NOTHING: No = No(3);
 const NOT_YOURS: No = No(4);
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(350, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(350, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
-    let there = state.get::<Vesting>(b"vesting")?;
+fn begin(first: &[u8], _: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { terms: t } = decode(first).map_err(|_| MALFORMED)?;
+    if t.start_ms > t.cliff_ms || t.cliff_ms > t.end_ms || !t.total.is_u128() {
+        return Err(MALFORMED);
+    }
     let mut word = yes();
-    let (mut v, more) = match (wish, there) {
-        (Wish::Begin { terms: t }, None) => {
-            if t.start_ms > t.cliff_ms || t.cliff_ms > t.end_ms || !t.total.is_u128() {
-                return Err(MALFORMED);
-            }
-            word.want(mine.me, t.asset, t.total.low());
-            state.set(b"vesting", &Vesting { paid: Amount::ZERO, terms: t })?;
-            return Ok(word);
-        }
-        (Wish::Begin { .. }, Some(_)) | (_, None) => return Err(MALFORMED),
-        (Wish::Claim { more }, Some(v)) if more.is_u128() => (v, Some(more.low())),
-        (Wish::Claim { .. }, Some(_)) => return Err(MALFORMED),
-        (Wish::Cancel {}, Some(v)) => (v, None),
+    word.want(mine.me, t.asset, t.total.low());
+    state.set(b"vesting", &Vesting { paid: Amount::ZERO, terms: t })?;
+    Ok(word)
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+    let mut v = state.get::<Vesting>(b"vesting")?.ok_or(MALFORMED)?;
+    let mut word = yes();
+    let more = match wish {
+        Wish::Claim { more } if more.is_u128() => Some(more.low()),
+        Wish::Claim { .. } => return Err(MALFORMED),
+        Wish::Cancel {} => None,
     };
     let t = &mut v.terms;
     let rest = unvested(t.total.low(), t.start_ms, t.cliff_ms, t.end_ms, q.at_ms);

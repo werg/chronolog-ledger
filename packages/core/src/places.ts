@@ -7,11 +7,11 @@ import type { Bytes32 } from './types.js'
 /** Where a row lies in a ledger's state: its topic (relative to `book` or `rules`), the table there, and its key (Spec 05 §1). */
 export type RowKey = readonly [topic: string, table: string, key: Uint8Array]
 
-export const topic = (kind: 'account' | 'asset' | 'frozen' | 'row' | 'supply' | 'thing', id: Bytes32): string =>
+export const topic = (kind: 'account' | 'asset' | 'frozen' | 'row' | 'state' | 'supply', id: Bytes32): string =>
   `${kind}/${toHex(id)}`
 
 /** Topic name below the bound domain: `frozen/<id>` at layer 1, `book/<kind>/<id>` at layers 2 & 3. */
-export const ledgerTopic = (kind: 'account' | 'asset' | 'frozen' | 'row' | 'supply' | 'thing', id: Bytes32): string =>
+export const ledgerTopic = (kind: 'account' | 'asset' | 'frozen' | 'row' | 'state' | 'supply', id: Bytes32): string =>
   kind === 'frozen' ? `frozen/${toHex(id)}` : `book/${kind}/${toHex(id)}`
 
 /** The whole name, from the root of its log on, of what the program at `domain` calls `own`. */
@@ -29,8 +29,8 @@ export function markKey(topicName: string, mark: Mark): RowKey {
 }
 /** The place of a laid row (within `book`). */
 export const rowKey = (id: Bytes32): RowKey => [topic('row', id), 'rows', new Uint8Array()]
-/** The place of a contract's own state row (within `book/thing/<id>`). */
-export const stateKey = (thing: Bytes32, key: Uint8Array): RowKey => [topic('thing', thing), 'state', key]
+/** The place of a row that an account's program keeps (within `book/state/<id>`). */
+export const stateKey = (at: Bytes32, key: Uint8Array): RowKey => [topic('state', at), 'state', key]
 /** The place of a free balance (within `book/account/<who>`). */
 export const balanceKey = (who: Bytes32, asset: Bytes32): RowKey => [topic('account', who), 'balances', asset]
 /** The place of a freeze row (within `frozen/<id>`). */
@@ -66,7 +66,7 @@ export function bookTopicsAsked(questions: readonly BookQuestion[]): string[] {
       case 'balance': return [topic('account', q.owner)]
       case 'resource': return [topic('asset', q.resourceId), topic('supply', q.resourceId)]
       case 'mark': return [q.topic]
-      case 'state': return [topic('thing', q.thing)]
+      case 'state': return [topic('state', q.account)]
       case 'row': return [topic('row', q.rowId)]
       case 'limits': return []
     }

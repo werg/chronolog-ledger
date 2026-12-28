@@ -19,21 +19,16 @@ const take = (row: Uint8Array, amount: bigint, by: Signer, to = by): Taking => (
 
 function shapes(): Scenario {
   const w = world(), s = new Scenario('the form of rows', w.genesis), malformed = 'row:malformed@1', unread = 'codec:invalid_cbor@1', over = 'bounds:exceeded@1'
-  const send: Plan = { takes: [give(alice, w.usd, 10n, bob)] }, first = { kind: 'ask' as const, index: 0 }, asks = [tell(null)]
+  const send: Plan = { takes: [give(alice, w.usd, 10n, bob)] }, young = tell(null), named: Named = { kind: 'one', principalId: young.at }
   const sale = (more: Partial<RowTerms>): Plan => ({ takes: [give(alice, w.usd, 10n, alice, { terms: terms(w.gold, 1n, more), form: null })] })
   const bad = (name: string, plan: Plan, code = malformed, edit?: (b: Draft) => void) => s.run(name, plan, code, edit ? { edit } : {})
   bad('a balance named twice', send, malformed, b => { b.rows.push(b.rows[0]!) })
   bad('a take of nothing', { takes: [give(alice, w.usd, 0n, bob)] })
   bad('a take of more than there can be', { takes: [give(alice, w.usd, 1n << 128n, bob)] })
   bad('a take from no row', send, malformed, b => { b.takes[0]!.row = 1 })
-  bad('to a thing that does not begin here', send, malformed, b => { b.takes[0]!.to = first })
-  bad('to a thing that is there, by its place', { ...send, asks: [tell(fixed(41))] }, malformed, b => { b.takes[0]!.to = first })
-  bad('named in terms, and does not begin here', sale({ by: first }))
-  bad('named in a form, which is written before anybody makes it', { asks, takes: [give(alice, w.usd, 10n, alice, { terms: terms(w.gold, 1n), form: terms(w.gold, 1n, { only: first }) })] })
-  bad('named in a want', { ...send, asks, wants: [{ by: bob.principalId, of: w.usd.resourceId, amount: 1n, form: terms(w.gold, 1n, { by: first }) }] })
   bad('destroyed under terms', { takes: [{ ...destroy(alice, w.usd, 1n), laid: { terms: terms(w.gold, 1n), form: null } }] })
   bad('made and destroyed at once', { takes: [make(w.usd, 1n, { supply: w.usd.resourceId })] })
-  s.run('for a thing that begins here to let go', { ...sale({ by: first, only: first }), asks })
+  s.run('for an account that begins here to let go', { ...sale({ by: named, only: named }), asks: [young] })
   bad('a want of nothing', { ...send, wants: [{ by: alice.principalId, of: w.gold.resourceId, amount: 0n }] })
   bad('33 rows', send, over, b => { b.rows = times(33, i => ({ kind: 'row', rowId: fixed(i) })) })
   bad('33 takes', send, over, b => { b.takes = times(33, () => b.takes[0]!) })
@@ -158,12 +153,10 @@ function holds(): Scenario {
   s.run('had back by the payer', handBack(two, alice.principalId))
   return s
 }
-/** Terms that name a thing which begins in the same deal: it lets go what lies there, by its program. */
+/** Terms that name an account which begins in the same deal, by the id that it has before: it lets go what lies there, by its program. */
 function trust(): Scenario {
   const w = world(), s = new Scenario('in the hands of a thing', w.genesis), { usd, gold } = w
-  const { things: [thing], rows: [row] } = s.run('laid', { asks: [tell(null)], takes: [give(alice, usd, 10n, alice, { terms: terms(gold, 0n, { by: { kind: 'ask', index: 0 }, bound: true }), form: null })] })
-  const by = s.lying(row!)!.laid.terms.by
-  if (by?.kind !== 'one' || toHex(by.principalId) !== toHex(thing!)) throw new Error('not filled in')
+  const young = tell(null), { begun: [thing], rows: [row] } = s.run('laid', { asks: [young], takes: [give(alice, usd, 10n, alice, { terms: terms(gold, 0n, { by: { kind: 'one', principalId: young.at }, bound: true }), form: null })] })
   const four = (speaker: Taking['by']): Plan => ({ signers: [dave.principalId], takes: [{ from: { rowId: row!, resourceId: usd.resourceId }, amount: 4n, by: speaker, to: bob.principalId }], once: { at: dave.principalId } })
   s.run('somebody says so in its name', four(thing!), 'row:not_signed@3', { edit: b => { b.signers = [dave.principalId] } })
   s.run('another thing says so', four(tell(fixed(41))), nobody)

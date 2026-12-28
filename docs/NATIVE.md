@@ -6,7 +6,7 @@ The ledger is meant to be a topic of a log like any other, with rules that are c
 
 | | Bolted on today | Instead | Waits for |
 | :-- | :-- | :-- | :-- |
-| 1 | A page declares the ledger with `module: null`; the owner then calls `register` and `setUp` | Declared in `domain.mjs` with its genesis, like other topics (§1) | Nothing any more: the host names the log, the domain and the creator at `start`, and a genesis can name the creator and its own things. A page still calls `setUp` |
+| 1 | A page declares the ledger with `module: null`; the owner then calls `register` and `setUp` | Declared in `domain.mjs` with its genesis, like other topics (§1) | Nothing any more: the host names the log, the domain and the creator at `start`, and a genesis can name the creator and its own resources. A page still calls `setUp` |
 | 2 | 14 calls of its own for a page, no live updates, an index in memory | Live queries and SQL over what the program shows; paying is a command (§2) | Tendriller's SDK. Batch programs are there, and since Chronolog 0.7.0 joins across the domains of a page |
 | 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§3) | A release of Chronolog with its `browser-seat` module (written, not released), and a way for the committee's frames through a page's connection |
 | 6 | The members who order and the voters who govern are two lists | One vote an account ([10-MEMBER-CONSENSUS.md](specs/10-MEMBER-CONSENSUS.md) §2) | A row in Chronolog's authority |
@@ -19,7 +19,7 @@ The ledger is meant to be a topic of a log like any other, with rules that are c
 A page cannot bind the ledger today because its genesis and config name the log, which does not exist yet when the page is written. So:
 
 - **The host tells the module where it runs**: log id, domain and the log's creator come with `start` and `run`, and are never in the binding. Then the same binding is right in every log. Identities stay different from log to log, since the module puts the log id into them itself.
-- **A genesis can say "the creator" or "thing *i* of this genesis"** wherever it names a principal ([Spec 05 §4](specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md)). The module fills both in at `start`. The second is for an asset that no single key can mint: its issuer is a treasury that is itself in the genesis. Nothing is circular, since a genesis thing's id follows from log, domain and *i* alone.
+- **A genesis can say "the creator"** wherever it names a principal ([Spec 05 §4](specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md)). The module fills it in at `start`. An asset that no single key can mint has a treasury as its issuer, named by its account's id. That is the hash of its program, salt and input ([Spec 03 §1.2](specs/03-RESOURCES-AND-AUTHORITY.md)), so it is written down before the treasury begins. *Unless that input names the creator or the log,* which nobody knows when the page is written: then the asset is defined by a transaction.
 - The page's `domain.mjs` then has all of it, and creating the page creates the ledger:
 
 ```js
@@ -33,7 +33,7 @@ export const topics = {
 
 ## 2. Read and used like any topic
 
-**Reading.** No rule of the ledger can list a table, so lists are not the program's to answer. For every batch program a device keeps a local table that follows the state by `changes` (spec 11 §4): it gets each row that differs between two roots and nothing else. A program says once how its rows are filed, for the ledger by owner, by thing, by program and by asset. On top of the local table come:
+**Reading.** No rule of the ledger can list a table, so lists are not the program's to answer. For every batch program a device keeps a local table that follows the state by `changes` (spec 11 §4): it gets each row that differs between two roots and nothing else. A program says once how its rows are filed, for the ledger by owner, by account, by program and by asset. On top of the local table come:
 
 - live queries, `balances`, `rows`, `history`, which tell the page when their result changes, and say of each row whether it is final;
 - SQL to read, in the same database as the page's other tables, so that "who paid for lunch" is a join of names and payments. The tables are made from the state and can be made again at any time. Nothing is decided by them.

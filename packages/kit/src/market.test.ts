@@ -1,7 +1,7 @@
 import { sha256, utf8 } from '@chronolog-ledger/core'
 import { beforeEach, expect, it } from 'vitest'
 import type { Asset } from './assets.js'
-import type { IntentPlan, Thing } from './intent.js'
+import type { IntentPlan, Contract } from './intent.js'
 import { BOOK_KEY, collect, endSay, isReady, keepSay, leavePool, newPool, openPool, PoolBook, PoolTicket, stopAsNamed, stopTrading, ticketKey, trade, type PoolLimit } from './market.js'
 import { pay } from './accounts.js'
 import { program, TestLedger, testSigner } from './testing.js'
@@ -12,9 +12,9 @@ const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan
 const LIMIT: PoolLimit = { days: 10, oneIn: 10, holdMs: 30n * DAY, stopMs: 3n * DAY, stopper: D }
 const STOPPED = 'no:5', NO_SAY = 'no:6', NOT_YET = 'no:7', NOT_YOURS = 'no:8', MALFORMED = 'no:2'
 
-let l: TestLedger, usd: Asset, art: Asset, share: Asset, pool: Thing
-const book = () => PoolBook.decode(l.state.said(pool.thing, BOOK_KEY)!)
-const waits = (ticket: Uint8Array) => { const row = l.state.said(pool.thing, ticketKey(ticket)); return row ? PoolTicket.decode(row) : null }
+let l: TestLedger, usd: Asset, art: Asset, share: Asset, pool: Contract
+const book = () => PoolBook.decode(l.state.said(pool.at, BOOK_KEY)!)
+const waits = (ticket: Uint8Array) => { const row = l.state.said(pool.at, ticketKey(ticket)); return row ? PoolTicket.decode(row) : null }
 const has = (who: Uint8Array) => [l.balance(who, usd), l.balance(who, art)]
 /** Collects it, and sees that the kit knew beforehand whether that works. */
 const fetches = (ticket: Uint8Array): IntentPlan => {
@@ -30,9 +30,9 @@ beforeEach(() => {
   const accounts = [A, B].flatMap(owner => [usd, art].map(({ resourceId }) => ({ owner, resourceId, amount: 10_000n })))
   l = new TestLedger([alice, bob, carol, dan], { assets: [usd, art], accounts })
   l.now = 100n * DAY
-  const [thing] = l.apply(newPool(market.id, A))
-  pool = { thing: thing!, program: market.id }
-  share = l.asset(pool.thing, 'share')
+  const [made] = l.apply(newPool(market.id, A))
+  pool = { at: made!, program: market.id }
+  share = l.asset(pool.at, 'share')
 })
 const open = (limit: PoolLimit | null = LIMIT) => {
   l.apply(put(limit))
@@ -40,7 +40,7 @@ const open = (limit: PoolLimit | null = LIMIT) => {
 }
 
 it('defines its shares and nothing else in its name, and nobody who only asks it does', () => {
-  const other = l.asset(pool.thing, 'other').definition, opening = put(null)
+  const other = l.asset(pool.at, 'other').definition, opening = put(null)
   expect(l.outcome({ ...opening, definitions: [...opening.definitions!, other] })).toBe(MALFORMED)
   open()
   const swap = trade(pool, book(), B, 0, 10n, 1n)
@@ -87,7 +87,7 @@ it('pays at once what is within the part of the day, and counts what came in and
   expect(waits(name('b'))).toBeNull()
   expect(line(0).left).toBe(180n - 180n)
   // The state holds what the pool's own account does
-  expect([l.balance(pool.thing, usd), l.balance(pool.thing, art)]).toEqual([line(0).within, line(1).within])
+  expect([l.balance(pool.at, usd), l.balance(pool.at, art)]).toEqual([line(0).within, line(1).within])
 })
 
 it('never trades away what somebody waits for', () => {
@@ -99,7 +99,7 @@ it('never trades away what somebody waits for', () => {
   expect(art!.within - (art!.announced - art!.through)).toBe(book().has[1])
   l.now += 10n * DAY
   l.apply(fetches(name('a')))
-  expect([l.balance(pool.thing, usd), l.balance(pool.thing, { resourceId: book().of[1]! } as Asset)]).toEqual(book().has)
+  expect([l.balance(pool.at, usd), l.balance(pool.at, { resourceId: book().of[1]! } as Asset)]).toEqual(book().has)
 })
 
 it('is stopped by whoever has laid down a tenth of the shares for a month, and nobody is kept in', () => {

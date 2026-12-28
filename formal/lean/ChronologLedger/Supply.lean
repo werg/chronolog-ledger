@@ -57,7 +57,7 @@ def mayMint (l : Ledgered) (speaks : PrincipalId → Bool) (x : SupplyOf) (by_ :
 
 /-! ## Takes with everybody they name -/
 
-/-- Where a take goes, once the things that begin with the transition have their names. -/
+/-- Where a take goes, once the contracts that begin with the transition have their names. -/
 inductive Dest where
   | one (p : PrincipalId)
   | supply (x : SupplyOf)
@@ -82,24 +82,19 @@ structure Go where
 /-- What it makes or destroys some of. It never does both. -/
 def Go.supply (t : Go) : Option SupplyOf := t.mints.or (match t.to_ with | .supply x => some x | .one _ => none)
 
-def resolvePlace (tx : Digest32) (p : Rows.Place) : Rows.Place :=
-  match placeAsk p with | some i => placeOf (thingId tx i) | none => p
-def Laying.resolve (tx : Digest32) (l : Laying) : Laying :=
-  { l with terms := { l.terms with by_ := l.terms.by_.map (resolvePlace tx), only := l.terms.only.map (resolvePlace tx) } }
-
 /-- What a take from this source makes some of. -/
 def mintsOf (sources : List RowSource) (row : Nat) : Option SupplyOf := sources[row]?.bind (·.supply?)
 /-- Take `i` of the signers. -/
-def RowTake.go (sources : List RowSource) (tx : Digest32) (t : RowTake × Nat) : Go where
+def RowTake.go (sources : List RowSource) (t : RowTake × Nat) : Go where
   row := t.1.row
   amount := t.1.amount
   by_ := t.1.by_
-  to_ := match t.1.to_ with | .one p => .one p | .ask i => .one (thingId tx i) | .supply x => .supply x
-  laid := t.1.laid.map (·.resolve tx)
+  to_ := match t.1.to_ with | .one p => .one p | .supply x => .supply x
+  laid := t.1.laid
   owed := t.1.owed
   mints := mintsOf sources t.1.row
   place := t.2
-def Deal.gos (d : Deal) (tx : Digest32) : List Go := d.takes.zipIdx.map (RowTake.go d.sources tx)
+def Deal.gos (d : Deal) : List Go := d.takes.zipIdx.map (RowTake.go d.sources)
 
 /-! ## What a deal leaves of each supply -/
 

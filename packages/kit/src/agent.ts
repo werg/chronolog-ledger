@@ -1,7 +1,7 @@
 import { codec, concatBytes, equalBytes, statementType, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
 import { accountOf } from './accounts.js'
-import { signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Thing } from './intent.js'
+import { newContract, signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Contract } from './intent.js'
 
 /**
  * A purse that somebody else spends from, within limits that its owner set (`crates/contracts/agent`, Spec 22).
@@ -56,8 +56,8 @@ export const SubtaskVerdict = record({
 })
 export type SubtaskVerdict = Of<typeof SubtaskVerdict>
 
-export const AgentWish = choice({
-  begin: {
+/** What an agent's treasury begins with. */
+export const AgentOpening = record({
     agent: id,
     asset: id,
     owner: id,
@@ -70,7 +70,8 @@ export const AgentWish = choice({
     maxComputePerEpoch: amount,
     verifiers: list(id),
     longestTaskMs: u64,
-  },
+})
+export const AgentWish = choice({
   fund: { amount },
   spend: { payee: id, amount },
   refillCompute: { amount, provider: id },
@@ -113,7 +114,7 @@ const speakingOf = (by: Authority | undefined): { readonly signers?: readonly Ui
   if (by instanceof Uint8Array) return { signers: [by] }
   return { ...(by.signers ? { signers: by.signers } : {}), ...(by.accounts ? { after: by.accounts } : {}) }
 }
-const payTo = (at: Thing, asset: Uint8Array, to: Uint8Array) => ({ of: asset, to: equalBytes(to, at.thing) ? null : to })
+const payTo = (it: Contract, asset: Uint8Array, to: Uint8Array) => ({ of: asset, to: equalBytes(to, it.at) ? null : to })
 
 export interface NewAgentParams {
   readonly owner: Uint8Array
@@ -137,8 +138,7 @@ export interface NewAgentParams {
 
 /** Create a new autonomous agent treasury under `owner`'s constitution, optionally capitalized atomically. */
 export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPlan {
-  const input = AgentWish.encode({
-    kind: 'begin',
+  const input = AgentOpening.encode({
     owner: params.owner,
     amount: params.initialFunding?.amount ?? 0n,
     agent: params.agent,
@@ -152,7 +152,7 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
     verifiers: params.verifiers,
     longestTaskMs: params.longestTaskMs,
   })
-  const at: Asking = { thing: null, program, input, ...speakingOf(params.by ?? params.owner) }
+  const at: Asking = { ...newContract(program, input), ...speakingOf(params.by ?? params.owner) }
   if (!params.initialFunding) return { asks: [at] }
   const { from, amount: initialAmount } = params.initialFunding
   return {
@@ -165,34 +165,34 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
  * Have an agent's treasury count `deposit` more of `asset`: paid in by `from` in the same entry, or, with `from` null, money that came to it before, such as
  * what somebody paid it for its work. Until it is counted the treasury spends none of it.
  */
-export function fundAgent(at: Thing, asset: Uint8Array, from: Party | null, deposit: bigint): IntentPlan {
+export function fundAgent(it: Contract, asset: Uint8Array, from: Party | null, deposit: bigint): IntentPlan {
   return {
-    asks: [{ ...at, input: AgentWish.encode({ kind: 'fund', amount: deposit }), rows: [{ owner: at.thing, resourceId: asset }] }],
-    takes: from ? [{ from: { owner: accountOf(from), resourceId: asset }, amount: deposit, to: at.thing, by: from }] : [],
+    asks: [{ ...it, input: AgentWish.encode({ kind: 'fund', amount: deposit }), rows: [{ owner: it.at, resourceId: asset }] }],
+    takes: from ? [{ from: { owner: accountOf(from), resourceId: asset }, amount: deposit, to: it.at, by: from }] : [],
   }
 }
 
 /** Spend `asset` on a non-compute economic transfer authorized by the agent, preserving `minRunwayReserve`. */
-export function agentSpend(at: Thing, asset: Uint8Array, by: Authority, to: Uint8Array, spend: bigint): IntentPlan {
+export function agentSpend(it: Contract, asset: Uint8Array, by: Authority, to: Uint8Array, spend: bigint): IntentPlan {
   return {
     asks: [{
-      ...at,
+      ...it,
       input: AgentWish.encode({ kind: 'spend', payee: to, amount: spend }),
-      rows: [{ owner: at.thing, resourceId: asset }],
-      pays: [payTo(at, asset, to)],
+      rows: [{ owner: it.at, resourceId: asset }],
+      pays: [payTo(it, asset, to)],
       ...speakingOf(by),
     }],
   }
 }
 
 /** Pay an allowlisted compute provider out of the dedicated compute lane (may draw into `minRunwayReserve`). */
-export function refillCompute(at: Thing, asset: Uint8Array, by: Authority, provider: Uint8Array, spend: bigint): IntentPlan {
+export function refillCompute(it: Contract, asset: Uint8Array, by: Authority, provider: Uint8Array, spend: bigint): IntentPlan {
   return {
     asks: [{
-      ...at,
+      ...it,
       input: AgentWish.encode({ kind: 'refillCompute', provider, amount: spend }),
-      rows: [{ owner: at.thing, resourceId: asset }],
-      pays: [payTo(at, asset, provider)],
+      rows: [{ owner: it.at, resourceId: asset }],
+      pays: [payTo(it, asset, provider)],
       ...speakingOf(by),
     }],
   }
@@ -208,10 +208,10 @@ export interface SubtaskSpec {
 }
 
 /** Post a proof-gated subtask, encumbering `budget` against economic drawdown and runway conservation. */
-export function postSubtask(at: Thing, asset: Uint8Array, by: Authority, task: SubtaskSpec): IntentPlan {
+export function postSubtask(it: Contract, asset: Uint8Array, by: Authority, task: SubtaskSpec): IntentPlan {
   return {
     asks: [{
-      ...at,
+      ...it,
       input: AgentWish.encode({
         kind: 'postSubtask',
         subtask: task.number,
@@ -220,7 +220,7 @@ export function postSubtask(at: Thing, asset: Uint8Array, by: Authority, task: S
         budget: task.budget,
         deadlineMs: task.deadlineMs,
       }),
-      rows: [{ owner: at.thing, resourceId: asset }],
+      rows: [{ owner: it.at, resourceId: asset }],
       ...speakingOf(by),
     }],
   }
@@ -248,17 +248,17 @@ export interface SettleSubtaskAuth {
 
 /** Settle a subtask and release its encumbered bounty to `worker` on verifier signature or signed verdict statement. */
 export function settleSubtask(
-  at: Thing,
+  it: Contract,
   asset: Uint8Array,
   task: { readonly number: bigint; readonly worker: Uint8Array; readonly artifactHash: Uint8Array },
   auth: SettleSubtaskAuth,
 ): IntentPlan {
   return {
     asks: [{
-      ...at,
+      ...it,
       input: AgentWish.encode({ kind: 'settleSubtask', subtask: task.number, artifactHash: task.artifactHash }),
-      rows: [{ owner: at.thing, resourceId: asset }],
-      pays: [payTo(at, asset, task.worker)],
+      rows: [{ owner: it.at, resourceId: asset }],
+      pays: [payTo(it, asset, task.worker)],
       ...speakingOf(auth.by),
     }],
     ...(auth.verdict ? { statements: [auth.verdict] } : {}),
@@ -267,10 +267,10 @@ export function settleSubtask(
 }
 
 /** Reclaim an expired subtask's encumbrance at or after `deadlineMs`, authorized by `agent` or `owner`. */
-export function reclaimSubtask(at: Thing, by: Authority, number: bigint): IntentPlan {
+export function reclaimSubtask(it: Contract, by: Authority, number: bigint): IntentPlan {
   return {
     asks: [{
-      ...at,
+      ...it,
       input: AgentWish.encode({ kind: 'reclaimSubtask', subtask: number }),
       ...speakingOf(by),
     }],
@@ -278,10 +278,10 @@ export function reclaimSubtask(at: Thing, by: Authority, number: bigint): Intent
 }
 
 /** Freeze or unfreeze agent spending. Unconditionally authorized by `owner`. */
-export function setAgentFrozen(at: Thing, by: Authority, frozen: boolean): IntentPlan {
+export function setAgentFrozen(it: Contract, by: Authority, frozen: boolean): IntentPlan {
   return {
     asks: [{
-      ...at,
+      ...it,
       input: AgentWish.encode({ kind: 'setFrozen', frozen }),
       decides: true,
       ...speakingOf(by),
@@ -290,18 +290,18 @@ export function setAgentFrozen(at: Thing, by: Authority, frozen: boolean): Inten
 }
 
 /** Other limits for the agent from now on, by `owner`. What was spent in this epoch still counts, and what is promised for tasks stays so. */
-export function amendAgent(at: Thing, by: Authority, constitution: AgentConstitution): IntentPlan {
-  return { asks: [{ ...at, input: AgentWish.encode({ kind: 'amend', constitution }), decides: true, ...speakingOf(by) }] }
+export function amendAgent(it: Contract, by: Authority, constitution: AgentConstitution): IntentPlan {
+  return { asks: [{ ...it, input: AgentWish.encode({ kind: 'amend', constitution }), decides: true, ...speakingOf(by) }] }
 }
 
 /** Stops the agent and pays all that isn't promised for a task to `to`, whatever the reserve. An empty purse is stopped with `setAgentFrozen`. */
-export function killAgent(at: Thing, asset: Uint8Array, by: Authority, to: Uint8Array): IntentPlan {
+export function killAgent(it: Contract, asset: Uint8Array, by: Authority, to: Uint8Array): IntentPlan {
   return {
     asks: [{
-      ...at,
+      ...it,
       input: AgentWish.encode({ kind: 'killSwitch', payee: to }),
-      rows: [{ owner: at.thing, resourceId: asset }],
-      pays: [payTo(at, asset, to)],
+      rows: [{ owner: it.at, resourceId: asset }],
+      pays: [payTo(it, asset, to)],
       decides: true,
       ...speakingOf(by),
     }],

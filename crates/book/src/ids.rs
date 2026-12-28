@@ -1,5 +1,6 @@
 //! Ids and hash domains, over SHA-256, and amounts.
-use crate::cbor::{ensure, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
+use crate::cbor::{encode, ensure, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
+use crate::record;
 use crate::{sha256::hash, u256};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -49,9 +50,13 @@ pub fn plan_id(plan_cbor: &[u8], own_hash: &Id) -> Id {
 pub fn genesis_id(log: &Id, domain: &str) -> Id {
     Preimage::new("chronolog-ledger/genesis/v1").raw(log).framed(domain).hash()
 }
-/// The thing that begins with ask `index` of a transition.
-pub fn thing_id(tx: &Id, index: u32) -> Id {
-    Preimage::new("chronolog-ledger/thing/v1").raw(tx).index(index).hash()
+record! {
+    /// All that an account with a program begins with: the program, a salt that sets two equal ones apart, and what the program is told then (Spec 28 §13.4).
+    First { salt: Id = "salt", input: Rc<[u8]> = "input", program: Id = "program", }
+}
+/// What an account with a program is called, by all that it begins with. So its id is known before it begins, and whoever begins it can choose nothing in it.
+pub fn account_id(first: &First) -> Id {
+    prefixed("chronolog-ledger/account", &encode(first))
 }
 /// The row that take `index` of a transition lays.
 pub fn row_id(tx: &Id, index: u32) -> Id {

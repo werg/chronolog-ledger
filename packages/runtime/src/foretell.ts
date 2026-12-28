@@ -58,12 +58,12 @@ export async function compare(was: Tried, then: () => Promise<Tried>): Promise<F
   return { kind: was.found.length === is.found.length && was.found.every((x, i) => x === is.found[i]) ? 'same' : 'other' }
 }
 
-/** What it comes to there: the balances of everybody whose account it uses in every asset it speaks of, the rows it lays or takes from, and the state of the things it asks. */
+/** What it comes to there: the balances of everybody whose account it uses in every asset it speaks of, the rows it lays or takes from, and the state of the accounts it asks. */
 async function tried(session: LogSession, domain: string, at: DomainCandidate, { deal }: SignedEntry, { payload, content }: LedgerEntry, authorTimeMs: number): Promise<Tried> {
   const book = bookOf(domain), done = await at.simulate([{ topic: book, command: TRANSITION, input: payload }], { authorTimeMs, content }), [outcome] = done.outcomes
   if (outcome?.status !== 'accepted') return { code: outcome?.reason ?? 'refused', found: [] }
   const uses = (await session.boundOf(book, payload))?.topics ?? []
-  const ids = (kind: 'account' | 'row' | 'thing') => uses.flatMap(({ name }) => { const [is, id, ...more] = name.slice(book.length + 1).split('/'); return is === kind && id && !more.length ? [fromHex(id)] : [] })
+  const ids = (kind: 'account' | 'row' | 'state') => uses.flatMap(({ name }) => { const [is, id, ...more] = name.slice(book.length + 1).split('/'); return is === kind && id && !more.length ? [fromHex(id)] : [] })
   const laid = await askAt(at, book, ids('row').map(rowId => ({ kind: 'row' as const, rowId })))
   const assets = new Map([
     ...deal.rows.flatMap(r => (r.kind === 'row' ? [] : [r.resourceId])), ...laid.flatMap(row => (row ? [row.resourceId] : [])), ...deal.wants.map(w => w.of), ...deal.definitions.map(assetId),
@@ -71,8 +71,8 @@ async function tried(session: LogSession, domain: string, at: DomainCandidate, {
   const questions: BookQuestion[] = [
     ...ids('account').flatMap(owner => [...assets.values()].map(resourceId => ({ kind: 'balance' as const, owner, resourceId }))), ...ids('row').map(rowId => ({ kind: 'row' as const, rowId })),
   ]
-  // Only a thing's own program can read its state, so that is compared by its root
-  return { code: ACCEPTED, found: [...(await askAt(done, book, questions)).map(said), ...ids('thing').map(id => said(done.topicState(topicIn(book, topic('thing', id)))))] }
+  // Only an account's own program can read its state, so that is compared by its root
+  return { code: ACCEPTED, found: [...(await askAt(done, book, questions)).map(said), ...ids('state').map(id => said(done.topicState(topicIn(book, topic('state', id)))))] }
 }
 const said = (value: unknown): string => JSON.stringify(value, (_, x: unknown) => (typeof x === 'bigint' ? `${x}n` : x instanceof Uint8Array ? toHex(x) : x)) ?? ''
 const askAt = async <const Q extends readonly BookQuestion[]>(at: Pick<DomainCandidate, 'query'>, book: string, questions: Q) =>

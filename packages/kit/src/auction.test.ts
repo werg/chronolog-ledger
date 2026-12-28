@@ -37,16 +37,16 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
         { owner: dave.principalId, resourceId: usd.resourceId, amount: 1_000n },
       ],
     })
-    const [thing] = ledger.apply(newSolverAuction(auctionProg.id, seller.principalId))
-    return { ledger, tok, usd, at: { thing: thing!, program: auctionProg.id } }
+    const [made] = ledger.apply(newSolverAuction(auctionProg.id, seller.principalId))
+    return { ledger, tok, usd, auction: { at: made!, program: auctionProg.id } }
   }
 
   function runBatchScenario(commitOrder: readonly (readonly [ReturnType<typeof testSigner>, bigint, bigint, bigint, Uint8Array])[]) {
-    const { ledger, tok, usd, at } = setupLedger()
+    const { ledger, tok, usd, auction } = setupLedger()
     const roundId = sha256(utf8('round-uniform-1'))
     ledger.now = 1_000n
 
-    ledger.apply(openAuctionRound(at, {
+    ledger.apply(openAuctionRound(auction, {
       roundId,
       seller: seller.principalId,
       sellAsset: tok.resourceId,
@@ -58,14 +58,14 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       forfeit: FORFEIT,
     }))
     expect(ledger.balance(seller, tok)).toBe(900n)
-    expect(ledger.balance(at.thing, tok)).toBe(100n)
+    expect(ledger.balance(auction.at, tok)).toBe(100n)
 
     // Phase 1: Commit bids in the specified order
     for (const [bidder, maxPriceNum, quantity, deposit, salt] of commitOrder) {
-      ledger.apply(commitAuctionBid(at, {
+      ledger.apply(commitAuctionBid(auction, {
         roundId,
         bidder: bidder.principalId,
-        round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
+        round: AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!),
         bid: { maxPriceNum, quantity, salt },
         deposit,
       }))
@@ -74,7 +74,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     // Phase 2: Reveal bids in reverse of commit order
     ledger.now = 6_000n
     for (const [bidder, maxPriceNum, quantity, , salt] of [...commitOrder].reverse()) {
-      ledger.apply(revealAuctionBid(at, {
+      ledger.apply(revealAuctionBid(auction, {
         roundId,
         bidder: bidder.principalId,
         maxPriceNum,
@@ -85,10 +85,10 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
 
     // Phase 3: Permissionless uniform clearing at revealEndMs
     ledger.now = 10_000n
-    const roundBefore = AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
-    ledger.apply(clearAuctionRound(at, roundId, roundBefore, dave.principalId))
+    const roundBefore = AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!)
+    ledger.apply(clearAuctionRound(auction, roundId, roundBefore, dave.principalId))
 
-    const roundAfter = AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
+    const roundAfter = AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!)
     return {
       clearingPrice: roundAfter.clearingPrice,
       cleared: roundAfter.cleared,
@@ -100,8 +100,8 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       bobUsd: ledger.balance(bob, usd),
       carolTok: ledger.balance(carol, tok),
       carolUsd: ledger.balance(carol, usd),
-      contractTok: ledger.balance(at.thing, tok),
-      contractUsd: ledger.balance(at.thing, usd),
+      contractTok: ledger.balance(auction.at, tok),
+      contractUsd: ledger.balance(auction.at, usd),
     }
   }
 
@@ -142,11 +142,11 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
   })
 
   it('refuses invalid reveals, keeps the forfeit of whoever opens nothing, and clears once', () => {
-    const { ledger, tok, usd, at } = setupLedger()
+    const { ledger, tok, usd, auction } = setupLedger()
     const roundId = sha256(utf8('round-edge-cases'))
     ledger.now = 1_000n
 
-    ledger.apply(openAuctionRound(at, {
+    ledger.apply(openAuctionRound(auction, {
       roundId,
       seller: seller.principalId,
       sellAsset: tok.resourceId,
@@ -163,18 +163,18 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     const saltCarol = sha256(utf8('salt-c'))
 
     // Alice commits valid bid for 30 TOK @ 3.0 USD (cost 90, deposits 100)
-    ledger.apply(commitAuctionBid(at, {
+    ledger.apply(commitAuctionBid(auction, {
       roundId,
       bidder: alice.principalId,
-      round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
+      round: AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!),
       bid: { maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 30n, salt: saltAlice },
       deposit: 100n,
     }))
     // Bob commits a bid that costs 100 with a deposit of 50. The kit doesn't make one, so what it makes for 100 is changed
-    const short = (deposit: bigint) => commitAuctionBid(at, {
+    const short = (deposit: bigint) => commitAuctionBid(auction, {
       roundId,
       bidder: bob.principalId,
-      round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
+      round: AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!),
       bid: { maxPriceNum: 2n * AUCTION_PRICE_SCALE, quantity: 50n, salt: saltBob },
       deposit,
     })
@@ -182,16 +182,16 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     const whole = short(100n), [asks] = whole.asks!, wish = SolverAuctionWish.decode(asks!.input as Uint8Array)
     ledger.apply({ asks: [{ ...asks!, input: SolverAuctionWish.encode({ ...wish, deposit: 50n } as SolverAuctionWish) }], takes: [{ ...whole.takes![0]!, amount: 50n }] })
     // Carol commits and never reveals 
-    ledger.apply(commitAuctionBid(at, {
+    ledger.apply(commitAuctionBid(auction, {
       roundId,
       bidder: carol.principalId,
-      round: AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!),
+      round: AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!),
       bid: { maxPriceNum: 2n * AUCTION_PRICE_SCALE, quantity: 20n, salt: saltCarol },
       deposit: 75n,
     }))
 
     // Cannot reveal during commit phase
-    expect(ledger.outcome(revealAuctionBid(at, {
+    expect(ledger.outcome(revealAuctionBid(auction, {
       roundId,
       bidder: alice.principalId,
       maxPriceNum: 3n * AUCTION_PRICE_SCALE,
@@ -201,7 +201,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
 
     ledger.now = 6_000n
     // Wrong salt is refused (BAD_COMMITMENT = 9)
-    expect(ledger.outcome(revealAuctionBid(at, {
+    expect(ledger.outcome(revealAuctionBid(auction, {
       roundId,
       bidder: alice.principalId,
       maxPriceNum: 3n * AUCTION_PRICE_SCALE,
@@ -210,7 +210,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     }))).toBe('no:9')
 
     // Bob's deposit is insufficient for revealed price * qty (INSUFFICIENT_DEPOSIT = 10)
-    expect(ledger.outcome(revealAuctionBid(at, {
+    expect(ledger.outcome(revealAuctionBid(auction, {
       roundId,
       bidder: bob.principalId,
       maxPriceNum: 2n * AUCTION_PRICE_SCALE,
@@ -219,7 +219,7 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     }))).toBe('no:10')
 
     // Alice reveals validly
-    ledger.apply(revealAuctionBid(at, {
+    ledger.apply(revealAuctionBid(auction, {
       roundId,
       bidder: alice.principalId,
       maxPriceNum: 3n * AUCTION_PRICE_SCALE,
@@ -227,13 +227,13 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
       salt: saltAlice,
     }))
     // Whoever has no bid in the round has nothing to reveal (NO_BID = 14)
-    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: dave.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 1n, salt: saltAlice }))).toBe('no:14')
+    expect(ledger.outcome(revealAuctionBid(auction, { roundId, bidder: dave.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 1n, salt: saltAlice }))).toBe('no:14')
 
     ledger.now = 10_000n
-    const roundBefore = AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
+    const roundBefore = AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!)
     // Anybody may clear it, and nothing that this pays out is a price: not the seller's proceeds, not what was bought, not a deposit that goes back
-    for (const [who, asset] of [[seller, usd], [alice, tok], [alice, usd]] as const) expect(asAPrice(ledger, clearAuctionRound(at, roundId, roundBefore, dave.principalId), who, asset.resourceId)).toEqual(['accepted', 'row:underpaid'])
-    ledger.apply(clearAuctionRound(at, roundId, roundBefore, seller.principalId))
+    for (const [who, asset] of [[seller, usd], [alice, tok], [alice, usd]] as const) expect(asAPrice(ledger, clearAuctionRound(auction, roundId, roundBefore, dave.principalId), who, asset.resourceId)).toEqual(['accepted', 'row:underpaid'])
+    ledger.apply(clearAuctionRound(auction, roundId, roundBefore, seller.principalId))
     expect(ledger.balance(alice, tok)).toBe(30n)
     expect(ledger.balance(alice, usd)).toBe(910n)
     expect(ledger.balance(bob, tok)).toBe(0n)
@@ -241,9 +241,9 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
     expect(ledger.balance(carol, usd)).toBe(1_000n - FORFEIT)
     expect(ledger.balance(seller, tok)).toBe(970n)
     expect(ledger.balance(seller, usd)).toBe(90n + 2n * FORFEIT)
-    expect(ledger.balance(at.thing, tok)).toBe(0n)
-    expect(ledger.balance(at.thing, usd)).toBe(0n)
-    expect(ledger.outcome(clearAuctionRound(at, roundId, roundBefore, seller.principalId))).toBe('no:12')
+    expect(ledger.balance(auction.at, tok)).toBe(0n)
+    expect(ledger.balance(auction.at, usd)).toBe(0n)
+    expect(ledger.outcome(clearAuctionRound(auction, roundId, roundBefore, seller.principalId))).toBe('no:12')
   })
 
   it('sells nothing below the reserve, and a larger deposit takes the smallest one\'s place in a full round', () => {
@@ -258,17 +258,17 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
         ...[alice, ...crowd].map(p => ({ owner: p.principalId, resourceId: usd.resourceId, amount: 1_000n })),
       ],
     })
-    const [thing] = ledger.apply(newSolverAuction(auctionProg.id, seller.principalId))
-    const at = { thing: thing!, program: auctionProg.id }
+    const [made] = ledger.apply(newSolverAuction(auctionProg.id, seller.principalId))
+    const auction = { at: made!, program: auctionProg.id }
     const roundId = sha256(utf8('crowded'))
-    const round = () => AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
+    const round = () => AuctionRound.decode(ledger.state.said(auction.at, auctionRoundKey(roundId))!)
     const salt = sha256(utf8('salt'))
     // The kit makes no bid below the seller's least price, so those who crowd the round tell it that there is none
-    const bid = (who: typeof alice, price: bigint, deposit: bigint, reservePrice = 0n) => commitAuctionBid(at, {
+    const bid = (who: typeof alice, price: bigint, deposit: bigint, reservePrice = 0n) => commitAuctionBid(auction, {
       roundId, round: { ...round(), reservePrice }, bidder: who.principalId, deposit, bid: { maxPriceNum: price, quantity: 100n, salt },
     })
     ledger.now = 1_000n
-    ledger.apply(openAuctionRound(at, {
+    ledger.apply(openAuctionRound(auction, {
       roundId, seller: seller.principalId, sellAsset: tok.resourceId, payAsset: usd.resourceId, supply: 100n, commitEndMs: 5_000n, revealEndMs: 9_000n,
       reservePrice: 2n * AUCTION_PRICE_SCALE,
       forfeit: 0n,
@@ -282,12 +282,12 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
 
     ledger.now = 6_000n
     // One unit of money for the whole lot was the point of crowding the round (BELOW_RESERVE = 13)
-    expect(ledger.outcome(revealAuctionBid(at, { roundId, bidder: crowd[1]!.principalId, maxPriceNum: 1n, quantity: 100n, salt }))).toBe('no:13')
-    ledger.apply(revealAuctionBid(at, { roundId, bidder: alice.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 100n, salt }))
+    expect(ledger.outcome(revealAuctionBid(auction, { roundId, bidder: crowd[1]!.principalId, maxPriceNum: 1n, quantity: 100n, salt }))).toBe('no:13')
+    ledger.apply(revealAuctionBid(auction, { roundId, bidder: alice.principalId, maxPriceNum: 3n * AUCTION_PRICE_SCALE, quantity: 100n, salt }))
     ledger.now = 9_000n
-    ledger.apply(clearAuctionRound(at, roundId, round(), alice.principalId))
+    ledger.apply(clearAuctionRound(auction, roundId, round(), alice.principalId))
     expect([ledger.balance(alice, tok), ledger.balance(seller, usd)]).toEqual([100n, 300n])
     expect(crowd.map(who => ledger.balance(who, usd))).toEqual(crowd.map(() => 1_000n))
-    expect([ledger.balance(at.thing, tok), ledger.balance(at.thing, usd)]).toEqual([0n, 0n])
+    expect([ledger.balance(auction.at, tok), ledger.balance(auction.at, usd)]).toEqual([0n, 0n])
   })
 })

@@ -35,7 +35,7 @@ structure State where
   /-- I own the purse. -/
   owner : Bool
   agentName : String
-  thing : ByteArray
+  account : ByteArray
   program : ByteArray
   /-- What the program needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
   work : Nat
@@ -88,9 +88,9 @@ def State.with_ (s : State) (each period : Nat) : Limits := { s.limits with maxP
 
 /-- What the owner says to the purse. It says so itself, so the entry counts once there, whichever of its owners sent it. -/
 def ownerSays (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) : Deal :=
-  { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.thing, once⟩, signers := [s.meKey],
-    sources := if paid then [.balance (s.thing, s.asset)] else [],
-    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := s.work + input.size,
+  { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.account, once⟩, signers := [s.meKey],
+    sources := if paid then [.balance (s.account, s.asset)] else [],
+    asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.work + input.size,
                pays := if paid then [⟨s.asset, some s.meKey⟩] else [] }] }
 
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
@@ -99,8 +99,8 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       (encodeWish "fund" [("amount", amountBytes much)]).map fun input =>
         { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
           -- The purse counts it in: what it then holds has to be there, so its row is named too
-          sources := [.balance (s.meKey, s.asset), .balance (s.thing, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none, false⟩],
-          asks := [{ thing := some s.thing, program := s.program, input := input, fuel := s.work + input.size }] }
+          sources := [.balance (s.meKey, s.asset), .balance (s.account, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.account, none, false⟩],
+          asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.work + input.size }] }
     else none
   -- More than the program can count is no limit that it takes
   | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("constitution", encodeLimits (s.with_ each period))]).map (ownerSays s once · false) else none

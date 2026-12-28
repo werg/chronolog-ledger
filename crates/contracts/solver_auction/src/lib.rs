@@ -44,7 +44,6 @@ record! {
 }
 
 choice! { Wish {
-    Begin = "begin" {},
     OpenRound = "openRound" {
         seller: Id = "seller",
         supply: u64 = "supply",
@@ -87,18 +86,18 @@ fn running(state: &State, id: &Id) -> Result<(Vec<u8>, Round), No> {
     Ok((key, round))
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(400, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(400, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+/// It keeps nothing of its own to begin with: whoever sells opens a round.
+fn begin(first: &[u8], _: &Question, _: &Mine, _: &mut State) -> Result<Word, No> {
+    if first.is_empty() { Ok(yes()) } else { Err(MALFORMED) }
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let mut said = yes();
     match wish {
-        Wish::Begin {} => {
-            if state.has(b"init") { return Err(MALFORMED); }
-            state.set(b"init", &true)?;
-        }
         Wish::OpenRound { seller, supply, forfeit, round_id, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price } => {
             if !q.speaks(&seller, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             if supply == 0 || !forfeit.is_u128() || sell_asset == pay_asset || q.at_ms >= commit_end_ms || commit_end_ms >= reveal_end_ms {

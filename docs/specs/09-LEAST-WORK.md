@@ -148,7 +148,7 @@ Whoever decides can never forge a payment, since they have no payer's key.
 
 1. check its signature, on another thread;
 2. look at the settled state: does the account exist, was this payment not made yet, has it not run out;
-3. set the amount aside: settled balance, less what is already set aside, covers it. For a row that was laid, or a thing's state: it is as it was, and nobody else set it aside.
+3. set the amount aside: settled balance, less what is already set aside, covers it. For a row that was laid, or a contract's state: it is as it was, and nobody else set it aside.
 
 That takes microseconds beside the signature, and changes no state. A contract's program can run here against the settled state, as a forecast.
 
@@ -284,7 +284,7 @@ Today is one member of four at 3 payments a second, batches of 1.8, 167–174 ms
 | Step | Today | Then | What must be built |
 | :-- | --: | --: | :-- |
 | Run the payment | 80–85 ms, 1.9–2.1 folds | 0.1–0.2 ms, one | The kernel in Rust. Folding only what is ordered. States kept as roots |
-| Set the amount aside | – (part of the fold) | about 0.01 ms | Holds beside the settled state, for accounts, rows and things |
+| Set the amount aside | – (part of the fold) | about 0.01 ms | Holds beside the settled state, for accounts, rows and contracts' states |
 | Make signatures | 12–14 ms, 1.8–2.0 | 2.4 ms, 1.3 | Closings and the carrier's signature go. Native signing in Node |
 | Check signatures | 6–7 ms, 7.4–7.5 | 2.0 ms, 4.8 | The same, results kept by entry, a pool of threads |
 | Take in others' closings | 9–10 ms | 0 | The authority in the sequence |

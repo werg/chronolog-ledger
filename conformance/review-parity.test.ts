@@ -15,9 +15,9 @@ interface Seen { readonly entry: Signable; readonly rows: ReadonlyMap<string, La
 /** Some 60 deals of three people, an account of two of them and one of the third's. */
 function world(seed: number) {
   const r = random(seed), l = new TestLedger(people, { assets, accounts: people.flatMap(p => assets.map(a => ({ owner: p.principalId, resourceId: a.resourceId, amount: 1_000n }))) })
-  const open = (...who: Uint8Array[]) => ({ thing: l.apply({ asks: [newAccount(account.id, rules(group(1, ...who)))], signers: [who[0]!] })[0]!, program: account.id, who })
-  const accounts = [open(mallory, alice), open(bob)], everybody = [...people.map(p => p.principalId), ...accounts.map(a => a.thing)]
-  for (const a of accounts) l.apply({ takes: assets.flatMap(x => pay({ from: a.who[0]!, to: a.thing, resourceId: x.resourceId, amount: 300n }).takes!) })
+  const open = (...who: Uint8Array[]) => ({ at: l.apply({ asks: [newAccount(account.id, rules(group(1, ...who)))], signers: [who[0]!] })[0]!, program: account.id, who })
+  const accounts = [open(mallory, alice), open(bob)], everybody = [...people.map(p => p.principalId), ...accounts.map(a => a.at)]
+  for (const a of accounts) l.apply({ takes: assets.flatMap(x => pay({ from: a.who[0]!, to: a.at, resourceId: x.resourceId, amount: 300n }).takes!) })
   const lying = new Set<string>(), seen: Seen[] = [], counts = { accepted: 0, hiddenBefore: 0, lent: 0 }
   for (let i = 0; i < 120; i++) {
     const takes: Taking[] = [], sum = () => ({ resourceId: r.pick(assets).resourceId, amount: BigInt(1 + r.below(20)) })
@@ -47,7 +47,7 @@ function world(seed: number) {
     for (const x of review.lines) if (x.to && ownerOf(x) && !equalBytes(ownerOf(x)!, x.to)) {
       const mine = reviewIntent(entry, ownerOf(x)!, { row: id => rows.get(toHex(id)), isAccount: () => true })
       expect(mine.pays.some(p => equalBytes(p.to, x.to!) && equalBytes(p.resourceId, x.resourceId) && p.amount === x.amount)).toBe(true)
-      if (asked.some(a => equalBytes(a.thing!, x.to!))) counts.hiddenBefore++
+      if (asked.some(a => equalBytes(a.at, x.to!))) counts.hiddenBefore++
       if (x.laid) counts.lent++
     }
     for (const id of [...lying]) if (!done.state.lying(fromHex(id))) lying.delete(id)

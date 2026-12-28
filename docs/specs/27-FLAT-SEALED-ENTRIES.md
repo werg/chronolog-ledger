@@ -28,15 +28,15 @@ Two contracts do this (Spec 26 §3 and §4). Offers come in as hashes until a ti
 
 | What the draft had | Where it is |
 | --- | --- |
-| A window with two times | The round or job, a thing with its own times |
+| A window with two times | The round or job, a contract with its own times |
 | `revealBond`, and slashing after the deadline | `forfeit` in the auction, `leastBond` in a job, handed out when it is cleared or ended |
 | Execution in an order that nobody can influence | `auction::clear_uniform_batch` and `offers::place`, both proved |
-| A window over several topics | Not needed: all that is decided together is one thing, which lies in one topic |
+| A window over several topics | Not needed: all that is decided together is one contract, which lies in one topic |
 | No reveal before the window has closed on every member's side | Whoever reveals waits until the first time is final (Spec 26 §3.2) |
 
 ### 2.2 Open: one step instead of two
 
-Whoever seals an offer has to come back and open it. With a key that comes out by itself once the time is final they wouldn't. The members would have to hold it in parts, give out their part only when everything dated before the end is final in the topic of the thing, and make a new one for each window. Otherwise somebody who sees an offer early could date their own back to before it.
+Whoever seals an offer has to come back and open it. With a key that comes out by itself once the time is final they wouldn't. The members would have to hold it in parts, give out their part only when everything dated before the end is final in the contract's topic, and make a new one for each window. Otherwise somebody who sees an offer early could date their own back to before it.
 
 An ordering committee has such a key (Spec 10), since a batch it has signed can't get another entry. Members who order by written time have none, and there is no split key for ML-KEM-768 in Chronolog yet. It would be built there. Until then the two steps are what there is.
 

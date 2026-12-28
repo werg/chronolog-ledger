@@ -1,11 +1,11 @@
 import { BookInput, Carried, carriedHash, Claim, codec, compareBytes, concatBytes, Evidence, fromPathSteps, stateRowOf, StepInput, toHex, utf8, type Of, type ShownPart, type StateKey } from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
 import { accountOf } from './accounts.js'
-import { bookInput, type Asking, type IntentPlan, type Party, type SignedEntry, type Thing } from './intent.js'
+import { newContract, bookInput, type Asking, type IntentPlan, type Party, type SignedEntry, type Contract } from './intent.js'
 
 /**
  * What another ledger did, checked here step by step (`crates/contracts/watch`, Spec 07), so that a vault needn't take its signers' word: it goes by the state
- * that stands here (`Word` of kind `thing`). Whoever posts a state says which steps lead there, with Chronolog's `shown` vouching that the source signed that root.
+ * that stands here (`Word` of kind `account`). Whoever posts a state says which steps lead there, with Chronolog's `shown` vouching that the source signed that root.
  * Others ask, and this ledger itself runs what is shown for an answer. A question that nobody answers in time strikes the post, and one with no open question once
  * its time is up stands.
  *
@@ -39,8 +39,9 @@ export type Asks = Of<typeof Asks>
 export const Asked = record({ by: id, asks: Asks, atMs: u64, name: id, post: id })
 export type Asked = Of<typeof Asked>
 const at = { name: id, question: id }
+const WatchOpening = record({ terms: WatchTerms, start: Tip })
 const WatchWish = choice({
-  begin: { terms: WatchTerms, start: Tip }, post: { name: id, after: nullable(id), claim: Claim, poster: id }, ask: { name: id, asker: id, wants: Asks, question: id },
+  post: { name: id, after: nullable(id), claim: Claim, poster: id }, ask: { name: id, asker: id, wants: Asks, question: id },
   answer: { ...at, signers: list(id) }, strike: at, over: at, stand: { name: id }, withdraw: { name: id }, request: { input: id, signers: list(id) },
 })
 export const WATCH_KEY = utf8('watch')
@@ -53,15 +54,15 @@ export const leastWait = (t: WatchTerms): bigint => t.includeMs + 2n * (t.askMs 
 
 /** `start`: a state of the other ledger that everybody can work out, such as its first. */
 export const newWatch = (program: Uint8Array, terms: WatchTerms, start: Omit<Tip, 'post'>): Asking =>
-  ({ thing: null, program, input: WatchWish.encode({ kind: 'begin', terms, start: { ...start, post: new Uint8Array(32) } }) })
-const ask = (on: Thing, wish: Of<typeof WatchWish>, more: Partial<Asking> = {}): Asking => ({ ...on, input: WatchWish.encode(wish), ...more })
-const putUp = (on: Thing, w: WatchBook, by: Party, amount: bigint) => amount ? [{ from: { owner: accountOf(by), resourceId: w.terms.asset }, amount, to: on.thing, by }] : []
+  newContract(program, WatchOpening.encode({ terms, start: { ...start, post: new Uint8Array(32) } }))
+const ask = (on: Contract, wish: Of<typeof WatchWish>, more: Partial<Asking> = {}): Asking => ({ ...on, input: WatchWish.encode(wish), ...more })
+const putUp = (on: Contract, w: WatchBook, by: Party, amount: bigint) => amount ? [{ from: { owner: accountOf(by), resourceId: w.terms.asset }, amount, to: on.at, by }] : []
 /** Where it pays out what was put up: to these, and what is lost to nobody. */
-const settling = (on: Thing, w: WatchBook, who: readonly Uint8Array[]): Partial<Asking> => w.terms.bond + w.terms.fee === 0n ? {}
-  : { rows: [{ owner: on.thing, resourceId: w.terms.asset }, { supply: w.terms.asset }], pays: who.map(to => ({ of: w.terms.asset, to })) }
+const settling = (on: Contract, w: WatchBook, who: readonly Uint8Array[]): Partial<Asking> => w.terms.bond + w.terms.fee === 0n ? {}
+  : { rows: [{ owner: on.at, resourceId: w.terms.asset }, { supply: w.terms.asset }], pays: who.map(to => ({ of: w.terms.asset, to })) }
 
 /** Post a state that its source vouched for via Chronolog `shown`. `claim` comes from the ledger's history (`History.claim`); `after`: the name of a post it goes on from that hasn't stood yet. */
-export function post(on: Thing, w: WatchBook, p: { readonly name: Uint8Array; readonly claim: Claim; readonly by: Party; readonly after?: Uint8Array; readonly shown?: ShownPart }): IntentPlan {
+export function post(on: Contract, w: WatchBook, p: { readonly name: Uint8Array; readonly claim: Claim; readonly by: Party; readonly after?: Uint8Array; readonly shown?: ShownPart }): IntentPlan {
   const { claim, after = null } = p, { bond } = w.terms
   return {
     asks: [ask(on, { kind: 'post', name: p.name, after, claim, poster: accountOf(p.by) })],
@@ -70,17 +71,17 @@ export function post(on: Thing, w: WatchBook, p: { readonly name: Uint8Array; re
   }
 }
 /** Ask about a post. `gate`: who speaks for that, where there is one. */
-export function askAbout(on: Thing, w: WatchBook, q: { readonly name: Uint8Array; readonly question: Uint8Array; readonly wants: Asks; readonly by: Party; readonly gate?: Speaking }): IntentPlan {
+export function askAbout(on: Contract, w: WatchBook, q: { readonly name: Uint8Array; readonly question: Uint8Array; readonly wants: Asks; readonly by: Party; readonly gate?: Speaking }): IntentPlan {
   return { asks: [ask(on, { kind: 'ask', name: q.name, asker: accountOf(q.by), wants: q.wants, question: q.question }, { signers: q.gate?.signers ?? [], after: q.gate?.accounts ?? [] })],
     takes: putUp(on, w, q.by, 2n * w.terms.fee), signers: q.by instanceof Uint8Array ? [q.by] : [] }
 }
 interface Of2 { readonly name: Uint8Array; readonly post: Posted; readonly question: Uint8Array; readonly asked: Asked }
 /** Answer with what the history shows (`showStep`, `showData`, `showRefused`), or null where all steps were shown before. Anybody may; the fee is the poster's. */
-export const answerQuestion = (on: Thing, w: WatchBook, q: Of2, shown: Evidence | null): IntentPlan => {
+export const answerQuestion = (on: Contract, w: WatchBook, q: Of2, shown: Evidence | null): IntentPlan => {
   const { signers, content, reads } = shown ? judged(shown) : { signers: [], content: [], reads: [] }
   return { asks: [ask(on, { kind: 'answer', name: q.name, signers, question: q.question }, { ...settling(on, w, [q.post.by, q.asked.by]), brings: shown && Evidence.encode(shown), content, reads })] }
 }
-/** Whose signatures the step rests on, which home looks at itself, the programs that it runs, and the rows of things here that it went by. */
+/** Whose signatures the step rests on, which home looks at itself, the programs that it runs, and the rows of accounts here that it went by. */
 function judged(shown: Evidence): { readonly signers: Uint8Array[]; readonly content: readonly Uint8Array[]; readonly reads: readonly StateKey[] } {
   if (shown.kind === 'data') return { signers: [], content: [], reads: [] }
   const step = shown.kind === 'step' ? StepInput.decode(shown.input) : { ...Carried.decode(shown.carried), content: shown.content, shown: [] }
@@ -89,19 +90,19 @@ function judged(shown: Evidence): { readonly signers: Uint8Array[]; readonly con
 }
 /** All whose signatures the money book looks at for this. */
 function signersOf(input: Uint8Array): Uint8Array[] {
-  const { deal, statements, things } = BookInput.decode(input), all = [...deal.signers, ...statements.flatMap(s => s.core.signers), ...things.flatMap(t => t.signers)]
+  const { deal, statements, needs } = BookInput.decode(input), all = [...deal.signers, ...statements.flatMap(s => s.core.signers), ...needs.flatMap(t => t.signers)]
   return [...new Map(all.map(s => [toHex(s), s])).values()].sort(compareBytes)
 }
 /** Strike a post by a question that nobody answered in time. Anybody may; half of what was put up for it goes to whoever asked. */
-export const strike = (on: Thing, w: WatchBook, q: Of2): IntentPlan =>
+export const strike = (on: Contract, w: WatchBook, q: Of2): IntentPlan =>
   ({ asks: [ask(on, { kind: 'strike', name: q.name, question: q.question }, settling(on, w, [q.asked.by]))] })
 /** Give back what was put up for a question whose post fell by another. */
-export const closeQuestion = (on: Thing, w: WatchBook, question: Uint8Array, asked: Asked): IntentPlan =>
+export const closeQuestion = (on: Contract, w: WatchBook, question: Uint8Array, asked: Asked): IntentPlan =>
   ({ asks: [ask(on, { kind: 'over', name: asked.name, question }, settling(on, w, [asked.by]))] })
 /** Let a post stand whose time is up. Anybody may. */
-export const stand = (on: Thing, w: WatchBook, name: Uint8Array, p: Posted): IntentPlan => ({ asks: [ask(on, { kind: 'stand', name }, settling(on, w, [p.by]))] })
+export const stand = (on: Contract, w: WatchBook, name: Uint8Array, p: Posted): IntentPlan => ({ asks: [ask(on, { kind: 'stand', name }, settling(on, w, [p.by]))] })
 /** Take back a post about which nothing is open, on the word of whoever made it. */
-export const withdraw = (on: Thing, w: WatchBook, name: Uint8Array, p: Posted, by: Speaking): IntentPlan =>
+export const withdraw = (on: Contract, w: WatchBook, name: Uint8Array, p: Posted, by: Speaking): IntentPlan =>
   ({ asks: [ask(on, { kind: 'withdraw', name }, { ...settling(on, w, [p.by]), signers: by.signers ?? [], after: by.accounts ?? [] })] })
 /** What a signed entry of the other ledger is called where somebody asks here that it be carried out over there. */
 export const carried = (entry: SignedEntry): Uint8Array => Carried.encode({
@@ -111,5 +112,5 @@ export const carried = (entry: SignedEntry): Uint8Array => Carried.encode({
  * Ask here for that. A post made `includeMs` later can be asked what became of it (`omitted`), and falls if its state would still take it. That is a promise only for
  * what nobody but its signers can make refusable, such as leaving with their own, so it must have no time limits, and nothing in it that the rules over there decide.
  */
-export const request = (on: Thing, what: Uint8Array): IntentPlan =>
+export const request = (on: Contract, what: Uint8Array): IntentPlan =>
   ({ asks: [{ ...on, input: WatchWish.encode({ kind: 'request', input: carriedHash(what), signers: signersOf(Carried.decode(what).input) }), brings: what }] })

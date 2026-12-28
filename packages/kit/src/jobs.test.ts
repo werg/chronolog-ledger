@@ -11,10 +11,10 @@ const jobs = program('jobs'), account = program('account'), NOT_YOURS = 'no:3', 
 function start(keeper = K) {
   const l = new TestLedger([alice, bank, carol]), usd = l.asset(bank, 'usd')
   const s = new TestLedger([alice, bank, carol], { assets: [usd], accounts: [A, C].map(owner => ({ owner, resourceId: usd.resourceId, amount: 100n })) })
-  const [thing] = s.apply(newDesk(jobs.id, keeper)), desk = { thing: thing!, program: jobs.id }
+  const [made] = s.apply(newDesk(jobs.id, keeper)), desk = { at: made!, program: jobs.id }
   const held = { get: (id: string) => s.state.lying(fromHex(id)) ?? undefined }
-  const open = () => openJobs(new Map([1, 2, 3, 4].flatMap(n => { const row = s.state.said(thing!, openJobKey(name(n))); return row ? [[toHex(openJobKey(name(n))), row] as const] : [] })))
-  return { l: s, usd, desk, is: Desk.decode(s.state.said(thing!, DESK_KEY)!), open, held, $: (amount: bigint) => ({ resourceId: usd.resourceId, amount }) }
+  const open = () => openJobs(new Map([1, 2, 3, 4].flatMap(n => { const row = s.state.said(made!, openJobKey(name(n))); return row ? [[toHex(openJobKey(name(n))), row] as const] : [] })))
+  return { l: s, usd, desk, is: Desk.decode(s.state.said(made!, DESK_KEY)!), open, held, $: (amount: bigint) => ({ resourceId: usd.resourceId, amount }) }
 }
 
 it('keeps a job until its keeper says it is done, with the money that they get for it', () => {
@@ -53,12 +53,12 @@ it('says of nobody that they asked who did not, and takes each name once', () =>
   expect(() => jobsDone(desk, K, Array.from({ length: MAX_DONE + 1 }, (_, i) => name(i)))).toThrow(RangeError)
 })
 it('is asked by accounts, and kept by one', () => {
-  const l = start().l, [office] = l.apply({ asks: [newAccount(account.id, rules(group(2, K, C)))], signers: [K] }), at = { thing: office!, program: account.id }
-  const [thing] = l.apply(newDesk(jobs.id, office!)), desk = { thing: thing!, program: jobs.id }, is = Desk.decode(l.state.said(thing!, DESK_KEY)!)
-  const from = acting(at, { signers: [K, C] }), few = acting(at, { signers: [K] })
+  const l = start().l, [office] = l.apply({ asks: [newAccount(account.id, rules(group(2, K, C)))], signers: [K] }), clerks = { at: office!, program: account.id }
+  const [made] = l.apply(newDesk(jobs.id, office!)), desk = { at: made!, program: jobs.id }, is = Desk.decode(l.state.said(made!, DESK_KEY)!)
+  const from = acting(clerks, { signers: [K, C] }), few = acting(clerks, { signers: [K] })
   expect(l.outcome(orderJob(desk, is, { from: few, what, name: name(1) }))).not.toBe('accepted')
   l.apply(orderJob(desk, is, { from, what, name: name(1) }))
   expect(l.outcome(jobsDone(desk, few, [name(1)]))).not.toBe('accepted')
   l.apply(jobsDone(desk, from, [name(1)]))
-  expect(l.state.said(thing!, openJobKey(name(1)))).toBeNull()
+  expect(l.state.said(made!, openJobKey(name(1)))).toBeNull()
 })

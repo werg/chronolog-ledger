@@ -36,7 +36,7 @@ fn rules_write_in_their_own_tables_alone() {
     let own_bytes = encode(&own);
     let own_hash = sha256(&own_bytes);
     let d2 = deal(ALICE, 2);
-    let input = BookInput { own: Some(own_hash), deal: d2, brings: vec![], things: vec![], changes: vec![], statements: vec![], freeze_assets: vec![gold()] };
+    let input = BookInput { own: Some(own_hash), deal: d2, needs: vec![], brings: vec![], changes: vec![], statements: vec![], freeze_assets: vec![gold()] };
     let payload = encode(&Payload {
         own: Some(own_bytes.into()),
         book: Below { fuel: 5_000, input: encode(&input).into(), other: None },

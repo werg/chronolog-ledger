@@ -1,5 +1,5 @@
 /** A ledger for trying an app that pays (`buildTry`, `over`): the first of the two people has 50 points at the start. */
-import { contentRef, fromHex, principalId, thingId, toHex } from '@chronolog-ledger/core'
+import { contentRef, fromHex, principalId, toHex } from '@chronolog-ledger/core'
 import { asset, draw, group, idOf, newAccount, newAgent, newOnce, newPool, openPool, pay, rules as accountRules, signDrawn, type IntentPlan } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, ledgerSettings, LedgerSession } from '@chronolog-ledger/runtime/page'
 import { several } from '@chronolog/ui/device'
@@ -35,18 +35,18 @@ export const over = ({ rules, book, contract, passkey }: { readonly rules: Uint8
       const { issuerPrincipalId: issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } = stamps.definition
       await LedgerSession.on(app, { domain: SHOP }).bind({ rules, book }, { resources: [{ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }], accounts: [{ owner: who[0]!, resourceId: stamps.resourceId, amount: 900n }] })
     }
-    /** Entered by the device whose key signs it. The name it got. */
-    const does = async (plan: IntentPlan, key: Uint8Array): Promise<Uint8Array> => {
-      const terms = { ...await ledger.terms(), author: principalId(key) }, drawn = await draw(terms, { ...plan, once: { id: newOnce() } }, below => ledger.needs(below)), name = idOf(drawn)
-      await ledger.submit(signDrawn(terms, drawn, []), { commandId: toHex(drawn.deal.once.id), keys: [key], approved: name })
-      return name
+    /** Entered by the device whose key signs it. */
+    const does = async (plan: IntentPlan, key: Uint8Array): Promise<void> => {
+      const terms = { ...await ledger.terms(), author: principalId(key) }, drawn = await draw(terms, { ...plan, once: { id: newOnce() } }, below => ledger.needs(below))
+      await ledger.submit(signDrawn(terms, drawn, []), { commandId: toHex(drawn.deal.once.id), keys: [key], approved: idOf(drawn) })
     }
     const device = people[0]!.publicKey
     let poolAbout: PoolAbout | null = null
     if (isPool && contract) {
       const marketId = contentRef(contract)
-      const poolId = thingId(await does(newPool(marketId, who[0]!), device), 0), share = asset(ref, poolId, { name: 'pool-share', decimals: 2 })
-      await does(openPool({ thing: poolId, program: marketId }, share, who[0]!, [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }]), device)
+      const pool = newPool(marketId, who[0]!), poolId = pool.asks![0]!.at, share = asset(ref, poolId, { name: 'pool-share', decimals: 2 })
+      await does(pool, device)
+      await does(openPool({ at: poolId, program: marketId }, share, who[0]!, [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }]), device)
       poolAbout = {
         poolId, poolProgram: marketId,
         assetA: { name: 'points', asset: points.resourceId },
@@ -58,15 +58,16 @@ export const over = ({ rules, book, contract, passkey }: { readonly rules: Uint8
     let agentAbout: AgentAbout | null = null
     if (isAgent && contract) {
       const program = contentRef(contract), limits = { minRunwayReserve: 200n, maxPerTx: 500n, maxEpochDrawdown: 1000n, maxComputePerEpoch: 500n, epochMs: 86_400_000n, longestTaskMs: 604_800_000n }
-      const name = await does(newAgent(program, { owner: who[0]!, agent: who[1]!, asset: points.resourceId, computeProviders: [], verifiers: [], ...limits, initialFunding: { from: who[0]!, amount: 1000n } }), device)
-      agentAbout = { ...await about(), agentId: thingId(name, 0), agentProgram: program, name: 'Travel agent' }
+      const agent = newAgent(program, { owner: who[0]!, agent: who[1]!, asset: points.resourceId, computeProviders: [], verifiers: [], ...limits, initialFunding: { from: who[0]!, amount: 1000n } })
+      await does(agent, device)
+      agentAbout = { ...await about(), agentId: agent.asks![0]!.at, agentProgram: program, name: 'Travel agent' }
     }
     let sharedAbout: SharedAbout | null = null
     if (isShared && contract) {
       // Both of them have to agree
       const program = contentRef(contract), both = newAccount(program, accountRules(group(2, who[0]!, who[1]!)))
-      const name = await does(pay({ from: who[0]!, to: both, resourceId: points.resourceId, amount: 1000n }), device)
-      sharedAbout = { ...await about(), accountId: thingId(name, 0), accountProgram: program, name: 'Household' }
+      await does(pay({ from: who[0]!, to: both, resourceId: points.resourceId, amount: 1000n }), device)
+      sharedAbout = { ...await about(), accountId: both.at, accountProgram: program, name: 'Household' }
     }
     const used = async (key: Uint8Array): Promise<void> => {
       who[0] = principalId(key)

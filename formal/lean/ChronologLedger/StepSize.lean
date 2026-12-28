@@ -73,13 +73,13 @@ def stripBookPrefix (domainId : String) (path : List PathStep) : Option (List Pa
     if expected.isPrefixOf rest then some (rest.drop expected.length) else none
   | _ => some path
 
-/-- Whether a path leads to a contract state row under `book/thing/<64-hex>` (`crates/book/src/imports.rs::state_row_at`). -/
+/-- Whether a path leads to a contract state row under `book/state/<64-hex>` (`crates/book/src/imports.rs::state_row_at`). -/
 def isStatePath (domainId : String) (path : List PathStep) : Bool :=
   match stripBookPrefix domainId path with
-  | some [.text "thing", .text id, .text "", .bytes _] => isLowerHex64 id
+  | some [.text "state", .text id, .text "", .bytes _] => isLowerHex64 id
   | _ => false
 
-/-- Of its home it takes only contract state rows under `book/thing/<id>`, with what they say. -/
+/-- Of its home it takes only contract state rows under `book/state/<id>`, with what they say. -/
 def homeCanLook (h : Home) (shown : List ShownPart) : Prop :=
   ∀ p ∈ shown, h.isOf p.of_ = true → ∀ r ∈ p.rows, r.value.isSome ∧ isStatePath h.domainId r.path = true
 instance (h : Home) (shown : List ShownPart) : Decidable (homeCanLook h shown) := by unfold homeCanLook; infer_instance

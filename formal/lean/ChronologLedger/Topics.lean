@@ -7,12 +7,12 @@ import ChronologLedger.StateTreeLayout
 Every row lies in exactly one topic in the ledger's tree:
 - Layer 1 (`rules`): `frozen/<id>`
 - Layer 2 (`book`): `book/account/<id>`, `book/asset/<id>`, `book/row/<id>`, `book/supply/<id>`
-- Layer 3 (`contracts`): `book/thing/<id>` (each contract owns its own state topic)
+- Layer 3 (`contracts`): `book/state/<id>` (an account's program and what that keeps)
 -/
 
 namespace ChronologLedger
 
-/-- Topics of a ledger. `account` is of a person or a thing; `thing` is a contract's own topic. -/
+/-- Topics of a ledger. `account` is where money lies; `state` is what an account's program keeps. -/
 inductive Topic where
   | account (id : PrincipalId)
   | asset (id : ResourceId)
@@ -21,8 +21,8 @@ inductive Topic where
   /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
   | row (id : Digest32)
   | supply (id : ResourceId)
-  /-- A contract's own state topic (`book/thing/<id>`), owned by contracts. -/
-  | thing (id : PrincipalId)
+  /-- What an account's program keeps (`book/state/<id>`). -/
+  | state (id : PrincipalId)
   deriving DecidableEq
 
 /-- Full relative topic name below the ledger's domain topic (Spec 05 §1). -/
@@ -32,7 +32,7 @@ def Topic.name : Topic → String
   | .frozen id => "frozen/" ++ lowerHex id
   | .row id => "book/row/" ++ lowerHex id
   | .supply id => "book/supply/" ++ lowerHex id
-  | .thing id => "book/thing/" ++ lowerHex id
+  | .state id => "book/state/" ++ lowerHex id
 
 /-- Path segments below the domain topic. -/
 def Topic.segments : Topic → List String
@@ -41,7 +41,7 @@ def Topic.segments : Topic → List String
   | .frozen id => ["frozen", lowerHex id]
   | .row id => ["book", "row", lowerHex id]
   | .supply id => ["book", "supply", lowerHex id]
-  | .thing id => ["book", "thing", lowerHex id]
+  | .state id => ["book", "state", lowerHex id]
 
 inductive How where
   /-- The outcome may depend on what is there. -/
@@ -71,8 +71,6 @@ def programName (raw : ByteArray) : Digest32 := match storedHash raw with
 /-- How many takes a transition may have, and how many rows of each kind one ask may name. -/
 def maxTakes : Nat := 32
 def maxOfAsk : Nat := 16
-/-- The thing that ask `i` is for. One that begins here is called by the transaction and its place. -/
-def Ask.id (a : Ask) (tx : Digest32) (i : Nat) : PrincipalId := a.thing.getD (thingId tx i)
 /-- The number that the `j`th row which ask `i` lays has among all of the transaction: first come those of its signers. -/
 def laidPlace (i j : Nat) : Nat := maxTakes + maxOfAsk * i + j
 
@@ -89,7 +87,6 @@ def RowTake.landTopics (tx : Digest32) (t : RowTake × Nat) : List Topic :=
     | none => [.row (rowId tx t.2)]
   | none => match t.1.to_ with
     | .one p => [.account p]
-    | .ask i => [.account (thingId tx i)]
     | .supply _ => []
 /-- What a deal makes or destroys some of. -/
 def Deal.supplies (d : Deal) : List SupplyOf := d.sources.filterMap (·.supply?) ++ d.takes.filterMap (·.to_.supply?)
@@ -99,10 +96,10 @@ def looksFrozen (d : Deal) (o : Own) : List AccountKey :=
   (d.sources.filterMap (fun | .balance k => some k | _ => none) ++ o.holders).filter (canFreeze ·.2)
 def frozenTopic (k : AccountKey) : Topic := .frozen (frozenId k.1 k.2)
 
-/-- What a question to a thing touches: its own contract topic, cross-thing reads, accounts it may pay, and rows it may lay. -/
+/-- What a question to a contract touches: its own contract topic, reads of other states, accounts it may pay, and rows it may lay. -/
 def Ask.uses (tx : Digest32) (a : Ask × Nat) : Uses :=
-  let me := a.1.id tx a.2
-  [(.thing me, .write)] ++ a.1.reads.map (fun k => (.thing k.at_, .read)) ++
+  let me := a.1.at_
+  [(.state me, .write)] ++ a.1.reads.map (fun k => (.state k.at_, .read)) ++
   a.1.pays.map (fun p => (.account (p.to_.getD me), .add)) ++
   (List.range (min a.1.lays maxOfAsk)).map fun j => (.row (rowId tx (laidPlace a.2 j)), .add)
 
@@ -140,11 +137,11 @@ structure TopicUse where
 
 /-- All topics of an entry in the order of their names. Each layer comes after all that the one above it uses, as Chronolog's runner has it: first what the rules use, then what the book does,
 where an account that is asked comes after those that aren't, and what a contract itself has last. -/
-def toldUses (all : Uses) (d : Deal) (tx : Digest32) : List TopicUse :=
-  let asked := (d.asks.zipIdx.map fun (a, i) => lowerHex (a.id tx i)).eraseDups
+def toldUses (all : Uses) (d : Deal) : List TopicUse :=
+  let asked := (d.asks.map fun a => lowerHex a.at_).eraseDups
   let looked := (d.asks.flatMap (·.reads.map (·.at_))).map lowerHex
   let ofBook : Topic × How → Option Nat
-    | (.frozen _, _) | (.thing _, .write) => none
+    | (.frozen _, _) | (.state _, .write) => none
     | (.account id, .write) => some (if lowerHex id ∈ asked then (asked.filter (· < lowerHex id)).length + 2 else 1)
     | (_, .write) => some (asked.length + 2)
     | _ => some 1
@@ -155,7 +152,7 @@ def toldUses (all : Uses) (d : Deal) (tx : Digest32) : List TopicUse :=
       | .read, .asset _ => "fixed"
       | .read, _ => "read"
       | .write, .account id => if lowerHex id ∈ asked ++ looked then "write" else "spend"
-      | .write, .thing _ | .write, .frozen _ => "write"
+      | .write, .state _ | .write, .frozen _ => "write"
       | .write, _ => "spend"
     let turn := match t with
       | .frozen _ => 0

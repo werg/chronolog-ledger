@@ -58,7 +58,7 @@ structure State where
   domainId : String
   meKey : ByteArray
   accountName : String
-  thing : ByteArray
+  account : ByteArray
   program : ByteArray
   /-- What the program needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
   work : Nat
@@ -103,14 +103,14 @@ def State.fuel (s : State) (input : ByteArray) : Nat := s.work + input.size
 /-- The payment itself. `fuel`: as it stands in the plan if it waits already. -/
 def State.plan (s : State) (word : Option ByteArray) (fuel : Option Nat) (once : ByteArray) (to : ByteArray) (much : Nat) (signers : List PrincipalId) : Option Deal :=
   (encode (act word to much)).map fun input =>
-    { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.thing, once⟩, signers := signers,
-      sources := [.balance (s.thing, s.asset)],
-      asks := [{ thing := some s.thing, program := s.program, input := input, fuel := fuel.getD (s.fuel input),
+    { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.account, once⟩, signers := signers,
+      sources := [.balance (s.account, s.asset)],
+      asks := [{ at_ := s.account, program := s.program, input := some input, fuel := fuel.getD (s.fuel input),
                  pays := [⟨s.asset, some to⟩] }] }
 /-- What somebody says to the account about a plan that lies there. -/
 def State.tells (s : State) (once : Digest32) (input : ByteArray) : Deal :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-    asks := [{ thing := some s.thing, program := s.program, input := input, fuel := s.fuel input }] }
+    asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.fuel input }] }
 /-- They agree to this plan, and it waits. -/
 def State.says (s : State) (once : Digest32) (word : ByteArray) (fuel : Option Nat) (planOnce : ByteArray) (to : ByteArray) (much : Nat) : Option Deal :=
   (untilMinute planOnce).bind fun minute => (s.plan (some word) fuel planOnce to much []).bind fun p => (encode (encodeDealPlan p)).bind fun plan => (encode ({} : Own).encode).bind fun own => (encode (fields [("own", .bytes own), ("plan", .bytes plan)])).bind fun open_ =>
@@ -123,7 +123,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .takeBack id => (s.byId id).bind fun w => (encode (fields [("kind", .text "unsay"), ("word", .bytes w.word)])).map (s.tells once)
   | .putIn much => if h : much < 2^256 then
       some { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-             sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none, false⟩] }
+             sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.account, none, false⟩] }
     else none
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => encode (encodeDeal b)
 

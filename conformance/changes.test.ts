@@ -11,7 +11,7 @@ import { runs } from './runner.js'
  * programs. So here it stands below rules that hand down whatever a test likes (`crates/rules/writer`), and the book and Chronolog's runner have to hold them to what they may.
  */
 const CHEST = fixed(41), SHELF = fixed(42), NONE = new Uint8Array(), MINUTE = 60_000n, OTHER = program('claims')
-const usd = coin(alice, 'usd'), start = new Scenario('changes', { assets: [usd], things: [{ thing: CHEST, program: obedient.id }, { thing: SHELF, program: obedient.id }], accounts: [has(alice, usd, 100n), has(CHEST, usd, 9n)] })
+const usd = coin(alice, 'usd'), start = new Scenario('changes', { assets: [usd], standing: [{ at: CHEST, program: obedient.id }, { at: SHELF, program: obedient.id }], accounts: [has(alice, usd, 100n), has(CHEST, usd, 9n)] })
 const book = bookOfRules(rulesOf(LEDGER, configOf(start.binding))), terms: LedgerTerms = { ...LEDGER, maxFuel: start.binding.maxFuel, book }
 
 /** A money book below rules that say anything. */
@@ -19,7 +19,7 @@ class Below {
   state = LedgerState.from(rulesOf(LEDGER, configOf(start.binding)), start.rows())
   now = 1_000n
   private count = 0
-  /** `named`: the things whose program the entry says that it changes. `changes`: what the rules hand down for them. `declares`: programs that the entry brings. */
+  /** `named`: the accounts whose program the entry says that it changes. `changes`: what the rules hand down for them. `declares`: programs that the entry brings. */
   run(plan: Plan, { changes = [], named = [], declares = [], given }: { changes?: readonly ProgramChange[]; named?: readonly Uint8Array[]; declares?: readonly Uint8Array[]; given?: Uint8Array } = {}): Outcome {
     const id = onceId(null, sha256(utf8('change ' + ++this.count)).slice(4)), drawn = drawUp(terms, { ...plan, once: { id } }, below => needsOf(LEDGER, below), alice.principalId), { signatures } = signDrawn(terms, drawn, SIGNERS)
     const says = given ?? RulesToBook.encode({ changes: [...changes], signatures: [...signatures], checkFreezes: [] })
@@ -29,12 +29,12 @@ class Below {
     return came
   }
   code(...of: Parameters<Below['run']>): string { return this.run(...of).code }
-  row(thing: Uint8Array): ProgramRow { return ProgramRow.decode(this.state.rows.find(([at, table]) => at === topic('thing', thing) && table === 'program')![3]) }
+  row(account: Uint8Array): ProgramRow { return ProgramRow.decode(this.state.rows.find(([at, table]) => at === topic('state', account) && table === 'program')![3]) }
 }
 type ProgramRow = ReturnType<typeof ProgramRow.decode>
-const at = (thing: Uint8Array) => topic('thing', thing), nothing: Plan = by(alice)
-const next = (thing: Uint8Array, fromMs: bigint, more: Partial<Extract<ProgramChange, { kind: 'next' }>> = {}): ProgramChange => ({ kind: 'next', topic: at(thing), fromMs, program: null, config: null, notice: null, stops: null, ...more })
-const pays = (thing = CHEST): Plan => ({ takes: [give(tell(thing), usd, 1n, bob)] })
+const at = (account: Uint8Array) => topic('state', account), nothing: Plan = by(alice)
+const next = (account: Uint8Array, fromMs: bigint, more: Partial<Extract<ProgramChange, { kind: 'next' }>> = {}): ProgramChange => ({ kind: 'next', topic: at(account), fromMs, program: null, config: null, notice: null, stops: null, ...more })
+const pays = (from = CHEST): Plan => ({ takes: [give(tell(from), usd, 1n, bob)] })
 
 describe('a money book below rules that hand down changes', () => {
   it('passes on none for a topic that the entry does not name, or that is no contract', () => {
@@ -93,8 +93,8 @@ it('leaves every contract the program it began with, whatever it answers and wha
   s.run('it says yes', { asks: [tell(CHEST, {}, { keeps: [[utf8('program'), encode(1)]] })] })
   s.run('it drops all that it has and says no from then on', { asks: [tell(CHEST, {}, { keeps: [[utf8('program'), null]] })] })
   s.run('no more', { asks: [tell(CHEST, {}, { input: answer({ no: 3 }) })] }, 'no:3@4')
-  for (const { came } of runs(s)) for (const thing of [CHEST, SHELF]) {
-    const row = came.state.rows.find(([name, table]) => name === topic('thing', thing) && table === 'program')!
+  for (const { came } of runs(s)) for (const account of [CHEST, SHELF]) {
+    const row = came.state.rows.find(([name, table]) => name === topic('state', account) && table === 'program')!
     expect(ProgramRow.decode(row[3])).toEqual({ program: obedient.id, config: NONE, notice: DEFAULT_NOTICE_MS })
   }
 })

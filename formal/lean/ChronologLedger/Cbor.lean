@@ -195,8 +195,9 @@ theorem canFreeze_marked (id : Digest32) (b : Bool) (whole : id.size = 32) : can
   rw [canFreeze, markedId, Array.getElem?_setIfInBounds_self_of_lt h, Option.any_some, bits]
   cases b <;> rfl
 
-/-- The thing that begins with ask `index` of a transition. -/
-def thingId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-ledger/thing/v1" (tx ++ uint32be index)
+/-- The account that begins with this: the hash of its program, a salt and what it is told at its beginning (Spec 28 §13.4). -/
+def accountId (program salt : Digest32) (input : ByteArray) : Digest32 :=
+  (prefixedCbor "chronolog-ledger/account" (fields [("salt", .bytes salt), ("input", .bytes input), ("program", .bytes program)])).toOption.getD ByteArray.empty
 /-- The row that lies at place `index` among those a transition lays. -/
 def rowId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-ledger/row/v1" (tx ++ uint32be index)
 /-- Lane `lane` of the row that lies at place `index` among those a transition lays (`lanes = some k`). -/

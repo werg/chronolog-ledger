@@ -106,7 +106,7 @@ kind    { place, who, atMost, laws: [law], tested: bool, sends: [command], below
 | **3. Tested** | Where `tested` is yes, the topic above runs the law on each answer and takes a no as a refusal. The entry pays | – |
 | **4. TypeScript** | LemmaScript writes a program out for Lean, and the statement comes from the law and never from comments in the file | Dafny (§8) |
 
-- **A way out** belongs to the thing that needs one, is named when it begins, and stands in its row. It answers once the program is convicted. A contract that asks its parts needs none ([04 §6.1](04-PROGRAMS.md)).
+- **A way out** belongs to the contract that needs one, is named when it begins, and stands in its row. It answers once the program is convicted. A contract that asks its parts needs none ([04 §6.1](04-PROGRAMS.md)).
 - **A program that rests on a law** names the power, and the power can't drop that law while it does. It counts only what began since the law was there.
 - **Part 4** needs `Uint8Array` in LemmaScript's Lean output, as an array of bytes whose reads are shown to be within it. The way from Lean's text to terms that the small checkers read takes all of Lean, so it is a pinned derivation that claims vouch for. The first program is the fund's strategy, in TypeScript beside the one in Rattle.
 
@@ -176,13 +176,13 @@ The same number settles equal bids in an auction ([17 §12](17-LAWS.md)). So dra
 
 ## 6. Hidden payments are a contract
 
-What people do and see is [13 §3 and §4](13-people.md): money is made ready beforehand with a proof, and paying is a signature. **What is new: it is no part of the kernel.** `hidden` is a thing below the book.
+What people do and see is [13 §3 and §4](13-people.md): money is made ready beforehand with a proof, and paying is a signature. **What is new: it is no part of the kernel.** `hidden` is a contract below the book.
 
 ### 6.1 Why a contract
 
 - **The bound on a broken proof comes for free.** What lies in `hidden` is its balance in the book, for each asset. No more can come out than went in, whatever its program answers, since that holds of every contract.
 - *Nothing in the book or the rules knows of coins.* A ledger that wants none has none, and one that wants a better form later opens another beside it, and people move over.
-- *It is on by default:* the stock genesis begins it. As long as §6.6 isn't met, no genesis does.
+- *It is on by default:* the kit knows the id of the stock one ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)), and whoever needs it first begins it. As long as §6.6 isn't met, the kit offers none.
 
 ### 6.2 Its state
 
@@ -363,14 +363,14 @@ Only the second is built. Each can still go the other way.
 
 ## 13. Accounts, words and deals
 
-*Step 1 of §13.16 is built,* and what it says is in [03 §2](03-RESOURCES-AND-AUTHORITY.md) and [04 §3 and §4](04-PROGRAMS.md); the rest is not built. Asked for by the owner on 28 December 2026: whether setting money aside is cruft or something people should be able to script, whether plain keys need a special case, whether all money should lie under code, and what else belongs in a library. This is the second design of that day. The first let a program begin at a key's id and kept rows with terms in the book (§13.13 says why it went). It changes [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md), [07 §8](07-DISPUTES.md), [13 §6](13-people.md), [14](14-TOPICS.md) and [17 §2](17-LAWS.md). Nothing is converted and no old name stays.
+*Steps 1 and 2 of §13.16 are built,* and what they say is in [03 §1.2 and §2](03-RESOURCES-AND-AUTHORITY.md), [04 §2 to §5 and §7](04-PROGRAMS.md) and [05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md); the rest is not built. Asked for by the owner on 28 December 2026: whether setting money aside is cruft or something people should be able to script, whether plain keys need a special case, whether all money should lie under code, and what else belongs in a library. This is the second design of that day. The first let a program begin at a key's id and kept rows with terms in the book (§13.13 says why it went). It changes [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md), [07 §8](07-DISPUTES.md), [13 §6](13-people.md), [14](14-TOPICS.md) and [17 §2](17-LAWS.md). Nothing is converted and no old name stays.
 
 ### 13.1 What is wrong today
 
 1. **A payout can be made to count as a payment.** *Closed by step 1.* Bob sells 3 pictures for 30 dollars, in a row that names nobody. An escrow of his has run out, so anybody may send its 30 dollars back to him. Eve does both in one entry: 30 dollars reach Bob, his price is met, and Eve has the pictures for nothing. *Tried on 28 December 2026 with the kit and the modules at `39e7263`: `accepted`.* The book adds up all that comes to somebody "from others" and doesn't know that some of it was theirs already. By their code, whatever pays out on anybody's word can be used so: `vesting`, a vault's exits, an escrow that ran out. The theorems about rows are true, and say less than they seem to.
 2. **Conditions are written in the core, in fixed words.** Who, at what price, from when, in which form, in how many lanes, so much in each period: each was one more field of a row, with its own checks, topics, prices and proofs. Nobody can add one of their own.
 3. **A key can only sign.** So whoever has their money under a key gives permission only by locking money, and Namlu's allowances fail on that.
-4. **A contract's id is known only once its first entry is.** So nobody can pay it before, define an asset for it, or write its name into a deal. Half of the "whoever lays this" and "the thing that begins with ask 3" in the formats is there for this alone.
+4. **A contract's id is known only once its first entry is.** *Closed by step 2.* So nobody can pay it before, define an asset for it, or write its name into a deal. Half of the "whoever lays this" and "the thing that begins with ask 3" in the formats is there for this alone.
 5. **A contract can't rest on another one's word.** *Built (`relies`).* `account` reads the other's input by itself, and only for its own program. So a right can't be given to a program.
 6. **A contract is told what lies in its account.** *No longer (`keeps`).* So money that arrives can change its answer, and members who agree topic by topic have to wait before they call such a payment final.
 
@@ -416,20 +416,9 @@ These are the axioms, and home checks just these ([07 §8.2](07-DISPUTES.md)). E
 
 ### 13.4 Ids
 
-```text
-keyId      = SHA-256("chronolog/principal/v2" || CBOR(["ml-dsa-65", key]))              as now
-accountId  = SHA-256("chronolog-ledger/account" || CBOR(First))
-First      = { program: Id, salt: Id, input: bstr }                                     input at most 16 KiB
-```
+*Built by step 2,* and said in [03 §1.2](03-RESOURCES-AND-AUTHORITY.md): `accountId`, `First`, paying an account before it begins, the salt. The topics are `account/<id>`, `state/<id>`, `asset/<id>` and `supply/<id>` ([15 §5](15-ONE-WAY-FOR-EACH-THING.md)).
 
-- **An account needs no beginning to be paid.** Money can lie there, assets can be defined with it as issuer, others can name it. Its program runs the first time somebody asks it, and that ask brings `First`.
-- **Anybody may begin it,** since nobody can choose anything in it. Whoever does so first uses up `First`, and the next entry leaves it out.
-- *`salt`* sets two equal accounts apart. The kit takes 32 random bytes, unless the caller wants two tries to come to one account.
-- *The id doesn't say the ledger.* The same `First` gives the same id everywhere, so an exit can be paid to one's own account at home before it is there. What has changed in it on one ledger hasn't on another. So the kit mixes the log's id into the salt, unless the caller asks for the same account on both.
-- **Gone:** `thingId`, `rowId`, `laneRowId`. No id depends on `txId` any more, so a deal can name everything in it by its id.
-- *An id names how an account began.* Whether its program can change later is §13.12.2.
-
-**The topics of the book:** `account/<id>` (balances, marks), `state/<id>` (an account's program and what that keeps, in place of `thing/<id>`), `asset/<id>`, `supply/<id>`. `row/<id>` is gone.
+*Left for step 4:* `rowId`, `laneRowId` and `row/<id>` go with the rows. Then no id depends on `txId` any more, so a deal can name everything in it by its id.
 
 ### 13.5 The formats
 
@@ -490,16 +479,11 @@ What the rules are told and tell: `Own` loses `holders`, and `BookToRules.left` 
 **What the programs' crate offers**
 
 ```rust
-contract::program!(needs, begin, run);
-fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs
-fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
-q.speaks(who, mine, &mut word) -> bool          // it signed (in mine.signers), or it is asked before me: then it is put into word.relies
 word.pays_out(from, n, to)                      // owed
 word.spends(from, n, to)                        // counts for what `to` is to get
 ```
 
-The macro checks the hash, calls `begin` where there is `first` and then `run` where there is `input`, and puts both words together. An account asked without `first` whose state is empty is a no. The program with parts gets the same two halves.
+The rest of the crate stays as [04 §5](04-PROGRAMS.md) says it: `needs`, `begin` and `run`, and `q.speaks`. `at`, `first` and `input` of an ask and of `Question.asks` are built too ([04 §2](04-PROGRAMS.md)).
 
 ### 13.6 How a deal is struck
 
@@ -600,7 +584,6 @@ When nothing is left the program drops its state. Its topic then goes altogether
 
 What changes in it, and nothing else does:
 
-- `First.input` holds `rules`, `rights` and `notes`. *`agreed` goes:* what an account began with is in its id, so whoever takes one for theirs compares that. Whatever came later the members gave.
 - A member, a helper or a holder is a key, any account, or whoever shows a unit of an asset. All by `q.speaks`.
 - A right's terms get two fields.
   - **`buys: bool`** says whether what is taken may count as a price. If not, every give is owed. The four rights of an escrow have no. An agent's allowance has yes.
@@ -618,9 +601,8 @@ What changes in it, and nothing else does:
 | `standing`, `standingPurse` | `terms.period` for money set aside, a right's `period` for money that isn't |
 | `lanes`, `laneIds` | several accounts under the same terms, up to 16 in an entry. The kit's `takeAcross` picks among them as now. *Lost:* 64 in one entry |
 | `purse`, `setAside`, `hold`, `sell`, `takeFrom`, `handBack`, `capture` | the kit's words for `terms`, with the same meaning. An allowance is a right |
-| "Whoever lays it", "the thing that begins with ask *i*" | the id, which is known beforehand |
+| "Whoever lays it" | the id, which is known beforehand |
 | `ask.lays`, a take by an answer with terms | a give to an account that begins in the same deal |
-| `ask.thing: null`, contracts and their rows in the genesis (`ContractGenesis`) | `First`. A genesis puts money at an id, and whoever needs the account first begins it |
 | The amounts a program is told | what it counts itself, and `keeps` |
 | `agrees(input)` and the place in the list that `account` looked at | `agrees` and `relies` |
 | `Own.holders`, `freeze:holder_not_named` | not needed: whose money it is stands in `from` |
@@ -687,7 +669,9 @@ An entry stands first with its signers, then in the asked accounts in turn, then
 
 **The bar for step 3:** a payment by a key is no larger and no slower than before; one by an `account` with one member counts at most 3,200 and takes at most a quarter longer than by a key; buying from an offer takes at most half as long again as from a row; and an `account` buying from an offer fits a step that home can be shown (512 KiB: some 455 KB by the estimate).
 
-**Home.** The book gets smaller, so what a vault rests on does. A step more often has a contract in it, and home runs that as it does now. Whoever's money lay in an account that never began can still get out of a closed vault: `First` shows who speaks for it (`leave` in `vault` has to take that beside the row `rules`).
+**Home.** The book gets smaller, so what a vault rests on does. A step more often has a contract in it, and home runs that as it does now.
+
+**Not built: the way out of a closed vault for an account under a program.** `leave` takes a key's signature alone ([06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). It has to read who speaks for the account in the last state: the row `rules` where it began over there, and `First` only where that state shows that it never did. Who is named there has to be looked at the same way, where it is an account or a unit's holder.
 
 **The rules** see the accounts that something leaves and say no to frozen ones. They still can't move anything.
 
@@ -747,7 +731,7 @@ It would add one field to a definition and change nothing else here. So it can c
 | Somebody begins my account before me | it begins just as I wrote it. My entry says `program:begun` and goes again without `first`. *Once for each account*, and the person signs a second time |
 | Somebody pays into an account whose `First` was never shown | their app says that it can't tell who speaks for it. For a key's id it can't either |
 | A stranger's `First` with a back door is passed off as my account | my device works out the id from my own `First` |
-| An old key of mine on a ledger where my account never began | there the first rules still hold. The kit's salt has the log in it, so there is no such account unless I asked for it |
+| An old key of mine on a ledger where my account never began | there the first rules still hold, over what has come to that id there. So nothing that one ledger does for another's sake may go by `First` alone (§13.11) |
 | A member is asked for a word in one matter, and it is used in another | `agrees: to` names the account, and the program looked at its input. `agrees: deal` is for the whole deal, which is shown |
 | Somebody wants something for me that nobody can pay | the deal is refused, as with any no. It is their entry |
 | A program says `keeps` of money that isn't there | the deal is refused |
@@ -760,7 +744,7 @@ Each step lands whole, in Rust, Lean, the kit, the runtime, the page and the spe
 | | Step | Deletes | Done when |
 |---|---|---|---|
 | **1, built** | **Words.** `owed`, wants for anybody, `keeps`, no amounts told, `agrees`, `relies`. Rows still stand: what a row pays back is owed, and its price is a want for its owner. Closes the hole | `Said.once`, `agrees(input)`, `says`, amounts of balances in the question. `vesting`, `vault`, `agent`, `solvers` and the example `fund` count for themselves | Eve's entry is a scenario that fails in all three evaluators, and so is each program that pays out; `everybody_is_paid`, `more_never_stops`, `no_circle` |
-| **2** | **Ids.** `First`, `accountId`, `state/<id>`, `begin` and `run` | `thingId`, `ask.thing: null`, `Goes.ask`, `Named.ask`, contracts in the genesis, `agreed` | an account is paid, issues an asset and is named in a deal before it begins |
+| **2, built** | **Ids.** `First`, `accountId`, `state/<id>`, `begin` and `run` | `thingId`, `ask.thing: null`, `Goes.ask`, `Named.ask`, contracts in the genesis, `agreed` | an account is paid, issues an asset and is named in a deal before it begins |
 | **3** | **`terms`** with its base and proofs, and the kit's words over it, beside rows for this step alone | – | the eight laws; every use in [17 §2](17-LAWS.md)'s table as a test; measured against the bar of §13.11 |
 | **4** | **Rows go** | all of §13.8's table that is left: `rows.rs` but for gives and wants, `row/`, `Own.holders`, the lanes' and standing orders' tests, two thirds of `Rows.lean`, `lawful` checks of them in `Checks` | none of the names in the table is in the code, the tests or the specs; the module of the book is smaller; principles 3 and 5 of `AGENTS.md` say it as it is now |
 | **5** | **Rights with `buys` and `holds`, programs as holders; people's accounts are `account`** in the wallet, the page, the proved apps and the review | the kit's two ways to give an allowance | a script as a holder, in a test, that says no and can't say more; an allowance from an empty account; an agent that reserves |

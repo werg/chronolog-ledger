@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { acting, group, newAccount, rules } from './account.js'
 import { pay } from './accounts.js'
 import { freeze, release } from './assets.js'
-import { idOf, type IntentPlan, type Thing } from './intent.js'
+import { idOf, type IntentPlan, type Contract } from './intent.js'
 import { sell, takeFrom, untilDay } from './rows.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
@@ -18,13 +18,13 @@ function start() {
   const note = bare.asset(alice, 'note', { freezer: board }), ticket = bare.asset(alice, 'ticket', { freezer: board, kind: 'non-fungible' }), usd = bare.asset(alice, 'usd'), seat = sha256(utf8('seat 1'))
   const l = new TestLedger(signers, { assets: [note, ticket, usd], accounts: [{ owner: B, resourceId: note.resourceId, amount: 100n }, { owner: C, resourceId: usd.resourceId, amount: 100n }, { owner: B, resourceId: ticket.resourceId, unit: seat, amount: 1n }] })
   expect(l.apply(newAccountPlan())).toEqual([board])
-  const at = { thing: board, program: account.id } satisfies Thing, deciding = (...who: Uint8Array[]) => acting(at, { signers: who })
+  const joint = { at: board, program: account.id } satisfies Contract, deciding = (...who: Uint8Array[]) => acting(joint, { signers: who })
   const isFrozen = (owner: Uint8Array, resourceId: Uint8Array) => l.state.askRules(l.rules, [{ kind: 'frozen', owner, resourceId }])[0]
   const lay = (plan: IntentPlan) => { const t = l.sign(plan), id = rowId(idOf(t), 0); l.submit(t); return { rowId: id, row: l.state.lying(id)! } }
   return { l, note, ticket, seat, usd, deciding, isFrozen, lay }
 }
 /** The same account on every ledger that carries this out. */
-const newAccountPlan = (): IntentPlan => ({ asks: [newAccount(account.id, rules(group(2, A, C, D)))], signers: [A], once: { id: onceId(null, sha256(utf8('the board')).slice(4)) } })
+const newAccountPlan = (): IntentPlan => ({ asks: [newAccount(account.id, rules(group(2, A, C, D)), { salt: sha256(utf8('the board')) })], signers: [A], once: { id: onceId(null, sha256(utf8('the board')).slice(4)) } })
 
 it('freezes what somebody has on the word of an account of several people, and releases it', () => {
   const { l, note, deciding, isFrozen } = start(), n = note.resourceId, of = [{ owner: B, resourceId: n, reason: why }], pays = pay({ from: B, to: D, resourceId: n, amount: 10n })

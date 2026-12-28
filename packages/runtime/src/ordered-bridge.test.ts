@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import {
   answerFor, asset, beginClaims, claimAsset, CLAIMS_KEY, ClaimsBook, deposit, depositRowPath, enterClaims, exitRowPath, keySigner, leaveClaims, newVault, payExit, peerOf,
-  sourceBy, VAULT_KEY, VaultBook, type IntentPlan, type Thing,
+  sourceBy, VAULT_KEY, VaultBook, type IntentPlan, type Contract,
 } from '@chronolog-ledger/kit'
 import { program } from '@chronolog-ledger/kit/testing'
 import { bftPolicy, certificateSigners } from '@chronolog/peer-session'
@@ -36,17 +36,17 @@ it('bridges an asset between two Chronolog logs using checked shown rows, even a
   const done = async (...of: Parameters<typeof write>) => { const w = await write(...of); expect(w.outcome).toBe('accepted'); return w.begun }
   const vault = (await done(home, home.alice, { asks: [newVault(vaults.id, { peer: peerOf(away.ref, sourceBy('away')), asset: usd.resourceId, limit: 500n, waitMs: 3_600_000n, founder: mine })], signers: [mine] }))()
   const claim = claimAsset(away.ref, admin, { name: 'usd from home', limit: 500n })
-  const there = (await done(away, away.alice, beginClaims(claims.id, claim, { peer: peerOf(home.ref, sourceBy('home')), vault: vault.thing }, admin)))()
-  const row = async (on: LedgerSession, { thing }: Thing, key: Uint8Array) => (await on.state(thing, key))!
+  const there = (await done(away, away.alice, beginClaims(claims.id, claim, { peer: peerOf(home.ref, sourceBy('home')), vault: vault.at }, admin)))()
+  const row = async (on: LedgerSession, { at }: Contract, key: Uint8Array) => (await on.state(at, key))!
   const book = async () => VaultBook.decode(await row(home.a, vault, VAULT_KEY)), claimBook = async () => ClaimsBook.decode(await row(away.b, there, CLAIMS_KEY))
-  await done(home, home.alice, answerFor(vault, await book(), { asset: claim.resourceId, thing: there.thing }, { signers: [mine] }))
+  await done(home, home.alice, answerFor(vault, await book(), { asset: claim.resourceId, at: there.at }, { signers: [mine] }))
   await home.net.settle()
   await away.net.settle()
 
   // Deposit at home, show the deposit row via Chronolog, enter claims away
   await done(home, home.alice, deposit(vault, await book(), { name: name('one'), from: mine, to: bob, amount: 100n }))
   await home.net.settle()
-  const depositShown = await showFrom(home.a, [home.a], [{ path: depositRowPath(LEDGER_DOMAIN, vault.thing, name('one')), taker: null }], { as: 'home' })
+  const depositShown = await showFrom(home.a, [home.a], [{ path: depositRowPath(LEDGER_DOMAIN, vault.at, name('one')), taker: null }], { as: 'home' })
   await done(away, away.bob, enterClaims(there, await claimBook(), name('one'), bob), [], depositShown)
   // Showing the same deposit again is refused by the claims themselves, which keep its name
   expect((await write(away, away.bob, enterClaims(there, await claimBook(), name('one'), bob), [], depositShown)).outcome).toBe('no:2')
@@ -70,8 +70,8 @@ it('bridges an asset between two Chronolog logs using checked shown rows, even a
 
   // Show the exit row via Chronolog (carrying the signer step from genesis -> step 1) and collect from the vault at home
   if (home.clock.t < away.clock.t) home.clock.t = away.clock.t
-  const exitShown = await showFrom(away.a, [away.a], [{ path: exitRowPath(LEDGER_DOMAIN, there.thing, name('two')), taker: null }], { as: 'away' })
+  const exitShown = await showFrom(away.a, [away.a], [{ path: exitRowPath(LEDGER_DOMAIN, there.at, name('two')), taker: null }], { as: 'away' })
   await done(home, home.alice, payExit(vault, await book(), name('two'), mine), [], exitShown)
   await home.net.settle()
-  expect((await home.a.balances(vault.thing)).get(toHex(usd.resourceId))).toBe(70n)
+  expect((await home.a.balances(vault.at)).get(toHex(usd.resourceId))).toBe(70n)
 }, 240_000)

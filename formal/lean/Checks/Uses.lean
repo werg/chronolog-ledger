@@ -4,12 +4,12 @@ import ChronologLedger
 
 Examples, checked by the kernel's own line, and no laws: those are in `Rows.lean`.
 
-People and things: 1 Ada, 2 Ben, 3 Cem, 7 to 9 things. Assets: 0 ku, 1 apples, 2 a painting, 3 a watch. -/
+People and contracts: 1 Ada, 2 Ben, 3 Cem, 7 to 9 contracts. Assets: 0 ku, 1 apples, 2 a painting, 3 a watch. -/
 namespace Rows
 
 /-! ## What was yours already pays for nothing -/
 
-/-- Bob offers three pictures for 30. Thing 7 holds 30 that are Bob's: their own money on its way back. -/
+/-- Bob offers three pictures for 30. Contract 7 holds 30 that are Bob's: their own money on its way back. -/
 def ownMoney : State := [{ owner := 2, what := 2, n := 3, by_ := none, pay := 0, least := 30, per := 3, until_ := 30 }, plain 7 0 30]
 /-- **Eve can't have the pictures for Bob's own money**: what the thing gives as owed counts for no price. Given as a payment, it would. -/
 theorem payout_is_no_price : okB 1 ownMoney [3, 7] [] [⟨3, 0, 3, 3, none, false⟩, ⟨7, 1, 30, 2, none, true⟩] = none ∧
@@ -88,7 +88,7 @@ theorem lent : (okB 1 before [1, 2] [] [⟨1, 0, 100, 2, none, false⟩, ⟨2, 1
 def trick : State := [{ owner := 1, what := 1, n := 1, by_ := none, pay := 0, least := 5, per := 1, until_ := 30 }, plain 3 0 5]
 def mineAgain : Row := { owner := 1, what := 0, n := 5, by_ := some 3, until_ := 999, bound := true }
 theorem false_money : okB 1 trick [3] [] [⟨3, 0, 1, 3, none, false⟩, ⟨3, 1, 5, 1, some mineAgain, false⟩] = none ∧ (okB 1 trick [3] [] [⟨3, 0, 1, 3, none, false⟩, ⟨3, 1, 5, 1, none, false⟩]).isSome := by decide
-/-- *Round about "only to".* Thing 9 may give Ben's deposit to Ada alone. It can't give it to her so that thing 9 may take it on, nor tie it up on its way back to Ben. -/
+/-- *Round about "only to".* Contract 9 may give Ben's deposit to Ada alone. It can't give it to her so that thing 9 may take it on, nor tie it up on its way back to Ben. -/
 def tied (p : Place) : Row := { owner := p, what := 0, n := 500, by_ := some 9, until_ := 999, bound := true }
 theorem no_way_round : okB 40 deposit [9] [] [⟨9, 0, 500, 1, some (tied 1), false⟩] = none ∧ okB 40 deposit [9] [] [⟨9, 0, 500, 2, some (tied 2), false⟩] = none := by decide
 
@@ -248,7 +248,7 @@ theorem a_pool_can_rob : holds (okB 1 pool [7] [] [⟨7, 0, 1000, 3, none, false
 /-- *Together or not at all* can't be said by a row either: Ada pledges 10 if 100 come together, and thing 7 takes hers alone. -/
 def pledge : State := [{ owner := 1, what := 0, n := 10, by_ := some 7, only := some 3, per := 1, until_ := 9, bound := true }]
 theorem taken_alone : (okB 1 pledge [7] [] [⟨7, 0, 10, 3, none, false⟩]).isSome := by decide
-/-- *What the signer leaves open is open to the thing:* Ben offers up to 30 for an apple that costs 5, and thing 7 keeps 25. -/
+/-- *What the signer leaves open is open to the contract:* Ben offers up to 30 for an apple that costs 5, and contract 7 keeps 25. -/
 def generous : State := [{ owner := 1, what := 1, n := 10, by_ := some 7, pay := 0, least := 5, per := 1, until_ := 30 },
   { owner := 2, what := 0, n := 30, by_ := some 7, pay := 1, least := 1, per := 30, until_ := 2 }]
 theorem keeps_the_rest : holds (okB 1 generous [2, 7] [] [⟨7, 0, 1, 2, none, false⟩, ⟨7, 1, 5, 1, none, false⟩, ⟨7, 1, 25, 7, none, false⟩]) [(7, 0, 25), (1, 0, 5), (2, 1, 1)] := by decide

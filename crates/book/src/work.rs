@@ -42,7 +42,7 @@ pub const fn fuel(instructions: u64) -> u64 {
 
 /// All whose signatures the book may look at, or that a contract wants to see among the signers.
 pub fn looked_at(input: &BookInput) -> BTreeSet<&Id> {
-    input.deal.signers.iter().chain(input.statements.iter().flat_map(|s| &s.core.signers)).chain(input.things.iter().flat_map(|t| &t.signers)).collect()
+    input.deal.signers.iter().chain(input.statements.iter().flat_map(|s| &s.core.signers)).chain(input.needs.iter().flat_map(|t| &t.signers)).collect()
 }
 
 /// What the book itself takes for an entry that brings `bytes` in all, beside what those it asks take (`total_book_fuel`).

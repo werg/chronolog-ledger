@@ -24,17 +24,9 @@ def setBalance (a : Accounts) (k : AccountKey) (n : Nat) : Accounts :=
 
 def maxRows : Nat := 32
 def maxWants : Nat := 16
-/-- Whether something begins with ask `i`. Nobody else can be named before they are there. -/
-def Deal.begins (d : Deal) (i : Nat) : Bool := d.asks[i]?.any (·.thing.isNone)
-/-- That terms name only things that there will be. -/
-def Deal.namesBegun (d : Deal) (c : Rows.Cond) : Prop :=
-  (∀ p ∈ c.by_, ∀ i ∈ placeAsk p, d.begins i = true) ∧ ∀ p ∈ c.only, ∀ i ∈ placeAsk p, d.begins i = true
-/-- That they name nobody by a place in the transition. -/
-def isFixed (c : Rows.Cond) : Prop := (∀ p ∈ c.by_, placeAsk p = none) ∧ ∀ p ∈ c.only, placeAsk p = none
 /-- That a take goes somewhere: what goes back to a supply lies under no terms and does not come from one. -/
-def goesWell (begins : Nat → Bool) (t : RowTake) (from_ : Option SupplyOf) : Prop := match t.to_ with
+def goesWell (t : RowTake) (from_ : Option SupplyOf) : Prop := match t.to_ with
   | .one _ => True
-  | .ask i => begins i = true
   | .supply _ => t.laid = none ∧ from_ = none ∧ t.owed = false
 def standingShape (st : Rows.Standing) : Prop :=
   minStandingPeriodMs ≤ st.periodMs ∧ 0 < st.perPeriod ∧ st.perPeriod < 2^128
@@ -42,13 +34,11 @@ instance (st : Rows.Standing) : Decidable (standingShape st) := by unfold standi
 def lanesShape (lanes : Option Nat) : Prop := ∀ k ∈ lanes, minLanes ≤ k ∧ k ≤ maxLanes
 instance (lanes : Option Nat) : Decidable (lanesShape lanes) := by unfold lanesShape; infer_instance
 def takeShape (d : Deal) (t : RowTake) : Prop :=
-  0 < t.amount.val ∧ t.amount.val < 2^128 ∧ t.row < d.sources.length ∧ goesWell d.begins t (mintsOf d.sources t.row) ∧
-  ∀ l ∈ t.laid, d.namesBegun l.terms ∧ (∀ f ∈ l.form, isFixed f) ∧ lanesShape l.lanes ∧ (l.lanes = none ∨ l.standing = none) ∧ ∀ st ∈ l.standing, standingShape st
-instance (d : Deal) (c : Rows.Cond) : Decidable (d.namesBegun c) := by unfold Deal.namesBegun; infer_instance
-instance (c : Rows.Cond) : Decidable (isFixed c) := by unfold isFixed; infer_instance
-instance (begins t from_) : Decidable (goesWell begins t from_) := by unfold goesWell; split <;> infer_instance
+  0 < t.amount.val ∧ t.amount.val < 2^128 ∧ t.row < d.sources.length ∧ goesWell t (mintsOf d.sources t.row) ∧
+  ∀ l ∈ t.laid, lanesShape l.lanes ∧ (l.lanes = none ∨ l.standing = none) ∧ ∀ st ∈ l.standing, standingShape st
+instance (t from_) : Decidable (goesWell t from_) := by unfold goesWell; split <;> infer_instance
 instance (d : Deal) (t : RowTake) : Decidable (takeShape d t) := by unfold takeShape; infer_instance
-def wantShape (w : RowWant) : Prop := 0 < w.amount.val ∧ w.amount.val < 2^128 ∧ ∀ f ∈ w.form, isFixed f
+def wantShape (w : RowWant) : Prop := 0 < w.amount.val ∧ w.amount.val < 2^128
 instance (w : RowWant) : Decidable (wantShape w) := by unfold wantShape; infer_instance
 /-- Every source once, and every take and want of something that there can be. -/
 def checkRowShapes (d : Deal) : Result Unit :=
@@ -98,7 +88,7 @@ def whyNot (nowMs : Nat) (rows : Rows.State) : List Nat → List Nat → List Ro
         whyNot nowMs rows (left.set t.row (n - t.n)) (used.set t.row u') ts
     | _, _, _ => "row:malformed"
 /-- All takes are carried out, or none. That everybody in whose name something is taken said so, stage 3 has looked at
-    (`checkTake`) and what the things answered (`hearTake`). Gives the rows there were, with what is left in each, and then those that the takes leave. -/
+    (`checkTake`) and what the accounts answered (`hearTake`). Gives the rows there were, with what is left in each, and then those that the takes leave. -/
 def deal (effectiveTimeMs : Nat) (rows : Rows.State) (wants : List RowWant) (ts : List Go) : Result Rows.State :=
   let today := effectiveTimeMs / 86400000
   let lawTs := ts.map (·.law)

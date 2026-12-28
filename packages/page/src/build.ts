@@ -24,7 +24,7 @@ async function bundle(entry: { stdin: string } | { file: string }): Promise<stri
 export interface PageFiles {
   /** Runs in the page's Worker: the session and the wallet. The rules are not in it, since every device takes them from the log. */
   readonly 'worker-extensions.mjs': string
-  /** For the page's own code: the client, and the kit to draw up plans and read what things say with. */
+  /** For the page's own code: the client, and the kit to draw up plans and read what contracts say with. */
   readonly 'ledger.mjs': string
   /** The rules and the money book that a new ledger starts with, for `setUp`. Nobody else loads them. */
   readonly 'rules.wasm': Uint8Array

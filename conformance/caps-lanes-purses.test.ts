@@ -27,7 +27,7 @@ describe('caps on what a contract gives, rows in lanes and standing purses (in t
     const CHEST = fixed(77)
     const s = new Scenario('ask maxGives ceilings', {
       assets: [usd, gold],
-      things: [{ thing: CHEST, program: obedient.id }],
+      standing: [{ at: CHEST, program: obedient.id }],
       accounts: [has(CHEST, usd, 200n), has(CHEST, gold, 100n), has(alice, usd, 50n)],
     })
 

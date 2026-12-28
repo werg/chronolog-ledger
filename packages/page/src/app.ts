@@ -3,8 +3,8 @@
  * payment are Lean's (`Pay.rules`). The key signs just these, which `ledger.submit` holds to the name of what is in the entry, and nothing else (`OnLedger.OnlyMade`).
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { assetId, Deal, EMPTY_OWN, EMPTY_OWN_BYTES, equalBytes, fromHex, Own, principalId, toHex, topic, verifyMLDSA65Sync, utf8 } from '@chronolog-ledger/core'
-import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawnFrom, drawUp, formatAmount, goesIn, group, idOf, isReady, newOnce, openPlan, openPlans, pay, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY, toSign, votesOf, type LedgerTerms, type OpenPlan, type Signable, type SignedEntry, type Thing } from '@chronolog-ledger/kit'
+import { assetId, Deal, EMPTY_OWN, EMPTY_OWN_BYTES, equalBytes, concatBytes, fromHex, Own, principalId, sha256, toHex, topic, verifyMLDSA65Sync, utf8 } from '@chronolog-ledger/core'
+import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawnFrom, drawUp, formatAmount, goesIn, group, idOf, isReady, newAccount, newOnce, openPlan, openPlans, pay, PoolBook, PoolTicket, Right, rightKey, rules as accountRules, RULES_KEY, toSign, votesOf, type LedgerTerms, type OpenPlan, type Signable, type SignedEntry, type Contract } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LedgerSession, NoticeWatch, type Foretold, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
 import type { MakeWorld } from '@chronolog/ui/device'
 import { TRANSACTION } from './asked.js'
@@ -273,7 +273,7 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
         const hex = toHex(cur.asset)
         if (!checked.has(hex)) { await hasOurDecimals(ledger, cur); checked.add(hex) }
       }
-      const [bookRaw] = await ledger.read({ kind: 'state', thing: of.poolId, rowKey: BOOK_KEY })
+      const [bookRaw] = await ledger.read({ kind: 'state', account: of.poolId, rowKey: BOOK_KEY })
       if (!bookRaw) return null
       const book = PoolBook.decode(bookRaw), { logId, domainId } = await ledger.terms()
       const asked = [
@@ -316,7 +316,7 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
     async known() {
       const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
       if (!of || !key) return null
-      const me = principalId(key), [raw] = await ledger.read({ kind: 'state', thing: of.agentId, rowKey: AGENT_KEY })
+      const me = principalId(key), [raw] = await ledger.read({ kind: 'state', account: of.agentId, rowKey: AGENT_KEY })
       if (!raw) return null
       const is = AgentState.decode(raw), { asset } = of.currency, { logId, domainId } = await ledger.terms()
       if (!equalBytes(is.asset, asset)) throw new Error(`${of.name} has another asset than ${of.currency.name}`)
@@ -327,7 +327,7 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
       const { constitution: { epochMs, maxPerTx, longestTaskMs, maxEpochDrawdown, minRunwayReserve, maxComputePerEpoch } } = is
       const now = epochMs === 0n ? 0n : BigInt(app.session.nowMs()) / epochMs
       return { me: toHex(me), state: {
-        logId: toHex(logId), domainId, meKey: toHex(me), owner: equalBytes(is.owner, me), agentName: of.name, thing: toHex(of.agentId), program: toHex(of.agentProgram), work: await work(of.agentProgram),
+        logId: toHex(logId), domainId, meKey: toHex(me), owner: equalBytes(is.owner, me), agentName: of.name, account: toHex(of.agentId), program: toHex(of.agentProgram), work: await work(of.agentProgram),
         asset: toHex(asset), unitName: of.currency.name, frozen: is.frozen, has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n),
         promised: nat(is.encumbered), spent: nat(now > is.epoch ? 0n : is.economicSpent),
         limits: { epochMs: nat(epochMs), maxPerTx: nat(maxPerTx), longestTaskMs: nat(longestTaskMs), maxEpochDrawdown: nat(maxEpochDrawdown), minRunwayReserve: nat(minRunwayReserve), maxComputePerEpoch: nat(maxComputePerEpoch) },
@@ -338,9 +338,11 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
 }
 
 /** So much of an asset to somebody, if a plan that waits in an account is that and nothing else, and gives the account's program no more fuel than the app would: whoever enters it uses that up. */
-const paymentOf = (terms: LedgerTerms, at: Thing, work: number, resourceId: Uint8Array, { word, what: { deal, own }, untilMs }: OpenPlan): { readonly to: Uint8Array; readonly amount: bigint } | null => {
+const paymentOf = (terms: LedgerTerms, at: Contract, work: number, resourceId: Uint8Array, { word, what: { deal, own }, untilMs }: OpenPlan): { readonly to: Uint8Array; readonly amount: bigint } | null => {
   try {
-    const { input, fuel } = deal.asks[0]!, wish = AccountWish.decode(input)
+    const { input, fuel } = deal.asks[0]!
+    if (input === null) return null
+    const wish = AccountWish.decode(input)
     if (fuel > work + input.length || !equalBytes(Own.encode(own), EMPTY_OWN_BYTES)) return null
     if (wish.kind !== 'act' || wish.gives.length !== 1 || wish.gives[0]!.to.kind !== 'one') return null
     const { amount, to: { principalId: to } } = wish.gives[0]! as { amount: bigint; to: { principalId: Uint8Array } }
@@ -364,7 +366,7 @@ export const ofShared = (about: (app: LogApplicationSession) => Promise<SharedAb
     async known() {
       const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
       if (!of || !key) return null
-      const me = principalId(key), at = { thing: of.accountId, program: of.accountProgram }, state = await ledger.stateOf(of.accountId), raw = state.get(toHex(RULES_KEY)), { asset } = of.currency
+      const me = principalId(key), at = { at: of.accountId, program: of.accountProgram }, state = await ledger.stateOf(of.accountId), raw = state.get(toHex(RULES_KEY)), { asset } = of.currency
       if (!raw) return null
       if (!checked) { await hasOurDecimals(ledger, of.currency); checked = true }
       const { own } = AccountRules.decode(raw), terms = await ledger.terms(), needed = await work(of.accountProgram), purse = { kind: 'balance' as const, owner: of.accountId, resourceId: asset }
@@ -380,7 +382,7 @@ export const ofShared = (about: (app: LogApplicationSession) => Promise<SharedAb
         }
       )).sort((a, b) => (a.until_ < b.until_ || a.until_ === b.until_ && a.id < b.id ? -1 : 1))
       return { me: toHex(me), state: {
-        logId: toHex(terms.logId), domainId: terms.domainId, meKey: toHex(me), accountName: of.name, thing: toHex(of.accountId), program: toHex(of.accountProgram), work: needed, asset: toHex(asset), unitName: of.currency.name,
+        logId: toHex(terms.logId), domainId: terms.domainId, meKey: toHex(me), accountName: of.name, account: toHex(of.accountId), program: toHex(of.accountProgram), work: needed, asset: toHex(asset), unitName: of.currency.name,
         has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n), lacks: lacks([me]), waiting, myHas: nat(mine!),
         people: of.people.map(p => ({ key: toHex(p.key), id: toHex(p.key), name: calls(p), source: ['directory'] })),
         // As the last of them would enter it, who is asked here
@@ -390,6 +392,12 @@ export const ofShared = (about: (app: LogApplicationSession) => Promise<SharedAb
   }
 }
 
+/**
+ * The account that somebody's device pays small amounts from (`Pocket.purse`): their passkey is its only member and it begins with nothing else, so its id follows from the
+ * passkey and the log. Nobody has to look for it, and nobody else can have written anything into it.
+ */
+export const purseOf = (logId: Uint8Array, program: Uint8Array, me: Uint8Array) =>
+  newAccount(program, accountRules(group(1, me)), { salt: sha256(concatBytes(utf8('chronolog-ledger/purse'), logId, me)) })
 /** An account that is `me`'s alone, with what it lets others pay (`Pocket.Purse`), or null if this is anything else. */
 const purseFrom = (state: ReadonlyMap<string, Uint8Array>, me: Uint8Array, asset: Uint8Array) => {
   const rules = state.get(toHex(RULES_KEY)), prefix = toHex(rightKey(new Uint8Array()))
@@ -399,8 +407,8 @@ const purseFrom = (state: ReadonlyMap<string, Uint8Array>, me: Uint8Array, asset
   for (const [key, value] of state) {
     if (!key.startsWith(prefix)) continue
     const right = Right.decode(value), { of, holder, to, mints, total, once, period, fromMs, untilMs, depth } = right.terms
-    // Anybody can begin an account for them and give themselves a right in it: money put there would be gone. And of a right that the app can't show all it says would be wrong
-    if (!right.agreed || right.from !== null || !equalBytes(of, asset) || holder === null || to !== null || mints || total !== null || once !== null || period?.ms !== BigInt(DAY_MS) || fromMs !== 0n || untilMs === null || depth !== 0) return null
+    // Of a right that the app can't show, all it says would be wrong
+    if (right.from !== null || !equalBytes(of, asset) || holder === null || to !== null || mints || total !== null || once !== null || period?.ms !== BigInt(DAY_MS) || fromMs !== 0n || untilMs === null || depth !== 0) return null
     rights.push({ id: fromHex(key.slice(prefix.length)), right })
   }
   return rights
@@ -420,13 +428,14 @@ export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | 
   const say = (why: string | null) => (why === null ? null : Object.entries(PURSE_WORDS).find(([code]) => why.endsWith(code))?.[1] ?? why)
   const names = () => ({ [toHex(device)]: 'The device you are at', ...purse && { [toHex(purse)]: 'Your money for paying without your passkey' } })
   const world = await ofLedger(async app => { const of = await about(app); return of && { ...of, names: { ...of.names, ...names() } } }, passkey, options)(context, async (id, why) => { await later(id, say(why)) })
-  /** Of several the one that somebody uses: whoever begins others for them can't hide it by that. */
+  /** What there is in it: nothing yet, money that waits for it to begin, or what it lets devices pay. Null also where it is no purse any more. */
   const find = async (me: Uint8Array, asset: Uint8Array) => {
-    const theirs = [...await ledger.things({ program: accounts, named: me })].map(([thing]) => fromHex(thing))
-    const found = (await Promise.all(theirs.map(async thing => { const rights = purseFrom(await ledger.stateOf(thing), me, asset); return rights && { thing, rights } }))).flatMap(p => p ?? [])
-    const has = await ledger.read(...found.map(({ thing }) => ({ kind: 'balance' as const, owner: thing, resourceId: asset })))
-    const order = (p: { readonly rights: readonly unknown[]; readonly has: bigint }) => (p.rights.length > 0 ? 2 : 0) + (p.has > 0n ? 1 : 0)
-    return found.map((p, i) => ({ ...p, has: has[i]! })).sort((p, q) => order(q) - order(p) || (q.has > p.has ? 1 : q.has < p.has ? -1 : toHex(p.thing) < toHex(q.thing) ? -1 : 1))[0] ?? null
+    const { at } = purseOf(fromHex(app.session.logId), accounts, me)
+    purse = at
+    const state = await ledger.stateOf(at), [has] = await ledger.read({ kind: 'balance', owner: at, resourceId: asset })
+    if (state.size === 0) return has! > 0n ? { at, begun: false, has: has!, rights: [] } : null
+    const rights = purseFrom(state, me, asset)
+    return rights && { at, begun: true, has: has!, rights }
   }
   return { ...world,
     async known() {
@@ -434,14 +443,13 @@ export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | 
       if (!is) return null
       const pay = is.state as { readonly currency: { readonly asset: string } }, now = Date.now(), today = Math.floor(now / DAY_MS)
       const at = ledger.binding === null ? null : await find(fromHex(is.me), fromHex(pay.currency.asset))
-      purse = at?.thing ?? null
       const rights = at?.rights.map(({ id, right: { terms, taken } }) => {
         const each = terms.period!.amount, ends = Number(terms.untilMs!), day = new Date(ends)
         // As the program counts: what was taken in a later period than this device's clock says counts too
         const left = taken.period >= BigInt(today) ? each - taken.latest : each
         return { id: toHex(id), key: toHex(id), each: nat(each), left: nat(left), here: equalBytes(terms.holder!, device), live: now < ends, until_: Number.isNaN(day.getTime()) ? 'you end it' : day.toISOString().slice(0, 10) }
       })
-      return { me: is.me, state: { pay: is.state, device: toHex(device), program: toHex(accounts), work: ledger.binding === null ? 0 : await work(accounts), today, purse: at && { thing: toHex(at.thing), has: nat(at.has), rights: rights! } } }
+      return { me: is.me, state: { pay: is.state, device: toHex(device), program: toHex(accounts), work: ledger.binding === null ? 0 : await work(accounts), today, purse: at && { begun: at.begun, has: nat(at.has), rights: rights! } } }
     },
     send: async (id, command, sign, ask) => say(await world.send(id, command, sign, ask)),
   }

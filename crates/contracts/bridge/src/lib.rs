@@ -18,8 +18,8 @@ choice! {
     Word {
         /// A Chronolog source configured on this domain (`setSource`, docs/SHOWN.md).
         Source = "source" { name: Rc<str> = "name" },
-        /// That of a thing on this ledger (such as `watch`), which says under `STANDS` which state stands.
-        Thing = "thing" { thing: Id = "thing" },
+        /// That of an account's program on this ledger (such as `watch`), which says under `STANDS` which state stands.
+        Account = "account" { account: Id = "account" },
     }
 }
 record! { Peer { by: Word = "by", log: Id = "log", domain: DomainId = "domain", } }
@@ -40,27 +40,27 @@ pub fn shown(q: &Question) -> Result<&ShownPart, No> {
 }
 
 impl Peer {
-    /// What stands in `thing`'s state row under `key` there, by what `x` shows, or `None` when it shows that nothing does.
-    pub fn state_row<'a>(&self, x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Option<Rc<[u8]>>, No> {
-        x.rows.iter().find(|r| is_state_row(&self.domain, &r.path, thing, key)).map(|r| &r.value).ok_or(OTHER_ROW)
+    /// What stands in `at`'s state row under `key` there, by what `x` shows, or `None` when it shows that nothing does.
+    pub fn state_row<'a>(&self, x: &'a ShownPart, at: &Id, key: &[u8]) -> Result<&'a Option<Rc<[u8]>>, No> {
+        x.rows.iter().find(|r| is_state_row(&self.domain, &r.path, at, key)).map(|r| &r.value).ok_or(OTHER_ROW)
     }
-    /// The bytes standing in `thing`'s state row under `key` there.
-    pub fn said<'a>(&self, x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Rc<[u8]>, No> {
-        self.state_row(x, thing, key)?.as_ref().ok_or(OTHER_ROW)
+    /// The bytes standing in `at`'s state row under `key` there.
+    pub fn said<'a>(&self, x: &'a ShownPart, at: &Id, key: &[u8]) -> Result<&'a Rc<[u8]>, No> {
+        self.state_row(x, at, key)?.as_ref().ok_or(OTHER_ROW)
     }
     /// What `principal` holds of `asset` there.
     pub fn balance_of(&self, x: &ShownPart, principal: &Id, asset: &Id) -> Result<Amount, No> {
         x.rows.iter().find_map(|r| parse_balance_row(&self.domain, r, principal, asset)).ok_or(OTHER_ROW)
     }
-    /// The state `x` shows, if Chronolog's source (or the thing `Word::Thing` names via cross-thing `mine.reads`) vouches for it.
+    /// The state `x` shows, if Chronolog's source (or the account that `Word::Account` names, via `mine.reads`) vouches for it.
     pub fn sees(&self, mine: &Mine, x: &ShownPart) -> Result<Shown, No> {
         match &self.by {
             Word::Source { name } => match (&x.of, x.through_ms) {
                 (ShownFrom::Source { name: of }, Some(through_ms)) if of == name => Ok(Shown { root: x.root, through_ms }),
                 _ => Err(NOT_KNOWN),
             },
-            Word::Thing { thing } => {
-                let stood = mine.read::<Shown>(thing, STANDS)?.ok_or(NOT_KNOWN)?;
+            Word::Account { account } => {
+                let stood = mine.read::<Shown>(account, STANDS)?.ok_or(NOT_KNOWN)?;
                 (stood.root == x.root).then_some(stood).ok_or(NOT_KNOWN)
             }
         }

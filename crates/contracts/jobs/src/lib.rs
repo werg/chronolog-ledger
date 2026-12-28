@@ -7,22 +7,29 @@ const MAX_WHAT: usize = 1024;
 
 record! { Desk { keeper: Id = "keeper", } }
 record! { Job { tx: Id = "tx", from: Id = "from", what: Rc<[u8]> = "what", } }
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { keeper: Id = "keeper", }
+}
 choice! { Wish {
-    Begin = "begin" { keeper: Id = "keeper" },
     Order = "order" { name: Id = "name", what: Rc<[u8]> = "what", asker: Id = "asker" },
     Done = "done" { names: Vec<Id> = "names" },
 } }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(800, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(800, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
+fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { keeper } = decode(first).map_err(|_| MALFORMED)?;
+    state.set(b"desk", &Desk { keeper })?;
+    Ok(yes())
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let desk = state.get::<Desk>(b"desk")?;
     let mut said = yes();
     match (wish, desk) {
-        (Wish::Begin { keeper }, None) => state.set(b"desk", &Desk { keeper })?,
         (Wish::Order { name, what, asker: from }, Some(_)) => {
             let key = job_key(&name);
             if state.has(&key) || what.is_empty() || what.len() > MAX_WHAT {

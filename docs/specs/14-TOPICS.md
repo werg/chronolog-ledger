@@ -19,7 +19,7 @@ Chronolog runs entries side by side when they touch different topics. When the l
 | `frozen/<id>` | whether one holder is frozen in one asset, by a hash of both. Only for an asset whose id says that it can be frozen (Spec 13 §6.2). It belongs to the rules |
 | `book` | which program the money book is, with all that follows below it |
 | `book/account/<id>` | everything of one person or one contract: balances in all currencies, what has been carried out in its name |
-| `book/thing/<id>` | one contract: which program it has, and its state. Contracts may begin topics below their own |
+| `book/state/<id>` | one contract: which program it has, and its state. Contracts may begin topics below their own |
 | `book/asset/<id>` | the definition of a currency or a kind of thing. Its id fixes it |
 | `book/supply/<id>` | how much of it circulates, and for unique things a row for each one there ever was, so that no seat 14 is issued twice |
 | `book/row/<id>` | one row that was laid: what lies in it, whose it is, and its terms ([Spec 03 §2.4](03-RESOURCES-AND-AUTHORITY.md)) |
@@ -68,7 +68,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - *No rule goes through all topics or all rows of a table*, or asks for the next free number.
 - A refused transaction has its list too. Money that comes late can make it possible, so it has to run again like any other.
 
-**What only this entry can create is an add too:** a new row, a new contract. So two people who send somebody something do not conflict with each other. A new one's id follows from the transaction, so the entry cannot name it by that. It says "what ask 3 begins", and a row that is laid isn't named at all.
+**What only this entry can create is an add too:** a new row. So two people who send somebody something do not conflict with each other. A new row's id follows from the transaction, so the entry cannot name it by that: it isn't named at all. A contract's id is known before it begins ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)), so an entry names it like any account, and where an ask begins it, its `state/<id>` is written.
 
 **Something that arrives does conflict with the payments of whoever gets it**, since those write the same topic. If it comes late, their later payments run again. That does no harm:
 

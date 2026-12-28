@@ -3,7 +3,7 @@ use bridge::{row_of, shown, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NO
 use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use passage::{fits, is_closed, show, Clock};
 
-record! { Claims { asset: Id = "asset", thing: Id = "thing", } }
+record! { Claims { at: Id = "at", asset: Id = "asset", } }
 record! { Vault {
     /// What has been deposited and not paid out again. Anything else that somebody sends is a gift, which nothing here counts.
     held: Amount = "held",
@@ -16,8 +16,11 @@ record! { Vault {
     closing: Option<u64> = "closing",
     founder: Id = "founder",
 } }
+record! {
+    /// What one begins with, and so what its id stands for.
+    Opening { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", wait_ms: u64 = "waitMs", founder: Id = "founder", }
+}
 choice! { Wish {
-    Begin = "begin" { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", wait_ms: u64 = "waitMs", founder: Id = "founder" },
     Answer = "answer" { claims: Claims = "claims" },
     Deposit = "deposit" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount", refund: Id = "refund" },
     Arrived = "arrived" { name: Id = "name" },
@@ -50,25 +53,22 @@ impl Vault {
     }
 }
 
-contract::program!(needs, run);
-fn needs(input: &[u8]) -> Needs {
-    Needs::of(600, input)
+contract::program!(needs, begin, run);
+fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    Needs::of(600, first, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
-    let vault = state.get::<Vault>(b"vault")?;
+fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    let Opening { peer, asset, limit, wait_ms, founder } = decode(first).map_err(|_| MALFORMED)?;
+    if !limit.is_u128() || limit == Amount::ZERO {
+        return Err(MALFORMED);
+    }
+    state.set(b"vault", &Vault { held: Amount::ZERO, peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder })?;
+    Ok(yes())
+}
+fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+    let mut v = state.get::<Vault>(b"vault")?.ok_or(MALFORMED)?;
     let mut said = yes();
-    let (wish, mut v) = match (wish, vault) {
-        (Wish::Begin { peer, asset, limit, wait_ms, founder }, None) => {
-            if !limit.is_u128() || limit == Amount::ZERO {
-                return Err(MALFORMED);
-            }
-            state.set(b"vault", &Vault { held: Amount::ZERO, peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder })?;
-            return Ok(said);
-        }
-        (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
-        (wish, Some(v)) => (wish, v),
-    };
     match (wish, v.claims.clone()) {
         (Wish::Answer { claims }, None) => {
             if !q.speaks(&v.founder, mine, &mut said) {
@@ -106,7 +106,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
                 let s = v.peer.sees(mine, x)?;
                 v.note(q, s)?;
             }
-            let e: Exit = decode(v.peer.said(x, &c.thing, &key)?).map_err(|_| MALFORMED)?;
+            let e: Exit = decode(v.peer.said(x, &c.at, &key)?).map_err(|_| MALFORMED)?;
             v.pays(e.amount)?;
             said.pays_out(q.mine(&mine.me, &v.asset)?, e.amount.low(), Goes::One { id: e.to });
             state.set(&key, &1u64)?;
@@ -119,7 +119,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
             let x = shown(q)?;
             let s = v.peer.sees(mine, x)?;
             v.note(q, s)?;
-            v.peer.said(x, &c.thing, &key)?;
+            v.peer.said(x, &c.at, &key)?;
             state.drop(&key);
         }
         (Wish::Show {}, Some(_)) => {
@@ -143,7 +143,9 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
             let last = v.latest.ok_or(NOT_KNOWN)?;
             let x = shown(q)?;
             v.peer.matches_root(x, &last.root)?;
-            if !q.speaks(&principal, mine, &mut said) {
+            // A signature alone. An account's id is the same on every ledger, so whoever has its first words can begin it here, by the rules that it began
+            // with; who speaks for it over there may be others by now (Spec 28 §13.11)
+            if !mine.signers.contains(&principal) {
                 return Err(NOT_YOURS);
             }
             let balance = v.peer.balance_of(x, &principal, &c.asset)?;
@@ -166,7 +168,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
             if let Some(last) = v.latest {
                 let x = shown(q)?;
                 v.peer.matches_root(x, &last.root)?;
-                if v.peer.state_row(x, &c.thing, &key)?.is_some() {
+                if v.peer.state_row(x, &c.at, &key)?.is_some() {
                     return Err(OTHER_ROW);
                 }
             }
@@ -174,7 +176,6 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
             said.pays_out(q.mine(&mine.me, &v.asset)?, d.amount.low(), Goes::One { id: d.back });
             state.drop(&key);
         }
-        (Wish::Begin { .. }, _) => return Err(MALFORMED),
     }
     state.set(b"vault", &v)?;
     Ok(said)

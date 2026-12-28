@@ -20,8 +20,8 @@ choice! {
         Resource = "resource" { resource_id: Id = "resourceId" },
         Mark = "mark" { mark: Mark = "mark", topic: Rc<str> = "topic" },
         Row = "row" { id: Id = "rowId" },
-        /// Cross-thing raw key read from `thing/<id>`.
-        State = "state" { thing: Id = "thing", key: Rc<[u8]> = "rowKey" },
+        /// Another account's raw key, read from `state/<id>`.
+        State = "state" { key: Rc<[u8]> = "rowKey", account: Id = "account" },
         Limits = "limits" {},
     }
 }
@@ -44,8 +44,8 @@ fn answer(state: &State, config: &BookConfig, q: &BookQuestion, out: &mut Vec<u8
         Ok(())
     };
     match q {
-        BookQuestion::State { thing, key } => {
-            state.thing_row(thing, key)?.write(out);
+        BookQuestion::State { account, key } => {
+            state.state_row_of(account, key)?.write(out);
             Ok(())
         }
         BookQuestion::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),

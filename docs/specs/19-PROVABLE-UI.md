@@ -29,7 +29,7 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 
 - **The money is a passkey's.** Each transaction is shown and signed in the approval window, which has an origin of its own that no page can reach.
 - **Up to so much a day, a device pays alone** (`Pocket`), out of an account of the passkey's (`account.wasm`) by a right in it. `device_reaches`: its key signs nothing else. `never_more_in_a_period`: the account's program lets no more go in a day, whatever is signed.
-- **The page takes an account for somebody's only if its members gave every right in it** (`agreed`), since anybody can begin an account for others.
+- **Where that account lies follows from the passkey and the log** (`purseOf` in `packages/page/src/app.ts`, `purseId` in `Pocket.lean`). It is an `account` whose only member is the passkey, begun with salt = SHA-256("chronolog-ledger/purse" ‖ logId ‖ key) and nothing else in it. So nothing is searched for, and nobody else can have written into it. Money can wait there before it begins ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)).
 - **The owner begins the ledger on a sheet** (`Begin`), and people say at which key they are paid (`People`). What the owner does to the page itself is in `Keeper`.
 
 ## 4. One meaning everywhere

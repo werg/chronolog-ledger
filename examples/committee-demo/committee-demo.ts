@@ -81,7 +81,7 @@ export async function runCommitteeDemo(weights: readonly number[] = equalWeights
   ensure(bundle, 'no final checkpoint')
   const signed = await world.alice.session.signCheckpoint(bundle.base)
   ensure(signed, 'checkpoint unsigned')
-  const path = stateRowPath('ledger', asked.thing, asked.rowKey)
+  const path = stateRowPath('ledger', asked.account, asked.rowKey)
   const evidence = await world.alice.session.showRows(signed, bundle.base, [{ path, taker: null }], { as: 'ledger' })
   const rule: SourceRule = {
     of: [world.genesis.logId, 'ledger'],
