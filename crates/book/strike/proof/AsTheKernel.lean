@@ -11,6 +11,21 @@ theorem owned_by_is (today : Nat) (r : Rows.Row) (who : Rows.Place) :
     book_strike.owned_by (decide (who = r.owner)) r.bound (decide (r.until_ ≤ today)) ⦃ b => b = Rows.own today r who ⦄ :=
   owned_by_eq _ _ _
 
+/-- What the Rust counts as payment is what the kernel counts: nothing that goes back to whose it was, and nothing that is theirs already. `terms`: whether the row's
+terms give it to them for nothing and somebody else only carries it there, as `rows.rs` works it out. -/
+theorem counts_is (r : Rows.Row) (t : Rows.Take) (terms : Bool)
+    (h : terms = (decide (t.who ≠ r.owner) && decide (r.least = 0) && (decide (r.by_ = none) || decide (r.only = some t.to)))) :
+    book_strike.counts (decide (t.to = r.owner)) t.owed terms ⦃ b => b = (decide (r.owner ≠ t.to) && !Rows.theirs r t) ⦄ := by
+  refine WP.spec_mono (counts_eq _ _ _) fun b hb => ?_
+  subst hb h
+  have other : decide (r.owner ≠ t.to) = !decide (t.to = r.owner) := by
+    by_cases e : t.to = r.owner
+    · simp [e]
+    · have : r.owner ≠ t.to := fun x => e x.symm
+      simp [e, this]
+  rw [other]
+  simp only [Rows.theirs, Bool.not_or, Bool.and_assoc]
+
 theorem lets_take_is (today from_ : U64) (r : Rows.Row) (t : Rows.Take) (hf : from_.val = r.from_) :
     book_strike.lets_take today from_ (decide (r.until_ ≤ today.val)) (decide (r.by_ = some t.who)) (decide (r.by_ = none))
       (decide (r.only = none ∨ r.only = some t.to)) (decide (t.to = r.owner)) (decide (t.as_ ≠ none))
@@ -328,6 +343,7 @@ theorem strike_is (nowMs : Nat) (rows : Rows.State) (ts : List Rows.Take) (lots 
       · rw [b, used_same hr hm]
 
 #print axioms owned_by_is
+#print axioms counts_is
 #print axioms lets_take_is
 #print axioms price_is
 #print axioms standing_is

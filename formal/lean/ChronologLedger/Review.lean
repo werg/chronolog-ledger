@@ -62,7 +62,7 @@ def goesOut (p : PrincipalId) (ls : List Line) : List Line := ls.filter fun l =>
 /-- A take that the wish of an account names, as the kernel has it once the account answered with it. An account that says "to ask `i`" is refused. -/
 def Gives.go (sources : List RowSource) (x : Gives) : Option Go := do
   let to_ ← match x.to_ with | .one p => some (Dest.one p) | .supply y => some (.supply y) | .ask _ => none
-  return { row := x.row, amount := x.amount, by_ := .empty, to_, laid := x.laid, mints := mintsOf sources x.row, place := 0 }
+  return { row := x.row, amount := x.amount, by_ := .empty, to_, laid := x.laid, owed := x.owed, mints := mintsOf sources x.row, place := 0 }
 
 /-- What the window is told is true of the rows there are: whose, and of what. -/
 def Honest (look : Look) (laid : LaidRows) : Prop :=

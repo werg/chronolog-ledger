@@ -30,7 +30,7 @@ When an agent holds its own balance, earns revenue from third parties, manages a
 | Capability | Revocable Purse (`account.wasm` Right) | Sovereign Agent Treasury (`agent.wasm`) |
 |---|---|---|
 | Capital custody | Remains in human's `account.wasm` | Held in agent thing's own balance row |
-| Revenue inflow | Goes to human account | Anyone may deposit via `fund` or direct payment |
+| Revenue inflow | Goes to human account | Anyone may pay it; `fund` counts it in, and only what is counted is spent |
 | Runway reserve protection | None (allowance can hit 0) | Hard floor `minRunwayReserve` for non-compute spends |
 | Separate compute lane | Shares single right limit | Dedicated `maxComputePerEpoch` + provider allowlist |
 | Proof-gated subcontracting | Requires external escrow setup | Native encumbered `Subtask` + `SubtaskVerdict` settlement |
@@ -43,7 +43,7 @@ When an agent holds its own balance, earns revenue from third parties, manages a
 
 Every economic decision of `agent.wasm` delegates its numerical checks to the pure `#![no_std]`, zero-dependency crate `crates/contracts/runway`. Its arithmetic is strictly whole-number (`u128` amounts, `u64` millisecond timestamps), and overflow-free. Laws 1 to 3 and what is paid out in Law 5 are proved about that Rust itself: a payment goes through just where it keeps to every limit (`ordinary_says`, `computing_says`), none touches what is promised (`what_is_promised_stays`), all payments of one epoch together keep to its limits whatever times they say (`never_more_in_an_epoch`), other limits forget nothing (`other_limits_forget_nothing`), and all that isn't promised comes back (`the_rest_comes_back`). That the program asks this base, and who may ask for what, is read and tested.
 
-Let $B$ be the treasury's current free balance row for `asset` (`q.rows[q.mine(&asset)].amount`), $E$ be `state.encumbered`, and $F = B - E$ (when $B \ge E$) be the unencumbered balance.
+Let $B$ be what the treasury holds (`state.held`: what was counted with `begin` and `fund` and hasn't left. A program is told no balance: money that somebody simply pays lies there until anybody asks it to `fund` that much, which then `keeps` what it holds, so it counts no more than is there), $E$ be `state.encumbered`, and $F = B - E$ (when $B \ge E$) be the unencumbered balance.
 
 ### Law 1 · Runway Reserve Conservation
 
@@ -88,7 +88,7 @@ A dishonest agent can post tasks to a worker of its own, but a verifier from the
 
 ### Law 5 · Owner Freeze & Kill-Switch
 
-The designated `owner` (a human passkey key or a multi-sig/recovery `account.wasm` board, checked via `contract::account::says(q, &state.owner)`) has the last word:
+The designated `owner` (a human passkey key or a multi-sig/recovery `account.wasm` board, a signer or an account asked before, `Question::speaks`) has the last word:
 
 - `setFrozen { frozen }`: immediately sets `state.frozen` regardless of current usage, balance, or epoch. While `frozen == true`, `spend`, `refillCompute`, and `postSubtask` are unconditionally refused (`FROZEN`).
 - `amend { constitution }`: other limits from now on. What counts as spent in this epoch still does. If the epoch gets another length, one of that length begins with what was spent in the last, so nobody has more than the new limits by the change. What is promised to workers stays promised, under the deadlines it had. The agent, its asset, its providers and its verifiers stay.

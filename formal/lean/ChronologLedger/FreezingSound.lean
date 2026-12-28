@@ -39,7 +39,7 @@ private theorem freeze_settled : checkFrozen s.frozen e.deal e.own a.loaded.rows
     collect (settleFreeze s.frozen (s.ledgered e.deal).definitions (decides e.deal a.heard) c.effectiveTimeMs) e.own.freezes = .ok a.settled.frozen := by
   have settled := (accepted_stages h).settleOk
   simp only [settleStage, bind_ok, Except.ok.injEq] at settled
-  obtain ⟨_, _, _, _, _, checked, _, frozen, eq⟩ := settled
+  obtain ⟨_, _, _, _, _, _, _, checked, _, frozen, eq⟩ := settled
   rw [← eq]
   exact ⟨checked, frozen⟩
 
@@ -137,7 +137,7 @@ private theorem frozen_changes {k : AccountKey} (new : look a.next.frozen k ≠ 
 /-- **Only the asset's freezer freezes and releases**, by their signature or by the answer of a program that decides about all of the transition. -/
 theorem frozen_by_freezer {k : AccountKey} (new : look a.next.frozen k ≠ look s.frozen k) :
     ∃ f ∈ e.own.freezes, f.key = k ∧ ∃ d who, a.next.definition? f.of_.resourceId = some d ∧ d.freezer = some who ∧
-      (Agreed c s (e.toBookTx a.prepared.ownDigest) a who ∨ ∃ x ∈ a.heard, x.thing.id = who ∧ Says c (e.toBookTx a.prepared.ownDigest) a x ∧ x.said.once = true) := by
+      (Agreed c s (e.toBookTx a.prepared.ownDigest) a who ∨ ∃ x ∈ a.heard, x.thing.id = who ∧ Says c (e.toBookTx a.prepared.ownDigest) a x ∧ x.said.agrees = .deal) := by
   obtain ⟨f, hf, key, d, who, known, freezer, says⟩ := frozen_changes h new
   refine ⟨f, hf, key, d, who, known, freezer, ?_⟩
   rcases of_decide_eq_true says with signs | ⟨x, hx, is, once⟩

@@ -2,15 +2,15 @@
 //!
 //! A contract is a Chronolog batch program at `book/thing/<id>`. It reads and writes its own state
 //! directly via Chronolog's host words, receives `Question` (`all`) and `Mine` (`each`) from the book, and
-//! answers with `Said { once, takes, wants }` or refuses with `no:<number>`.
+//! answers with a `Word` or refuses with `no:<number>`.
 use crate::cbor::place;
 use crate::ids::{asset_principal, sha256, thing_id, Amount, DomainId, Id};
-use crate::rows::{fixed, standing_ok, Go, Goes, Laid, Row, Source, Terms, To, Want, MAX_TAKES, MAX_WANTS};
+use crate::rows::{fixed, standing_ok, Go, Goes, Laid, Row, Source, To, Want, MAX_TAKES, MAX_WANTS};
 use crate::state::{refuse, require, OrRefuse, Rule};
 use crate::supply::{strictly_sorted, Definitions, Supply};
 use crate::topics::{How, Uses};
 use crate::types::{Deal, Definition, StatementCore};
-use crate::record;
+use crate::{choice, record};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 
 /// How many things an entry may ask, each once.
@@ -54,8 +54,11 @@ record! {
     }
 }
 
-record! { ShownRow { laid: Option<Laid> = "laid", owner: Id = "owner", amount: Amount = "amount", resource_id: Id = "resourceId", } }
-record! { ShownTake { by: Id = "by", to: Goes = "to", row: u32 = "row", laid: Option<Laid> = "laid", amount: Amount = "amount", } }
+record! {
+    /// What a deal takes from. Nobody is told how much there is: what a contract says must not change when somebody pays in more.
+    ShownRow { laid: Option<Laid> = "laid", owner: Id = "owner", resource_id: Id = "resourceId", }
+}
+record! { ShownTake { by: Id = "by", to: Goes = "to", row: u32 = "row", laid: Option<Laid> = "laid", owed: bool = "owed", amount: Amount = "amount", } }
 record! { ShownRead { at: Id = "at", key: Rc<[u8]> = "key", value: Option<Rc<[u8]>> = "value", } }
 record! { ShownStatement { id: Id = "id", core: StatementCore = "core", } }
 record! { ShownAsk { input: Rc<[u8]> = "input", thing: Id = "thing", program: Id = "program", } }
@@ -89,20 +92,33 @@ record! {
 }
 
 record! {
-    /// So much of a row goes to somebody, by the thing's word.
-    Gives { to: Goes = "to", row: u32 = "row", laid: Option<Laid> = "laid", amount: Amount = "amount", }
+    /// So much of a row goes to somebody, by the thing's word. `owed`: it is theirs already, and pays for nothing that is asked for them.
+    Gives { to: Goes = "to", row: u32 = "row", laid: Option<Laid> = "laid", owed: bool = "owed", amount: Amount = "amount", }
 }
 record! {
-    /// What the thing must get from others in all.
-    Gets { of: Id = "of", form: Option<Terms> = "form", amount: Amount = "amount", }
+    /// At least so much of this asset is left with the thing once the deal is through.
+    Keep { of: Id = "of", amount: Amount = "amount", }
+}
+choice! {
+    /// How far a word goes beyond its own account.
+    Agrees {
+        No = "no" {},
+        /// Whoever may decide everything about this account has, and agrees to the whole deal.
+        Deal = "deal" {},
+        /// It has looked at what these accounts are asked here, and it is what it wants.
+        To = "to" { accounts: Vec<Id> = "accounts" },
+    }
 }
 record! {
     /// Contract's positive answer handed back to `book` in `judged.up` (Spec 04 §3).
     /// What it keeps it writes in its own topic itself.
-    Said {
-        once: bool = "once",
-        takes: Vec<Gives> = "takes",
-        wants: Vec<Gets> = "wants",
+    Word {
+        gives: Vec<Gives> = "gives",
+        keeps: Vec<Keep> = "keeps",
+        wants: Vec<Want> = "wants",
+        agrees: Agrees = "agrees",
+        /// Whose agreement this word rests on. Each is asked before it.
+        relies: Vec<Id> = "relies",
     }
 }
 
@@ -114,7 +130,7 @@ impl Question {
 }
 impl ShownRow {
     pub fn of(r: &Row) -> Self {
-        Self { laid: r.laid.clone(), owner: r.owner, amount: Amount::from_u128(r.n), resource_id: r.what }
+        Self { laid: r.laid.clone(), owner: r.owner, resource_id: r.what }
     }
 }
 impl ShownTake {
@@ -123,7 +139,7 @@ impl ShownTake {
             To::One(id) => Goes::One { id },
             To::Supply(Supply { resource_id, unit }) => Goes::Supply { unit, resource_id },
         };
-        Self { by: t.by, to, row: place(t.row), laid: t.laid.clone(), amount: Amount::from_u128(t.n) }
+        Self { by: t.by, to, row: place(t.row), laid: t.laid.clone(), owed: t.owed, amount: Amount::from_u128(t.n) }
     }
 }
 
@@ -187,10 +203,16 @@ pub fn resolve_brings(deal: &Deal, brings: &[Rc<[u8]>]) -> Rule<Vec<Option<Rc<[u
 pub struct Heard {
     pub takes: Vec<Go>,
     pub wants: Vec<Want>,
-    pub once: Vec<bool>,
+    /// For each ask, whom it speaks for and what it said must be left.
+    pub agrees: Vec<(Id, Agrees)>,
+    pub keeps: Vec<(Id, Keep)>,
 }
 
-fn is_formed(takes: &[Gives], wants: &[Gets]) -> bool {
+/// The most accounts that a word can name as agreed to or relied on: as many as there are others to ask.
+const MAX_NAMED_IN_WORD: usize = MAX_ASKS;
+
+fn is_formed(word: &Word) -> bool {
+    let Word { gives, keeps, wants, agrees, relies } = word;
     let some = |n: &Amount| *n > Amount::ZERO && n.is_u128();
     let laid = |l: &Laid| fixed(&l.terms) && l.form.as_ref().is_none_or(fixed) && l.lanes.is_none() && l.standing.as_ref().is_none_or(standing_ok);
     let goes = |t: &Gives| match &t.to {
@@ -198,22 +220,31 @@ fn is_formed(takes: &[Gives], wants: &[Gets]) -> bool {
         Goes::Supply { .. } => t.laid.is_none(),
         Goes::Ask { .. } => false,
     };
-    takes.len() <= MAX_TAKES
-        && takes.iter().all(|t| some(&t.amount) && goes(t) && t.laid.as_ref().is_none_or(laid))
+    let owed = |t: &Gives| !t.owed || t.to.supply().is_none();
+    let named = |ids: &[Id]| ids.len() <= MAX_NAMED_IN_WORD && strictly_sorted(ids);
+    gives.len() <= MAX_TAKES
+        && gives.iter().all(|t| some(&t.amount) && goes(t) && owed(t) && t.laid.as_ref().is_none_or(laid))
         && wants.len() <= MAX_WANTS
-        && wants.iter().all(|w| some(&w.amount) && w.form.as_ref().is_none_or(fixed))
+        && wants.iter().all(|w| some(&w.n) && w.form.as_ref().is_none_or(fixed))
+        && keeps.len() <= MAX_WANTS
+        && keeps.iter().all(|k| some(&k.amount))
+        && named(relies)
+        && match agrees {
+            Agrees::To { accounts } => named(accounts),
+            _ => true,
+        }
 }
 
-/// Validate each contract's `Said` against its `Ask` (`pays`, `lays`, `maxGives`, supply bounds) and collect takes & wants.
-pub fn hear(deal: &Deal, tx: &Id, saids: Vec<Said>, rows: &[Row], uses: &Uses, definitions: &Definitions) -> Rule<Heard> {
-    require(saids.len() == deal.asks.len(), "ask:no_answer")?;
+/// Validate each contract's `Word` against its `Ask` (`pays`, `lays`, `maxGives`, supply bounds) and collect takes, wants and keeps.
+pub fn hear(deal: &Deal, tx: &Id, words: Vec<Word>, rows: &[Row], uses: &Uses, definitions: &Definitions) -> Rule<Heard> {
+    require(words.len() == deal.asks.len(), "ask:no_answer")?;
     let mut heard = Heard::default();
-    for (i, (ask, said)) in deal.asks.iter().zip(saids).enumerate() {
+    for (i, (ask, said)) in deal.asks.iter().zip(words).enumerate() {
         let me = thing_of(ask, tx, i);
-        require(is_formed(&said.takes, &said.wants), "ask:no_answer")?;
+        require(is_formed(&said), "ask:no_answer")?;
         let mut lays = 0;
         let start = heard.takes.len();
-        for t in said.takes {
+        for t in said.gives {
             let row = rows.get(t.row as usize).or_refuse("ask:beyond")?;
             let mints = deal.rows.get(t.row as usize).and_then(Source::supply);
             let by = match &mints {
@@ -243,7 +274,7 @@ pub fn hear(deal: &Deal, tx: &Id, saids: Vec<Said>, rows: &[Row], uses: &Uses, d
                 require(lays < ask.lays as usize, "ask:beyond")?;
                 lays += 1;
             }
-            heard.takes.push(Go { by, to, row: t.row as usize, n: t.amount.low(), laid: t.laid, mints, place });
+            heard.takes.push(Go { by, to, row: t.row as usize, n: t.amount.low(), laid: t.laid, owed: t.owed, mints, place });
         }
         if let Some(caps) = &ask.max_gives {
             let mut given: BTreeMap<Id, u128> = BTreeMap::new();
@@ -254,8 +285,23 @@ pub fn hear(deal: &Deal, tx: &Id, saids: Vec<Said>, rows: &[Row], uses: &Uses, d
                 *entry = entry.checked_add(g.n).filter(|total| *total <= cap.max.low()).or_refuse("ask:exceeded_cap")?;
             }
         }
-        heard.wants.extend(said.wants.into_iter().map(|w| Want { of: w.of, to: me, form: w.form, n: w.amount }));
-        heard.once.push(said.once);
+        // What must be left is of an account that the deal takes from
+        let named = |k: &Keep| deal.rows.iter().any(|r| matches!(r, Source::Balance { owner, resource_id } if *owner == me && *resource_id == k.of));
+        require(said.keeps.iter().all(named), "ask:beyond")?;
+        heard.keeps.extend(said.keeps.into_iter().map(|k| (me, k)));
+        heard.wants.extend(said.wants);
+        // Whom it rests on was asked before it, so no two rest on each other, and agrees
+        let agreed = |who: &Id| {
+            heard.agrees.iter().any(|(id, a)| {
+                id == who && match a {
+                    Agrees::No {} => false,
+                    Agrees::Deal {} => true,
+                    Agrees::To { accounts } => accounts.contains(&me),
+                }
+            })
+        };
+        require(said.relies.iter().all(agreed), "word:not_agreed")?;
+        heard.agrees.push((me, said.agrees));
     }
     Ok(heard)
 }

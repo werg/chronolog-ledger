@@ -136,7 +136,8 @@ interface LaidRow { owner: Bytes32; resourceId: Bytes32; amount: U256; laid: Lay
 type SupplyOf  = { resourceId: Bytes32; unit: Bytes32 | null }
 type RowSource = { kind: 'balance'; owner; resourceId } | { kind: 'row'; rowId } | { kind: 'supply' } & SupplyOf
 type Goes      = { kind: 'one'; principalId } | { kind: 'ask'; index } | { kind: 'supply' } & SupplyOf
-interface RowTake { row: number; amount: U256; by: Bytes32; to: Goes; laid: Laying | null }
+interface RowTake { row: number; amount: U256; by: Bytes32; to: Goes; laid: Laying | null
+                    owed: boolean }                                      // it is theirs already (§2.3); never to a supply
 interface RowWant { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }
 
 type Definition = ResourceDescriptor                                       // §1.2
@@ -193,7 +194,7 @@ interface Needs { uses: TopicUse[]; signers: Bytes32[] }
 - **On a ledger whose steps others check, everybody signs the deal,** its author too. A vault elsewhere is shown what the book was told and not the entry around it ([Spec 07](07-DISPUTES.md)).
 - **To enter a transaction that names one as a signer is to agree to it.** The entry says so in a part of its own that names the command (`approved`). So whatever enters entries for a person shows them this one before, as `Wallet.send` does, and puts in nothing but what was shown.
 
-**What is to happen once.** `once` names an intention and the account where its mark lies: one of the signers, or a thing that is asked and *whose answer takes it* (`once:not_by_its_account`), so nobody can use up what somebody else may want to carry out. An id made from a bill's number can be guessed, and whoever has some small right at an account must not be able to block that bill ([Spec 14](14-TOPICS.md) §3). An `account` takes it for what its members or helpers decided, and no other contract of the kit takes any. Where nobody has to sign, such as when anybody closes something that ran out, whoever enters the transaction is named as its signer. Their signature on the entry counts for that, so it costs nothing. A second try is refused (`once:done`), whoever signs it, with whichever statements and other change. The first four bytes of `once.id` are the minute until which it can be tried, or `ff ff ff ff` for ever. With a minute, `validUntilMs` is no later than that (`once:window`), and it lies no further ahead than a period (`once:too_far`).
+**What is to happen once.** `once` names an intention and the account where its mark lies: one of the signers, or a thing that is asked and *whose word agrees to the whole deal* (`once:not_by_its_account`), so nobody can use up what somebody else may want to carry out. An id made from a bill's number can be guessed, and whoever has some small right at an account must not be able to block that bill ([Spec 14](14-TOPICS.md) §3). An `account` takes it for what its members or helpers decided, and no other contract of the kit takes any. Where nobody has to sign, such as when anybody closes something that ran out, whoever enters the transaction is named as its signer. Their signature on the entry counts for that, so it costs nothing. A second try is refused (`once:done`), whoever signs it, with whichever statements and other change. The first four bytes of `once.id` are the minute until which it can be tried, or `ff ff ff ff` for ever. With a minute, `validUntilMs` is no later than that (`once:window`), and it lies no further ahead than a period (`once:too_far`).
 
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
@@ -262,16 +263,18 @@ Book, going down (crates/book/src/deal.rs)
                                                                       supply:wrong_asset
     who says each take of the signers', and who issues what is made   row:not_signed | supply:fixed | supply:not_allowed
 Contracts, each by itself (Spec 04)
-  each says yes                                                       no:<number>
+  each says yes, with a word                                          no:<number>
 Book, going up
   What the contracts said
     each answered, and keeps to what its ask named                    ask:no_answer | ask:beyond | ask:exceeded_cap | supply:*
-    a thing with which `once` lies takes it, by its answer            once:not_by_its_account
+    whom a word relies on was asked before it, and agrees             word:not_agreed
+    a thing with which `once` lies agrees to the deal                 once:not_by_its_account
     and so does a thing in whose name an asset is defined             resource:issuer_unsigned
   The deal: what the signers said and the things answered (§2.3)
     each take in order: its sayer owns the row and is not bound, or
     its terms allow it; enough is left                                row:not_allowed | row:too_little
     everybody is paid what their rows and wants say                   row:underpaid
+    what a thing keeps is there                                       deal:not_kept
     supplies                                                          supply:too_large
     programs that others are to take the place of (Spec 04 §6)        program:invalid_change
   It writes balances, rows, supplies, definitions and marks, and tells the rules what left whom
@@ -326,8 +329,9 @@ A deal is a list of takes. All are carried out, or none. [Spec 17 §2](17-LAWS.m
 1. **Whose word it is.** A signer's, a thing's by its answer, or the asset's, by its issuer's word, for what is made of it (`row:not_signed`).
 2. **Whether they may.** The owner may take from a row at any time, or once `until` has come if it is `bound`. Anybody else only as its terms say: `by`, `only`, from the day `from` on and before `until`. Only the owner attaches something to what they take. Whoever is named in `by` may also hand it back. A balance has no terms, so nobody but its owner takes from it (`row:not_allowed`).
 3. **Enough is there** (`row:too_little`).
-4. **Everybody is paid.** What is due to somebody for all their rows in this entry, and what their wants say, has to come to them from others in this entry, in the form they wrote down, or free where they wrote none (`row:underpaid`). The price is rounded up once for each row.
-5. **What lands.** A take without terms adds to the receiver's balance. One with terms lays a new row, `rowId = SHA-256("chronolog-ledger/row/v1" || txId || uint32be(i))`, where *i* is the place of the signers' take, or 32 + 16 × ask + the how manyth row that thing lays. In it "whoever lays it" becomes their name and "so many days" becomes the day. A row with nothing left is gone, and never comes back.
+4. **Everybody is paid.** What is due to somebody for all their rows in this entry, and what their wants say, has to come to them from others in this entry, in the form they wrote down, or free where they wrote none (`row:underpaid`). The price is rounded up once for each row. **What is theirs already pays for nothing:** a take that says `owed`, and one by which somebody else only carries a row to where its terms give it for nothing. So money on its way back to somebody can't be made the price of what they sell. There is no default: each give says it. `Rows.everybody_is_paid` is the law: whoever wants are for gets their sum from others *and all that was theirs on top*; `Rows.more_never_stops`, that more money in a row never stops a deal.
+5. **What a thing says is left with it, is** (`deal:not_kept`): its balance, less what left it, with what came in free. So a program counts what it has taken in and says `keeps` or a want for it, and is told no amount.
+6. **What lands.** A take without terms adds to the receiver's balance. One with terms lays a new row, `rowId = SHA-256("chronolog-ledger/row/v1" || txId || uint32be(i))`, where *i* is the place of the signers' take, or 32 + 16 × ask + the how manyth row that thing lays. In it "whoever lays it" becomes their name and "so many days" becomes the day. A row with nothing left is gone, and never comes back.
 
 **A supply is a row too:** what there isn't yet of an asset. A take from it makes some, a take to it destroys some. So making, destroying and paying are one mechanism under one check.
 

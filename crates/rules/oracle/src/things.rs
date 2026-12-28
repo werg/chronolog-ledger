@@ -206,7 +206,7 @@ pub fn run_contract(
         return ContractOutcome::Refused { code: code.to_string() };
     }
     let up = f.maybe_bytes("up").ok().flatten().unwrap_or(&[]).to_vec();
-    let _ = decode::<book::ask::Said>(&up);
+    let _ = decode::<book::ask::Word>(&up);
     ContractOutcome::Accepted { up, rows: store.into_data().rows }
 }
 

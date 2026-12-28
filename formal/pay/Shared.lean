@@ -96,7 +96,7 @@ def State.only (s : State) (p : Person) : Bool := s.people.all fun q => decide (
 def encode (v : CborVal) : Option ByteArray := (encodeLedgerCbor v).toOption
 /-- What the account is asked for in such a payment: so much of its only row to somebody. `word`: where the others left their word for it. -/
 def act (word : Option ByteArray) (to : ByteArray) (much : Nat) : CborVal := fields [("kind", .text "act"),
-  ("gives", .array [fields [("row", .uint 0), ("amount", amountBytes much), ("to", (Goes.one to).encode), ("laid", .null)]]),
+  ("gives", .array [fields [("row", .uint 0), ("amount", amountBytes much), ("to", (Goes.one to).encode), ("laid", .null), ("owed", .bool false)]]),
   ("wants", .array []), ("rights", .array []), ("revokes", .array []), ("notes", .array []), ("word", nullable .bytes word)]
 /-- What the program is given for this input. -/
 def State.fuel (s : State) (input : ByteArray) : Nat := s.work + input.size
@@ -123,7 +123,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .takeBack id => (s.byId id).bind fun w => (encode (fields [("kind", .text "unsay"), ("word", .bytes w.word)])).map (s.tells once)
   | .putIn much => if h : much < 2^256 then
       some { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-             sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none⟩] }
+             sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none, false⟩] }
     else none
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => encode (encodeDeal b)
 

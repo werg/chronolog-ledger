@@ -82,7 +82,8 @@ export type RowSource = Of<typeof RowSource>
 export const Goes = choice({ one: { principalId: id }, ask: { index: u32 }, supply: SUPPLY })
 export type Goes = Of<typeof Goes>
 
-export const RowTake = record({ row: u32, amount, by: id, to: Goes, laid: nullable(Laying) })
+/** `owed`: it is theirs already, by the word of who gives it, such as what comes back to them: it pays for nothing that is asked for them (Spec 28 §13). */
+export const RowTake = record({ row: u32, amount, by: id, to: Goes, laid: nullable(Laying), owed: flag })
 export type RowTake = Of<typeof RowTake>
 
 export const RowWant = record({ to: id, of: id, amount, form: nullable(RowTerms) })
@@ -98,15 +99,20 @@ export type StateKey = Of<typeof StateKey>
 export const Pays = record({ of: id, to: nullable(id) })
 export type Pays = Of<typeof Pays>
 
-export const Gives = record({ row: u32, amount, to: Goes, laid: nullable(Laying) })
+export const Gives = record({ row: u32, amount, to: Goes, laid: nullable(Laying), owed: flag })
 export type Gives = Of<typeof Gives>
 
-export const Gets = record({ of: id, amount, form: nullable(RowTerms) })
-export type Gets = Of<typeof Gets>
+/** At least so much of this asset is left with the thing once the deal is through. */
+export const Keep = record({ of: id, amount })
+export type Keep = Of<typeof Keep>
 
-/** What a contract hands up to `book` on acceptance (Spec 03 §2.2). Refusals use Chronolog's `no:<number>` code. */
-export const Said = record({ once: flag, takes: list(Gives), wants: list(Gets) })
-export type Said = Of<typeof Said>
+/** How far a word goes beyond its own account: nowhere, to the whole deal, or to what these accounts are asked here. */
+export const Agrees = choice({ no: {}, deal: {}, to: { accounts: list(id) } })
+export type Agrees = Of<typeof Agrees>
+
+/** What a contract that says yes tells `book` (Spec 28 §13). `relies`: whose agreement it went by, each asked before it. Refusals use Chronolog's `no:<number>` code. */
+export const Word = record({ gives: list(Gives), keeps: list(Keep), wants: list(RowWant), agrees: Agrees, relies: list(id) })
+export type Word = Of<typeof Word>
 
 /** Per-asset spend ceiling for an ask (Spec 18 §6). */
 export const GivesCap = record({ of: id, max: amount })

@@ -171,9 +171,11 @@ structure RowTake where
   by_ : PrincipalId
   to_ : Goes
   laid : Option Laying
+  /-- Whether it is theirs already, such as what comes back to them: it arrives like any other money, and pays for nothing that is asked for them. -/
+  owed : Bool
   deriving DecidableEq
 def RowTake.encode (t : RowTake) : CborVal := fields [("row", .uint t.row), ("amount", amountBytes t.amount.val), ("by", .bytes t.by_),
-  ("to", t.to_.encode), ("laid", nullable Laying.encode t.laid)]
+  ("to", t.to_.encode), ("laid", nullable Laying.encode t.laid), ("owed", .bool t.owed)]
 /-- What somebody has to get from others in all, beside what their rows say. -/
 structure RowWant where
   to_ : PrincipalId
@@ -499,8 +501,8 @@ def goes (v : CborVal) : Result Goes := do
   | "supply" => return .supply (← supplyOf v)
   | _ => throw invalid
 def rowTake (v : CborVal) : Result RowTake := do
-  let [r, n, b, t, l] ← record ["row", "amount", "by", "to", "laid"] v | throw invalid
-  return ⟨← u32 r, ← amount n, ← digest b, ← goes t, ← opt laying l⟩
+  let [r, n, b, t, l, o] ← record ["row", "amount", "by", "to", "laid", "owed"] v | throw invalid
+  return ⟨← u32 r, ← amount n, ← digest b, ← goes t, ← opt laying l, ← flag o⟩
 def rowWant (v : CborVal) : Result RowWant := do
   let [t, o, n, f] ← record ["to", "of", "amount", "form"] v | throw invalid
   return ⟨← digest t, ← digest o, ← amount n, ← opt terms f⟩

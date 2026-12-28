@@ -1,7 +1,6 @@
 //! A pool of two assets (`pool` and `leaving` have the proved arithmetic).
 //! Nobody changes the program of a pool that others have money in: its owner opens another, and people move over when they like.
-use contract::account::says;
-use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Said, SaidExt, State, MALFORMED};
+use contract::{Agrees, choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 use leaving::{announce, begin, bring, may_stop, on, take, Kept, Queue};
 use pool::{leave, open, trade, Pool, Terms};
 
@@ -71,11 +70,16 @@ impl Line {
         Queue { announced: self.announced.low(), through: self.through.low(), within: self.within, left: self.left, day: self.day, most: self.most.clone() }
     }
 }
-fn hand_out(q: &Question, me: &Id, book: &Book, ticket: &mut Ticket, said: &mut Said) -> Result<bool, No> {
+fn hand_out(q: &Question, me: &Id, book: &Book, ticket: &mut Ticket, said: &mut Word, owed: bool) -> Result<bool, No> {
     let limited = book.limit.as_ref().ok_or(MALFORMED)?;
     for (i, line) in limited.lines.iter().enumerate() {
         if ticket.gets[i] > 0 && ticket.places[i].low() <= line.through.low() {
-            said.give(q.mine(me, &book.of[i])?, ticket.gets[i].into(), Goes::One { id: ticket.payee });
+            let (row, n, to) = (q.mine(me, &book.of[i])?, ticket.gets[i].into(), Goes::One { id: ticket.payee });
+            if owed {
+                said.pays_out(row, n, to);
+            } else {
+                said.spends(row, n, to);
+            }
             ticket.gets[i] = 0;
         }
     }
@@ -101,7 +105,7 @@ contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs {
     Needs::of(850, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
     let book = state.get::<Book>(b"book")?;
     let (mut said, day) = (yes(), q.at_ms / DAY_MS);
@@ -114,12 +118,12 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                 return Err(MALFORMED);
             }
             let limit = limit.clone().map(|l| Limited::new(l, puts, day).ok_or(MALFORMED)).transpose()?;
-            said.want(of[0], puts[0].into());
-            said.want(of[1], puts[1].into());
+            said.want(mine.me, of[0], puts[0].into());
+            said.want(mine.me, of[1], puts[1].into());
             let pool = open(puts.clone()).ok_or(MALFORMED)?;
-            said.give(q.unmade(share)?, pool.shares.into(), Goes::One { id: *payee });
+            said.spends(q.unmade(share)?, pool.shares.into(), Goes::One { id: *payee });
             state.set(b"book", &Book { of: of.clone(), has: pool.has, limit, share: *share, shares: pool.shares })?;
-            said.once = true;
+            said.agrees = Agrees::Deal {};
             return Ok(said);
         }
         (Wish::Begin {} | Wish::Open { .. }, _) | (_, None) => return Err(MALFORMED),
@@ -143,8 +147,8 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                 limited.turn(i, day, |line| Some((bring(line, brings)?, ())))?;
                 limited.turn(o, day, |line| Some((take(line, gets[o])?, ())))?;
             }
-            said.want(b.of[i], brings.into());
-            said.give(q.mine(&mine.me, &b.of[o])?, gets[o].into(), Goes::One { id: payee });
+            said.want(mine.me, b.of[i], brings.into());
+            said.spends(q.mine(&mine.me, &b.of[o])?, gets[o].into(), Goes::One { id: payee });
             b.has = pool.has;
         }
         Wish::Leave { payee, shares, ticket } => {
@@ -162,14 +166,14 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                     places.push(Amount::from_u128(limited.turn(i, day, |line| announce(line, *n))?));
                 }
                 let mut waits = Ticket { day: limited.lines[0].day + u64::from(limited.limit.days), gets: out, payee, places };
-                if hand_out(q, &mine.me, &b, &mut waits, &mut said)? {
+                if hand_out(q, &mine.me, &b, &mut waits, &mut said, false)? {
                     state.set(&k, &waits)?;
                     b.limit.as_mut().expect("it has one").open += 1;
                 }
             } else {
                 for (what, n) in b.of.iter().zip(out) {
                     if n > 0 {
-                        said.give(q.mine(&mine.me, what)?, n.into(), Goes::One { id: payee });
+                        said.spends(q.mine(&mine.me, what)?, n.into(), Goes::One { id: payee });
                     }
                 }
             }
@@ -182,7 +186,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                 limited.turn(i, day, |line| Some((line, ())))?;
             }
             let left = waits.gets.clone();
-            if hand_out(q, &mine.me, &b, &mut waits, &mut said)? {
+            if hand_out(q, &mine.me, &b, &mut waits, &mut said, true)? {
                 if waits.gets == left { return Err(NOT_YET); }
                 state.set(&k, &waits)?;
             } else {
@@ -194,17 +198,17 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let limited = b.limit.as_ref().ok_or(MALFORMED)?;
             let k = key("say", &who);
             let existing = state.get::<Say>(&k)?;
-            if !says(q, mine, &who) { return Err(NO_SAY); }
+            if !q.speaks(&who, mine, &mut said) { return Err(NO_SAY); }
             let sum = existing.map_or(0, |s| s.shares).checked_add(shares).filter(|_| shares > 0).ok_or(MALFORMED)?;
-            said.want(b.share, shares.into());
+            said.want(mine.me, b.share, shares.into());
             state.set(&k, &Say { from: q.at_ms.saturating_add(limited.limit.hold_ms), shares: sum })?;
             return Ok(said);
         }
         Wish::Back { who } => {
             let k = key("say", &who);
             let Some(existing) = state.get::<Say>(&k)? else { return Err(MALFORMED) };
-            if !says(q, mine, &who) { return Err(NO_SAY); }
-            said.give(q.mine(&mine.me, &b.share)?, existing.shares.into(), Goes::One { id: who });
+            if !q.speaks(&who, mine, &mut said) { return Err(NO_SAY); }
+            said.pays_out(q.mine(&mine.me, &b.share)?, existing.shares.into(), Goes::One { id: who });
             state.drop(&k);
             return Ok(said);
         }
@@ -212,7 +216,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let limited = b.limit.as_mut().ok_or(MALFORMED)?;
             let rests = q.at_ms.saturating_add(limited.limit.hold_ms);
             if who.is_empty() {
-                let named = limited.limit.stopper.is_some_and(|s| says(q, mine, &s));
+                let named = limited.limit.stopper.is_some_and(|s| q.speaks(&s, mine, &mut said));
                 if !named || limited.stopper_from > q.at_ms { return Err(NO_SAY); }
                 limited.stopper_from = rests;
             } else {
@@ -221,7 +225,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                 for who in &who {
                     let k = key("say", who);
                     let Some(existing) = state.get::<Say>(&k)? else { return Err(NO_SAY) };
-                    if !says(q, mine, who) { return Err(NO_SAY); }
+                    if !q.speaks(who, mine, &mut said) { return Err(NO_SAY); }
                     kept.push(Kept { amount: existing.shares, from: existing.from });
                     state.set(&k, &Say { from: rests, shares: existing.shares })?;
                 }

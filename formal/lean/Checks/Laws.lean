@@ -32,7 +32,7 @@ theorem works {α : Type} [Inhabited α] {x : Result α} (h : Works x) : x = .ok
   | ok a => rfl
   | error => cases h
 
-deriving instance DecidableEq for Gives, Gets, Said, Thing
+deriving instance DecidableEq for Gives, Keep, Word, Thing
 deriving instance DecidableEq for Dest, Go, Heard
 deriving instance Inhabited for LedgerState, Prepared, Loaded, Settled, Accepted
 def accepted (o : Outcome) : Option Accepted := match o with
@@ -132,8 +132,9 @@ def answers : Answers := fun program _ question mine =>
     bytesAt "input" (← asks.find? fun x => bytesAt "thing" x == bytesAt "me" m)
   told.elim (.error "program:other") .ok
 
-def givesOf (x : Gives) : CborVal := fields [("row", .uint x.row), ("amount", amountBytes x.amount.val), ("to", x.to_.encode), ("laid", nullable Laying.encode x.laid)]
-def yes (takes : List Gives) : ByteArray := done <| encodeLedgerCbor <| fields [("once", .bool false), ("takes", .array (takes.map givesOf)), ("wants", .array [])]
+def givesOf (x : Gives) : CborVal := fields [("row", .uint x.row), ("amount", amountBytes x.amount.val), ("to", x.to_.encode), ("laid", nullable Laying.encode x.laid), ("owed", .bool x.owed)]
+def yes (gives : List Gives) : ByteArray := done <| encodeLedgerCbor <|
+  fields [("gives", .array (gives.map givesOf)), ("keeps", .array []), ("wants", .array []), ("agrees", fields [("kind", .text "no")]), ("relies", .array [])]
 
 def asset (name : String) (fungible : Bool) (issuer : PrincipalId) (by_ : MintedBy) (most : Option U256) : ResourceDescriptor := {
   fungible, originLogId := place, originDomainId := "ledger", issuerPrincipalId := issuer, salt := named name, displayDecimals := 0, mintedBy := by_,
@@ -166,11 +167,11 @@ def asking (atMs : Nat) : BatchContext := { context atMs with things := [[]] }
 def pays : Entry := signedEntry "alice" { dealOf "alice" "pays" with
   sources := [.balance (whoIs "alice", coin.resourceId)]
   takes := [
-    { row := 0, amount := many 30, by_ := whoIs "alice", to_ := .one (whoIs "bob"), laid := none },
-    { row := 0, amount := many 10, by_ := whoIs "alice", to_ := .one gate, laid := none },
+    { row := 0, amount := many 30, by_ := whoIs "alice", to_ := .one (whoIs "bob"), laid := none, owed := false },
+    { row := 0, amount := many 10, by_ := whoIs "alice", to_ := .one gate, laid := none, owed := false },
     { row := 0, amount := many 5, by_ := whoIs "alice", to_ := .one (whoIs "alice"),
-      laid := some ⟨{ by_ := some (placeOf (whoIs "bob")), pay := assetOf coin.resourceId, least := 0, per := 0, until_ := 1000 }, none, none, none⟩ },
-    { row := 0, amount := many 1, by_ := whoIs "alice", to_ := .ask 0, laid := none }]
+      laid := some ⟨{ by_ := some (placeOf (whoIs "bob")), pay := assetOf coin.resourceId, least := 0, per := 0, until_ := 1000 }, none, none, none⟩, owed := false },
+    { row := 0, amount := many 1, by_ := whoIs "alice", to_ := .ask 0, laid := none, owed := false }]
   asks := [{ thing := none, program := programName obeys, input := yes [], fuel := 50 }] }
 def paysIn := asking 1000
 
@@ -178,7 +179,7 @@ def paysIn := asking 1000
 def makes : Entry := signedEntry "alice" { dealOf "alice" "makes" with
   once := ⟨whoIs "alice", until_ 10 "makes"⟩, validUntilMs := some 600000
   sources := [.supply ⟨coin.resourceId, none⟩]
-  takes := [{ row := 0, amount := many 12, by_ := assetPrincipal coin.resourceId, to_ := .one gate, laid := none }] }
+  takes := [{ row := 0, amount := many 12, by_ := assetPrincipal coin.resourceId, to_ := .one gate, laid := none, owed := false }] }
 def makesIn := context 2000
 
 /-- Bob asks the gate, which gives him some of what it has and makes him a ticket. -/
@@ -186,7 +187,7 @@ def seat : SupplyOf := ⟨ticket.resourceId, some (named "seat 2")⟩
 def draws : Entry := signedEntry "bob" { dealOf "bob" "draws" with
   sources := [.balance (gate, coin.resourceId), .supply seat]
   asks := [{ thing := some gate, program := programName obeys, fuel := 50
-             input := yes [⟨0, many 5, .one (whoIs "bob"), none⟩, ⟨1, many 1, .one (whoIs "bob"), none⟩]
+             input := yes [⟨0, many 5, .one (whoIs "bob"), none, false⟩, ⟨1, many 1, .one (whoIs "bob"), none, false⟩]
              pays := [⟨coin.resourceId, some (whoIs "bob")⟩, ⟨seat.what, some (whoIs "bob")⟩] }] }
 def drawsIn := asking 3000
 
@@ -196,8 +197,8 @@ def told_ : StatementCore := { logId := place, domainId := "ledger", typeId := n
 def toldAs : Digest32 := done (statementDigest told_)
 def brings : Entry := signedEntry "bob" { dealOf "bob" "brings" with
   sources := [.balance (whoIs "bob", coin.resourceId), .supply ⟨pebble.resourceId, none⟩]
-  takes := [{ row := 0, amount := many 3, by_ := whoIs "bob", to_ := .supply ⟨coin.resourceId, none⟩, laid := none },
-    { row := 1, amount := many 6, by_ := assetPrincipal pebble.resourceId, to_ := .one (whoIs "bob"), laid := none }]
+  takes := [{ row := 0, amount := many 3, by_ := whoIs "bob", to_ := .supply ⟨coin.resourceId, none⟩, laid := none, owed := false },
+    { row := 1, amount := many 6, by_ := assetPrincipal pebble.resourceId, to_ := .one (whoIs "bob"), laid := none, owed := false }]
   definitions := [pebble], statements := [toldAs]
   asks := [{ thing := some gate, program := programName obeys, fuel := 50, input := yes [] }] }
 def bringsIn : BatchContext := { asking 4000 with statements := [⟨told_, [signed (whoIs "carol") toldAs]⟩] }
@@ -327,7 +328,7 @@ applies Window.never_more_than_shown by fun (h : Whole_) (t : ∀ x ∈ first.ti
   Window.never_more_than_shown coin.resourceId h.2.2.run.book (sound_ h.1 h.2.1) (timely_ t) f k.only
 
 def dealt : List Rows.Row := (did 2).loaded.rows
-def nothingTaken : Go := ⟨9, many 0, .empty, .one .empty, none, none, 0⟩
+def nothingTaken : Go := ⟨9, many 0, .empty, .one .empty, none, false, none, 0⟩
 def takeOf (i n : Nat) : Go := (did i).settled.takes.getD n nothingTaken
 applies deal_is_ok by fun h : Works (deal 3000 dealt [] (did 2).settled.takes) => deal_is_ok (works h)
 applies state_conservation by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) => state_conservation (goodAt w p) (carried_deals (carried (ran_ok h))) (only (assetOf coin.resourceId))
@@ -346,10 +347,12 @@ applies supply_moved by fun (h : Goes bringsIn (at_ 3) brings) (w : Whole_) (p :
   supply_moved (carried (ran_ok h)) (goodAt w p) m
 applies definition_stays by fun (h : Goes makesIn (at_ 1) makes) (d : (at_ 1).definition? coin.resourceId = some coin) => definition_stays (carried (ran_ok h)) d
 applies once_by_leave by fun h : Goes drawsIn (at_ 2) draws => And.intro trivial (once_by_leave (carried (ran_ok h)))
+applies no_circle by fun h : Goes drawsIn (at_ 2) draws => And.intro trivial (no_circle (ran_ok h))
+applies kept_is_there by fun h : Goes drawsIn (at_ 2) draws => And.intro trivial (kept_is_there (ran_ok h))
 applies issuer_decides_its_definition by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.deal.definitions) => issuer_decides_its_definition (ran_ok h) pebble d
 applies defined_by_leave by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.deal.definitions) => defined_by_leave (carried (ran_ok h)) d
 
-def nobodyHeard : Heard := ⟨⟨.empty, { thing := none, program := .empty, input := .empty, fuel := 0 }, [], none⟩, ⟨false, [], []⟩, []⟩
+def nobodyHeard : Heard := ⟨⟨.empty, { thing := none, program := .empty, input := .empty, fuel := 0 }, [], none⟩, ⟨[], [], [], .no, []⟩, []⟩
 def heard_ (i : Nat) : Heard := (did i).heard.getD 0 nobodyHeard
 instance (x : Gives) (g : Go) : Decidable (x.gives g) := inferInstanceAs (Decidable (_ ∧ _))
 applies answered_by_its_program by fun (h : Goes drawsIn (at_ 2) draws) (x : heard_ 2 ∈ (did 2).heard) => answered_by_its_program (carried (ran_ok h)) x
@@ -395,7 +398,7 @@ def warm : LedgerState := done (genesisState noted)
 def freezes : Entry := signedEntry "alice" (dealOf "alice" "freezes") { freezes := [⟨whoIs "bob", ⟨note.resourceId, none⟩, true, named "why"⟩] }
 def cold : LedgerState := (ran (context 1000) warm freezes).next
 def takesOwn (to_ : PrincipalId) : Entry := signedEntry "bob" { dealOf "bob" "moves" with
-  sources := [.balance ofBob], takes := [{ row := 0, amount := many 4, by_ := whoIs "bob", to_ := .one to_, laid := none }] }
+  sources := [.balance ofBob], takes := [{ row := 0, amount := many 4, by_ := whoIs "bob", to_ := .one to_, laid := none, owed := false }] }
 #guard (transition (context 2000) warm (takesOwn (whoIs "carol"))).code == "accepted"
 #guard (transition (context 2000) cold (takesOwn (whoIs "carol"))).code == "asset:frozen"
 #guard (transition (context 2000) warm (signedEntry "bob" { freezes.deal with signers := [whoIs "bob"], once := (dealOf "bob" "tries").once } freezes.own)).code == "freeze:not_allowed"

@@ -13,7 +13,7 @@ export type FundLaw = Of<typeof FundLaw>
 export const FundTerms = record({ of: list(id), law: nullable(FundLaw), owner: id })
 export type FundTerms = Of<typeof FundTerms>
 const FundWish = choice({
-  begin: { terms: FundTerms }, deal: { note: u64, side: u32, least: u64, payee: id, units: u32, brings: u64, program: id }, withdraw: { side: u32, payee: id, amount: u64 },
+  begin: { terms: FundTerms }, put: { side: u32, amount: u64 }, deal: { note: u64, side: u32, least: u64, payee: id, units: u32, brings: u64, program: id }, withdraw: { side: u32, payee: id, amount: u64 },
   trades: { begins: flag, program: id }, under: { under: nullable(FundLaw) }, stop: { program: id },
 })
 export const FUND_KEY = utf8('fund')
@@ -23,6 +23,12 @@ const wordOf = (by: Speaking): Partial<Asking> => ({ signers: by.signers ?? [], 
 const mine = (at: Thing, terms: FundTerms) => terms.of.map(resourceId => ({ owner: at.thing, resourceId }))
 
 export const newFund = (program: Uint8Array, terms: FundTerms, by: Uint8Array): IntentPlan => ({ asks: [asked({ thing: null, program }, { kind: 'begin', terms })], signers: [by] })
+/**
+ * Money for the fund to trade with: `amount` of one asset, paid in by `from` in the same entry, or, with `from` null, money that somebody sent it before. What
+ * it wasn't asked to count, it doesn't trade with.
+ */
+export const putIntoFund = (at: Thing, terms: FundTerms, from: Party | null, side: 0 | 1, amount: bigint): IntentPlan =>
+  ({ asks: [asked(at, { kind: 'put', side, amount }, { rows: [mine(at, terms)[side]!] })], takes: from ? [{ from: { owner: accountOf(from), resourceId: terms.of[side]! }, amount, to: at.thing, by: from }] : [] })
 /** Have this strategy trade. `begins`: for the first time in this fund. `word`: of the fund's checkers (`keepsLaw`), if it has a law. */
 export const letTrade = (at: Thing, by: Speaking, program: Uint8Array, { begins = true, word }: { readonly begins?: boolean; readonly word?: SignedStatement } = {}): IntentPlan =>
   ({ asks: [asked(at, { kind: 'trades', begins, program }, { ...wordOf(by), content: begins ? [program] : [] })], statements: word ? [word] : [] })

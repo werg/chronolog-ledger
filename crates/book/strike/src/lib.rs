@@ -11,6 +11,12 @@ pub fn owned_by(owner_matches: bool, bound: bool, until_reached: bool) -> bool {
     owner_matches && (!bound || until_reached)
 }
 
+/// Whether a take pays for what is asked for whoever gets it: not what goes back to whose it was, nor what is theirs already, by the word of who gives it
+/// (`owed`) or by the terms under which it lay (`theirs`). So a payout can't be made to count as the price of something else.
+pub fn counts(to_owner: bool, owed: bool, theirs: bool) -> bool {
+    !to_owner && !owed && !theirs
+}
+
 /// Whether a laid row's terms allow a non-owner take (`Rows.may`).
 pub fn lets_take(
     today: u64,

@@ -4,12 +4,12 @@
 //! ```text
 //! contract::program!(needs, run);
 //! fn needs(input: &[u8]) -> Needs { … }
-//! fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> { … }
+//! fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> { … }
 //! ```
 //! Contracts that have parts (such as `examples/fund`) use `contract::program_with_parts!`.
 pub use book::ask::{
-    Gets, Gives, Mine, Pays, Said, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement,
-    ShownTake, StateKey, MAX_KEY_BYTES, MAX_VALUE_BYTES,
+    Agrees, Gives, Keep, Mine, Pays, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement,
+    ShownTake, StateKey, Word, MAX_KEY_BYTES, MAX_VALUE_BYTES,
 };
 pub use book::cbor::{decode, encode, ensure, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 pub use book::genesis::{ContractGenesis, ContractStateRow};
@@ -42,27 +42,46 @@ pub const NOT_NAMED: No = No(1);
 /// What was asked can't be read, or makes no sense.
 pub const MALFORMED: No = No(2);
 
-/// Convenience builders on `Said`.
-pub trait SaidExt {
-    fn give(&mut self, row: u32, amount: u128, to: Goes);
-    fn want(&mut self, of: Id, amount: u128);
+/// Convenience builders on `Word`. Every give says whether it is owed: there is no default, since a payout that wasn't marked could be counted as the price
+/// of something else.
+pub trait WordExt {
+    /// So much goes to whom it belongs, or is destroyed: it pays for nothing that is asked for them.
+    fn pays_out(&mut self, row: u32, amount: u128, to: Goes);
+    /// So much goes for something: it counts for what `to` is to get.
+    fn spends(&mut self, row: u32, amount: u128, to: Goes);
+    /// `to` gets at least so much of `of`, from others, in this deal.
+    fn want(&mut self, to: Id, of: Id, amount: u128);
+    /// At least so much of `of` is left here.
+    fn keep(&mut self, of: Id, amount: u128);
 }
-impl SaidExt for Said {
-    fn give(&mut self, row: u32, amount: u128, to: Goes) {
+fn gives(word: &mut Word, row: u32, amount: u128, to: Goes, owed: bool) {
+    if amount > 0 {
+        word.gives.push(Gives { to, row, laid: None, owed, amount: Amount::from_u128(amount) });
+    }
+}
+impl WordExt for Word {
+    fn pays_out(&mut self, row: u32, amount: u128, to: Goes) {
+        let owed = !matches!(to, Goes::Supply { .. });
+        gives(self, row, amount, to, owed);
+    }
+    fn spends(&mut self, row: u32, amount: u128, to: Goes) {
+        gives(self, row, amount, to, false);
+    }
+    fn want(&mut self, to: Id, of: Id, amount: u128) {
         if amount > 0 {
-            self.takes.push(Gives { to, row, laid: None, amount: Amount::from_u128(amount) });
+            self.wants.push(Want { of, to, form: None, n: Amount::from_u128(amount) });
         }
     }
-    fn want(&mut self, of: Id, amount: u128) {
+    fn keep(&mut self, of: Id, amount: u128) {
         if amount > 0 {
-            self.wants.push(Gets { of, form: None, amount: Amount::from_u128(amount) });
+            self.keeps.push(Keep { of, amount: Amount::from_u128(amount) });
         }
     }
 }
 
-/// Convenience constructors for `Said`.
-pub fn yes() -> Said {
-    Said { once: false, takes: Vec::new(), wants: Vec::new() }
+/// A word that says nothing but yes.
+pub fn yes() -> Word {
+    Word { gives: Vec::new(), keeps: Vec::new(), wants: Vec::new(), agrees: Agrees::No {}, relies: Vec::new() }
 }
 
 /// Fuel and signers declared by a plain contract in `bound`.
@@ -165,6 +184,22 @@ impl std::ops::Deref for Question {
     type Target = book::ask::Question;
     fn deref(&self) -> &Self::Target {
         &self.deal
+    }
+}
+
+impl Question {
+    /// Whether somebody agrees to the entry: they sign it (as far as this contract is shown), or they are asked before it, and then the word rests on their
+    /// agreement, which the book looks at once all have answered.
+    pub fn speaks(&self, who: &Id, mine: &Mine, word: &mut Word) -> bool {
+        mine.signers.contains(who) || self.asked_before(&mine.me, who) && {
+            if let Err(at) = word.relies.binary_search(who) {
+                word.relies.insert(at, *who);
+            }
+            true
+        }
+    }
+    pub fn asked_before(&self, me: &Id, who: &Id) -> bool {
+        self.asks.iter().take_while(|a| a.thing != *me).any(|a| a.thing == *who)
     }
 }
 
@@ -349,13 +384,13 @@ fn skip_place_config(f: &mut Fields) -> Read<()> {
     Ok(())
 }
 
-fn encode_outcome(res: Result<Said, No>) -> Vec<u8> {
+fn encode_outcome(res: Result<Word, No>) -> Vec<u8> {
     match res {
-        Ok(said) => Map::of("judged")
+        Ok(word) => Map::of("judged")
             .text("code", "accepted")
             .text("stage", "done")
             .bytes("answer", &[])
-            .bytes("up", &encode(&said))
+            .bytes("up", &encode(&word))
             .encode(),
         Err(No(n)) => Map::of("judged")
             .text("code", &format!("no:{n}"))
@@ -369,7 +404,7 @@ fn encode_outcome(res: Result<Said, No>) -> Vec<u8> {
 pub fn dispatch(
     message: &[u8],
     needs_fn: fn(&[u8]) -> Needs,
-    run_fn: fn(&Question, &Mine, &mut State) -> Result<Said, No>,
+    run_fn: fn(&Question, &Mine, &mut State) -> Result<Word, No>,
 ) -> Vec<u8> {
     let Ok(mut f) = Fields::open(message) else {
         return Map::of("fault").text("code", "message").encode();
@@ -442,7 +477,7 @@ pub fn dispatch_with_parts(
     below: &[&str],
     needs_fn: fn(&[u8]) -> NeedsWithParts,
     admit_fn: fn(&Question, &Mine, &State) -> Result<AdmitParts, No>,
-    settle_fn: fn(&Question, &Mine, &[u8], &[PartAnswer], &mut State) -> Result<Said, No>,
+    settle_fn: fn(&Question, &Mine, &[u8], &[PartAnswer], &mut State) -> Result<Word, No>,
 ) -> Vec<u8> {
     let Ok(mut f) = Fields::open(message) else {
         return Map::of("fault").text("code", "message").encode();

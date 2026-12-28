@@ -67,7 +67,7 @@ function things(): Scenario[] {
     at('16 asked beside 32 takes with terms', { asks: some(16).map(t => tell(t)), takes: times(32, i => give(tell(all[i % 16]!), money[i >> 4]!, 1n, all[i % 16]!, { laid: { terms, form: terms } })) }),
     at('16 that begin', { ...nothing, asks: times(16, () => tell(null)) }),
     at('one that lays 16 rows and pays 16', { takes: [...times(16, () => give(tell(all[0]!), money[0]!, 1n, all[0]!, { laid: { terms, form: terms } })), ...times(16, i => give(tell(all[0]!), money[1]!, 1n, ids('someone', 16)[i]!))] }),
-    at('one that answers with 128 KiB', { asks: [tell(all[0]!, {}, { input: answer({ takes: times(140, () => ({ row: 0, amount: 1n, to: { kind: 'one', principalId: fixed(1) }, laid: null })) }) })] }),
+    at('one that answers with 128 KiB', { asks: [tell(all[0]!, {}, { input: answer({ gives: times(140, () => ({ row: 0, amount: 1n, to: { kind: 'one', principalId: fixed(1) }, laid: null, owed: false })) }) })] }),
     // As much of another log as it can pay for: each of the 16 is given all of it. An entry has 16 parts of 64 rows, whose values have 4 KiB at most
     ...[[16, 64, 20], [2, 64, 1_100], [1, 40, 4_096], [16, 0, 0]].map(([parts, rows, size]) =>
       at(`16 asked, each shown ${parts} times ${rows} rows of ${size} bytes`, { asks: some(16).map(t => tell(t)), shown: times(parts!, i => shownRows(rows!, size!, i)) })),

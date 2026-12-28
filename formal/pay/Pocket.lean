@@ -73,8 +73,9 @@ def none_ : CborVal := .array []
 
 def newRight (s : State) (id : ByteArray) (each days : Nat) : CborVal := fields [("id", .bytes id), ("terms", fields [
   ("of", .bytes s.pay.currency.asset), ("holder", .bytes s.device), ("to", .null), ("mints", .bool false), ("total", .null), ("once", .null),
-  ("period", fields [("ms", .uint DAY_MS), ("amount", amountBytes each)]), ("fromMs", .uint 0), ("untilMs", .uint ((s.today + days) * DAY_MS)), ("depth", .uint 0)])]
-def give (much : Nat) (to : PrincipalId) : CborVal := fields [("row", .uint 0), ("amount", amountBytes much), ("to", (Goes.one to).encode), ("laid", .null)]
+  ("period", fields [("ms", .uint DAY_MS), ("amount", amountBytes each)]), ("fromMs", .uint 0), ("untilMs", .uint ((s.today + days) * DAY_MS)), ("depth", .uint 0), ("buys", .bool false)])]
+/-- `owed`: it pays for nothing that is asked for whoever gets it, as whatever goes by a right that may not buy. -/
+def give (much : Nat) (to : PrincipalId) (owed : Bool) : CborVal := fields [("row", .uint 0), ("amount", amountBytes much), ("to", (Goes.one to).encode), ("laid", .null), ("owed", .bool owed)]
 def begins (s : State) (right : CborVal) : CborVal := fields [("kind", .text "begin"), ("notes", none_), ("rights", .array [right]), ("rules", fields [
   ("own", fields [("members", .array [fields [("who", .bytes s.pay.me.key), ("weight", .uint 1)]]), ("threshold", .uint 1)]), ("waitMs", .uint 0), ("helpers", .null)])]
 /-- On the word of the passkey, its only member. -/
@@ -82,7 +83,7 @@ def acts (gives rights : List CborVal) (ends : List ByteArray) : CborVal :=
   fields [("kind", .text "act"), ("gives", .array gives), ("wants", none_), ("rights", .array rights), ("revokes", byteStrings ends), ("notes", none_), ("word", .null)]
 /-- On the word of the device, by its right. -/
 def takes (s : State) (r : Right) (much : Nat) (to : PrincipalId) : CborVal :=
-  fields [("kind", .text "take"), ("asset", .bytes s.pay.currency.asset), ("right", .bytes r.key), ("uses", amountBytes 0), ("gives", .array [give much to])]
+  fields [("kind", .text "take"), ("asset", .bytes s.pay.currency.asset), ("right", .bytes r.key), ("uses", amountBytes 0), ("gives", .array [give much to true])]
 
 def ask (s : State) (thing : Option PrincipalId) (pays : List Pays) (input : ByteArray) : Ask :=
   { thing, program := s.program, input, fuel := s.work + input.size, pays }
@@ -102,18 +103,18 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       let mine := RowSource.balance (s.pay.me.key, s.pay.currency.asset)
       match s.purse with
       | none => (written (begins s (newRight s once each days))).map fun input =>
-          entry s ⟨s.pay.me.key, once⟩ s.pay.me.key [mine] [⟨0, ⟨much, h⟩, s.pay.me.key, .ask 0, none⟩] (ask s none [] input)
+          entry s ⟨s.pay.me.key, once⟩ s.pay.me.key [mine] [⟨0, ⟨much, h⟩, s.pay.me.key, .ask 0, none, false⟩] (ask s none [] input)
       | some u =>
           let old := (u.rights.filter (·.here)).map (·.key)
           (written (acts [] [newRight s once each days] old)).map fun input =>
-            entry s ⟨u.thing, once⟩ s.pay.me.key (if much = 0 then [] else [mine]) (if much = 0 then [] else [⟨0, ⟨much, h⟩, s.pay.me.key, .one u.thing, none⟩])
+            entry s ⟨u.thing, once⟩ s.pay.me.key (if much = 0 then [] else [mine]) (if much = 0 then [] else [⟨0, ⟨much, h⟩, s.pay.me.key, .one u.thing, none, false⟩])
               (ask s (some u.thing) [] input)
     else none
   | .stop id => (s.right id).bind fun (u, r) => (written (acts [] [] [r.key])).map fun input =>
       entry s ⟨u.thing, once⟩ s.pay.me.key [] [] (ask s (some u.thing) [] input)
   | .back => s.purse.bind fun u =>
       let all := u.rights.map (·.key)
-      (written (acts (if u.has = 0 then [] else [give u.has s.pay.me.key]) [] all)).map fun input =>
+      (written (acts (if u.has = 0 then [] else [give u.has s.pay.me.key false]) [] all)).map fun input =>
         entry s ⟨u.thing, once⟩ s.pay.me.key (if u.has = 0 then [] else [.balance (u.thing, s.pay.currency.asset)]) []
           (ask s (some u.thing) (if u.has = 0 then [] else [⟨s.pay.currency.asset, some s.pay.me.key⟩]) input)
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption

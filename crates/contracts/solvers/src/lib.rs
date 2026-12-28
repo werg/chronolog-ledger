@@ -1,7 +1,6 @@
 //! Solver auction for arbitrary asset swaps (`offers` has the proved arithmetic).
 //! Once ended, the job drops its state and writes a closed marker (no kernel `over` flag, Spec 04 §6).
-use contract::account::says;
-use contract::{choice, decode, prefixed, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Said, SaidExt, State, MALFORMED};
+use contract::{choice, decode, prefixed, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use offers::{lost, place, turns};
 
 pub const MAX_OFFERS: usize = 12;
@@ -82,7 +81,7 @@ contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs {
     Needs::of(650, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     if state.has(CLOSED) {
         return Err(ALREADY_DONE);
     }
@@ -90,7 +89,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
     let mut said = yes();
     match wish {
         Wish::Begin { owner, terms } => {
-            if !says(q, mine, &owner) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&owner, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             if state.has(JOB) { return Err(MALFORMED); }
             let amount = some(&terms.amount)?;
             some(&terms.least)?;
@@ -98,11 +97,11 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             if terms.sell == terms.want || q.at_ms >= terms.offers_end_ms || terms.offers_end_ms >= terms.open_end_ms || terms.turn_ms == 0 {
                 return Err(MALFORMED);
             }
-            said.want(terms.sell, amount);
+            said.want(mine.me, terms.sell, amount);
             state.set(JOB, &Job { done: None, owner, terms, offers: Vec::new() })?;
         }
         Wish::Offer { stake: bond, solver, commit_hash } => {
-            if !says(q, mine, &solver) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&solver, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             let mut job = standing(state)?;
             if q.at_ms >= job.terms.offers_end_ms { return Err(BAD_PHASE); }
             if some(&bond)? < job.terms.least_bond.low() { return Err(SMALL_BOND); }
@@ -111,14 +110,14 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                 let least = (0..job.offers.len()).min_by_key(|i| job.offers[*i].bond.low()).ok_or(FULL)?;
                 if job.offers[least].bond.low() >= bond.low() { return Err(FULL); }
                 let gone = job.offers.remove(least);
-                said.give(q.mine(&mine.me, &job.terms.bond_of)?, gone.bond.low(), Goes::One { id: gone.solver });
+                said.pays_out(q.mine(&mine.me, &job.terms.bond_of)?, gone.bond.low(), Goes::One { id: gone.solver });
             }
-            said.want(job.terms.bond_of, bond.low());
+            said.want(mine.me, job.terms.bond_of, bond.low());
             job.offers.push(Offered { bond, amount: None, solver, commit_hash });
             state.set(JOB, &job)?;
         }
         Wish::Open { salt, amount, solver } => {
-            if !says(q, mine, &solver) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&solver, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             let mut job = standing(state)?;
             if q.at_ms < job.terms.offers_end_ms || q.at_ms >= job.terms.open_end_ms { return Err(BAD_PHASE); }
             if some(&amount)? < job.terms.least.low() { return Err(BELOW_LEAST); }
@@ -129,7 +128,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             state.set(JOB, &job)?;
         }
         Wish::Settle { parts, solver } => {
-            if !says(q, mine, &solver) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&solver, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             let mut job = standing(state)?;
             if job.done.is_some() { return Err(ALREADY_DONE); }
             let (all, least) = (sums(&job), job.terms.least.low());
@@ -143,10 +142,10 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             for part in &parts {
                 let n = some(&part.amount)?;
                 left = left.checked_sub(n).ok_or(MALFORMED)?;
-                said.give(lot, n, Goes::One { id: part.to });
+                said.spends(lot, n, Goes::One { id: part.to });
             }
             if left > 0 { return Err(MALFORMED); }
-            said.want(job.terms.want, all[i].amount);
+            said.want(mine.me, job.terms.want, all[i].amount);
             job.done = Some(solver);
             state.set(JOB, &job)?;
         }
@@ -155,27 +154,32 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let (all, least) = (sums(&job), job.terms.least.low());
             let unused = match &job.done {
                 Some(by) => place(&all, job.offers.iter().position(|o| o.solver == *by).ok_or(NO_OFFER)?, least),
-                None if job.offers.is_empty() && says(q, mine, &job.owner) => 0,
+                None if job.offers.is_empty() && q.speaks(&job.owner, mine, &mut said) => 0,
                 None => Some(over(q, &job.terms)?).filter(|n| *n >= turns(&all, least)).ok_or(BAD_PHASE)?,
             };
-            let mut left: Vec<(u32, u128)> = Vec::new();
-            for of in [job.terms.sell, job.terms.want, job.terms.bond_of] {
-                let row = q.mine(&mine.me, &of)?;
-                if left.iter().all(|(at, _)| *at != row) {
-                    left.push((row, q.rows[row as usize].amount.low()));
-                }
+            // What it has taken in and not let out: the lot or what was paid for it, and the bonds
+            let lot = match &job.done {
+                None => (job.terms.sell, job.terms.amount.low()),
+                Some(by) => (job.terms.want, job.offers.iter().find(|o| o.solver == *by).and_then(|o| o.amount).ok_or(MALFORMED)?.low()),
+            };
+            let bonds = job.offers.iter().try_fold(0u128, |sum, o| sum.checked_add(o.bond.low())).ok_or(MALFORMED)?;
+            let mut left: Vec<(Id, u128)> = vec![lot];
+            match left.iter_mut().find(|(of, _)| *of == job.terms.bond_of) {
+                Some((_, n)) => *n = n.checked_add(bonds).ok_or(MALFORMED)?,
+                None => left.push((job.terms.bond_of, bonds)),
             }
             for (i, o) in job.offers.iter().enumerate() {
                 let back = o.bond.low() - lost(&all, i, least, unused);
                 if back > 0 {
-                    let row = q.mine(&mine.me, &job.terms.bond_of)?;
-                    let there = left.iter_mut().find(|(at, _)| *at == row).ok_or(MALFORMED)?;
+                    let there = left.iter_mut().find(|(of, _)| *of == job.terms.bond_of).ok_or(MALFORMED)?;
                     there.1 = there.1.checked_sub(back).ok_or(MALFORMED)?;
-                    said.give(row, back, Goes::One { id: o.solver });
+                    said.pays_out(q.mine(&mine.me, &job.terms.bond_of)?, back, Goes::One { id: o.solver });
                 }
             }
-            for (row, n) in left {
-                said.give(row, n, Goes::One { id: job.owner });
+            for (of, n) in left {
+                if n > 0 {
+                    said.pays_out(q.mine(&mine.me, &of)?, n, Goes::One { id: job.owner });
+                }
             }
             state.drop(JOB);
             state.set(CLOSED, &true)?;

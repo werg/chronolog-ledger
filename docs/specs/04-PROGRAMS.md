@@ -55,7 +55,7 @@ Canonical CBOR (Spec 00 §2.3), in two parts.
 |---|---|
 | `log`, `domain`, `tx`, `plan`, `atMs` | where and when. `atMs` is the time that counts, on which all devices agree |
 | `asks` | the things asked, in order, each with its program and input |
-| `rows` | the rows that the entry takes from: whose, of what, how much is there, and their terms |
+| `rows` | the rows that the entry takes from: whose, of what, and their terms. *Not how much is there:* a program counts that itself (§4) |
 | `takes`, `wants` | what the signers let go, to whom and on which terms, and what they must get |
 | `defined` | the assets the entry defines, with their ids |
 | `statements` | what others signed, all checked |
@@ -64,7 +64,7 @@ Canonical CBOR (Spec 00 §2.3), in two parts.
 
 What the entry is shown of other logs, Chronolog gives to every program itself ([06](06-COMPOSITION-AND-MINIMAL-CORE.md) §1).
 
-**What it isn't shown:** other things' answers, how much is in an account beyond the rows named, and anything the entry doesn't name. A list of offers may be incomplete, and a program can't tell. Whoever needs a total keeps it in their own state.
+**What it isn't shown:** other things' answers, how much is in any account or row, and anything the entry doesn't name. A list of offers may be incomplete, and a program can't tell. Whoever needs a total keeps it in their own state.
 
 **What a contract is told comes from the book, and never from the rules.** Else new rules could tell it of a payment that never was, and it would pay out for it ([07 §8](07-DISPUTES.md)).
 
@@ -73,18 +73,24 @@ What the entry is shown of other logs, Chronolog gives to every program itself (
 ## 4. The answer
 
 ```ts
-interface Said {
-  takes: { row: U32; amount: U256; to: { kind: 'one'; principalId } | { kind: 'supply' } & SupplyOf; laid: Laying | null }[]   // at most 32
-  wants: { of: Bytes32; amount: U256; form: RowTerms | null }[]      // what it must get from others in all. At most 16
-  once: boolean                                                      // it decides: the mark of what the entry carries out may lie with it, assets may be defined in its name, and it freezes (Spec 03 §2.1, §1.2)
+interface Word {
+  gives: { row: U32; amount: U256; to: { kind: 'one'; principalId } | { kind: 'supply' } & SupplyOf; laid: Laying | null; owed: boolean }[]   // at most 32
+  keeps: { of: Bytes32; amount: U256 }[]                             // at least so much of this asset is left with it afterwards. At most 16
+  wants: { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }[]   // what somebody must get from others in all. At most 16
+  agrees: { kind: 'no' } | { kind: 'deal' } | { kind: 'to'; accounts: Bytes32[] }
+  relies: Bytes32[]                                                  // sorted: whose agreement this word rests on, each asked before it
 }
 ```
 
+- **`owed`: this is theirs already** ([03](03-RESOURCES-AND-AUTHORITY.md) §2.3). A payout that anybody can send, such as an escrow whose time is over or wages that have vested, says it, and is no price of anything. A price that the program pays on behalf of its account says `false`. The kit's crate has `pays_out` for the first and `spends` for the second.
+- **`keeps`** is how a program sees to it that its money is there: it counts what it has let in, never what lies in its account, which it isn't told. It needs no row of its own in the question. Money that somebody simply paid to it is counted the same way: an ask says how much, the program adds it and keeps that much, and the book refuses it if less is there (`fund` of `agent`, `more` of a claim in `vesting`).
+- **A want can be for anybody,** since all it can do is refuse.
+- **`agrees`** says how far the word goes beyond its own account. `deal`: it decides about everything of its account, so the mark of what the entry carries out may lie with it, assets may be defined in its name, and it freezes ([03](03-RESOURCES-AND-AUTHORITY.md) §2.1, §1.2). `to`: it has looked at what those accounts are asked here, and it is what it wants.
+- **`relies`** says: I say this if these agree. Each stands earlier in `asks` and agrees to the deal, or to this account (`word:not_agreed`), so no two rest on each other (`no_circle`). `Question::speaks` is how a program asks whether somebody speaks: a signer, or one asked before.
 - **A take in a thing's name comes from its answer and from nowhere else.** Nobody can sign for a thing. The rows it may take from are its own, or those whose terms name it.
 - *An asset whose issuer is a thing* is made by that thing's take from the supply. So assets need no program of their own.
 - **A no has a number:** `no:1001`. The numbers are the program's, and `at` in the outcome says whose it was.
 - **Anything else is no answer.** One that isn't in this form is `ask:no_answer`. A program that traps, or takes more work or memory than it may, is stopped by the runner (`program:work_limit`), at the same place on every device.
-- *`once`* is no unless a program says otherwise. It says yes only where those speak who may decide everything about the thing, since that uses up the id for all of them.
 - **A contract that is over** drops its state, writes down that it is over and says no from then on. Its row stays, so its name is never given again. *Money that is still in its account* can't be taken out by anybody, so a program hands out everything first.
 
 ## 5. How it is written and run
@@ -92,7 +98,7 @@ interface Said {
 ```rust
 contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs                                       // from what it is asked alone: how much work, and whose keys it looks at
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No>
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
 ```
 
 - **The macro is a thin shell** around Chronolog's words. What decides stays plain Rust without them, so its laws can be proved over that very source (§7). One in another language says the same words itself.
@@ -130,7 +136,7 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 |---|---|
 | `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. Each right says whether the members gave it (`agreed`): anybody can begin an account for somebody and put a right for themselves in it, so whoever takes an account for a person's own looks at that. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. Who agrees one after the other leaves their word in it, with the whole plan for the others to look at: it counts for just that plan and until its time, can be taken back, and is gone once the plan is carried out. What is left of others any member clears away after its time. It keeps notes |
 | `jobs` | What somebody is to do outside the ledger, such as a payout: each job stands there until its keeper says it is done. No money lies with it ([Spec 15 §1](15-ONE-WAY-FOR-EACH-THING.md)) |
-| `vesting` | Something that becomes somebody's over time, or is locked until a day. Somebody may be able to stop it |
+| `vesting` | Something that becomes somebody's over time, or is locked until a day. Somebody may be able to stop it. What anybody pays to it beside that is the beneficiary's at once: whoever claims says how much |
 | `market` | A pool of two assets, with shares. Its first owner can choose that only so much of it leaves in a day, and who can stop its trading ([17-LAWS.md](17-LAWS.md) §9). Nobody changes its program: an owner opens another pool, and people move over when they like |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
 | `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |

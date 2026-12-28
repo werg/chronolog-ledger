@@ -322,8 +322,8 @@ theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c
   have none_ (o : Once) (who : PrincipalId) (from_ : List RowSource) (a : Ask) : Review.lines (fun _ => none) (entry s o who from_ [] a).sources ((entry s o who from_ [] a).gos tx) = some [] := rfl
   have one (o : Once) (who : PrincipalId) (much : U256) (to : Goes) (a : Ask) (d : Dest)
       (is : (match to with | .one p => Dest.one p | .ask i => .one (thingId tx i) | .supply x => .supply x) = d) :
-      Review.lines (fun _ => none) (entry s o who [.balance (s.pay.me.key, s.pay.currency.asset)] [⟨0, much, s.pay.me.key, to, none⟩] a).sources
-        ((entry s o who [.balance (s.pay.me.key, s.pay.currency.asset)] [⟨0, much, s.pay.me.key, to, none⟩] a).gos tx) = some [⟨.free (s.pay.me.key, s.pay.currency.asset), much.val, d, true⟩] := by
+      Review.lines (fun _ => none) (entry s o who [.balance (s.pay.me.key, s.pay.currency.asset)] [⟨0, much, s.pay.me.key, to, none, false⟩] a).sources
+        ((entry s o who [.balance (s.pay.me.key, s.pay.currency.asset)] [⟨0, much, s.pay.me.key, to, none, false⟩] a).gos tx) = some [⟨.free (s.pay.me.key, s.pay.currency.asset), much.val, d, true⟩] := by
     subst is
     cases to <;> simp [entry, Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
   cases c with

@@ -1,4 +1,4 @@
-import { codec, compareBytes, concatBytes, dealPlan, DealPlan, equalBytes, fromHex, Gets, Gives, Own, ownHash, planId, statementType, toHex, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
+import { codec, compareBytes, concatBytes, dealPlan, DealPlan, equalBytes, fromHex, Gives, Own, ownHash, planId, RowWant, statementType, toHex, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
 import type { Sum } from './accounts.js'
 import { signStatement, type Asking, type IntentPlan, type LedgerId, type Moves, type Party, type Signable, type Signer, type Taking, type Thing } from './intent.js'
 
@@ -34,6 +34,8 @@ export const RightTerms = record({
   holder: nullable(id),
   /** To whom alone. */
   to: nullable(id),
+  /** Whether what is taken by it may count as the price of something. If not, every give by it is owed. */
+  buys: flag,
   /** Whether it is about making some of the asset, which the account issues, and not about what lies in it. */
   mints: flag,
   total: nullable(amount), once: nullable(amount), period: nullable(record({ ms: u64, amount })),
@@ -51,7 +53,7 @@ export type NewRight = Of<typeof NewRight>
 const Note = record({ key: raw, value: nullable(raw) })
 export const AccountWish = choice({
   begin: { rules: AccountRules, rights: list(NewRight), notes: list(Note) },
-  act: { gives: list(Gives), wants: list(Gets), rights: list(NewRight), revokes: list(id), notes: list(Note), word: nullable(id) },
+  act: { gives: list(Gives), wants: list(RowWant), rights: list(NewRight), revokes: list(id), notes: list(Note), word: nullable(id) },
   take: { asset: id, right: id, uses: amount, gives: list(Gives) },
   pass: { source: id, right: NewRight },
   end: { above: id, right: id },
@@ -75,9 +77,9 @@ export const rightKey = (right: Uint8Array) => concatBytes(utf8('right/'), right
 /** Each with one vote. */
 export const group = (threshold: number, ...who: readonly Uint8Array[]): Group => ({ threshold: BigInt(threshold), members: who.map(w => ({ who: w, weight: 1n })) })
 export const rules = (own: Group, more: Partial<Omit<AccountRules, 'own'>> = {}): AccountRules => ({ own, waitMs: 0n, helpers: null, ...more })
-/** A right to take of `of`. By default whatever its holder likes, for good. */
+/** A right to take of `of`. By default whatever its holder likes, for good, and what they take by it pays for nothing (`buys`). */
 export const right = (id: Uint8Array, of: Uint8Array, holder: Uint8Array | null, more: Partial<Omit<RightTerms, 'of' | 'holder'>> = {}): NewRight =>
-  ({ id, terms: { of, holder, to: null, mints: false, total: null, once: null, period: null, fromMs: 0n, untilMs: null, depth: 0, ...more } })
+  ({ id, terms: { of, holder, to: null, buys: false, mints: false, total: null, once: null, period: null, fromMs: 0n, untilMs: null, depth: 0, ...more } })
 
 export interface Notes { readonly [name: string]: Uint8Array | null }
 const notesOf = (notes: Notes = {}) => Object.entries(notes).map(([name, value]) => ({ key: noteKey(name), value }))
@@ -105,12 +107,14 @@ export function acting(at: Thing, by: Speaking, more: Decided = {}): Asking {
   return { ...speak(at, by, ({ gives, wants }: Moves) => AccountWish.encode({ kind: 'act', gives, wants, rights, revokes, notes, word: more.word ?? null })), decides: true }
 }
 /**
- * The account, on the word of somebody with a right to take from it, `right`. `uses`: so much of
- * something that isn't an asset, for a program that asks an agreement to it.
+ * The account, on the word of somebody with a right to take from it, `right`. `uses`: so much of something that isn't an asset, for a program that asks an agreement
+ * to it. `buys`: what is taken counts as a payment, for a right that allows that. Otherwise it arrives, and pays for nothing.
  */
-export const byRight = (at: Thing, by: Speaking, asset: Uint8Array, right: Uint8Array, uses = 0n): Asking => speak(at, by, ({ gives, wants }) => {
-  if (wants.length) throw new TypeError('account: a right wants nothing')
-  return AccountWish.encode({ kind: 'take', asset, right, uses, gives })
+export const byRight = (at: Thing, by: Speaking, asset: Uint8Array, right: Uint8Array, more: { readonly uses?: bigint; readonly buys?: boolean } = {}): Asking => ({
+  ...speak(at, by, ({ gives, wants }) => {
+    if (wants.length) throw new TypeError('account: a right wants nothing')
+    return AccountWish.encode({ kind: 'take', asset, right, uses: more.uses ?? 0n, gives })
+  }), owes: !more.buys,
 })
 /** What its members or helpers decide, and not whoever has a right, or anybody. */
 const DECIDED: readonly AccountWish['kind'][] = ['join', 'propose', 'stop', 'change']

@@ -2,7 +2,8 @@ import { expect, it } from 'vitest'
 import { acting, byRight, decide, group, newAccount, right, rules } from './account.js'
 import { pay } from './accounts.js'
 import { program, TestLedger, testSigner } from './testing.js'
-import { cancelVesting, claimVested, unvestedAt, vest, VestingTerms, TERMS_KEY } from './vesting.js'
+import { asAPrice } from './payouts.fixture.js'
+import { cancelVesting, claimVested, unvestedAt, vest, Vesting, VESTING_KEY, VestingTerms } from './vesting.js'
 
 const [alice, bob, carol] = ['alice', 'bob', 'carol'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, vesting = program('vesting'), account = program('account')
@@ -18,13 +19,16 @@ it('pays what has become theirs, whoever asks, and all of it at the end', () => 
   l.now = 3_999n
   expect(l.outcome(claimVested(at, terms, B))).toBe(NOTHING)
   l.now = 4_000n
+  // Anybody may send it, and it is theirs: no price of anything
+  expect(asAPrice(l, claimVested(at, terms, C), bob, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
   l.apply(claimVested(at, terms, C))
   expect(has()).toBe(200n)
   expect(l.outcome(claimVested(at, terms, B))).toBe(NOTHING)
-  // What comes in beside is theirs at once
+  // What comes in beside is theirs at once, and no more than what really is beside what was locked
   l.apply(pay({ from: A, to: at.thing, resourceId: usd.resourceId, amount: 7n }))
   l.now = 4_019n
-  l.apply(claimVested(at, terms, B))
+  expect(l.outcome(claimVested(at, terms, B, 8n))).toBe('deal:not_kept')
+  l.apply(claimVested(at, terms, B, 7n))
   expect([has(), 1_000n - unvestedAt(terms, l.now)]).toEqual([208n, 201n])
   l.now = 12_000n
   l.apply(claimVested(at, terms, B))
@@ -39,7 +43,7 @@ it('is stopped by its canceller alone, once, and leaves what had vested', () => 
   expect(l.outcome(cancelVesting(at, terms, { signers: [A] }))).toBe(NOT_YOURS)
   l.apply(claimVested(at, terms, B))
   expect(l.balance(bob, usd)).toBe(500n)
-  expect(VestingTerms.decode(l.state.said(at.thing, TERMS_KEY)!)).toMatchObject({ total: 0n, canceller: null })
+  expect(Vesting.decode(l.state.said(at.thing, VESTING_KEY)!)).toMatchObject({ paid: 500n, terms: { total: 500n, canceller: null } })
 })
 it('is stopped by an account when its members agree, and not by somebody who has a right there', () => {
   const l0 = start(), [board] = l0.l.apply({ asks: [newAccount(account.id, rules(group(2, A, C)))], signers: [A] }), boardAt = { thing: board!, program: account.id }
@@ -48,7 +52,8 @@ it('is stopped by an account when its members agree, and not by somebody who has
   expect(l.outcome(cancelVesting(at, terms, { signers: [A, C] }))).toBe(NOT_YOURS)
   expect(l.outcome(cancelVesting(at, terms, { accounts: [acting(boardAt, { signers: [A] })] }))).toBe('no:3')
   l.apply(decide(boardAt, { signers: [A, C] }, { rights: [right(spend, usd.resourceId, B)] }))
-  expect(l.outcome(cancelVesting(at, terms, { accounts: [byRight(boardAt, { signers: [B] }, usd.resourceId, spend)] }))).toBe(NOT_YOURS)
+  // The account is asked, but what somebody does there by a right is not its word
+  expect(l.outcome(cancelVesting(at, terms, { accounts: [byRight(boardAt, { signers: [B] }, usd.resourceId, spend)] }))).toBe('word:not_agreed')
   l.apply(cancelVesting(at, terms, { accounts: [acting(boardAt, { signers: [A, C] })] }))
   expect(l.balance(board!, usd)).toBe(500n)
 })

@@ -1,11 +1,12 @@
 //! Keeps an asset here while claims on it go about on another ledger (`claims`).
 use bridge::{row_of, shown, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
-use contract::account::says;
-use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Said, SaidExt, State, MALFORMED};
+use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use passage::{fits, is_closed, show, Clock};
 
 record! { Claims { asset: Id = "asset", thing: Id = "thing", } }
 record! { Vault {
+    /// What has been deposited and not paid out again. Anything else that somebody sends is a gift, which nothing here counts.
+    held: Amount = "held",
     peer: Peer = "peer",
     asset: Id = "asset",
     limit: Amount = "limit",
@@ -39,6 +40,11 @@ impl Vault {
         self.closing = next.closing;
         Ok(())
     }
+    /// So much of what was taken in leaves again.
+    fn pays(&mut self, amount: Amount) -> Result<(), No> {
+        self.held = self.held.low().checked_sub(amount.low()).map(Amount::from_u128).ok_or(TOO_MUCH)?;
+        Ok(())
+    }
     fn closed(&self, q: &Question) -> bool {
         is_closed(&self.clock(), self.wait_ms, q.at_ms)
     }
@@ -48,7 +54,7 @@ contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs {
     Needs::of(600, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
     let vault = state.get::<Vault>(b"vault")?;
     let mut said = yes();
@@ -57,7 +63,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             if !limit.is_u128() || limit == Amount::ZERO {
                 return Err(MALFORMED);
             }
-            state.set(b"vault", &Vault { peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder })?;
+            state.set(b"vault", &Vault { held: Amount::ZERO, peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder })?;
             return Ok(said);
         }
         (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
@@ -65,7 +71,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
     };
     match (wish, v.claims.clone()) {
         (Wish::Answer { claims }, None) => {
-            if !says(q, mine, &v.founder) {
+            if !q.speaks(&v.founder, mine, &mut said) {
                 return Err(NOT_YOURS);
             }
             v.claims = Some(claims);
@@ -80,12 +86,12 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             if v.closed(q) {
                 return Err(NOT_OPEN);
             }
-            if !amount.is_u128() || !fits(v.limit.low(), q.rows[q.mine(&mine.me, &v.asset)? as usize].amount.low(), amount.low()) {
+            if !amount.is_u128() || !fits(v.limit.low(), v.held.low(), amount.low()) {
                 return Err(TOO_MUCH);
             }
-            said.want(v.asset, amount.low());
+            said.want(mine.me, v.asset, amount.low());
+            v.held = Amount::from_u128(v.held.low() + amount.low());
             state.set(&key, &Deposit { to: payee, back: refund, amount })?;
-            return Ok(said);
         }
         (Wish::Pay { name }, Some(c)) => {
             let key = row_of(OUT, &name);
@@ -101,7 +107,8 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                 v.note(q, s)?;
             }
             let e: Exit = decode(v.peer.said(x, &c.thing, &key)?).map_err(|_| MALFORMED)?;
-            said.give(q.mine(&mine.me, &v.asset)?, e.amount.low(), Goes::One { id: e.to });
+            v.pays(e.amount)?;
+            said.pays_out(q.mine(&mine.me, &v.asset)?, e.amount.low(), Goes::One { id: e.to });
             state.set(&key, &1u64)?;
         }
         (Wish::Arrived { name }, Some(c)) => {
@@ -136,11 +143,18 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let last = v.latest.ok_or(NOT_KNOWN)?;
             let x = shown(q)?;
             v.peer.matches_root(x, &last.root)?;
-            if !says(q, mine, &principal) {
+            if !q.speaks(&principal, mine, &mut said) {
                 return Err(NOT_YOURS);
             }
             let balance = v.peer.balance_of(x, &principal, &c.asset)?;
-            said.give(q.mine(&mine.me, &v.asset)?, balance.low(), Goes::One { id: payee });
+            v.pays(balance)?;
+            // It is their own money from there, and goes where they say: to themselves it is theirs already
+            let row = q.mine(&mine.me, &v.asset)?;
+            if payee == principal {
+                said.pays_out(row, balance.low(), Goes::One { id: payee });
+            } else {
+                said.spends(row, balance.low(), Goes::One { id: payee });
+            }
             state.set(&key, &1u64)?;
         }
         (Wish::Return { name }, Some(c)) => {
@@ -156,7 +170,8 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                     return Err(OTHER_ROW);
                 }
             }
-            said.give(q.mine(&mine.me, &v.asset)?, d.amount.low(), Goes::One { id: d.back });
+            v.pays(d.amount)?;
+            said.pays_out(q.mine(&mine.me, &v.asset)?, d.amount.low(), Goes::One { id: d.back });
             state.drop(&key);
         }
         (Wish::Begin { .. }, _) => return Err(MALFORMED),

@@ -1,6 +1,6 @@
 import {
   assetPrincipal, BookConfig, BookInput, canFreeze, codec, compareBytes, equalBytes, onceUntil, Own, ownHash, ownPart, Payload, principalId, sha256, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, txId,
-  type Ask, type Below, type BookOf, type NeedsBelow, type Deal, type Definition, type Freeze, type Gets, type Gives, type GivesCap, type Goes, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StandingSpec, type StateKey, type StatementCore, type SupplyOf,
+  type Ask, type Below, type BookOf, type NeedsBelow, type Deal, type Definition, type Freeze, type Gives, type GivesCap, type Goes, type Laying, type Once, type Pays, type RowSource, type RowTerms, type RowWant, type ShownPart, type SignedStatement, type StandingSpec, type StateKey, type StatementCore, type SupplyOf,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
@@ -18,7 +18,7 @@ export interface LedgerTerms extends LedgerId {
 /** A thing by its account, with the program that its asker has agreed to: one that has another by then refuses. */
 export interface Thing { readonly thing: Uint8Array; readonly program: Uint8Array }
 /** What a thing lets go and must get, as the plan it stands in has it. */
-export interface Moves { readonly gives: readonly Gives[]; readonly wants: readonly Gets[] }
+export interface Moves { readonly gives: readonly Gives[]; readonly wants: readonly RowWant[] }
 /** A thing that is asked in a plan. Every place that names the same one means one question. */
 export interface Asking {
   /** Null: a new one, which begins here. */
@@ -40,6 +40,8 @@ export interface Asking {
   readonly after?: readonly Asking[]
   /** Its program takes the mark of what the plan carries out (`once`), since those speak here who decide everything about it. */
   readonly decides?: boolean
+  /** What it gives pays for nothing that is asked for whoever gets it (`Taking.owed`). */
+  readonly owes?: boolean
   /** What has to move so that it says yes, such as the unit of a key. */
   readonly shows?: readonly Taking[]
   /** Where the program decides what it lets go: the rows that may come from, whom it may pay in what (null: itself), and how many rows it may lay. */
@@ -62,7 +64,11 @@ export type RowTo = Uint8Array | Asking | Supplied
 /** Laying terms for a take; `lanes` and `standing` default to `null` when omitted. */
 export type LayingInput = Pick<Laying, 'terms' | 'form'> & { readonly lanes?: number | null; readonly standing?: StandingSpec | null }
 /** So much goes there on the word of `by`. What is made of an asset, on that of its issuer. */
-export interface Taking { readonly from: RowFrom; readonly amount: bigint; readonly to: RowTo; readonly by: Party; readonly laid?: LayingInput | null }
+export interface Taking {
+  readonly from: RowFrom; readonly amount: bigint; readonly to: RowTo; readonly by: Party; readonly laid?: LayingInput | null
+  /** It is theirs already, such as what comes back to them: it arrives like any other money and pays for nothing that is asked for them. */
+  readonly owed?: boolean
+}
 /** What `by` must get from others in all, beside what their rows say. */
 export interface Wanting { readonly by: Party; readonly of: Uint8Array; readonly amount: bigint; readonly form?: RowTerms | null }
 
@@ -173,11 +179,17 @@ function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null 
   const normalizeLaid = (l: LayingInput | null | undefined): Laying | null =>
     l == null ? null : { terms: l.terms, form: l.form, lanes: l.lanes ?? null, standing: l.standing ?? null }
 
+  /** What goes back to a supply pays nobody, so there is nothing to say about it. */
+  const owedBy = (t: Taking, owes = false) => !(!(t.to instanceof Uint8Array) && 'supply' in t.to) && (t.owed ?? owes)
+
   const brings: Uint8Array[] = []
   const asks = asked.map((a): Ask => {
     const mine = all.filter(t => !isKey(t.by) && same(t.by, a)), laid = mine.filter(t => t.laid)
-    const gives = mine.map(t => ({ row: place(t.from), amount: t.amount, to: goesTo(t.to), laid: normalizeLaid(t.laid) }))
-    const gets = wants.filter(w => !isKey(w.by) && same(w.by, a)).map(w => ({ of: w.of, amount: w.amount, form: w.form ?? null }))
+    const gives = mine.map(t => ({ row: place(t.from), amount: t.amount, to: goesTo(t.to), laid: normalizeLaid(t.laid), owed: owedBy(t, a.owes) }))
+    const gets = wants.filter(w => !isKey(w.by) && same(w.by, a)).map(w => {
+      if (!a.thing) throw new TypeError('intent: what a thing that begins here is to get, its program says itself')
+      return { to: a.thing, of: w.of, amount: w.amount, form: w.form ?? null }
+    })
     if (a.input instanceof Uint8Array && mine.length + gets.length) throw new TypeError('intent: its program decides itself what it lets go')
     const pays = mine.flatMap((t): Pays[] => {
       if (t.laid || !(t.to instanceof Uint8Array)) return []
@@ -219,7 +231,7 @@ function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null 
     validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n),
     signers: signers.sort(compareBytes),
     rows: unique(from, nameOf).map(sourceOf),
-    takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: normalizeLaid(t.laid) }] : []),
+    takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: normalizeLaid(t.laid), owed: owedBy(t) }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
     shows: plan.shows ?? shownSize(plan.shown ?? []),
     statements: statements.map(s => statementDigest(s.core)),

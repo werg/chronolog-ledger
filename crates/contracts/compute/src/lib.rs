@@ -2,8 +2,7 @@
 use compute_sla::{
     apply_latency_sla, bill_tokens, bond_required, can_withdraw, effective_bond_bps, lock_bond, slash_split,
 };
-use contract::account::says;
-use contract::{choice, decode, prefixed, record, statement_type, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Said, SaidExt, State, MALFORMED};
+use contract::{choice, decode, prefixed, record, statement_type, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 use std::rc::Rc;
 
 const STATUS_OPEN: u32 = 0;
@@ -175,9 +174,9 @@ fn job_id(market: &Id, buyer: &Id, number: u64) -> Id {
 fn passed(from_ms: u64, duration_ms: u64, now_ms: u64) -> bool {
     from_ms <= now_ms && duration_ms <= now_ms - from_ms
 }
-fn pay(q: &Question, me: &Id, said: &mut Said, asset: &Id, to: Id, amount: u128) -> Result<(), No> {
+fn pay(q: &Question, me: &Id, said: &mut Word, asset: &Id, to: Id, amount: u128) -> Result<(), No> {
     if amount > 0 {
-        said.give(q.mine(me, asset)?, amount, Goes::One { id: to });
+        said.pays_out(q.mine(me, asset)?, amount, Goes::One { id: to });
     }
     Ok(())
 }
@@ -231,7 +230,7 @@ contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs {
     Needs::of(900, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
     let market = state.get::<MarketConfig>(b"market")?;
     let mut said = yes();
@@ -251,11 +250,11 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
     Ok(said)
 }
 
-fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish: Wish, said: &mut Said) -> Result<(), No> {
+fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish: Wish, said: &mut Word) -> Result<(), No> {
     match wish {
         Wish::Begin { .. } => return Err(MALFORMED),
         Wish::RegisterProvider { provider, longest_ms, least_per_1k, bond_deposit } => {
-            if !says(q, mine, &provider) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&provider, mine, said) { return Err(NOT_AUTHORIZED); }
             if !bond_deposit.is_u128() { return Err(MALFORMED); }
             let pk = prov_key(&provider);
             let existing = state.get::<Provider>(&pk)?;
@@ -275,11 +274,11 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
                     p
                 }
             };
-            said.want(cfg.asset, deposit);
+            said.want(mine.me, cfg.asset, deposit);
             state.set(&pk, &updated)?;
         }
         Wish::WithdrawBond { amount, provider } => {
-            if !says(q, mine, &provider) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&provider, mine, said) { return Err(NOT_AUTHORIZED); }
             if !amount.is_u128() || amount.low() == 0 { return Err(MALFORMED); }
             let pk = prov_key(&provider);
             let mut p = state.get::<Provider>(&pk)?.ok_or(NOT_FOUND)?;
@@ -290,7 +289,7 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
             pay(q, &mine.me, said, &cfg.asset, provider, amount.low())?;
         }
         Wish::OpenJob { tier, buyer, sla_ms, escrow, number, provider, max_tokens, deadline_ms, penalty_bps, price_per_1k, model_digest, prompt_commitment } => {
-            if !says(q, mine, &buyer) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&buyer, mine, said) { return Err(NOT_AUTHORIZED); }
             if !(1..=3).contains(&tier) || !price_per_1k.is_u128() || !escrow.is_u128() || escrow.low() == 0 || deadline_ms <= q.at_ms || penalty_bps > 10_000 {
                 return Err(MALFORMED);
             }
@@ -315,7 +314,7 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
             } else {
                 0
             };
-            said.want(cfg.asset, escrow.low());
+            said.want(mine.me, cfg.asset, escrow.low());
             state.set(&jk, &Job {
                 tier, buyer, sla_ms, escrow, status: STATUS_OPEN, provider, created_ms: q.at_ms, max_tokens,
                 bond_locked: Amount::from_u128(bond_locked), challenger: None, deadline_ms, penalty_bps, price_per_1k,
@@ -360,7 +359,7 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
                     state.drop(&jk);
                     return Ok(());
                 }
-            } else if !says(q, mine, &job.provider) {
+            } else if !q.speaks(&job.provider, mine, said) {
                 return Err(NOT_AUTHORIZED);
             }
             job.status = STATUS_DELIVERED_PENDING;
@@ -398,14 +397,14 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
             state.drop(&jk);
         }
         Wish::Challenge { job_id, challenger } => {
-            if !says(q, mine, &challenger) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&challenger, mine, said) { return Err(NOT_AUTHORIZED); }
             let jk = job_key(&job_id);
             let mut job = state.get::<Job>(&jk)?.ok_or(NOT_FOUND)?;
             if job.status != STATUS_DELIVERED_PENDING { return Err(WRONG_STATE); }
             if passed(job.delivered_ms, cfg.challenge_ms, q.at_ms) { return Err(TOO_LATE); }
             if challenger == job.provider { return Err(NOT_AUTHORIZED); }
             let bond = bond_required(job.escrow.low(), cfg.challenge_bond_bps).ok_or(MALFORMED)?;
-            said.want(cfg.asset, bond);
+            said.want(mine.me, cfg.asset, bond);
             job.status = STATUS_CHALLENGED;
             job.challenger = Some(challenger);
             job.challenged_ms = q.at_ms;
@@ -417,7 +416,7 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
             let job = state.get::<Job>(&jk)?.ok_or(NOT_FOUND)?;
             if job.status != STATUS_CHALLENGED { return Err(WRONG_STATE); }
             let challenger = job.challenger.ok_or(MALFORMED)?;
-            if !says(q, mine, &cfg.arbitrator) && !has_dispute_verdict(q, &cfg.arbitrator, &job_id, provider_cheated) {
+            if !q.speaks(&cfg.arbitrator, mine, said) && !has_dispute_verdict(q, &cfg.arbitrator, &job_id, provider_cheated) {
                 return Err(NOT_AUTHORIZED);
             }
             let pk = prov_key(&job.provider);

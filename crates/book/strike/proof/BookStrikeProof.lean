@@ -15,6 +15,12 @@ theorem owned_by_eq (ownerMatches bound untilReached : Bool) :
   unfold book_strike.owned_by specOwnedBy
   cases ownerMatches <;> cases bound <;> cases untilReached <;> simp
 
+/-- Which takes pay for what is asked (`Rows.pay1`). -/
+theorem counts_eq (toOwner owed theirs : Bool) :
+    book_strike.counts toOwner owed theirs ⦃ b => b = (!toOwner && !owed && !theirs) ⦄ := by
+  unfold book_strike.counts
+  cases toOwner <;> cases owed <;> cases theirs <;> simp
+
 /-- Lean spec of `Rows.may` (non-owner clause). -/
 def specLetsTake (today from_ : Nat) (untilReached byMatches byAny onlyOk backToOwner laysNew : Bool) : Bool :=
   !laysNew && (if byAny then !backToOwner else byMatches) && (onlyOk || backToOwner) && decide (from_ ≤ today) && !untilReached
@@ -511,6 +517,7 @@ theorem all_covered_eq (items : Slice book_strike.Obligation) :
   · exact ⟨by scalar_tac, fun _ _ h => by scalar_tac⟩
 
 #print axioms owned_by_eq
+#print axioms counts_eq
 #print axioms lets_take_eq
 #print axioms piece_price_eq
 #print axioms standing_after_eq

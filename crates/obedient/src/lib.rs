@@ -1,13 +1,13 @@
 //! For the suites alone: a contract that says and writes whatever it is told to, so that a scenario writes the answers itself.
 //! No money book may lose anything by it but what the contract itself holds.
-use contract::{record, whole, Cbor, Mine, Needs, No, Question, Read, Reader, Said, State};
+use contract::{record, whole, Cbor, Mine, Needs, No, Question, Read, Reader, State, Word};
 use std::rc::Rc;
 
 contract::program!(needs, run);
 
 record! { Kept { key: Rc<[u8]> = "key", value: Option<Rc<[u8]>> = "value", } }
 enum Says {
-    Yes(Said),
+    Yes(Word),
     No(u32),
     /// Nothing, however long it is waited for.
     Nothing,
@@ -27,7 +27,7 @@ fn needs(input: &[u8]) -> Needs {
 }
 
 /// `[what it says, what it keeps from then on]`
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let (says, kept) = whole(q.input(&mine.me), |r| {
         r.tuple(2)?;
         Ok((Says::read(r)?, Vec::<Kept>::read(r)?))
@@ -40,7 +40,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
         }
     }
     match says {
-        Says::Yes(said) => Ok(said),
+        Says::Yes(word) => Ok(word),
         Says::No(n) => Err(No(n)),
         Says::Nothing => loop {
             std::hint::black_box(());

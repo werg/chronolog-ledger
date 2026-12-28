@@ -1,6 +1,6 @@
 //! What the tests here share: a ledger with its rules, its money book and contracts.
 #![allow(dead_code, unused_imports)]
-pub use book::ask::{Ask, Gets, Gives, Pays, Said, StateKey};
+pub use book::ask::{Agrees, Ask, Gives, Keep, Pays, StateKey, Word};
 pub use book::cbor::{decode, encode, write_text, Canonical, Cbor};
 pub use book::genesis;
 pub use book::ids::{row_id, sha256, signed_payload, statement_type, thing_id, Amount, DomainId, Id, Signature, NOTHING_TOLD};
@@ -110,7 +110,7 @@ pub fn free(owner: Id, asset: Id) -> Source {
     Source::Balance { owner, resource_id: asset }
 }
 pub fn take(by: Id, row: u32, n: u64, to: Goes) -> Take {
-    Take { by, to, row, laid: None, n: Amount::of(n) }
+    Take { by, to, row, laid: None, owed: false, n: Amount::of(n) }
 }
 pub fn ask(thing: Option<Id>, program: &Bytes, input: &impl Cbor, pays: &[(Id, Option<Id>)]) -> Ask {
     let pays = pays.iter().map(|(of, to)| Pays { of: *of, to: *to }).collect();
@@ -217,6 +217,6 @@ impl Ledger {
 }
 
 /// What `crates/obedient` is told so that it says this, and keeps nothing.
-pub fn says(said: &Said) -> Bytes {
+pub fn says(said: &Word) -> Bytes {
     bytes(&[&[0x82], &encode(said)[..], &[0x80]].concat())
 }

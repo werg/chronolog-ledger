@@ -2,8 +2,7 @@
 mod judge;
 
 use bridge::{row_of, shown, Shown, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
-use contract::account::says;
-use contract::{can_freeze, choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Said, SaidExt, ShownFrom, State, MALFORMED};
+use contract::{can_freeze, choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, ShownFrom, State, MALFORMED};
 use dispute::{answer as answered, ask, passed, shares, stands, End, Post as Course, Times};
 pub use judge::{carried_hash, is_step, step_input_hash, step_keys_hash, steps_root, Above, Before, BookOf, Claim, Evidence, ShownStep, StepInput, StepLeaf, TopicRoot};
 use std::rc::Rc;
@@ -71,7 +70,7 @@ impl Terms {
     fn times(&self) -> Times {
         Times { ask: self.ask_ms, answer: self.answer_ms }
     }
-    fn pay(&self, q: &Question, me: &Id, said: &mut Said, end: End, poster: &Id, asker: &Id) -> Result<(), No> {
+    fn pay(&self, q: &Question, me: &Id, said: &mut Word, end: End, poster: &Id, asker: &Id) -> Result<(), No> {
         let s = shares(end, self.bond.low(), self.fee.low());
         for (n, to) in [
             (s.poster, Goes::One { id: *poster }),
@@ -79,7 +78,7 @@ impl Terms {
             (s.gone, Goes::Supply { unit: None, resource_id: self.asset }),
         ] {
             if n > 0 {
-                said.give(q.mine(me, &self.asset)?, n, to);
+                said.pays_out(q.mine(me, &self.asset)?, n, to);
             }
         }
         Ok(())
@@ -96,7 +95,7 @@ fn needs(input: &[u8]) -> Needs {
     }
 }
 
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
     let mut said = yes();
     if let Wish::Request { input, signers } = wish {
@@ -145,7 +144,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let x = shown(q).map_err(|_| NOT_FOUND)?;
             let vouched = matches!(&x.of, ShownFrom::Source { name } if *name == w.terms.source) && x.root == c.to && x.through_ms == Some(c.through_ms);
             if !vouched { return Err(NOT_FOUND); }
-            said.want(w.terms.asset, 2 * w.terms.bond.low());
+            said.want(mine.me, w.terms.asset, 2 * w.terms.bond.low());
             state.set(&pk, &Post { tx: q.tx, by: poster, at_ms: q.at_ms, base: from.post, open: 0, claim: c, shown: false, made_ms: q.at_ms })?;
         }
         Wish::Ask { name, asker, wants, question: number } => {
@@ -153,7 +152,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let p = state.get::<Post>(&pk)?.ok_or(NOT_OPEN)?;
             let ak = row_of(b"ask/", &number);
             if state.has(&ak) { return Err(MALFORMED); }
-            if w.terms.gate.is_some_and(|gate| !says(q, mine, &gate)) { return Err(NOT_YOURS); }
+            if w.terms.gate.is_some_and(|gate| !q.speaks(&gate, mine, &mut said)) { return Err(NOT_YOURS); }
             let sensible = match &wants {
                 Asks::Data {} => !p.shown,
                 Asks::Step { index } => *index < p.claim.count,
@@ -161,7 +160,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             };
             if !sensible { return Err(MALFORMED); }
             let course = ask(p.course(), &w.terms.times(), q.at_ms).ok_or(TOO_LATE)?;
-            said.want(w.terms.asset, 2 * w.terms.fee.low());
+            said.want(mine.me, w.terms.asset, 2 * w.terms.fee.low());
             state.set(&ak, &Asked { by: asker, asks: wants, at_ms: q.at_ms, name, post: p.tx })?;
             state.set(&pk, &p.goes_on(course))?;
         }
@@ -230,7 +229,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
         Wish::Withdraw { name } => {
             let pk = row_of(b"post/", &name);
             let p = state.get::<Post>(&pk)?.ok_or(NOT_OPEN)?;
-            if !says(q, mine, &p.by) { return Err(NOT_YOURS); }
+            if !q.speaks(&p.by, mine, &mut said) { return Err(NOT_YOURS); }
             if p.open > 0 { return Err(TOO_EARLY); }
             w.terms.pay(q, &mine.me, &mut said, End::Kept, &p.by, &p.by)?;
             state.drop(&pk);

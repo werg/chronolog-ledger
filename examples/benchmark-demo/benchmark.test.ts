@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { equalBytes, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { acting, group, newAccount, rules, type LedgerId, type Thing } from '@chronolog-ledger/kit'
 import { program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { asAPrice } from '../../packages/kit/src/payouts.fixture.js'
 import { programRef, type HandedProof } from '@chronolog-ledger/runtime'
 import {
   benchKey, BenchmarkHubConfig, BenchmarkRecord, BenchmarkWish, createBenchmark, EvalSubmission,
@@ -164,7 +165,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
           subId: idOf('sub-unpaid'), benchId, author: RA, candidateRef: idOf('cand-0'), keyCommitment: null,
         }),
       ),
-    ).toBe(MALFORMED)
+    ).toBe('row:underpaid')
 
     // Researcher A burns query 1 and query 2, paying 25n each directly to sponsor
     ledger.apply(submitEval(hub, config, b, { subId: idOf('sub-a1'), benchId, author: RA, candidateRef: idOf('cand-a1'), keyCommitment: null }))
@@ -310,6 +311,8 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
 
     // Valid key reveal atomically publishes secretKey on-log and transfers lockedBounty (833n) to RA
     ledger.now += REVEAL_WINDOW_MS - 1n
+    // The prize is the winner's, and no price of anything they sell
+    expect(asAPrice(ledger, revealBenchmarkKey(hub, config, { benchId, secretKey, winner: RA, caller: RA }), researcherA, usdc.resourceId)).toEqual(['accepted', 'row:underpaid'])
     ledger.apply(revealBenchmarkKey(hub, config, { benchId, secretKey, winner: RA, caller: RA }))
 
     const revealed = readBench(benchId)

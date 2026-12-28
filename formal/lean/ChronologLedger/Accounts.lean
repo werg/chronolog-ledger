@@ -35,7 +35,7 @@ def isFixed (c : Rows.Cond) : Prop := (∀ p ∈ c.by_, placeAsk p = none) ∧ �
 def goesWell (begins : Nat → Bool) (t : RowTake) (from_ : Option SupplyOf) : Prop := match t.to_ with
   | .one _ => True
   | .ask i => begins i = true
-  | .supply _ => t.laid = none ∧ from_ = none
+  | .supply _ => t.laid = none ∧ from_ = none ∧ t.owed = false
 def standingShape (st : Rows.Standing) : Prop :=
   minStandingPeriodMs ≤ st.periodMs ∧ 0 < st.perPeriod ∧ st.perPeriod < 2^128
 instance (st : Rows.Standing) : Decidable (standingShape st) := by unfold standingShape; infer_instance
@@ -76,7 +76,7 @@ def loadRows (l : Ledgered) (sources : List RowSource) (a : Accounts) (laid : La
 
 /-- A take as the laws have it. -/
 def Go.law (t : Go) : Rows.Take := {
-  who := placeOf t.by_, row := t.row, n := t.amount.val, to := placeOf t.to_.owner
+  who := placeOf t.by_, row := t.row, n := t.amount.val, to := placeOf t.to_.owner, owed := t.owed
   as_ := t.laid.map fun l => { l.terms with owner := 0, what := 0, n := 0, form := l.form, standing := l.standing, split := l.lanes.isSome } }
 /-- Whether every standing-order row's non-owner draw in this deal respects `nextMs` and `perPeriod`. -/
 def standingsOk (nowMs : Nat) (rows : Rows.State) (ts : List Rows.Take) : Bool :=

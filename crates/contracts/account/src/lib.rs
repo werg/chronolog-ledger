@@ -1,8 +1,9 @@
 //! An account about which several decide: a joint account, a board, an office, or one person with several devices.
 //! Who has decided, and how much a right still allows, is counted by `rights`, about which the laws are proved.
-use contract::account::{agrees, From, Group, Note, OpenBody, OpenWord, Pending, Right, Rules, Taken, Terms, Wish};
-use contract::{asset_principal, decode, record, statement_type, yes, Amount, Gives, Goes, Id, Mine, Needs, No, Question, Said as ContractSaid, State, MALFORMED};
+use contract::account::{From, Group, Note, OpenBody, OpenWord, Pending, Right, Rules, Taken, Terms, Wish};
+use contract::{asset_principal, decode, record, statement_type, yes, Agrees, Amount, Gives, Goes, Id, Mine, Needs, No, Question, State, Word, MALFORMED};
 use rights::{decided, take, Limit, Used};
+use std::cell::RefCell;
 
 const NOT_DECIDED: No = No(3);
 const NOT_YET: No = No(4);
@@ -21,38 +22,40 @@ fn word_key(id: &Id) -> Vec<u8> {
     [b"word/", &id[..]].concat()
 }
 
-struct Said<'a> {
+/// Who speaks in this entry.
+struct Voices<'a> {
     q: &'a Question,
     mine: &'a Mine,
     approval: Id,
-    accounts: Vec<Id>,
+    /// Those asked before this account on whose agreement it went by.
+    relied: RefCell<Vec<Id>>,
     /// What some of them left here for this plan, and where.
     word: Option<(Vec<u8>, OpenWord)>,
 }
 record! { Approval { plan: Id = "plan", } }
 
-impl<'a> Said<'a> {
+impl<'a> Voices<'a> {
     /// Whoever asks says where the word lies. To look through all that lie there would let one member keep the others from everything.
     fn new(q: &'a Question, mine: &'a Mine, state: &State, word: Option<Id>) -> Self {
-        let here = q.asks.iter().position(|a| a.thing == mine.me).unwrap_or(0);
-        let accounts = q.asks[..here]
-            .iter()
-            .filter(|a| a.program == q.asks[here].program && agrees(&a.input))
-            .map(|a| a.thing)
-            .collect();
         // After its time nobody's word holds any more, whatever time the plan itself names
         let holds = |w: &OpenWord| q.at_ms < w.until_ms && decode::<OpenBody>(&w.body).is_ok_and(|b| b.id() == q.plan);
         let word = word.map(|id| word_key(&id)).and_then(|key| Some((state.get::<OpenWord>(&key).ok()??, key))).filter(|(w, _)| holds(w)).map(|(w, key)| (key, w));
-        Self { q, mine, approval: statement_type("chronolog-ledger/account/approval/v1"), accounts, word }
+        Self { q, mine, approval: statement_type("chronolog-ledger/account/approval/v1"), relied: RefCell::new(Vec::new()), word }
     }
     fn by(&self, who: &Id) -> bool {
         let q = self.q;
         let approves = |payload: &[u8]| decode::<Approval>(payload).is_ok_and(|a| a.plan == q.plan);
         self.mine.signers.contains(who)
             || q.statements.iter().any(|s| s.core.type_id == self.approval && s.core.signers.contains(who) && approves(&s.core.payload))
-            || self.accounts.contains(who)
             || self.word.iter().any(|(_, w)| w.said.contains(who))
             || q.takes.iter().any(|t| q.rows.get(t.row as usize).is_some_and(|r| r.resource_id == *who && r.owner == t.by && r.laid.is_none()))
+            || q.asked_before(&self.mine.me, who) && {
+                let mut relied = self.relied.borrow_mut();
+                if let Err(at) = relied.binary_search(who) {
+                    relied.insert(at, *who);
+                }
+                true
+            }
     }
     fn group(&self, g: &Group) -> bool {
         let (weights, said): (Vec<u64>, Vec<bool>) = g.members.iter().map(|m| (m.weight, self.by(&m.who))).unzip();
@@ -83,9 +86,9 @@ fn limit(t: &Terms) -> Result<Limit, No> {
 
 struct Account<'a> {
     q: &'a Question,
-    said: Said<'a>,
+    said: Voices<'a>,
     state: &'a mut State,
-    out: ContractSaid,
+    out: Word,
 }
 impl Account<'_> {
     fn need(&self, ok: bool) -> Result<(), No> {
@@ -145,7 +148,9 @@ impl Account<'_> {
             let fits = |g: &Gives| {
                 let row = self.q.rows.get(g.row as usize);
                 let is_it = row.is_some_and(|r| if t.mints { r.owner == asset_principal(of) } else { r.resource_id == *of && r.owner != asset_principal(of) });
-                is_it && g.laid.is_none() && t.to.is_none_or(|to| g.to == Goes::One { id: to })
+                // Without `buys`, what is taken pays for nothing
+                let counts = t.buys || g.owed || matches!(g.to, Goes::Supply { .. });
+                is_it && counts && g.laid.is_none() && t.to.is_none_or(|to| g.to == Goes::One { id: to })
             };
             if t.of != *of || !gives.iter().all(fits) {
                 return Err(NO_RIGHT);
@@ -158,7 +163,7 @@ impl Account<'_> {
             right.taken = Taken { all: Amount::from_u128(used.all), latest: Amount::from_u128(used.latest), period: used.period };
             self.state.set(&key, &right)?;
         }
-        self.out.takes.extend(gives);
+        self.out.gives.extend(gives);
         Ok(())
     }
 }
@@ -167,9 +172,9 @@ contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs {
     Needs::of(700, input)
 }
-pub fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<ContractSaid, No> {
+pub fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
-    let said = Said::new(q, mine, state, if let Wish::Act { word, .. } = &wish { *word } else { None });
+    let said = Voices::new(q, mine, state, if let Wish::Act { word, .. } = &wish { *word } else { None });
     let mut a = Account { q, said, state, out: yes() };
     match wish {
         Wish::Take { of, uses, gives, right } => a.take(&of, &right, uses, gives)?,
@@ -178,7 +183,7 @@ pub fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<ContractSaid,
             let (_, id, parent) = &line[0];
             a.need(parent.terms.holder.is_some_and(|who| a.said.by(&who)))?;
             let (t, p) = (&right.terms, &parent.terms);
-            if t.of != p.of || t.mints != p.mints || t.depth >= p.depth || line.len() >= MAX_LINE {
+            if t.of != p.of || t.mints != p.mints || t.buys && !p.buys || t.depth >= p.depth || line.len() >= MAX_LINE {
                 return Err(NO_RIGHT);
             }
             let (from, agreed) = (Some(From { id: *id, tx: parent.tx }), parent.agreed);
@@ -192,6 +197,7 @@ pub fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<ContractSaid,
         }
         wish => decide(&mut a, wish)?,
     }
+    a.out.relies = a.said.relied.take();
     Ok(a.out)
 }
 
@@ -222,7 +228,7 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
         (wish, Some(rules)) => (wish, rules),
     };
     let (own, helpers) = (a.said.group(&rules.own), a.said.helpers(&rules));
-    a.out.once = own || helpers;
+    a.out.agrees = if own || helpers { Agrees::Deal {} } else { Agrees::No {} };
     if own || helpers {
         if let Some((key, _)) = &a.said.word {
             a.state.drop(key);
@@ -268,7 +274,7 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             for r in rights {
                 a.give(&r.id, r.terms, None, true)?;
             }
-            a.out.takes = gives;
+            a.out.gives = gives;
             a.out.wants = wants;
             a.keep(notes)
         }

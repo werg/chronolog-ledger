@@ -5,7 +5,7 @@ import { LEDGER_DOMAIN, type LedgerSession } from '@chronolog-ledger/runtime'
 import { BFT, ONE, onceNo, openLog, setup } from '@chronolog-ledger/runtime/fixture'
 import { beginning, enter, genesisOf, signed } from '@chronolog-ledger/runtime/testing'
 import { expect, it } from 'vitest'
-import { dealWithFund, FundTerms, keepsLaw, letTrade, newFund, stopStrategy, withdrawFromFund, type FundLaw } from './fund.js'
+import { dealWithFund, FundTerms, keepsLaw, letTrade, newFund, putIntoFund, stopStrategy, withdrawFromFund, type FundLaw } from './fund.js'
 import { provedStrategy } from './strategies.js'
 
 const fund = program('fund'), strategy = provedStrategy('strategy'), other = provedStrategy('heap_terms'), S = strategy.module
@@ -31,7 +31,7 @@ it('under its law, a strategy trades once members have checked it, stops when th
   const law: FundLaw = { law: strategy.law, liars: 1, checkers: checkers.map(c => c.principalId) }, terms: FundTerms = { of: [ku.resourceId, corn.resourceId], law, owner: A }, mine = { signers: [A] }
   const begun = await run(newFund(fund.id, terms, A)), at = beginning(begun.entry)
   expect(begun.outcome).toBe('accepted')
-  expect(await comesTo(pay({ from: A, to: at.thing, resourceId: ku.resourceId, amount: 500n }))).toBe('accepted')
+  expect(await comesTo(putIntoFund(at, terms, A, 0, 500n))).toBe('accepted')
   // Each comes with the entry that has it trade, so nobody had it before
   for (const { bytes } of [strategy, other]) await a.putContent(bytes)
   const trades = (it: typeof strategy, who: readonly Signer[]) => letTrade(at, mine, it.module, { word: keepsLaw(ref, law.law, it, who) })
@@ -68,7 +68,7 @@ it('a member who may only write brings programs nobody has seen and starts a con
   }
   for (const bytes of [fund.bytes, strategy.bytes]) await b.putContent(bytes)
   const at = beginning(await run(newFund(fund.id, terms, B))), mine = { signers: [B] }
-  await run(pay({ from: B, to: at.thing, resourceId: coin.resourceId, amount: 30n }))
+  await run(putIntoFund(at, terms, B, 0, 30n))
   await run(letTrade(at, mine, S))
   await run(withdrawFromFund(at, terms, mine, 0, 5n, B))
   for (const r of all) expect([(await r.balances(at.thing)).get(toHex(coin.resourceId)), (await r.balances(B)).get(toHex(coin.resourceId))]).toEqual([25n, 15n])

@@ -73,6 +73,7 @@ structure Go where
   by_ : PrincipalId
   to_ : Dest
   laid : Option Laying
+  owed : Bool
   /-- What it makes some of. -/
   mints : Option SupplyOf
   /-- The number of the row that it lays. -/
@@ -95,6 +96,7 @@ def RowTake.go (sources : List RowSource) (tx : Digest32) (t : RowTake × Nat) :
   by_ := t.1.by_
   to_ := match t.1.to_ with | .one p => .one p | .ask i => .one (thingId tx i) | .supply x => .supply x
   laid := t.1.laid.map (·.resolve tx)
+  owed := t.1.owed
   mints := mintsOf sources t.1.row
   place := t.2
 def Deal.gos (d : Deal) (tx : Digest32) : List Go := d.takes.zipIdx.map (RowTake.go d.sources tx)

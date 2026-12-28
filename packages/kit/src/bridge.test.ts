@@ -8,6 +8,7 @@ import {
 } from './bridge.js'
 import type { Thing } from './intent.js'
 import { program, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
+import { asAPrice } from './payouts.fixture.js'
 
 type Person = ReturnType<typeof testSigner>
 const [alice, bob, carol] = ['alice', 'bob', 'carol'].map(testSigner) as [Person, Person, Person], A = alice.principalId, B = bob.principalId, C = carol.principalId
@@ -63,9 +64,13 @@ describe('a bridge', () => {
     w.open()
     expect(isBridge({ ...TEST_LEDGER, vault: w.vault.thing, book: w.v }, { ...AWAY, claims: w.claims.thing, book: w.b })).toBe(true)
     w.pays(1, 600n)
+    // Nor is what arrives for a claim that somebody else carried over
+    expect(asAPrice(w.away, enterClaims(w.claims, w.b, name(1), B, w.atHome([stateKey(w.vault.thing, inKey(name(1)))])), bob, w.claim.resourceId)).toEqual(['accepted', 'row:underpaid'])
     w.enters(1, 600n)
     expect([w.holds(B), w.has(w.vault.thing)]).toEqual([600n, 600n])
     w.leaves(1, 250n, B, C)
+    // Anybody can carry the exit over, so what it pays is no price of anything
+    expect(asAPrice(w.home, payExit(w.vault, w.v, name(1), C, w.overThere([w.exitKey(1)])), carol, w.usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
     w.home.apply(payExit(w.vault, w.v, name(1), C, w.overThere([w.exitKey(1)])))
     expect([w.holds(B), w.has(w.vault.thing), w.has(C), w.holds(w.claims.thing)]).toEqual([350n, 350n, 250n, 650n])
   })

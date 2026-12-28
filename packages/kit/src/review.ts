@@ -139,7 +139,7 @@ export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly
   // The signers' first, and then what each account is told to let go, as the kernel has them
   const lines = [...deal.takes, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].flatMap(lineOf)
   const sum = ({ resourceId, amount }: Sum): Sum => ({ resourceId, amount })
-  const wants = [...deal.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' && me(a.thing) ? a.wish.wants.map(w => ({ to: a.thing, ...w })) : [])]
+  const wants = [...deal.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' ? a.wish.wants.filter(w => me(w.to)) : [])]
     .map(w => ({ to: w.to, resourceId: w.of, amount: w.amount, form: w.form }))
   return {
     lines, ...sheet(lines, self), wants,

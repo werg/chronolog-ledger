@@ -2,11 +2,11 @@
 //!
 //! `admit` writes nothing: it validates form, domain, time, `once`, signatures, statements, definitions, rows,
 //! take signers, and `brings`, then prepares `Question` (`all`) and per-contract `Mine` (`each`).
-//! `settle` hears contracts' `Said` answers, strikes the deal, computes supplies/balances/marks, reports
+//! `settle` hears contracts' words, strikes the deal, computes supplies/balances/marks, reports
 //! `BookToRules { left, freezes }` upward to `rules`, and produces `Writes` for book-owned topics only.
 use crate::accounts::{self, Touched};
 use crate::ask::{
-    self, thing_of, Mine, Question, Said, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement, ShownTake,
+    self, thing_of, Agrees, Keep, Mine, Question, Word, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement, ShownTake,
 };
 use crate::cbor::{decode, encode};
 use crate::ids::{can_freeze, lane_row_id, row_id, Amount, Id};
@@ -265,27 +265,20 @@ fn settle_inner(
     let takes = rows::takes(deal, &tx_id);
     let lying = rows::load(&state, &definitions, deal, &takes)?;
 
-    // Decode each contract's `Said` from `below` (matched by topic name `thing/<hex>`).
+    // Decode each contract's `Word` from `below` (matched by topic name `thing/<hex>`).
     let by_topic: BTreeMap<&str, Option<&[u8]>> = below.iter().map(|(t, up)| (t.as_str(), up.as_deref())).collect();
-    let mut saids = Vec::with_capacity(deal.asks.len());
+    let mut words = Vec::with_capacity(deal.asks.len());
     for (i, a) in deal.asks.iter().enumerate() {
         let me = ask::thing_of(a, &tx_id, i);
         let topic = Topic::Thing(me).name();
         let bytes = by_topic.get(topic.as_str()).and_then(|o| *o).or_refuse("ask:no_answer")?;
-        let said: Said = decode(bytes).or_refuse("ask:no_answer")?;
-        saids.push(said);
+        let word: Word = decode(bytes).or_refuse("ask:no_answer")?;
+        words.push(word);
     }
 
-    let heard = ask::hear(deal, &tx_id, saids, &lying, &uses, &definitions)?;
-    let decides = |id: &Id| {
-        deal.signed_by(id)
-            || deal
-                .asks
-                .iter()
-                .enumerate()
-                .zip(&heard.once)
-                .any(|((i, a), once)| *once && ask::thing_of(a, &tx_id, i) == *id)
-    };
+    let heard = ask::hear(deal, &tx_id, words, &lying, &uses, &definitions)?;
+    // Signed, or a thing that agrees to the whole deal
+    let decides = |id: &Id| deal.signed_by(id) || heard.agrees.iter().any(|(who, a)| who == id && *a == Agrees::Deal {});
     require(decides(&deal.once.at), "once:not_by_its_account")?;
     // To be asked is not to agree: a thing is the issuer of a new asset only where it decides
     for (_, d) in definitions.brought() {
@@ -296,6 +289,7 @@ fn settle_inner(
     let all_takes: Vec<Go> = takes.into_iter().chain(heard.takes).collect();
     let all_wants: Vec<Want> = deal.wants.iter().cloned().chain(heard.wants).collect();
     let dealt = strike(call.at_ms, &lying, &all_wants, &all_takes)?;
+    check_keeps(deal, &heard.keeps, &dealt.left, &lying, &all_takes)?;
 
     let supplies = supply::settle(&state, &definitions, &all_takes)?;
     let accounts = accounts::touched(&state, &uses, &lying, &all_takes)?;
@@ -341,6 +335,19 @@ fn check_take_signers(deal: &Deal, definitions: &Definitions, takes: &[Go]) -> R
             Some(of) => definitions.may_mint(of, &t.by, |id| deal.signed_by(id))?,
             None => require(deal.signed_by(&t.by), "row:not_signed")?,
         }
+    }
+    Ok(())
+}
+
+/// What each keeps is there once all is through: what was there, less what was taken, with what arrived.
+fn check_keeps(deal: &Deal, keeps: &[(Id, Keep)], left: &[u128], lying: &[Row], all_takes: &[Go]) -> Rule<()> {
+    for (me, keep) in keeps {
+        let is_it = |r: &Source| matches!(r, Source::Balance { owner, resource_id } if owner == me && *resource_id == keep.of);
+        let before = deal.rows.iter().position(is_it).and_then(|i| left.get(i));
+        let arrives = |t: &&Go| t.to == To::One(*me) && t.laid.is_none() && lying.get(t.row).is_some_and(|r| r.what == keep.of);
+        // More than there can be of anything is enough for whatever is asked
+        let after = all_takes.iter().filter(arrives).fold(*before.or_refuse("ask:beyond")?, |sum, t| sum.saturating_add(t.n));
+        require(after >= keep.amount.low() && keep.amount.is_u128(), "deal:not_kept")?;
     }
     Ok(())
 }

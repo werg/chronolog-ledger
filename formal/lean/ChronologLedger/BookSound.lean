@@ -36,10 +36,10 @@ def Accepted.booked (a : Accepted) (c : BatchContext) (tx : BookTx) : Accepted :
     prepared := { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id }
     settled := { a.settled with frozen := [] } }
 
-private theorem hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {t : Thing} {i : Nat} {x : Gives × Nat} {g : Go}
-    (h : hearTake ⟨l, u1, srcs, rows⟩ t i x = .ok g)
+private theorem hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Thing} {i : Nat} {x : Gives × Nat} {g : Go}
+    (h : hearTake ⟨l, u1, srcs, rows, ag⟩ t i x = .ok g)
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
-    hearTake ⟨l, u2, srcs, rows⟩ t i x = .ok g := by
+    hearTake ⟨l, u2, srcs, rows, ag⟩ t i x = .ok g := by
   unfold hearTake at h ⊢
   cases hr : rows[x.1.row]? with
   | none => rw [hr] at h; cases h
@@ -58,30 +58,30 @@ private theorem hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSour
       obtain ⟨_, ⟨hw, hm⟩, rest2⟩ := hto
       exact ⟨(), ⟨hsup y.resourceId hw, hm⟩, rest2⟩
 
-private theorem collect_hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {t : Thing} {i : Nat}
+private theorem collect_hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Thing} {i : Nat}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
-    ∀ {xs : List (Gives × Nat)} {gs : List Go}, collect (hearTake ⟨l, u1, srcs, rows⟩ t i) xs = .ok gs →
-      collect (hearTake ⟨l, u2, srcs, rows⟩ t i) xs = .ok gs
+    ∀ {xs : List (Gives × Nat)} {gs : List Go}, collect (hearTake ⟨l, u1, srcs, rows, ag⟩ t i) xs = .ok gs →
+      collect (hearTake ⟨l, u2, srcs, rows, ag⟩ t i) xs = .ok gs
   | [], _, h => h
   | x :: xs, _, h => by
     simp only [collect, bind_ok] at h ⊢
     obtain ⟨g, hg, gs, hgs, e⟩ := h
     exact ⟨g, hearTake_book hg hsup, gs, collect_hearTake_book hsup hgs, e⟩
 
-private theorem hearThing_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State}
+private theorem hearThing_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write)
-    (x : (Thing × Said) × Nat) (h : Heard) (ok : hearThing ⟨l, u1, srcs, rows⟩ x = .ok h) :
-    hearThing ⟨l, u2, srcs, rows⟩ x = .ok h := by
+    (x : (Thing × Word) × Nat) (h : Heard) (ok : hearThing ⟨l, u1, srcs, rows, ag⟩ x = .ok h) :
+    hearThing ⟨l, u2, srcs, rows, ag⟩ x = .ok h := by
   unfold hearThing at ok ⊢
   simp only [bind_ok] at ok ⊢
   obtain ⟨u, formed, gs, hgs, rest⟩ := ok
   exact ⟨u, formed, gs, collect_hearTake_book hsup hgs, rest⟩
 
-private theorem collect_hearThing_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State}
+private theorem collect_hearThing_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
-    ∀ {xs : List ((Thing × Said) × Nat)} {hs : List Heard},
-      collect (hearThing ⟨l, u1, srcs, rows⟩) xs = .ok hs →
-      collect (hearThing ⟨l, u2, srcs, rows⟩) xs = .ok hs
+    ∀ {xs : List ((Thing × Word) × Nat)} {hs : List Heard},
+      collect (hearThing ⟨l, u1, srcs, rows, ag⟩) xs = .ok hs →
+      collect (hearThing ⟨l, u2, srcs, rows, ag⟩) xs = .ok hs
   | [], _, h => h
   | x :: xs, _, h => by
     simp only [collect, bind_ok] at h ⊢
@@ -195,7 +195,7 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
     strike c s.book (e.toBookTx a.prepared.ownDigest) = .ok (a.booked c (e.toBookTx a.prepared.ownDigest)) := by
   have hc := carried h
   have hf := syntax_ok (accepted_stages h).syntaxOk
-  obtain ⟨o, auth, reads, ⟨answers, asked, heard⟩, once, defines, takes, dealt, supplies, atMs, nextIs⟩ := hc
+  obtain ⟨o, auth, reads, ⟨answers, asked, heard⟩, once, defines, takes, dealt, kept, supplies, atMs, nextIs⟩ := hc
   let tx := e.toBookTx a.prepared.ownDigest
   have opens : bookOpens c s.book tx = .ok { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } := by
     simp only [bookOpens, bind_ok, require_ok, recode_ok, Except.ok.injEq]
@@ -207,13 +207,14 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
     exact ⟨_, reads.things, (), reads.defined, _, reads.takes ▸ reads.rows, (), reads.takes ▸ reads.leave, by rw [← reads.takes]⟩
   have asksOk : bookAsks c s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } a.statements a.loaded = .ok a.heard := by
     simp only [bookAsks, askStage, bind_ok, each_ok, require_ok, Except.ok.injEq]
-    refine ⟨answers, asked, _, ?_, (), once, (), defines, rfl⟩
+    refine ⟨answers, asked, a.heard, ?_, (), once, (), defines, rfl⟩
+    rw [← heard_agrees heard]
     refine collect_hearThing_book (fun r hr => ?_) heard
     rw [hf.uses, BatchContext.uses, topicsOf_supply] at hr
     exact hr
   have dealsOk : bookDeals c s.book tx.deal a.loaded a.heard = .ok { a.settled with frozen := [] } := by
     simp only [bookDeals, bind_ok, Except.ok.injEq]
-    exact ⟨_, takes ▸ dealt, _, takes ▸ supplies, by rw [← takes, ← atMs]⟩
+    exact ⟨_, takes ▸ dealt, (), takes ▸ kept, _, takes ▸ supplies, by rw [← takes, ← atMs]⟩
   simp only [strike, bind_ok, Except.ok.injEq]
   refine ⟨_, opens, _, auth, _, readsOk, _, asksOk, _, dealsOk, ?_⟩
   simp only [Accepted.booked, Accepted.mk.injEq, and_true]

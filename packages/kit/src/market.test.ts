@@ -5,6 +5,7 @@ import type { IntentPlan, Thing } from './intent.js'
 import { BOOK_KEY, collect, endSay, isReady, keepSay, leavePool, newPool, openPool, PoolBook, PoolTicket, stopAsNamed, stopTrading, ticketKey, trade, type PoolLimit } from './market.js'
 import { pay } from './accounts.js'
 import { program, TestLedger, testSigner } from './testing.js'
+import { asAPrice } from './payouts.fixture.js'
 
 const [alice, bob, carol, dan] = ['alice', 'bob', 'carol', 'dan'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId, DAY = 86_400_000n, name = (s: string) => sha256(utf8(s)), market = program('market')
@@ -59,6 +60,8 @@ it('lets a tenth go each day, in the order in which people said that they leave'
   expect(l.outcome(fetches(first))).toBe(NOT_YET)
   l.now += DAY
   expect(l.outcome(fetches(second))).toBe(NOT_YET)
+  // What waited is theirs: whoever carries it there can't make it the price of something
+  expect(asAPrice(l, fetches(first), bob, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
   l.apply(fetches(first))
   expect([has(B), waits(first)]).toEqual([[before[0]! + 300n, before[1]! + 600n], null])
   // Whoever comes later, and with whatever, takes nothing from her turn: 900 are through on the ninth day

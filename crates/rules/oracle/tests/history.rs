@@ -63,7 +63,7 @@ impl Plan {
 }
 
 fn ask_obedient(thing: Option<Id>) -> Ask {
-    let answer = Said { once: false, takes: vec![], wants: vec![] };
+    let answer = Word { gives: vec![], keeps: vec![], wants: vec![], agrees: Agrees::No {}, relies: vec![] };
     Ask {
         lays: 0,
         pays: vec![],

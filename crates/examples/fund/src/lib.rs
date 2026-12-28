@@ -5,9 +5,8 @@
 //!
 //! **Its law.** A fund can name a law that each strategy has to keep, and who checks that. Then one trades only once more of them say so than may lie, and as many stop it
 //! for good. Nobody needs a strategy to get the money out.
-use contract::account::says;
 use contract::{
-    choice, decode, record, sha256, statement_type, yes, AdmitParts, Cbor, ChildAsk, Goes, Id, Look, Mine, NeedsWithParts, No, PartAnswer, Question, Said, SaidExt, State, MALFORMED,
+    choice, decode, record, sha256, statement_type, yes, AdmitParts, Cbor, ChildAsk, Goes, Id, Look, Mine, NeedsWithParts, No, PartAnswer, Question, State, Word, WordExt, MALFORMED,
 };
 
 record! {
@@ -27,6 +26,8 @@ record! { Breaks { law: Id = "law", program: Id = "program", } }
 
 choice! { Wish {
     Begin = "begin" { terms: Fund = "terms" },
+    /// Money for the fund to trade with, which comes with this entry or came before. What it wasn't asked to count, it doesn't trade with.
+    Put = "put" { side: u32 = "side", amount: u64 = "amount" },
     /// `units`: what the strategy may take of the entry's fuel.
     Deal = "deal" { note: u64 = "note", side: u32 = "side", least: u64 = "least", payee: Id = "payee", units: u32 = "units", brings: u64 = "brings", program: Id = "program" },
     Withdraw = "withdraw" { side: u32 = "side", payee: Id = "payee", amount: u64 = "amount" },
@@ -37,6 +38,8 @@ choice! { Wish {
     Stop = "stop" { program: Id = "program" },
 } }
 const FUND: &[u8] = b"fund";
+/// What it holds of its two assets, as it has counted it in and out.
+const HAS: &[u8] = b"has";
 const STRATEGY: &[u8] = b"strategy";
 /// Where it stands that this program was found to break this law.
 fn stopped(law: &Law, program: &Id) -> Vec<u8> {
@@ -69,10 +72,9 @@ fn needs(input: &[u8]) -> NeedsWithParts {
     NeedsWithParts { fuel: 900 + input.len() as u64, signers: Vec::new(), asks }
 }
 
-/// The fund's own two rows, and what is in them.
-fn holds(q: &Question, me: &Id, fund: &Fund) -> Result<[(u32, u64); 2], No> {
-    let one = |side: usize| q.mine(me, &fund.of[side]).map(|row| (row, u64::try_from(q.rows[row as usize].amount.low()).unwrap_or(u64::MAX)));
-    Ok([one(0)?, one(1)?])
+fn has(state: &State) -> Result<[u64; 2], No> {
+    let has = state.get::<Vec<u64>>(HAS)?.ok_or(MALFORMED)?;
+    has.try_into().map_err(|_| MALFORMED)
 }
 fn side_of(side: u32) -> Result<usize, No> {
     usize::try_from(side).ok().filter(|i| *i < 2).ok_or(MALFORMED)
@@ -80,11 +82,10 @@ fn side_of(side: u32) -> Result<usize, No> {
 
 fn admit(q: &Question, mine: &Mine, state: &State) -> Result<AdmitParts, No> {
     let Wish::Deal { program, note, side, brings, .. } = decode(q.input(&mine.me)).map_err(|_| MALFORMED)? else { return Ok(AdmitParts::default()) };
-    let fund = state.get::<Fund>(FUND)?.ok_or(MALFORMED)?;
     if state.get::<Id>(STRATEGY)? != Some(program) {
         return Err(NO_DEAL);
     }
-    let [(_, ku), (_, corn)] = holds(q, &mine.me, &fund)?;
+    let [ku, corn] = has(state)?;
     let mut puts = [0; 2];
     puts[side_of(side)?] = brings;
     // The bytes of the law (`specs/Promise.antt` of the strategy)
@@ -103,47 +104,62 @@ fn sound(law: &Law) -> bool {
     law.checkers.len() <= 64 && law.checkers.windows(2).all(|two| two[0] < two[1]) && law.checkers.len() > law.liars as usize
 }
 
-fn settle(q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer], state: &mut State) -> Result<Said, No> {
+fn settle(q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer], state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
     let (mut said, there) = (yes(), state.get::<Fund>(FUND)?);
     let mut fund = match (&wish, there) {
         (Wish::Begin { terms }, None) if terms.of.len() == 2 && terms.of[0] != terms.of[1] && terms.law.as_ref().is_none_or(sound) => {
             state.set(FUND, terms)?;
+            state.set(HAS, &vec![0u64, 0])?;
             return Ok(said);
         }
         (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
         (_, Some(fund)) => fund,
     };
-    let owners = |fund: &Fund| if says(q, mine, &fund.owner) { Ok(()) } else { Err(NOT_YOURS) };
+    let owners = |fund: &Fund, said: &mut Word| if q.speaks(&fund.owner, mine, said) { Ok(()) } else { Err(NOT_YOURS) };
     match wish {
         Wish::Begin { .. } => return Err(MALFORMED),
+        Wish::Put { side, amount } => {
+            let (i, mut holds) = (side_of(side)?, has(state)?);
+            holds[i] = holds[i].checked_add(amount).filter(|_| amount > 0).ok_or(MALFORMED)?;
+            state.set(HAS, &holds.to_vec())?;
+            said.keep(fund.of[i], holds[i].into());
+        }
         Wish::Deal { side, least, payee, brings, .. } => {
             let i = side_of(side)?;
             let word = |at: usize| below.first().and_then(|b| b.answer.get(at..at + 8)).map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes"))).ok_or(NO_DEAL);
             let gets = [word(0)?, word(8)?];
             if gets == [0, 0] { return Err(NO_DEAL); }
             if gets[1 - i] < least { return Err(TOO_LITTLE); }
-            said.want(fund.of[i], brings.into());
-            for ((row, has), get) in holds(q, &mine.me, &fund)?.into_iter().zip(gets) {
-                if get > has { return Err(NOT_THERE); }
-                said.give(row, get.into(), Goes::One { id: payee });
+            said.want(mine.me, fund.of[i], brings.into());
+            let mut holds = has(state)?;
+            for (side, get) in gets.into_iter().enumerate() {
+                if get > holds[side] { return Err(NOT_THERE); }
+                holds[side] -= get;
+                if get > 0 {
+                    said.spends(q.mine(&mine.me, &fund.of[side])?, get.into(), Goes::One { id: payee });
+                }
             }
+            holds[i] = holds[i].checked_add(brings).ok_or(MALFORMED)?;
+            state.set(HAS, &holds.to_vec())?;
         }
         Wish::Withdraw { side, payee, amount } => {
-            owners(&fund)?;
-            let row = q.mine(&mine.me, &fund.of[side_of(side)?])?;
-            if amount == 0 || u128::from(amount) > q.rows[row as usize].amount.low() { return Err(NOT_THERE); }
-            said.give(row, amount.into(), Goes::One { id: payee });
+            owners(&fund, &mut said)?;
+            let (i, mut holds) = (side_of(side)?, has(state)?);
+            if amount == 0 || amount > holds[i] { return Err(NOT_THERE); }
+            holds[i] -= amount;
+            state.set(HAS, &holds.to_vec())?;
+            said.spends(q.mine(&mine.me, &fund.of[i])?, amount.into(), Goes::One { id: payee });
         }
         Wish::Trades { program, .. } => {
-            owners(&fund)?;
+            owners(&fund, &mut said)?;
             if fund.law.as_ref().is_some_and(|law| state.has(&stopped(law, &program)) || !enough(q, law, KEEPS, |x: Keeps| x.law == law.law && x.program == program)) {
                 return Err(NOT_CHECKED);
             }
             state.set(STRATEGY, &program)?;
         }
         Wish::Under { under: law } => {
-            owners(&fund)?;
+            owners(&fund, &mut said)?;
             if !law.as_ref().is_none_or(sound) { return Err(MALFORMED); }
             fund.law = law;
             state.set(FUND, &fund)?;

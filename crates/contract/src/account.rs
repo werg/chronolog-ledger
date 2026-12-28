@@ -1,9 +1,9 @@
 //! The words by which an account about which several decide is asked (`crates/contracts/account`), for its program and for others that go by what it says.
-use crate::{choice, decode, plan_id, record, sha256, Amount, Gets, Gives, Id, Mine, Question};
+use crate::{choice, plan_id, record, sha256, Amount, Gives, Id, Want};
 use std::rc::Rc;
 
 record! {
-    /// Somebody by their principal; another account of this program, which is asked before this one; or an asset, such as the one unit of a key: then whoever
+    /// Somebody by their principal; another account, which is asked before this one and agrees; or an asset, such as the one unit of a key: then whoever
     /// has some of it free, and shows it by taking it from there.
     Member { who: Id = "who", weight: u64 = "weight", }
 }
@@ -25,6 +25,8 @@ record! {
         of: Id = "of",
         /// To whom alone.
         to: Option<Id> = "to",
+        /// Whether what is taken by it may count as the price of something. If not, every give by it is owed.
+        buys: bool = "buys",
         once: Option<Amount> = "once",
         /// How many more times it can be passed on, from one to the next.
         depth: u32 = "depth",
@@ -91,7 +93,7 @@ choice! { Wish {
     /// It begins.
     Begin = "begin" { notes: Vec<Note> = "notes", rules: Rules = "rules", rights: Vec<NewRight> = "rights" },
     /// Whatever its members decide. With nothing in it: they agree to the entry. `word`: where some of them left theirs for it (`OpenWord`).
-    Act = "act" { word: Option<Id> = "word", gives: Vec<Gives> = "gives", notes: Vec<Note> = "notes", wants: Vec<Gets> = "wants", rights: Vec<NewRight> = "rights", ends: Vec<Id> = "revokes" },
+    Act = "act" { word: Option<Id> = "word", gives: Vec<Gives> = "gives", notes: Vec<Note> = "notes", wants: Vec<Want> = "wants", rights: Vec<NewRight> = "rights", ends: Vec<Id> = "revokes" },
     /// By a right. `uses`: so much of what isn't an asset.
     Take = "take" { uses: Amount = "uses", of: Id = "asset", gives: Vec<Gives> = "gives", right: Id = "right" },
     /// The holder of a right passes on part of it. What is taken by the new one counts for both.
@@ -111,12 +113,3 @@ choice! { Wish {
     /// Other rules, at once.
     Change = "change" { rules: Rules = "rules", ends: Vec<Id> = "revokes" },
 } }
-
-/// Whether the account's members agree to the entry in which they are asked so. That somebody takes by a right, or passes one on, is no word of theirs.
-pub fn agrees(input: &[u8]) -> bool {
-    matches!(decode::<Wish>(input), Ok(Wish::Act { .. } | Wish::Change { .. }))
-}
-/// Whether somebody agrees to the entry: they sign it (visible to this contract in `mine.signers`), or it asks their account so.
-pub fn says(q: &Question, mine: &Mine, who: &Id) -> bool {
-    mine.signers.contains(who) || q.asks.iter().any(|a| a.thing == *who && agrees(&a.input))
-}

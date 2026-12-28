@@ -4,6 +4,7 @@ import type { IntentPlan, Party, Signer } from './intent.js'
 import { BOOK_KEY, newPool, openPool, PoolBook, trade } from './market.js'
 import { endJob, JOB_KEY, MAX_OFFERS, newJob, offerTo, openOffer, settleJob, SolverJob, turnAt, turnsOf } from './solvers.js'
 import { program, TestLedger, testSigner } from './testing.js'
+import { asAPrice } from './payouts.fixture.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dan = testSigner('dan')
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId
@@ -25,7 +26,7 @@ function start(bonds: 'usd' | 'bond' = 'bond', more: readonly Signer[] = []) {
 
 it('goes to whoever offers most, who pays just that, and gives everybody their bonds back', () => {
   for (const bonds of ['usd', 'bond'] as const) {
-    const { l, at, job, offer, has } = start(bonds), b = offer(B, 160n), c = offer(C, 170n)
+    const { l, usd, bond, at, job, offer, has } = start(bonds), b = offer(B, 160n), c = offer(C, 170n)
     expect(has(A)[0]).toBe(900n)
     // What is offered can't be opened while others may still offer
     expect(b).toThrow('no:4')
@@ -43,6 +44,8 @@ it('goes to whoever offers most, who pays just that, and gives everybody their b
     expect(l.outcome(endJob(at, job(), D))).toBe('no:4')
     l.apply(settleJob(at, job(), C))
     expect(l.outcome(settleJob(at, job(), C))).toBe('no:13')
+    // Ending it pays back what is held for others, on anybody's word
+    expect(asAPrice(l, endJob(at, job(), D), bob, (bonds === 'usd' ? usd : bond).resourceId)).toEqual(['accepted', 'row:underpaid'])
     l.apply(endJob(at, job(), D))
     expect([has(A), has(B), has(C)]).toEqual([[900n, 170n, 0n], [0n, 1_000n, 1_000n], [100n, 830n, 1_000n]])
     expect(has(at.thing)).toEqual([0n, 0n, 0n])

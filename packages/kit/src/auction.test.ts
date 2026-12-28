@@ -6,6 +6,7 @@ import {
 } from './auction.js'
 import { AUCTION_PRICE_SCALE } from './sums.js'
 import { program, TestLedger, testSigner } from './testing.js'
+import { asAPrice } from './payouts.fixture.js'
 
 const [seller, alice, bob, carol, dave] = ['seller', 'alice', 'bob', 'carol', 'dave'].map(testSigner) as [
   ReturnType<typeof testSigner>,
@@ -230,6 +231,8 @@ describe('sealed bids at one price (Spec 26 §3)', () => {
 
     ledger.now = 10_000n
     const roundBefore = AuctionRound.decode(ledger.state.said(at.thing, auctionRoundKey(roundId))!)
+    // Anybody may clear it, and nothing that this pays out is a price: not the seller's proceeds, not what was bought, not a deposit that goes back
+    for (const [who, asset] of [[seller, usd], [alice, tok], [alice, usd]] as const) expect(asAPrice(ledger, clearAuctionRound(at, roundId, roundBefore, dave.principalId), who, asset.resourceId)).toEqual(['accepted', 'row:underpaid'])
     ledger.apply(clearAuctionRound(at, roundId, roundBefore, seller.principalId))
     expect(ledger.balance(alice, tok)).toBe(30n)
     expect(ledger.balance(alice, usd)).toBe(910n)

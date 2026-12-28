@@ -98,7 +98,8 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
     if h : much < 2^256 then
       (encodeWish "fund" [("amount", amountBytes much)]).map fun input =>
         { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-          sources := [.balance (s.meKey, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none⟩],
+          -- The purse counts it in: what it then holds has to be there, so its row is named too
+          sources := [.balance (s.meKey, s.asset), .balance (s.thing, s.asset)], takes := [⟨0, ⟨much, h⟩, s.meKey, .one s.thing, none, false⟩],
           asks := [{ thing := some s.thing, program := s.program, input := input, fuel := s.work + input.size }] }
     else none
   -- More than the program can count is no limit that it takes

@@ -21,7 +21,7 @@ def mainTheorems : List Name := [
   ``Places.one_final, ``Places.final_is_most, ``Places.one_most, ``Places.voted_by_honest, ``Places.one_answer, ``Places.one_state, ``Places.either_ruled_out, ``Places.one_exchange, ``Places.one_history,
   ``Places.out_for_good, ``Places.never_both, ``Places.one_closing, ``Places.one_order, ``Places.lucky_draws,
   ``Places.one_period_list, ``Places.bad_group_draws,
-  ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
+  ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.everybody_is_paid, ``Rows.more_never_stops, ``no_circle, ``kept_is_there, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
   ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows,
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home, ``only_these_rules,
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,

@@ -154,11 +154,13 @@ record! {
         row: u32 = "row",
         /// What is attached to it there. Only the owner of the row it comes from may say this.
         laid: Option<Laid> = "laid",
+        /// Whether it is theirs already, such as what comes back to them: it arrives like any other money, and pays for nothing that is asked for them here.
+        owed: bool = "owed",
         n: Amount = "amount",
     }
 }
 record! {
-    /// What somebody who signs has to get from others in all, beside what their rows say.
+    /// What somebody has to get from others in all, beside what rows say. Anybody may be wanted for: all that it can do is to refuse.
     Want { of: Id = "of", to: Id = "to", form: Option<Terms> = "form", n: Amount = "amount", }
 }
 
@@ -210,7 +212,8 @@ pub fn check_shapes(b: &Deal) -> Rule<()> {
             Goes::Ask { index } => begins(*index),
             Goes::Supply { .. } => t.laid.is_none() && from.is_some_and(|r| r.supply().is_none()),
         };
-        some(&t.n) && from.is_some() && goes && t.laid.as_ref().is_none_or(laid)
+        let owed = !t.owed || t.to.supply().is_none();
+        some(&t.n) && from.is_some() && goes && owed && t.laid.as_ref().is_none_or(laid)
     };
     let ok = !b.rows.iter().enumerate().any(|(i, r)| b.rows[..i].contains(r))
         && b.takes.iter().all(take)
@@ -229,6 +232,7 @@ pub struct Go {
     pub row: usize,
     pub n: u128,
     pub laid: Option<Laid>,
+    pub owed: bool,
     /// What it makes some of.
     pub mints: Option<Supply>,
     /// The number of the row that it lays.
@@ -279,6 +283,7 @@ pub fn takes(b: &Deal, tx: &Id) -> Vec<Go> {
         row: t.row as usize,
         n: t.n.low(),
         laid: t.laid.as_ref().map(laid),
+        owed: t.owed,
         mints: b.rows.get(t.row as usize).and_then(Source::supply),
         place: crate::cbor::place(i),
     };
@@ -337,7 +342,7 @@ pub fn deal(effective_time_ms: u64, rows: &[Row], wants: &[Want], takes: &[Go]) 
     let (mut landed, mut paid) = (Vec::with_capacity(takes.len()), Paid::default());
     for t in takes {
         let (row, to) = (&rows[t.row], t.to.owner());
-        if let Some(form) = form_of(t.laid.as_ref()).filter(|_| to != row.owner) {
+        if let Some(form) = form_of(t.laid.as_ref()).filter(|_| book_strike::counts(to == row.owner, t.owed, row.is_theirs(t, &to))) {
             paid.add(to, row.what, form, Some(t.n));
         }
         let laid = t.laid.as_ref().map(|l| l.filled(today, &row.owner, t.n));
@@ -398,6 +403,12 @@ impl Row {
                 *st = st.after(now);
             }
             Lying { laid, owner: self.owner, amount: Amount::from_u128(n), resource_id: self.what }
+        })
+    }
+    /// Whether somebody else delivers to them what its terms give them for nothing: it is theirs already, whoever carries it there.
+    fn is_theirs(&self, t: &Go, to: &Id) -> bool {
+        self.laid.as_ref().is_some_and(|Laid { terms, .. }| {
+            t.by != self.owner && terms.least == Amount::ZERO && (terms.by.is_none() || terms.only.as_ref().is_some_and(|named| named.is(to)))
         })
     }
     /// Whether they take it as its owner: at any time, or once the day has come up to which they bound it. No terms hold them.

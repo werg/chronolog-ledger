@@ -63,11 +63,11 @@ def Says (c : BatchContext) (tx : BookTx) (a : Accepted) (h : Heard) : Prop :=
     encodeLedgerCbor (told c tx.deal a.prepared a.statements a.loaded).question = .ok question ∧
     encodeLedgerCbor ((told c tx.deal a.prepared a.statements a.loaded).mine h.thing) = .ok mine ∧
     c.answers h.thing.ask.program h.thing.ask.fuel question mine = .ok raw ∧
-    decodeAs Read.said raw = .ok h.said
+    decodeAs Read.word raw = .ok h.said
 
 /-- `p` gave leave for this take: they agreed to the whole transition, or are a thing whose program answered with the take. -/
 def Leave (c : BatchContext) (s : LedgerState) (tx : BookTx) (a : Accepted) (g : Go) (p : PrincipalId) : Prop :=
-  (Agreed c s tx a p ∧ g ∈ tx.deal.gos a.prepared.id) ∨ ∃ h ∈ a.heard, h.thing.id = p ∧ Says c tx a h ∧ ∃ x ∈ h.said.takes, x.gives g
+  (Agreed c s tx a p ∧ g ∈ tx.deal.gos a.prepared.id) ∨ ∃ h ∈ a.heard, h.thing.id = p ∧ Says c tx a h ∧ ∃ x ∈ h.said.gives, x.gives g
 
 section leave
 variable {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
@@ -113,7 +113,7 @@ theorem speaks_spoke {p : PrincipalId} (speaks : Speaks tx.deal a.loaded p) : Sp
 
 /-- **Nobody uses up what somebody else may want to carry out**: whoever's account the mark lies at signed, or is a thing whose program answered
     that it takes the mark. -/
-theorem once_by_leave : Agreed c s tx a tx.deal.once.at_ ∨ ∃ x ∈ a.heard, x.thing.id = tx.deal.once.at_ ∧ Says c tx a x ∧ x.said.once = true := by
+theorem once_by_leave : Agreed c s tx a tx.deal.once.at_ ∨ ∃ x ∈ a.heard, x.thing.id = tx.deal.once.at_ ∧ Says c tx a x ∧ x.said.agrees = .deal := by
   rcases h.once with signs | ⟨x, hx, is, once⟩
   · exact .inl (signers_signed h _ signs)
   · exact .inr ⟨x, hx, is, (answered_by_its_program h hx).1, once⟩

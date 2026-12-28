@@ -109,7 +109,7 @@ describe('a transaction in the approval window', () => {
     expect(() => shown({ asks: [{ ...other, input: new Uint8Array() }], signers: [me] })).toThrow('a program that this window doesn\'t know')
     expect(() => shown(pay({ from: bob, to: me, ...$(1n) }))).toThrow('doesn\'t need your signature')
     expect(() => shown({ ...pay({ from: me, to: bob, ...$(1n) }), statements: [signStatement(TEST_LEDGER, unit, codec.id, unit, [testSigner('bob')])] })).toThrow('can\'t show')
-    expect(() => shown({ asks: [byRight(at, { signers: [me] }, usd.resourceId, unit, 5n)] })).toThrow('uses a right for something')
+    expect(() => shown({ asks: [byRight(at, { signers: [me] }, usd.resourceId, unit, { uses: 5n })] })).toThrow('uses a right for something')
   })
   it('enforces per-ask signature scoping via forSigners (Spec 18 §6)', () => {
     const [alice, mallory] = [testSigner('me'), testSigner('mallory')]

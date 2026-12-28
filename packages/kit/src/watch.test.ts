@@ -7,7 +7,8 @@ import { pay } from './accounts.js'
 import type { IntentPlan } from './intent.js'
 import { sell, untilDay } from './rows.js'
 import { TestLedger } from './testing.js'
-import { A, account, B, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
+import { A, account, B, bob, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
+import { asAPrice } from './payouts.fixture.js'
 
 const LATE = 'no:10', EARLY = 'no:11', NOT_FOUND = 'no:12', BAD = 'no:9', NOT_THERE = 'no:4', NOT_KNOWN = 'no:3'
 
@@ -28,6 +29,7 @@ describe('a ledger that is checked', () => {
     expect(w.code(w.ask(1, 1, { kind: 'data' }))).toBe(LATE)
     w.home.apply(w.stand(1))
     expect([w.has(P), w.stands.throughMs]).toEqual([1_000n, through])
+    expect(asAPrice(w.home, payExit(w.vault, w.v, name(1), B, exit), bob, w.usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
     w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
     expect([w.has(B), w.has(w.vault.thing), w.has(w.watch.thing)]).toEqual([1_100n, 200n, 0n])
     expect(w.code(payExit(w.vault, w.v, name(1), B, exit))).toBe('no:2')

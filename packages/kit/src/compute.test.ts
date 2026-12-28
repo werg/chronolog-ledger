@@ -15,6 +15,7 @@ import {
 } from './compute.js'
 import type { Thing } from './intent.js'
 import { program, TestLedger, testSigner } from './testing.js'
+import { asAPrice } from './payouts.fixture.js'
 
 const [buyer, provider, challenger, arbitrator] = ['buyer', 'provider', 'challenger', 'arbitrator'].map(testSigner) as [
   ReturnType<typeof testSigner>,
@@ -155,6 +156,10 @@ it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refu
   // Within SLA (elapsed 1_500ms <= 2_000ms): ceil(1_501 * 500 / 1_000) = 751n, refund = 1_249n.
   l.now = 2_500n
   const valid1 = signZkComputeReceipt(l.ref, receipt1, arbitrator)
+  // Neither what the provider earns nor what goes back to the buyer is a price of anything
+  for (const who of [provider, buyer]) {
+    expect(asAPrice(l, settleTier1Job(market, cfg, opened1, { jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P }), who, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+  }
   l.apply(settleTier1Job(market, cfg, opened1, {
     jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P,
   }))

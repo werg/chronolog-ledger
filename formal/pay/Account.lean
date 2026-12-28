@@ -57,7 +57,7 @@ def State.byId (s : State) (id : String) : Option Aside := s.asides.find? (·.id
 /-- One entry of `me`'s, of one source and one take. -/
 def entry (s : State) (once : Digest32) (from_ : RowSource) (much : U256) (to : PrincipalId) (laid : Option Laying) : Deal :=
   { logId := s.currency.logId, domainId := s.currency.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.me.key, once⟩, signers := [s.me.key],
-    sources := [from_], takes := [⟨0, much, s.me.key, .one to, laid⟩] }
+    sources := [from_], takes := [⟨0, much, s.me.key, .one to, laid, false⟩] }
 
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .pay to much => if h : much < 2^256 then some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ to none) else none

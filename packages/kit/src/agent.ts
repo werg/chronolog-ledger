@@ -23,6 +23,8 @@ export const AgentConstitution = record({
 export type AgentConstitution = Of<typeof AgentConstitution>
 
 export const AgentState = record({
+  /** What was put in with `begin` and `fund` and hasn't left. Anything else that somebody sends is a gift, which nothing here counts. */
+  held: amount,
   agent: id,
   asset: id,
   epoch: u64,
@@ -59,6 +61,7 @@ export const AgentWish = choice({
     agent: id,
     asset: id,
     owner: id,
+    amount,
     epochMs: u64,
     maxPerTx: amount,
     computeProviders: list(id),
@@ -137,6 +140,7 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
   const input = AgentWish.encode({
     kind: 'begin',
     owner: params.owner,
+    amount: params.initialFunding?.amount ?? 0n,
     agent: params.agent,
     asset: params.asset,
     computeProviders: params.computeProviders,
@@ -157,11 +161,14 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
   }
 }
 
-/** Deposit `asset` into an existing agent treasury from any party. */
-export function fundAgent(at: Thing, asset: Uint8Array, from: Party, deposit: bigint): IntentPlan {
+/**
+ * Have an agent's treasury count `deposit` more of `asset`: paid in by `from` in the same entry, or, with `from` null, money that came to it before, such as
+ * what somebody paid it for its work. Until it is counted the treasury spends none of it.
+ */
+export function fundAgent(at: Thing, asset: Uint8Array, from: Party | null, deposit: bigint): IntentPlan {
   return {
-    asks: [{ ...at, input: AgentWish.encode({ kind: 'fund', amount: deposit }) }],
-    takes: [{ from: { owner: accountOf(from), resourceId: asset }, amount: deposit, to: at.thing, by: from }],
+    asks: [{ ...at, input: AgentWish.encode({ kind: 'fund', amount: deposit }), rows: [{ owner: at.thing, resourceId: asset }] }],
+    takes: from ? [{ from: { owner: accountOf(from), resourceId: asset }, amount: deposit, to: at.thing, by: from }] : [],
   }
 }
 

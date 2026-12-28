@@ -6,7 +6,7 @@ import ChronologLedger.Work
 
 A contract is a Chronolog batch program at `book/thing/<id>`. It reads and writes its own state
 directly via Chronolog's host words, receives `Question` (`all`) and `Mine` (`each`) from the book,
-and answers with `Said { once, takes, wants }` or refuses with `no:<number>`.
+and answers with `Word { gives, keeps, wants, agrees, relies }` or refuses with `no:<number>` (Spec 28 §13).
 
 What a program says to a question is given here as a function of its name, the work it may take,
 the shared `Question` bytes, and its per-contract `Mine` bytes (`Answers`). So everything proved
@@ -102,9 +102,9 @@ def Dest.goes : Dest → Goes
 /-- A row as contracts see it: with its terms, if it was laid. -/
 def shownRow (x : RowSource × Rows.Row) : CborVal := fields [
   ("laid", match x.1 with | .row _ => (Laying.mk x.2.toCond x.2.form none x.2.standing).encode | _ => .null),
-  ("owner", .bytes (principalOf x.2.owner)), ("amount", amountBytes x.2.n), ("resourceId", .bytes (resourceOf x.2.what))]
+  ("owner", .bytes (principalOf x.2.owner)), ("resourceId", .bytes (resourceOf x.2.what))]
 def shownTake (t : Go) : CborVal := fields [("by", .bytes t.by_), ("to", t.to_.goes.encode), ("row", .uint t.row),
-  ("laid", nullable Laying.encode t.laid), ("amount", amountBytes t.amount.val)]
+  ("laid", nullable Laying.encode t.laid), ("owed", .bool t.owed), ("amount", amountBytes t.amount.val)]
 
 /-- Shared `Question` broadcast from `book` to all contracts (`admitted.all`). -/
 def Told.question (q : Told) : CborVal := fields [
@@ -123,7 +123,7 @@ def Told.mine (q : Told) (t : Thing) : CborVal := fields [
   ("brings", nullable .bytes t.brings),
   ("signers", byteStrings (askSigners q.deal t.ask))]
 
-/-! ## What a contract answers (`Said`, Spec 04 §3) -/
+/-! ## What a contract answers (`Word`, Spec 28 §13) -/
 
 /-- So much of a row goes to somebody, by the thing's word. -/
 structure Gives where
@@ -131,52 +131,86 @@ structure Gives where
   amount : U256
   to_ : Goes
   laid : Option Laying
-/-- What the thing must get from others in all. -/
-structure Gets where
+  /-- Whether it is theirs already. -/
+  owed : Bool
+/-- At least so much of this asset is left with the thing once the deal is through. -/
+structure Keep where
   of_ : ResourceId
   amount : U256
-  form : Option Rows.Cond
+/-- How far a word goes beyond its own account: nowhere, to the whole deal, or to what these accounts are asked here. -/
+inductive Agrees where
+  | no
+  | deal
+  | to (accounts : List PrincipalId)
+  deriving DecidableEq
+/-- Whether it is a yes to what `who` does here. -/
+def Agrees.covers : Agrees → PrincipalId → Bool
+  | .no, _ => false
+  | .deal, _ => true
+  | .to accounts, who => decide (who ∈ accounts)
 
 /-- What a contract that says yes tells the book. What it keeps in its own topic it writes there itself. -/
-structure Said where
-  /-- The mark of what the entry carries out may lie with it. -/
-  once : Bool
-  takes : List Gives
-  wants : List Gets
+structure Word where
+  gives : List Gives
+  keeps : List Keep
+  wants : List RowWant
+  agrees : Agrees
+  /-- Whose agreement this word rests on. Each is asked before it. -/
+  relies : List PrincipalId
 
 namespace Read
 def gives (v : CborVal) : Result Gives := do
-  let [r, n, t, l] ← record ["row", "amount", "to", "laid"] v | throw invalid
-  return ⟨← u32 r, ← amount n, ← goes t, ← opt laying l⟩
-def gets (v : CborVal) : Result Gets := do
-  let [o, n, f] ← record ["of", "amount", "form"] v | throw invalid
-  return ⟨← digest o, ← amount n, ← opt terms f⟩
-def said (v : CborVal) : Result Said := do
-  let [m, t, w] ← record ["once", "takes", "wants"] v | throw invalid
-  return ⟨← flag m, ← list gives t, ← list gets w⟩
+  let [r, n, t, l, o] ← record ["row", "amount", "to", "laid", "owed"] v | throw invalid
+  return ⟨← u32 r, ← amount n, ← goes t, ← opt laying l, ← flag o⟩
+def keep (v : CborVal) : Result Keep := do
+  let [o, n] ← record ["of", "amount"] v | throw invalid
+  return ⟨← digest o, ← amount n⟩
+def agrees (v : CborVal) : Result Agrees := do
+  match ← kind v with
+  | "no" =>
+    let [_] ← record ["kind"] v | throw invalid
+    return .no
+  | "deal" =>
+    let [_] ← record ["kind"] v | throw invalid
+    return .deal
+  | "to" =>
+    let [_, a] ← record ["kind", "accounts"] v | throw invalid
+    return .to (← list digest a)
+  | _ => throw invalid
+def word (v : CborVal) : Result Word := do
+  let [g, k, w, a, r] ← record ["gives", "keeps", "wants", "agrees", "relies"] v | throw invalid
+  return ⟨← list gives g, ← list keep k, ← list rowWant w, ← agrees a, ← list digest r⟩
 end Read
 
 /-- Puts its question to a contract. Whatever is no answer refuses the transition. -/
-def putQuestion (answers : Answers) (q : Told) (t : Thing) : Result Said := do
+def putQuestion (answers : Answers) (q : Told) (t : Thing) : Result Word := do
   let question ← recode "ask:no_answer" (encodeLedgerCbor q.question)
   let mine ← recode "ask:no_answer" (encodeLedgerCbor (q.mine t))
   let raw ← answers t.ask.program t.ask.fuel question mine
   require (raw.size ≤ maxAnswerBytes) "ask:no_answer"
-  recode "ask:no_answer" (decodeAs Read.said raw)
+  recode "ask:no_answer" (decodeAs Read.word raw)
 
 def givesShape (t : Gives) : Prop := 0 < t.amount.val ∧ t.amount.val < 2^128 ∧
-  (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none) ∧
+  (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none ∧ t.owed = false) ∧
   ∀ l ∈ t.laid, isFixed l.terms ∧ (∀ f ∈ l.form, isFixed f) ∧ l.lanes = none ∧ ∀ st ∈ l.standing, standingShape st
 instance (t : Gives) : Decidable (givesShape t) := by
   unfold givesShape
-  have : Decidable (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none) := by split <;> infer_instance
+  have : Decidable (match t.to_ with | .one _ => True | .ask _ => False | .supply _ => t.laid = none ∧ t.owed = false) := by split <;> infer_instance
   infer_instance
 
-/-- Whether a `Said` answer is well-formed, whatever the entry named. -/
-def Said.formed (y : Said) : Prop :=
-  y.takes.length ≤ maxTakes ∧ (∀ t ∈ y.takes, givesShape t) ∧ y.wants.length ≤ maxWants ∧
-  ∀ w ∈ y.wants, 0 < w.amount.val ∧ w.amount.val < 2^128 ∧ ∀ f ∈ w.form, isFixed f
-instance (y : Said) : Decidable y.formed := by unfold Said.formed; infer_instance
+/-- A list of accounts that a word names, as agreed to or as relied on: a set, no longer than there are others to ask. -/
+def namedShape (ids : List PrincipalId) : Prop := ids.length ≤ maxAsks ∧ sortedIds ids
+instance (ids : List PrincipalId) : Decidable (namedShape ids) := by unfold namedShape; infer_instance
+def agreesShape : Agrees → Prop
+  | .to accounts => namedShape accounts
+  | _ => True
+instance (a : Agrees) : Decidable (agreesShape a) := by unfold agreesShape; split <;> infer_instance
+
+/-- Whether a `Word` is well-formed, whatever the entry named. -/
+def Word.formed (y : Word) : Prop :=
+  y.gives.length ≤ maxTakes ∧ (∀ t ∈ y.gives, givesShape t) ∧ y.wants.length ≤ maxWants ∧ (∀ w ∈ y.wants, wantShape w) ∧
+  y.keeps.length ≤ maxWants ∧ (∀ k ∈ y.keeps, 0 < k.amount.val ∧ k.amount.val < 2^128) ∧ namedShape y.relies ∧ agreesShape y.agrees
+instance (y : Word) : Decidable y.formed := by unfold Word.formed; infer_instance
 
 /-- What the answers are held against. -/
 structure Allowed where
@@ -184,6 +218,11 @@ structure Allowed where
   uses : Uses
   sources : List RowSource
   rows : Rows.State
+  /-- What each thing that was asked agrees to, in the order in which they were asked. -/
+  agreed : List (PrincipalId × Agrees)
+
+/-- Whether `who` is among those asked before and agrees to what `me` does here. -/
+def agreedBefore (before : List (PrincipalId × Agrees)) (me who : PrincipalId) : Bool := before.any fun x => x.1 = who && x.2.covers me
 
 /-- In whose name a thing takes: its own, or that of an asset it issues, for what it makes of that. -/
 def heardBy (a : Allowed) (t : Thing) : Option SupplyOf → Result PrincipalId
@@ -205,7 +244,7 @@ def hearTake (a : Allowed) (t : Thing) (i : Nat) (x : Gives × Nat) : Result Go 
     let by_ ← heardBy a t mints
     let to_ ← heardTo a t row.what mints x.1
     require (x.1.laid.isSome → x.2 < t.ask.lays) "ask:beyond"
-    .ok { row := x.1.row, amount := x.1.amount, by_, to_, laid := x.1.laid, mints, place := laidPlace i x.2 }
+    .ok { row := x.1.row, amount := x.1.amount, by_, to_, laid := x.1.laid, owed := x.1.owed, mints, place := laidPlace i x.2 }
 /-- How many rows were laid before each. -/
 def withLaid : Nat → List Gives → List (Gives × Nat)
   | _, [] => []
@@ -214,7 +253,7 @@ def withLaid : Nat → List Gives → List (Gives × Nat)
 /-- What a thing has answered, once it keeps to what the entry named. -/
 structure Heard where
   thing : Thing
-  said : Said
+  said : Word
   takes : List Go
 
 /-- Spend ceiling declared for asset `a` in `caps`, or `0` if unlisted (Spec 18 §6). -/
@@ -264,12 +303,33 @@ theorem ask_gives_bounded {rows : Rows.State} {caps : List GivesCap} {takes : Li
     rw [hz]
     exact Nat.zero_le _
 
-def hearThing (a : Allowed) (x : (Thing × Said) × Nat) : Result Heard := do
+/-- One answer, held against what the entry named and what those asked before it agreed to. -/
+def hearThing (a : Allowed) (x : (Thing × Word) × Nat) : Result Heard := do
   let (t, y) := x.1
   require y.formed "ask:no_answer"
-  let takes ← collect (hearTake a t x.2) (withLaid 0 y.takes)
+  let takes ← collect (hearTake a t x.2) (withLaid 0 y.gives)
   checkMaxGives a.rows t.ask.maxGives takes
+  -- What must be left is of an account that the deal takes from
+  require (∀ k ∈ y.keeps, RowSource.balance (t.id, k.of_) ∈ a.sources) "ask:beyond"
+  -- Whom it rests on was asked before it, and agrees
+  require (∀ who ∈ y.relies, agreedBefore (a.agreed.take x.2) t.id who = true) "word:not_agreed"
   .ok ⟨t, y, takes⟩
-def Heard.wants (h : Heard) : List RowWant := h.said.wants.map fun w => ⟨h.thing.id, w.of_, w.amount, w.form⟩
+def Heard.wants (h : Heard) : List RowWant := h.said.wants
+def Heard.agrees (h : Heard) : PrincipalId × Agrees := (h.thing.id, h.said.agrees)
+
+/-- What an answer that was heard relies on was asked before it, and agreed. -/
+theorem relies_on_earlier {a : Allowed} {t : Thing} {y : Word} {i : Nat} {h : Heard} (ok : hearThing a ((t, y), i) = .ok h) :
+    ∀ who ∈ y.relies, ∃ j < i, ∃ g, a.agreed[j]? = some (who, g) ∧ g.covers t.id = true := by
+  intro who at_
+  simp only [hearThing, bind_ok, require_ok] at ok
+  obtain ⟨_, _, _, _, _, _, _, _, _, rely, _⟩ := ok
+  have e := rely who at_
+  simp only [agreedBefore, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at e
+  obtain ⟨x, hx, rfl, c⟩ := e
+  obtain ⟨j, hj, ej⟩ := List.mem_iff_getElem.mp hx
+  rw [List.length_take] at hj
+  refine ⟨j, by omega, x.2, ?_, c⟩
+  rw [List.getElem_take] at ej
+  rw [List.getElem?_eq_getElem (by omega), ej]
 
 end ChronologLedger

@@ -9,8 +9,8 @@ Three-layer architecture:
 - Layer 1 (`rules`): checks `Own` (`rules` pinning, freezing shapes, checkable step evidence bound),
   checks `frozen/<id>` against `leftHolders`, and writes `frozen/<id>` rows.
 - Layer 2 (`book`): checks `Deal`, signatures (those of all signers, whoever wrote the entry among them), `once`, statements,
-  definitions, rows, hears contracts' `Said` answers, strikes the deal, settles supplies/balances/rows/marks.
-- Layer 3 (`contracts`): each contract owns `book/thing/<id>` and answers `Said { once, takes, wants }`.
+  definitions, rows, hears contracts' `Word` answers, strikes the deal, settles supplies/balances/rows/marks.
+- Layer 3 (`contracts`): each contract owns `book/thing/<id>` and answers `Word { gives, keeps, wants, agrees, relies }`.
 
 `transition` composes layer 1 + layer 2; `strike` (`Book.lean`) is layer 2 alone.
 -/
@@ -269,6 +269,17 @@ def checkTake (l : Ledgered) (signers : List PrincipalId) (t : Go) : Result Unit
   | some of_ => mayMint l (· ∈ signers) of_ t.by_
   | none => require (t.by_ ∈ signers) "row:not_signed"
 
+/-- What arrives free for an account in an asset. -/
+def comesFree (rows : Rows.State) (k : AccountKey) (takes : List Go) : Nat := paidIn rows takes k
+/-- What a thing said must be left with it is there once the takes are through: what stayed of its balance and what came in free. -/
+def keptThere (sources : List RowSource) (rows after : Rows.State) (takes : List Go) (x : PrincipalId × Keep) : Prop :=
+  ∀ i ∈ sources.idxOf? (.balance (x.1, x.2.of_)), ∀ r ∈ after[i]?, x.2.amount.val ≤ r.n + comesFree rows (x.1, x.2.of_) takes
+instance (sources rows after takes x) : Decidable (keptThere sources rows after takes x) := by unfold keptThere; infer_instance
+/-- What the things said must be left with them. -/
+def keptBy (heard : List Heard) : List (PrincipalId × Keep) := heard.flatMap fun h => h.said.keeps.map fun k => (h.thing.id, k)
+def checkKeeps (sources : List RowSource) (keeps : List (PrincipalId × Keep)) (rows after : Rows.State) (takes : List Go) : Result Unit :=
+  each (fun x => require (keptThere sources rows after takes x) "deal:not_kept") keeps
+
 structure Loaded where
   things : List Thing
   /-- What the signers take with everybody they name, and the rows they take from, as they were. -/
@@ -295,14 +306,15 @@ def told (c : BatchContext) (d : Deal) (p : Prepared) (statements : List (Digest
 
 /-- Whose word a freeze or a new asset needs: that of somebody who signs, or of a thing that decides about all that is carried out here. -/
 def decides (d : Deal) (heard : List Heard) (who : PrincipalId) : Bool :=
-  who ∈ d.signers ∨ ∃ h ∈ heard, h.thing.id = who ∧ h.said.once = true
+  who ∈ d.signers ∨ ∃ h ∈ heard, h.thing.id = who ∧ h.said.agrees = .deal
 
 def askStage (c : BatchContext) (s : LedgerState) (d : Deal) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) :
     Result (List Heard) := do
   let answers ← collect (putQuestion c.answers (told c d p statements a)) a.things
-  let heard ← collect (hearThing ⟨s.ledgered d, p.uses, d.sources, a.rows⟩) (a.things.zip answers).zipIdx
+  let agreed := (a.things.zip answers).map fun x => (x.1.id, x.2.agrees)
+  let heard ← collect (hearThing ⟨s.ledgered d, p.uses, d.sources, a.rows, agreed⟩) (a.things.zip answers).zipIdx
   -- Nobody can use up what somebody else may want to carry out
-  require (d.once.at_ ∈ d.signers ∨ ∃ h ∈ heard, h.thing.id = d.once.at_ ∧ h.said.once = true) "once:not_by_its_account"
+  require (d.once.at_ ∈ d.signers ∨ ∃ h ∈ heard, h.thing.id = d.once.at_ ∧ h.said.agrees = .deal) "once:not_by_its_account"
   -- To be asked is not to agree: a thing is the issuer of a new asset only where it decides
   each (fun x => require (decides d heard x.issuerPrincipalId = true) "resource:issuer_unsigned") d.definitions
   .ok heard
@@ -322,6 +334,7 @@ def settleStage (c : BatchContext) (s : LedgerState) (e : Entry) (a : Loaded) (h
   let d := e.deal
   let takes := a.takes ++ heard.flatMap (·.takes)
   let after ← deal c.effectiveTimeMs a.rows (d.wants ++ heard.flatMap (·.wants)) takes
+  checkKeeps d.sources (keptBy heard) a.rows after takes
   -- The book has settled all that is its own before the rules hear what it came to
   let supply ← settleSupplies (s.ledgered d) takes
   checkFrozen s.frozen d e.own a.rows takes (c.effectiveTimeMs / 86400000)

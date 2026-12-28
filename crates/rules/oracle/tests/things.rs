@@ -187,9 +187,9 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
     let program = module("obedient");
     let mut l = Ledger::new(std::slice::from_ref(&program));
     let own_hash = NOTHING_TOLD;
-    let say = |s: Said| says(&s);
-    let yes = |takes: Vec<Gives>| Said { once: false, takes, wants: vec![] };
-    let asks = |thing: Option<Id>, s: Said, pays: &[(Id, Option<Id>)]| {
+    let say = |s: Word| says(&s);
+    let yes = |gives: Vec<Gives>| Word { gives, keeps: vec![], wants: vec![], agrees: Agrees::No {}, relies: vec![] };
+    let asks = |thing: Option<Id>, s: Word, pays: &[(Id, Option<Id>)]| {
         let mut x = ask(thing, &program, &0u64, pays);
         x.input = say(s);
         vec![x]
@@ -204,9 +204,9 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
     };
     assert_eq!(l.code(ALICE, fill), "accepted");
     let at = l.clone();
-    let gives = |row: u32, n: u64, laid| Gives { to: Goes::One { id: who(BOB) }, row, laid, amount: Amount::of(n) };
+    let gives = |row: u32, n: u64, laid| Gives { to: Goes::One { id: who(BOB) }, row, laid, owed: false, amount: Amount::of(n) };
     let rows = vec![free(thing, gold()), free(who(ALICE), gold()), Source::Supply { unit: None, resource_id: gold() }];
-    let mut check = |rows: Vec<Source>, s: Said, change: &dyn Fn(&mut Deal), code: &str| {
+    let mut check = |rows: Vec<Source>, s: Word, change: &dyn Fn(&mut Deal), code: &str| {
         l = at.clone();
         let mut body = Deal { rows, asks: asks(Some(thing), s, &[(gold(), Some(who(BOB)))]), ..deal(BOB, 3) };
         change(&mut body);
@@ -236,7 +236,7 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
     assert_eq!(check(rows[..1].to_vec(), laid(), &nothing, "ask:beyond"), same);
     assert_eq!(check(rows[..1].to_vec(), laid(), &|b| b.asks[0].lays = 1, "accepted"), (495, 999_500, 1_000_000, true));
     // The mark lies with it only if it says so
-    let takes_it = |once| Said { once, takes: vec![], wants: vec![] };
+    let takes_it = |once| Word { agrees: if once { Agrees::Deal {} } else { Agrees::No {} }, ..yes(vec![]) };
     assert_eq!(check(vec![], takes_it(false), &|b| b.once.at = thing, "once:not_by_its_account"), same);
     assert_eq!(check(vec![], takes_it(true), &|b| b.once.at = thing, "accepted"), same);
 }

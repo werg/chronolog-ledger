@@ -1,7 +1,6 @@
 //! Sealed bids for one lot, and one price for everybody who wins (`auction` has the proved arithmetic).
 use auction::{ceil_cost, clear_uniform_batch, forfeited, Bid};
-use contract::account::says;
-use contract::{choice, decode, prefixed, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Said, SaidExt, State, MALFORMED};
+use contract::{choice, decode, prefixed, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 
 pub const MAX_BIDDERS: usize = 6;
 const BID_TAG: &str = "chronolog-ledger/bid-commit/v1";
@@ -92,7 +91,7 @@ contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs {
     Needs::of(400, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
     let mut said = yes();
     match wish {
@@ -101,17 +100,17 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             state.set(b"init", &true)?;
         }
         Wish::OpenRound { seller, supply, forfeit, round_id, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price } => {
-            if !says(q, mine, &seller) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&seller, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             if supply == 0 || !forfeit.is_u128() || sell_asset == pay_asset || q.at_ms >= commit_end_ms || commit_end_ms >= reveal_end_ms {
                 return Err(MALFORMED);
             }
             let key = round_key(&round_id);
             if state.has(&key) { return Err(ROUND_EXISTS); }
-            said.want(sell_asset, supply as u128);
+            said.want(mine.me, sell_asset, supply as u128);
             state.set(&key, &Round { bids: Vec::new(), seller, supply, cleared: false, forfeit, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price, clearing_price: 0 })?;
         }
         Wish::CommitBid { bidder, deposit, round_id, commit_hash } => {
-            if !says(q, mine, &bidder) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&bidder, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             if !deposit.is_u128() || deposit.low() == 0 { return Err(MALFORMED); }
             let (key, mut round) = running(state, &round_id)?;
             if q.at_ms >= round.commit_end_ms { return Err(BAD_PHASE); }
@@ -121,14 +120,14 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                 let least = (0..round.bids.len()).min_by_key(|i| round.bids[*i].deposit.low()).ok_or(ROUND_FULL)?;
                 if round.bids[least].deposit.low() >= deposit.low() { return Err(ROUND_FULL); }
                 let gone = round.bids.remove(least);
-                said.give(q.mine(&mine.me, &round.pay_asset)?, gone.deposit.low(), Goes::One { id: gone.bidder });
+                said.pays_out(q.mine(&mine.me, &round.pay_asset)?, gone.deposit.low(), Goes::One { id: gone.bidder });
             }
-            said.want(round.pay_asset, deposit.low());
+            said.want(mine.me, round.pay_asset, deposit.low());
             round.bids.push(Sealed { bidder, deposit, quantity: 0, commit_hash, max_price_num: 0 });
             state.set(&key, &round)?;
         }
         Wish::RevealBid { salt, bidder, round_id, quantity, max_price_num } => {
-            if !says(q, mine, &bidder) { return Err(NOT_AUTHORIZED); }
+            if !q.speaks(&bidder, mine, &mut said) { return Err(NOT_AUTHORIZED); }
             if quantity == 0 || max_price_num == 0 { return Err(MALFORMED); }
             let (key, mut round) = running(state, &round_id)?;
             if q.at_ms < round.commit_end_ms || q.at_ms >= round.reveal_end_ms { return Err(BAD_PHASE); }
@@ -151,9 +150,9 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let mut left = round.supply;
             for share in &shares {
                 left = left.checked_sub(share.filled_qty).ok_or(MALFORMED)?;
-                said.give(lot, share.filled_qty as u128, Goes::One { id: share.bidder_id });
+                said.pays_out(lot, share.filled_qty as u128, Goes::One { id: share.bidder_id });
             }
-            said.give(lot, left as u128, Goes::One { id: round.seller });
+            said.pays_out(lot, left as u128, Goes::One { id: round.seller });
             if !shares.is_empty() {
                 let paid = q.mine(&mine.me, &round.pay_asset)?;
                 let mut proceeds: u128 = 0;
@@ -161,9 +160,9 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
                     let bid = round.bids.iter().find(|b| b.bidder == share.bidder_id).ok_or(MALFORMED)?;
                     let lost = forfeited(bid.quantity, share.refund, round.forfeit.low());
                     proceeds = proceeds.checked_add(share.cost).and_then(|n| n.checked_add(lost)).ok_or(MALFORMED)?;
-                    said.give(paid, share.refund - lost, Goes::One { id: share.bidder_id });
+                    said.pays_out(paid, share.refund - lost, Goes::One { id: share.bidder_id });
                 }
-                said.give(paid, proceeds, Goes::One { id: round.seller });
+                said.pays_out(paid, proceeds, Goes::One { id: round.seller });
             }
             round.bids.clear();
             round.cleared = true;

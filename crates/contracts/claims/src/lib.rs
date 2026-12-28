@@ -1,6 +1,6 @@
 //! Lets claims go about here on what a vault keeps on another ledger.
 use bridge::{row_of, shown, Deposit, Exit, Peer, IN, OUT};
-use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, MintedBy, Needs, No, Question, Said, SaidExt, State, MALFORMED};
+use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, MintedBy, Needs, No, Question, State, Word, WordExt, MALFORMED};
 
 record! { Book {
     peer: Peer = "peer",
@@ -18,7 +18,7 @@ contract::program!(needs, run);
 fn needs(input: &[u8]) -> Needs {
     Needs::of(550, input)
 }
-fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
+fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(q.input(&mine.me)).map_err(|_| MALFORMED)?;
     let book = state.get::<Book>(b"claims")?;
     let mut said = yes();
@@ -28,7 +28,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             if !all || !limit.is_u128() {
                 return Err(MALFORMED);
             }
-            said.want(asset, limit.low());
+            said.want(mine.me, asset, limit.low());
             state.set(b"claims", &Book { peer, asset, vault })?;
         }
         (Wish::Enter { name }, Some(b)) => {
@@ -39,7 +39,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let x = shown(q)?;
             b.peer.sees(mine, x)?;
             let d: Deposit = decode(b.peer.said(x, &b.vault, &key)?).map_err(|_| MALFORMED)?;
-            said.give(q.mine(&mine.me, &b.asset)?, d.amount.low(), Goes::One { id: d.to });
+            said.pays_out(q.mine(&mine.me, &b.asset)?, d.amount.low(), Goes::One { id: d.to });
             state.set(&key, &1u64)?;
         }
         (Wish::Leave { name, payee, amount }, Some(b)) => {
@@ -47,7 +47,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             if state.has(&key) || amount == Amount::ZERO || !amount.is_u128() {
                 return Err(MALFORMED);
             }
-            said.want(b.asset, amount.low());
+            said.want(mine.me, b.asset, amount.low());
             state.set(&key, &Exit { to: payee, amount })?;
         }
         (Wish::Paid { name }, Some(b)) => {

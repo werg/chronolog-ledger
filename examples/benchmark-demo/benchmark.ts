@@ -193,7 +193,8 @@ export function createBenchmark(hub: Thing, config: BenchmarkHubConfig, p: Creat
     minImprovementPpm: p.minImprovementPpm,
   }
   return {
-    asks: [askHub(hub, wish)],
+    // A sponsor that is an account speaks to the hub by being asked before it
+    asks: [askHub(hub, wish, { after: p.sponsor instanceof Uint8Array ? [] : [p.sponsor] })],
     takes: [{ from: { owner: sponsor, resourceId: config.asset }, amount: p.bounty, to: hub.thing, by: p.sponsor }],
   }
 }

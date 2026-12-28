@@ -2,7 +2,7 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  bookConfig, BookConfig, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, laidPlace, LaidRow, onceId, Payload, principalId, rowId, rulesConfig, Said, sha256, SignedStatement, suppliedAsset, toCbor, toHex, toPathSteps, unitAsset, utf8,
+  bookConfig, BookConfig, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, laidPlace, LaidRow, onceId, Payload, principalId, rowId, rulesConfig, sha256, SignedStatement, suppliedAsset, toCbor, toHex, toPathSteps, unitAsset, utf8, Word,
   type Deal, type Once, type Own, type RulesConfig, type ShownPart,
 } from '@chronolog-ledger/core'
 import {
@@ -79,15 +79,17 @@ export type Holding = ReturnType<typeof has>
 // ---- Things -----------------------------------------------------------------------------------
 /** The contract that says whatever its input is (`crates/obedient`), so that a scenario writes the answers itself. */
 export const obedient = program('obedient')
-export const YES: Said = { once: false, takes: [], wants: [] }
+export const YES: Word = { gives: [], keeps: [], wants: [], agrees: { kind: 'no' }, relies: [] }
+/** Everything about its account has been decided, and it agrees to the whole deal. */
+export const DECIDES = { agrees: { kind: 'deal' } } as const
 /** What it writes in its own state, or drops. */
 export type Keeps = readonly (readonly [key: Uint8Array, value: Uint8Array | null])[]
 /** Its input: what it says, a no with its number, or nothing however long one waits (null); and what it keeps. */
-export const answer = (a: Partial<Said> | { readonly no: number } | null, keeps: Keeps = []): Uint8Array =>
-  encodeLedgerCbor({ tag: 'array', items: [a === null ? toCbor(null) : 'no' in a ? toCbor(a.no) : Said.write({ ...YES, ...a }), toCbor(keeps.map(([key, value]) => ({ key, value })))] })
+export const answer = (a: Partial<Word> | { readonly no: number } | null, keeps: Keeps = []): Uint8Array =>
+  encodeLedgerCbor({ tag: 'array', items: [a === null ? toCbor(null) : 'no' in a ? toCbor(a.no) : Word.write({ ...YES, ...a }), toCbor(keeps.map(([key, value]) => ({ key, value })))] })
 /** Asks a thing that obeys: it lets go what the plan says on its word, and answers `yes` beside that. */
-export const tell = (thing: Uint8Array | null, yes: Partial<Said> = {}, { keeps = [], ...more }: Partial<Asking> & { readonly keeps?: Keeps } = {}): Asking =>
-  ({ thing, program: obedient.id, input: deal => answer({ takes: deal.gives, wants: deal.wants, ...yes }, keeps), ...more })
+export const tell = (thing: Uint8Array | null, yes: Partial<Word> = {}, { keeps = [], ...more }: Partial<Asking> & { readonly keeps?: Keeps } = {}): Asking =>
+  ({ thing, program: obedient.id, input: deal => answer({ gives: deal.gives, wants: deal.wants, ...yes }, keeps), ...more })
 
 /** Rows of another log, as Chronolog gives them to the program once it has checked them: `n` of them with `size` bytes each. */
 export const shownRows = (n: number, size: number, from = 0): ShownPart => ({

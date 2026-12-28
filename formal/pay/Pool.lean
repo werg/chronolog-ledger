@@ -127,7 +127,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
           once := ⟨s.meKey, once⟩,
           signers := [s.meKey],
           sources := [.balance (s.meKey, given), .balance (s.poolId, got)],
-          takes := [⟨0, ⟨brings, h.2.1⟩, s.meKey, .one s.poolId, none⟩],
+          takes := [⟨0, ⟨brings, h.2.1⟩, s.meKey, .one s.poolId, none, false⟩],
           wants := [⟨s.meKey, got, ⟨least, h.2.2⟩, none⟩],
           asks := [ask],
         }
@@ -151,7 +151,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
           once := ⟨s.meKey, once⟩,
           signers := [s.meKey],
           sources := [.balance (s.meKey, s.shareAsset), .balance (s.poolId, s.assetA.asset), .balance (s.poolId, s.assetB.asset)],
-          takes := [⟨0, ⟨shares, h⟩, s.meKey, .supply ⟨s.shareAsset, none⟩, none⟩],
+          takes := [⟨0, ⟨shares, h⟩, s.meKey, .supply ⟨s.shareAsset, none⟩, none, false⟩],
           asks := [ask],
         }
     else none

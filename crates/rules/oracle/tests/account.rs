@@ -16,7 +16,7 @@ fn rules(threshold: u64, members: &[u8]) -> Rules {
     Rules { own: group(threshold, &members.iter().map(|n| who(*n)).collect::<Vec<_>>()), wait_ms: 0, helpers: None }
 }
 fn right(n: u8, holder: u8) -> NewRight {
-    let terms = Terms { of: gold(), to: None, once: None, depth: 0, mints: false, total: None, from_ms: 0, holder: Some(who(holder)), period: None, until_ms: None };
+    let terms = Terms { of: gold(), to: None, once: None, depth: 0, mints: false, total: None, buys: true, from_ms: 0, holder: Some(who(holder)), period: None, until_ms: None };
     NewRight { id: [n; 32], terms }
 }
 
@@ -68,7 +68,7 @@ impl Accounts {
     }
 }
 fn gives(n: u64, to: Id) -> Gives {
-    Gives { to: Goes::One { id: to }, row: 0, laid: None, amount: Amount::of(n) }
+    Gives { to: Goes::One { id: to }, row: 0, laid: None, owed: false, amount: Amount::of(n) }
 }
 /// The whole plan, as its members leave their word for it.
 fn open(plan: &Deal) -> Rc<[u8]> {
@@ -290,7 +290,8 @@ fn a_word_in_an_account_is_not_the_accounts_word() {
     let say = Wish::Say { plan: open(&plan), word: [1; 32], until_ms: a.l.now + DAY };
     let asks = vec![a.ask(Some(couple), &say, &[]), a.ask(Some(firm), &act(vec![gives(5, who(ALICE))]), &[who(ALICE)])];
     let body = Deal { rows: vec![free(firm, gold())], asks, ..a.plan(&[ALICE]) };
-    assert_eq!(a.l.step_by(&[ALICE], body), NOT_DECIDED);
+    // The firm would rest on the couple, which only kept a word and agrees to nothing
+    assert_eq!(a.l.step_by(&[ALICE], body), "word:not_agreed");
 }
 
 #[test]

@@ -8,6 +8,8 @@ import {
 } from './agent.js'
 import type { Thing } from './intent.js'
 import { program, TestLedger, testSigner } from './testing.js'
+import { pay } from './accounts.js'
+import { asAPrice } from './payouts.fixture.js'
 
 const [owner, agentKey, provider, rogueProvider, worker, verifier, merchant, stranger] = [
   'owner', 'agent', 'provider', 'rogue-provider', 'worker', 'verifier', 'merchant', 'stranger',
@@ -102,6 +104,12 @@ describe('agent treasury contract (Spec 22)', () => {
     l.apply(fundAgent(at, usd.resourceId, S, 400n))
     expect(l.balance(at.thing, usd)).toBe(400n)
     expect(l.balance(stranger, usd)).toBe(600n)
+
+    // What somebody simply pays it, for its work say, is its to spend once that is counted, and no more than lies there
+    l.apply(pay({ from: S, to: at.thing, resourceId: usd.resourceId, amount: 30n }))
+    expect(l.outcome(fundAgent(at, usd.resourceId, null, 31n))).toBe('deal:not_kept')
+    l.apply(fundAgent(at, usd.resourceId, null, 30n))
+    expect(AgentState.decode(l.state.said(at.thing, AGENT_KEY)!).held).toBe(430n)
   })
 
   it('enforces maxPerTx, maxEpochDrawdown, runway reserve conservation, and monotonic epoch rollover', () => {
@@ -215,6 +223,8 @@ describe('agent treasury contract (Spec 22)', () => {
 
     // Valid verifier statement lets worker claim bounty without verifier co-signing the tx
     const verdict1 = signSubtaskVerdict(l.ref, at.thing, task1, artifact1, verifier)
+    // The worker's pay goes to them on anybody's word, and is no price of anything
+    expect(asAPrice(l, settleSubtask(at, usd.resourceId, { number: task1, worker: W, artifactHash: artifact1 }, { verdict: verdict1, submitter: stranger.principalId }), worker, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
     l.apply(settleSubtask(
       at,
       usd.resourceId,

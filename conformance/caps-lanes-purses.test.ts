@@ -139,7 +139,8 @@ describe('caps on what a contract gives, rows in lanes and standing purses (in t
     s.run('contract Gives with lanes refused', {
       asks: [tell(null, {}, {
         input: answer({
-          takes: [{
+          gives: [{
+            owed: false,
             row: 0,
             amount: 10n,
             to: { kind: 'one', principalId: bob.principalId },

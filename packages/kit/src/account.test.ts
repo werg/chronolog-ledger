@@ -7,6 +7,7 @@ import { idOf, type IntentPlan, type Party, type Thing } from './intent.js'
 import { BOOK_KEY, leavePool, newPool, openPool, PoolBook, trade } from './market.js'
 import { sell, setAside, takeFrom, untilDay } from './rows.js'
 import { program, TestLedger, testSigner } from './testing.js'
+import { asAPrice } from './payouts.fixture.js'
 
 const [alice, bob, carol, dan] = ['alice', 'bob', 'carol', 'dan'].map(testSigner) as [ReturnType<typeof testSigner>, ...ReturnType<typeof testSigner>[]] as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId, name = (s: string) => sha256(utf8(s)), DAY = 86_400_000n
@@ -190,6 +191,8 @@ it('keeps a deal between two and an arbiter', () => {
   expect([l.outcome(go(B, R.release, B)), l.outcome(go(C, R.award, C)), l.outcome(go(D, R.expire, A)), l.outcome(pay({ from: acting(at, { signers: [A] }), to: A, ...dollars(1n) }))]).toEqual([NOT_DECIDED, NO_RIGHT, NOT_YET, NOT_DECIDED])
   l.now = 9n * DAY
   expect([l.outcome(go(A, R.release, B)), l.outcome(go(D, R.expire, A))]).toEqual([NOT_YET, 'accepted'])
+  // Anybody may send the money back, and nobody can make it pay the buyer for something of theirs
+  expect(asAPrice(l, go(D, R.expire, A), alice, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
 })
 
 it('trades in a pool, for a person and for an account', () => {

@@ -55,6 +55,8 @@ structure Take where
   to : Place
   /-- With which conditions it lies there. `none`: free. Only its owner may say any. -/
   as_ : Option Row := none
+  /-- Whether it is theirs already, by the word of who gives it: then it pays for nothing that is asked for them. -/
+  owed : Bool := false
 deriving DecidableEq, Repr
 /-- The name that stands for "whoever lays this". The kernel writes the real one in when the row is laid. No place has it. -/
 def layer : Place := 0
@@ -94,9 +96,15 @@ def dueFrom (today : Nat) (ts : List Take) (p : Place) (a : Asset) (c : Option C
   | _, [] => 0
   | i, r :: rs => dueRow today ts p a c i r + dueFrom today ts p a c (i + 1) rs
 def due (today : Nat) (s : State) (p : Place) (a : Asset) (c : Option Cond) (ts : List Take) : Nat := dueFrom today ts p a c 0 s
-/-- What one take pays `p` in the form `c`. Else somebody could pay with what they take back. -/
+/-- Whether what a take brings is the receiver's already: by the word of who gives it, or because the terms under which it lay give it to them for nothing and
+somebody else only carries it there. -/
+def theirs (r : Row) (t : Take) : Bool := t.owed || (decide (t.who ≠ r.owner) && decide (r.least = 0) && (decide (r.by_ = none) || decide (r.only = some t.to)))
+/-- What one take pays `p` in the form `c`. Else somebody could pay with what they take back, or with what was theirs already. -/
 def pay1 (s : State) (p : Place) (a : Asset) (c : Option Cond) (t : Take) : Nat :=
-  match s[t.row]? with | some r => if t.to = p ∧ r.owner ≠ p ∧ r.what = a ∧ formOf t.as_ = some c then t.n else 0 | none => 0
+  match s[t.row]? with | some r => if t.to = p ∧ r.owner ≠ p ∧ r.what = a ∧ formOf t.as_ = some c ∧ theirs r t = false then t.n else 0 | none => 0
+/-- What one take brings `p` that was theirs already. -/
+def owed1 (s : State) (p : Place) (a : Asset) (t : Take) : Nat :=
+  match s[t.row]? with | some r => if t.to = p ∧ r.owner ≠ p ∧ r.what = a ∧ theirs r t = true then t.n else 0 | none => 0
 /-- What one take brings `p` from others, and what it takes from them to others. -/
 def in1 (s : State) (p : Place) (a : Asset) (t : Take) : Nat :=
   match s[t.row]? with | some r => if t.to = p ∧ r.owner ≠ p ∧ r.what = a then t.n else 0 | none => 0
@@ -105,6 +113,7 @@ def out1 (s : State) (p : Place) (a : Asset) (t : Take) : Nat :=
 def earned (s p a ts) := all (in1 s p a) ts
 def paid (s p a c ts) := all (pay1 s p a c) ts
 def gone (s p a ts) := all (out1 s p a) ts
+def owedTo (s p a ts) := all (owed1 s p a) ts
 
 /-- One take. What is taken belongs to whom it goes, with nothing attached. -/
 def move (today : Nat) (s : State) (t : Take) : Option State :=
@@ -227,8 +236,8 @@ theorem all_have {s s' ts} (h : moves today s ts = some s') (there : ∀ t ∈ t
       simp only [gone, earned, all, List.map_cons, List.sum_cons] at e ⊢; omega
     · simp at h
 
-/-- One payment serves for one form only. -/
-theorem paid_le (s p a) (cs : List (Option Cond)) (nd : cs.Nodup) : ∀ ts, (cs.map fun c => paid s p a c ts).sum ≤ earned s p a ts
+/-- One payment serves for one form only, and what was theirs already for none. -/
+theorem paid_le (s p a) (cs : List (Option Cond)) (nd : cs.Nodup) : ∀ ts, (cs.map fun c => paid s p a c ts).sum + owedTo s p a ts ≤ earned s p a ts
   | [] => by
     have : ∀ l : List (Option Cond), (l.map fun c => paid s p a c []).sum = 0 := by intro l; induction l <;> simp_all [paid, all]
     rw [this]; exact Nat.zero_le _
@@ -244,35 +253,44 @@ theorem paid_le (s p a) (cs : List (Option Cond)) (nd : cs.Nodup) : ∀ ts, (cs.
       intro l h; induction l with
       | nil => rfl
       | cons c l ih => simp only [List.map_cons, List.sum_cons, h c List.mem_cons_self, ih fun d hd => h d (List.mem_cons_of_mem _ hd)]
-    have le1 : ∀ c, pay1 s p a c t ≤ in1 s p a t := by
-      intro c; unfold pay1 in1; split
-      · split <;> split <;> simp_all
-      · exact Nat.le_refl _
-    have one : ∀ l : List (Option Cond), l.Nodup → (l.map fun c => pay1 s p a c t).sum ≤ in1 s p a t := by
-      intro l nd; induction l with
-      | nil => exact Nat.zero_le _
-      | cons c l ih =>
-        rw [List.nodup_cons] at nd
-        simp only [List.map_cons, List.sum_cons]
-        by_cases f : formOf t.as_ = some c
-        · rw [zeros_ l fun d hd => ?_]; · exact le1 c
-          have : formOf t.as_ ≠ some d := by rw [f]; intro e; cases e; exact nd.1 hd
-          unfold pay1; split
-          · rw [ite_eq_right]; rintro ⟨_, _, _, h⟩; exact this h
-          · rfl
-        · have : pay1 s p a c t = 0 := by
-            unfold pay1; split
-            · rw [ite_eq_right]; rintro ⟨_, _, _, h⟩; exact f h
-            · rfl
-          rw [this]; have := ih nd.2; omega
+    -- What one take pays in all forms, and what of it was theirs already, is at most what it brings
+    have one : ∀ l : List (Option Cond), l.Nodup → (l.map fun c => pay1 s p a c t).sum + owed1 s p a t ≤ in1 s p a t := by
+      cases hr : s[t.row]? with
+      | none =>
+        intro l _
+        rw [zeros_ l fun d _ => by simp [pay1, hr]]
+        simp [owed1, hr]
+      | some r =>
+        by_cases mine : theirs r t = true
+        · intro l _
+          rw [zeros_ l fun d _ => by simp [pay1, hr, mine]]
+          simp only [owed1, in1, hr, mine, and_true, Nat.zero_add]
+          exact Nat.le_refl _
+        · have z : owed1 s p a t = 0 := by simp [owed1, hr, mine]
+          have le1 : ∀ c, pay1 s p a c t ≤ in1 s p a t := by
+            intro c; simp only [pay1, in1, hr]; split <;> split <;> simp_all
+          intro l nd; rw [z, Nat.add_zero]; induction l with
+          | nil => exact Nat.zero_le _
+          | cons c l ih =>
+            rw [List.nodup_cons] at nd
+            simp only [List.map_cons, List.sum_cons]
+            by_cases f : formOf t.as_ = some c
+            · rw [zeros_ l fun d hd => ?_]; · exact le1 c
+              have : formOf t.as_ ≠ some d := by rw [f]; intro e; cases e; exact nd.1 hd
+              simp only [pay1, hr]
+              rw [ite_eq_right]; rintro ⟨_, _, _, h, _⟩; exact this h
+            · have : pay1 s p a c t = 0 := by
+                simp only [pay1, hr]
+                rw [ite_eq_right]; rintro ⟨_, _, _, h, _⟩; exact f h
+              rw [this]; have := ih nd.2; omega
     have := one cs nd
     rw [split_]
-    simp only [earned, all, List.map_cons, List.sum_cons] at ih ⊢; omega
+    simp only [owedTo, earned, all, List.map_cons, List.sum_cons] at ih ⊢; omega
 
-/-- **Whatever things answer and whoever signs: for all that leaves me I get at least what my own rows say, all of it together, from others.**
-`cs`: any forms, each once. In every single form I get what I wrote (`Ok.paid`), and nothing counts for two of them. -/
-theorem nobody_loses {today s said wants ts s'} (k : Ok today s said wants ts s') (p a) (cs : List (Option Cond)) (nd : cs.Nodup) :
-    have_ s p a + (cs.map fun c => due today s p a c ts + wants p a c).sum ≤ have_ s' p a + gone s p a ts := by
+/-- **Everybody is paid:** for all that leaves me I get at least what my own rows say and what was wanted for me, all of it together, from others, and on top of that
+all that was mine already. So a payout of mine can't be counted as the price of something else. `cs`: any forms, each once. -/
+theorem everybody_is_paid {today s said wants ts s'} (k : Ok today s said wants ts s') (p a) (cs : List (Option Cond)) (nd : cs.Nodup) :
+    have_ s p a + (cs.map fun c => due today s p a c ts + wants p a c).sum + owedTo s p a ts ≤ have_ s' p a + gone s p a ts := by
   have e := all_have k.done_ (fun t ht => by obtain ⟨_, r, hr, _⟩ := k.allowed t ht; simp [hr]) p a
   have l := paid_le s p a cs nd ts
   have : ∀ l : List (Option Cond), (l.map fun c => due today s p a c ts + wants p a c).sum ≤ (l.map fun c => paid s p a c ts).sum := by
@@ -281,6 +299,11 @@ theorem nobody_loses {today s said wants ts s'} (k : Ok today s said wants ts s'
     | cons c l ih => simp only [List.map_cons, List.sum_cons]; have := k.paid p a c; omega
   have := this cs
   omega
+
+/-- **Whatever things answer and whoever signs: for all that leaves me I get at least what my own rows say, all of it together, from others.** -/
+theorem nobody_loses {today s said wants ts s'} (k : Ok today s said wants ts s') (p a) (cs : List (Option Cond)) (nd : cs.Nodup) :
+    have_ s p a + (cs.map fun c => due today s p a c ts + wants p a c).sum ≤ have_ s' p a + gone s p a ts :=
+  Nat.le_trans (Nat.le_add_right _ _) (everybody_is_paid k p a cs nd)
 
 /-- What "at least `least` for each `per`" comes to: never less than that ratio, and for whole pieces exactly that. -/
 theorem price_covers {r : Row} (n : Nat) (h : 0 < r.per) : n * r.least ≤ price r n * r.per ∧ (r.per ∣ n → price r n * r.per = n * r.least) := by
@@ -335,12 +358,12 @@ theorem no_due {today ts p a c} : ∀ (rs : List Row) (i : Nat),
 
 /-- **I can always leave, alone, and no thing is asked.** From the day that I wrote down myself, and at once if I didn't bind myself. -/
 theorem always_leave {today : Nat} {s : State} {i : Nat} {r : Row} (hr : s[i]? = some r) (free : r.bound = false ∨ r.until_ ≤ today) :
-    ∃ s', Ok today s [r.owner] (fun _ _ _ => 0) [⟨r.owner, i, r.n, r.owner, none⟩] s' ∧ have_ s' r.owner r.what = have_ s r.owner r.what := by
-  have m : ∃ s', moves today s [⟨r.owner, i, r.n, r.owner, none⟩] = some s' := by simp [moves, move, hr]
+    ∃ s', Ok today s [r.owner] (fun _ _ _ => 0) [⟨r.owner, i, r.n, r.owner, none, false⟩] s' ∧ have_ s' r.owner r.what = have_ s r.owner r.what := by
+  have m : ∃ s', moves today s [⟨r.owner, i, r.n, r.owner, none, false⟩] = some s' := by simp [moves, move, hr]
   obtain ⟨s', m⟩ := m
-  have z : ∀ (p a : Nat) (c : Option Cond), gone s p a [⟨r.owner, i, r.n, r.owner, none⟩] = 0 ∧ earned s p a [⟨r.owner, i, r.n, r.owner, none⟩] = 0 ∧ due today s p a c [⟨r.owner, i, r.n, r.owner, none⟩] = 0 := by
+  have z : ∀ (p a : Nat) (c : Option Cond), gone s p a [⟨r.owner, i, r.n, r.owner, none, false⟩] = 0 ∧ earned s p a [⟨r.owner, i, r.n, r.owner, none, false⟩] = 0 ∧ due today s p a c [⟨r.owner, i, r.n, r.owner, none, false⟩] = 0 := by
     intro p a c
-    have d : due today s p a c [⟨r.owner, i, r.n, r.owner, none⟩] = 0 := no_due s 0 fun j q hq _ _ _ t ht => by
+    have d : due today s p a c [⟨r.owner, i, r.n, r.owner, none, false⟩] = 0 := no_due s 0 fun j q hq _ _ _ t ht => by
       simp only [List.mem_singleton] at ht; subst ht
       unfold used1; rw [ite_eq_right]; rintro ⟨e, h1, _⟩
       simp only [Nat.zero_add] at e; subst e
@@ -457,6 +480,67 @@ theorem no_order {today s said wants x y s'} (h : x.Perm y) (k : Ok today s said
     have e2 := all_have m ty p a
     simp only [gone, earned, all_perm _ h] at e1 e2; omega
 
+/-! ## More money never stops a deal -/
+/-- The same rows with at least as much in each. -/
+def Grown (s t : State) : Prop := s.length = t.length ∧ ∀ x ∈ s.zip t, Alike x.1 x.2 ∧ x.1.n ≤ x.2.n
+instance (r r' : Row) : Decidable (Alike r r') := inferInstanceAs (Decidable (_ = _))
+instance (s t : State) : Decidable (Grown s t) := by unfold Grown; infer_instance
+theorem Grown.at {s t : State} (g : Grown s t) (i : Nat) (r : Row) (hr : s[i]? = some r) : ∃ q, t[i]? = some q ∧ Alike r q ∧ r.n ≤ q.n := by
+  have ht : i < t.length := g.1 ▸ (List.getElem?_eq_some_iff.mp hr).1
+  exact ⟨t[i], List.getElem?_eq_getElem ht, g.2 (r, t[i]) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hr, List.getElem?_eq_getElem ht⟩))⟩
+theorem grown_there {s t : State} (g : Grown s t) {i : Nat} (h : (s[i]?).isSome) : (t[i]?).isSome := by
+  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp h
+  obtain ⟨q, hq, _⟩ := g.at i r hr; simp [hq]
+/-- **Whatever goes through still does after somebody has paid in more,** with the same words, and everybody then has just so much more. So a payment to somebody
+needs no order with what they do. -/
+theorem more_never_stops {today s t said wants ts s'} (g : Grown s t) (k : Ok today s said wants ts s') :
+    ∃ t', Ok today t said wants ts t' ∧ ∀ p a, have_ t' p a + have_ s p a = have_ s' p a + have_ t p a := by
+  have tx : ∀ u ∈ ts, (s[u.row]?).isSome := fun u hu => by obtain ⟨_, r, hr, _⟩ := k.allowed u hu; simp [hr]
+  have ty : ∀ u ∈ ts, (t[u.row]?).isSome := fun u hu => grown_there g (tx u hu)
+  have same : ∀ u ∈ ts, ∀ r, s[u.row]? = some r → ∃ r', t[u.row]? = some r' ∧ Alike r r' := fun u _ r hr => by
+    obtain ⟨q, hq, al, _⟩ := g.at _ r hr; exact ⟨q, hq, al⟩
+  have earns : ∀ p a, earned t p a ts = earned s p a ts := fun p a => congrArg List.sum (List.map_congr_left fun u hu => in_alike p a s t u (same u hu) (tx u hu))
+  have goes : ∀ p a, gone t p a ts = gone s p a ts := fun p a => congrArg List.sum (List.map_congr_left fun u hu => out_alike p a s t u (same u hu) (tx u hu))
+  have pays : ∀ p a c, paid t p a c ts = paid s p a c ts := fun p a c => congrArg List.sum (List.map_congr_left fun u hu => by
+    obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp (tx u hu)
+    obtain ⟨q, hq, al⟩ := same u hu r hr
+    have e : q = { r with n := q.n } := al
+    simp only [pay1, hr, hq]; rw [e]; rfl)
+  have dues : ∀ p a c, due today t p a c ts = due today s p a c ts := by
+    intro p a c
+    have : ∀ (rs qs : State) (i : Nat), rs.length = qs.length → (∀ (j : Nat) (r : Row), rs[j]? = some r → ∃ q, qs[j]? = some q ∧ Alike r q) →
+        dueFrom today ts p a c i qs = dueFrom today ts p a c i rs := by
+      intro rs
+      induction rs with
+      | nil => intro qs i l _; rw [List.length_eq_zero_iff.mp l.symm]
+      | cons r rs ih =>
+        intro qs i l h
+        cases qs with
+        | nil => simp at l
+        | cons q qs =>
+          obtain ⟨q', h0, al⟩ := h 0 r (by simp)
+          simp only [List.getElem?_cons_zero, Option.some.injEq] at h0; subst h0
+          have e : q = { r with n := q.n } := al
+          have row : dueRow today ts p a c i q = dueRow today ts p a c i r := by rw [e]; rfl
+          rw [dueFrom, dueFrom, row, ih qs (i + 1) (by simpa using l) (fun j x hx => by simpa using h (j + 1) x (by simpa using hx))]
+    exact this s t 0 g.1 fun j r hr => by obtain ⟨q, hq, al, _⟩ := g.at j r hr; exact ⟨q, hq, al⟩
+  obtain ⟨t', m⟩ := (can ty).mpr fun i q hq => by
+    have hs : ∃ r, s[i]? = some r := by
+      have : i < s.length := g.1 ▸ (List.getElem?_eq_some_iff.mp hq).1
+      exact ⟨s[i], List.getElem?_eq_getElem this⟩
+    obtain ⟨r, hr⟩ := hs
+    obtain ⟨q', hq', _, le⟩ := g.at i r hr
+    rw [hq] at hq'; cases hq'
+    exact Nat.le_trans ((can tx).mp ⟨_, k.done_⟩ i r hr) le
+  refine ⟨t', ⟨fun u hu => ?_, fun p a c => by rw [dues, pays]; exact k.paid p a c, m⟩, fun p a => ?_⟩
+  · obtain ⟨who, r, hr, may_⟩ := k.allowed u hu
+    obtain ⟨q, hq, al, _⟩ := g.at _ r hr
+    have e : q = { r with n := q.n } := al
+    exact ⟨who, q, hq, by rw [e]; exact may_⟩
+  · have e1 := all_have k.done_ tx p a
+    have e2 := all_have m ty p a
+    rw [earns, goes] at e2; omega
+
 /-! ## Over any course of deals by others -/
 /-- Deals to which `p` said nothing, by whomever and with whatever things, on any days. -/
 inductive Others (p : Place) : State → State → Prop
@@ -483,7 +567,7 @@ theorem counted_lies_there {p : Place} {s s' : State} (o : Others p s s') {i : N
 /-- **Nobody can change my conditions or move my day.** What is left of my row I can take back alone, whatever has happened. -/
 theorem my_day_stays {p : Place} {s s' : State} (o : Others p s s') {i : Nat} {r : Row} (hr : s[i]? = some r) (mine : r.owner = p) :
     ∃ r', s'[i]? = some r' ∧ Alike r r' ∧ r'.n ≤ r.n ∧ ∀ today, r.bound = false ∨ r.until_ ≤ today →
-      ∃ s'', Ok today s' [p] (fun _ _ _ => 0) [⟨p, i, r'.n, p, none⟩] s'' ∧ have_ s'' p r.what = have_ s' p r.what := by
+      ∃ s'', Ok today s' [p] (fun _ _ _ => 0) [⟨p, i, r'.n, p, none, false⟩] s'' ∧ have_ s'' p r.what = have_ s' p r.what := by
   have : ∃ r', s'[i]? = some r' ∧ Alike r r' ∧ r'.n ≤ r.n := by
     induction o with
     | none => exact ⟨r, hr, rfl, Nat.le_refl _⟩

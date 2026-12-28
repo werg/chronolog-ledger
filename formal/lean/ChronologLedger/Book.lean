@@ -48,6 +48,7 @@ def bookAsks (c : BatchContext) (s : LedgerState) (d : Deal) (p : Prepared) (sta
 def bookDeals (c : BatchContext) (s : LedgerState) (d : Deal) (a : Loaded) (heard : List Heard) : Result Settled := do
   let takes := a.takes ++ heard.flatMap (·.takes)
   let after ← deal c.effectiveTimeMs a.rows (d.wants ++ heard.flatMap (·.wants)) takes
+  checkKeeps d.sources (keptBy heard) a.rows after takes
   let supply ← settleSupplies (s.ledgered d) takes
   .ok ⟨c.effectiveTimeMs, takes, after, supply, []⟩
 

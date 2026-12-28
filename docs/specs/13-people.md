@@ -242,7 +242,7 @@ freezes: [ { owner: Id, resourceId: Id, unit: null | Id, freeze: bool, reason: I
 holders: [ { owner: Id, resourceId: Id } ]                                                   whose the laid rows are that it takes from
 ```
 
-- **Who agrees:** the freezer signs the transaction, or is a thing that is asked and answers that it decides about all of it (`once`, as for the mark of what is carried out). A thing that merely says yes to its own part has not frozen anybody. An `account` treats it like whatever its members decide. There is no right to hand this on.
+- **Who agrees:** the freezer signs the transaction, or is a thing that is asked and agrees to the whole deal (`agrees: deal`, as for the mark of what is carried out). A thing that merely says yes to its own part has not frozen anybody. An `account` treats it like whatever its members decide. There is no right to hand this on.
 - **A freeze may stand beside anything else.** It holds from the end of the transaction that brings it. What the same transaction takes is judged by what was true before, so releasing somebody and paying from their account are two transactions.
 - `reason` is the hash of a text. The text says why, on what ground, and where to object. The ledger does not read it, and the freezer owes it to the person. In a private ledger, and wherever a guess at the reason would hurt somebody, the text begins with 32 random bytes.
 - Freezing what is frozen already replaces time and reason. Somebody can be frozen before they have anything.

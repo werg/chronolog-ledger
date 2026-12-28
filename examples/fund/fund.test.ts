@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { acting, group, newAccount, pay, rules } from '@chronolog-ledger/kit'
 import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { declareProgram } from '@chronolog-ledger/ledger-program/world'
-import { dealWithFund, FUND_KEY, FundTerms, keepsLaw, letTrade, newFund, putUnder, stopStrategy, withdrawFromFund, type FundLaw } from './fund.js'
+import { dealWithFund, FUND_KEY, FundTerms, keepsLaw, letTrade, newFund, putIntoFund, putUnder, stopStrategy, withdrawFromFund, type FundLaw } from './fund.js'
 import { provedStrategy } from './strategies.js'
 
 type Person = ReturnType<typeof testSigner>
@@ -18,7 +18,7 @@ function start(has = 500n, owner = A, law: FundLaw | null = null) {
   const l0 = new TestLedger(people), ku = l0.asset(alice, 'ku'), corn = l0.asset(alice, 'corn')
   const l = new TestLedger(people, { assets: [ku, corn], accounts: [{ owner: A, resourceId: ku.resourceId, amount: 1_000n }, { owner: B, resourceId: corn.resourceId, amount: 100n }, { owner: B, resourceId: ku.resourceId, amount: 1_000n }] })
   const terms: FundTerms = { of: [ku.resourceId, corn.resourceId], law, owner }, [thing] = l.apply(newFund(fund.id, terms, A)), at = { thing: thing!, program: fund.id }
-  l.apply(pay({ from: A, to: at.thing, resourceId: ku.resourceId, amount: has }))
+  l.apply(putIntoFund(at, terms, A, 0, has))
   if (!law && owner === A) l.apply(letTrade(at, { signers: [A] }, S))
   return { l, ku, corn, terms, at, held: (who: Uint8Array) => [l.balance(who, ku), l.balance(who, corn)] }
 }
@@ -46,7 +46,10 @@ it('never pays what it doesn\'t have, and only its owner takes anything out', ()
 it('has an account as its owner, whose members decide', () => {
   const { l, ku, corn } = start(), [board] = l.apply({ asks: [newAccount(account.id, rules(group(2, A, C)))], signers: [A] }), boardAt = { thing: board!, program: account.id }
   const terms: FundTerms = { of: [ku.resourceId, corn.resourceId], law: null, owner: board! }, [thing] = l.apply(newFund(fund.id, terms, A)), at = { thing: thing!, program: fund.id }
+  // Money that somebody sent is the fund's to trade with once it is asked to count it, and no more than lies there
   l.apply(pay({ from: A, to: at.thing, resourceId: ku.resourceId, amount: 100n }))
+  expect([l.outcome(putIntoFund(at, terms, null, 0, 101n)), l.outcome(putIntoFund(at, terms, null, 0, 100n))]).toEqual(['deal:not_kept', 'accepted'])
+  l.apply(putIntoFund(at, terms, null, 0, 100n))
   expect(l.outcome(withdrawFromFund(at, terms, { signers: [A, C] }, 0, 10n, C))).toBe(NOT_YOURS)
   expect(l.outcome(withdrawFromFund(at, terms, { accounts: [acting(boardAt, { signers: [A] })] }, 0, 10n, C))).toBe('no:3')
   l.apply(withdrawFromFund(at, terms, { accounts: [acting(boardAt, { signers: [A, C] })] }, 0, 10n, C))
