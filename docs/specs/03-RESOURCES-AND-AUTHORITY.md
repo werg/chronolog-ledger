@@ -469,6 +469,8 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 
 ### 6.2 What is not proved yet
 
+* **That money which was somebody's already doesn't count as a price. It does, and that is a hole.** `Rows.nobody_loses` says that whoever's rows are taken from gets at least their price from others in the same deal. What an escrow that ran out or a vesting pays them there counts too, though it was theirs, and anybody can put the two together. Found and tried on 28 December 2026. [28 §13](28-WHAT-IS-LEFT-TO-BUILD.md) closes it.
+
 * **The contracts**, but for the bases of those that pool or choose ([Spec 04 §7](04-PROGRAMS.md)).
 * **The Rust of rules and book**, but for how a deal's takes are struck. That runs in a small crate of its own (`crates/book/strike`), and Lean proves of its very source that it lets the same takes through as the model, leaves the same in each row and reckons the same prices (`strike_is`, `price_is`). All else is compared with the model.
 * **That the five sentences of [Spec 07 §8.2](07-DISPUTES.md) hold of a book that runs by itself elsewhere.** Lean has them of the model.
