@@ -29,20 +29,19 @@ interface Ask {
   input: Uint8Array | null     // what is wanted of it, in the program's own words. At most 16 KiB. null only where it begins and that is all
   brings: Bytes32 | null       // the hash of what it alone is shown, which lies beside the deal
   reads: { at: Bytes32; key: Uint8Array }[]          // rows of other accounts' states that it is shown. At most 16
-  pays: { of: Bytes32; to: Bytes32 | null }[]        // accounts that its answer may pay, each in one asset. null: its own. At most 16
-  lays: U32                    // how many rows it may lay. At most 16
+  pays: { of: Bytes32; to: Bytes32 }[]               // accounts that its answer may pay, each in one asset, also its own. At most 16
   fuel: U32                    // the most work it may take, all of which counts
   maxGives: { of: Bytes32; max: U256 }[] | null      // no more than this may leave it here, and of nothing else (Spec 18 §6)
   forSigners: Bytes32[] | null // whose signatures this ask is for. null: all signers'
 }
 ```
 
-At most 16 asks in an entry, each account once, and 64 rows for all of them together. An ask has `first`, `input` or both (`ask:malformed`).
+At most 16 asks in an entry, each account once. An ask has `first`, `input` or both (`ask:malformed`).
 
-- **Which accounts and topics an entry can reach follows from its bytes alone** ([14-TOPICS.md](14-TOPICS.md)). So the ask says whose rows are shown and who may be paid in what. A client finds that out by trying the entry on its own copy. An answer that goes beyond it is refused (`ask:beyond`, `ask:exceeded_cap`). *Its own rows a contract reads and writes without naming them,* since nobody but those who ask it waits for its topic.
+- **Which accounts and topics an entry can reach follows from its bytes alone** ([14-TOPICS.md](14-TOPICS.md)). So the ask says whose states' rows are shown and who may be paid in what. A client finds that out by trying the entry on its own copy. An answer that goes beyond it is refused (`ask:beyond`, `ask:exceeded_cap`). *Its own rows a contract reads and writes without naming them,* since nobody but those who ask it waits for its topic.
 - **The program is named,** so nobody is served by code they didn't agree to. If another stands there by now, or nothing has begun there: `program:other`. The program isn't called then. The entry declares the program as its content, so whoever gets the entry can get the program.
 - **It begins where an ask has `first`.** The id fixes all of that, so anybody may bring it and chooses nothing. The book checks the id, the runner that nothing has begun there (`program:begun`). Whoever comes second sends the entry again without `first`. So all that ever stands in a contract's state was written by its program.
-- **Its id is known before it begins,** so it can be paid and named like any account: as who gets something, who may take a row, or the issuer of an asset. A signer's take can pay it in the entry in which it begins. An asset can be defined in its name there, if its word agrees to the deal.
+- **Its id is known before it begins,** so it can be paid and named like any account: as who gets something, who may take from an account under `terms`, or the issuer of an asset. A signer's give can pay it in the entry in which it begins. An asset can be defined in its name there, if its word agrees to the deal.
 - **What only one contract needs lies in `brings`,** such as the evidence for a watch. Nobody else has to read it, and the deal has its hash.
 - **Whoever reads another account's row waits for whoever writes it,** and not the other way round.
 
@@ -56,8 +55,8 @@ Canonical CBOR (Spec 00 §2.3), in two parts.
 |---|---|
 | `log`, `domain`, `tx`, `plan`, `atMs` | where and when. `atMs` is the time that counts, on which all devices agree |
 | `asks` | the accounts asked, in order, each with its program, `first` and input |
-| `rows` | the rows that the entry takes from: whose, of what, and their terms. *Not how much is there:* a program counts that itself (§4) |
-| `takes`, `wants` | what the signers let go, to whom and on which terms, and what they must get |
+| `from` | the accounts and supplies that the deal gives from: whose and of what. *Not how much is there:* a program counts that itself (§4) |
+| `gives`, `wants` | what the signers give, to whom and whether it is theirs already, and what they must get |
 | `defined` | the assets the entry defines, with their ids |
 | `statements` | what others signed, all checked |
 
@@ -65,7 +64,7 @@ Canonical CBOR (Spec 00 §2.3), in two parts.
 
 What the entry is shown of other logs, Chronolog gives to every program itself ([06](06-COMPOSITION-AND-MINIMAL-CORE.md) §1).
 
-**What it isn't shown:** other programs' answers, how much is in any account or row, and anything the entry doesn't name. A list of offers may be incomplete, and a program can't tell. Whoever needs a total keeps it in their own state.
+**What it isn't shown:** other programs' answers, how much is in any account, and anything the entry doesn't name. A list of offers may be incomplete, and a program can't tell. Whoever needs a total keeps it in their own state.
 
 **What a contract is told comes from the book, and never from the rules.** Else new rules could tell it of a payment that never was, and it would pay out for it ([07 §8](07-DISPUTES.md)).
 
@@ -75,23 +74,24 @@ What the entry is shown of other logs, Chronolog gives to every program itself (
 
 ```ts
 interface Word {
-  gives: { row: U32; amount: U256; to: { kind: 'one'; principalId } | { kind: 'supply' } & SupplyOf; laid: Laying | null; owed: boolean }[]   // at most 32
+  gives: { to: To; from: U32; owed: boolean; amount: U256 }[]        // from its own account, or from the supply of an asset that it issues. At most 32
   keeps: { of: Bytes32; amount: U256 }[]                             // at least so much of this asset is left with it afterwards. At most 16
-  wants: { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }[]   // what somebody must get from others in all. At most 16
+  wants: { of: Bytes32; to: Bytes32; amount: U256 }[]                // what somebody must get from others in all. At most 16
   agrees: { kind: 'no' } | { kind: 'deal' } | { kind: 'to'; accounts: Bytes32[] }
   relies: Bytes32[]                                                  // sorted: whose agreement this word rests on, each asked before it
 }
 ```
 
 - **`owed`: this is theirs already** ([03](03-RESOURCES-AND-AUTHORITY.md) §2.3). A payout that anybody can send, such as an escrow whose time is over or wages that have vested, says it, and is no price of anything. A price that the program pays on behalf of its account says `false`. The kit's crate has `pays_out` for the first and `spends` for the second.
-- **`keeps`** is how a program sees to it that its money is there: it counts what it has let in, never what lies in its account, which it isn't told. It needs no row of its own in the question. Money that somebody simply paid to it is counted the same way: an ask says how much, the program adds it and keeps that much, and the book refuses it if less is there (`fund` of `agent`, `more` of a claim in `vesting`).
+- **`keeps`** is how a program sees to it that its money is there: it counts what it has let in, never what lies in its account, which it isn't told. It needs no place in the question's `from` of its own. Money that somebody simply paid to it is counted the same way: an ask says how much, the program adds it and keeps that much, and the book refuses it if less is there (`fund` of `agent`, `more` of a claim in `vesting`).
 - **A want can be for anybody,** since all it can do is refuse.
 - **`agrees`** says how far the word goes beyond its own account. `deal`: it decides about everything of its account, so the mark of what the entry carries out may lie with it, assets may be defined in its name, and it freezes ([03](03-RESOURCES-AND-AUTHORITY.md) §2.1, §1.2). `to`: it has looked at what those accounts are asked here, and it is what it wants.
 - **`relies`** says: I say this if these agree. Each stands earlier in `asks` and agrees to the deal, or to this account (`word:not_agreed`), so no two rest on each other (`no_circle`). `Question::speaks` is how a program asks whether somebody speaks: a signer, or one asked before.
-- **A take in a contract's name comes from its answer and from nowhere else.** Nobody can sign for it. The rows it may take from are its own, or those whose terms name it.
-- *An asset whose issuer is a contract* is made by that contract's take from the supply. So assets need no program of their own.
+- **A give from a contract's account comes from its answer and from nowhere else.** Nobody can sign for it.
+- *An asset whose issuer is a contract* is made by that contract's give from the supply. So assets need no program of their own.
 - **A no has a number:** `no:1001`. The numbers are the program's, and `at` in the outcome says whose it was.
 - **Anything else is no answer.** One that isn't in this form is `ask:no_answer`. A program that traps, or takes more work or memory than it may, is stopped by the runner (`program:work_limit`), at the same place on every device.
+- **Where several say no,** the no that counts is that of the first of them by the name of its topic, which is the order in which the runner asks. The order in the deal, which `relies` looks back along, plays no part in it.
 - **A contract that is over** drops its state, writes down that it is over and says no from then on. Its row stays, so its name is never given again. *Money that is still in its account* can't be taken out by anybody, so a program hands out everything first.
 
 ## 5. How it is written and run
@@ -140,7 +140,7 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 |---|---|
 | `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. The rules, rights and notes that it begins with are in its id, so whoever takes one for theirs compares that. Whatever came later its members gave. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. Who agrees one after the other leaves their word in it, with the whole plan for the others to look at: it counts for just that plan and until its time, can be taken back, and is gone once the plan is carried out. What is left of others any member clears away after its time. It keeps notes |
 | `jobs` | What somebody is to do outside the ledger, such as a payout: each job stands there until its keeper says it is done. No money lies with it ([Spec 15 §1](15-ONE-WAY-FOR-EACH-THING.md)) |
-| `terms` | Something set aside: who may take it, where it may go, for what price, how much in each period, until when ([28 §13.8](28-WHAT-IS-LEFT-TO-BUILD.md)). One account for each, which is over when nothing is left |
+| `terms` | Something set aside: who may take it, where it may go, for what price, how much in each period, until when ([17 §2](17-LAWS.md)). One account for each, which is over when nothing is left |
 | `vesting` | Something that becomes somebody's over time, or is locked until a day. Somebody may be able to stop it. What anybody pays to it beside that is the beneficiary's at once: whoever claims says how much |
 | `market` | A pool of two assets, with shares. Its first owner can choose that only so much of it leaves in a day, and who can stop its trading ([17-LAWS.md](17-LAWS.md) §9). Nobody changes its program: an owner opens another pool, and people move over when they like |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
@@ -190,7 +190,7 @@ All of the above, on a log (`examples/fund/fund-log.test.ts`, `packages/runtime/
 | Capabilities to act or to mint, with limits, periods, delegation, revocation | rights in the state of an `account`, also for the assets it issues |
 | Offices given out by the log's authority | an `account` whose members are accounts or keys |
 | `ledger.consumed`, an effect for each contract that was used | a row in the contract's state; a job |
-| Escrow, treasury, office, person, hold, offer, vesting, vault, checked vault as programs | §7, and rows with terms |
+| Escrow, treasury, office, person, hold, offer, vesting, vault, checked vault as programs | §7, `terms` among them |
 | A contract that exchanges its own program or laws (`becomes`, `laws`, `nextLaws`), or answers by another one after a conviction (`instead`) | the rules' `changes`, for a ledger whose members want that (§6). A contract with parts stops asking one (§6.1) |
 | Rows of its state that the ask names and the answer writes, `over` | the contract reads and writes its own state |
 | Theorems about contracts in CRL | proofs about the Rust, for those that pool or choose. About the others nothing is proved |

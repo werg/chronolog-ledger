@@ -264,9 +264,9 @@ def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
     let o := if b.matched then transition ctx s b.entry else .rejected "intent:malformed_inputs" 1 (ctx.counted b.entry)
     let d := b.entry.deal
     let uses := match txId d b.ownDigest with
-      | .ok id =>
+      | .ok _ =>
         if ctx.count b.entry > ctx.maxFuel then []
-        else if withinBounds ctx b.entry id ∧ canBeShown ctx b.entry id ∧ (d.asks.map (·.at_)).Nodup then toldUses (ctx.uses d b.entry.own id) d
+        else if withinBounds ctx b.entry ∧ canBeShown ctx b.entry ∧ (d.asks.map (·.at_)).Nodup then toldUses (ctx.uses d b.entry.own) d
         -- A deal that the book can't take asks nobody
         else toldUses (ownTopicsOf d b.entry.own) { d with asks := [] }
       | .error _ => []
@@ -299,24 +299,20 @@ def describeStatement (raw : ByteArray) : Result JsonFields := do
   return [("digest", hx (← statementDigest s.core))]
 
 def describeReview (raw : ByteArray) : Result String := do
-  let .array [dealVal, ownVal, rows, gives, keys] ← decodeLedgerCbor raw | throw "oracle:review"
+  let .array [dealVal, ownVal, gives, keys] ← decodeLedgerCbor raw | throw "oracle:review"
   let d ← decodeAs Read.deal (← Read.bytes dealVal)
   discard <| Read.digest ownVal
   let key (v : CborVal) : Result AccountKey := do
     let .array [p, r] := v | throw "oracle:review"
     return (← Read.digest p, ← Read.digest r)
-  let known ← Read.list (fun v => do
-    let .array [id, k] := v | throw "oracle:review"
-    return (← Read.digest id, ← key k)) rows
-  let told := (← Read.list Read.gives gives).map (Review.Gives.go d.sources)
-  let some ls := Review.lines (known.lookup ·) d.sources (d.gos ++ told) | return json [("code", quote "unexplained")]
+  let told ← Read.list Read.give gives
+  let some ls := Review.lines d.sources (d.gives ++ told) | return json [("code", quote "unexplained")]
   let origin : Review.Origin → String
-    | .free k => json [("kind", quote "free"), ("owner", hx k.1)]
-    | .laid k => json [("kind", quote "laid"), ("owner", hx k.1)]
+    | .account k => json [("kind", quote "account"), ("owner", hx k.1)]
     | .made _ => json [("kind", quote "made")]
   return json [("code", quote "shown"),
     ("lines", array (ls.map fun l => json [("from", origin l.from_), ("resourceId", hx l.from_.what), ("amount", quote (toString l.amount)),
-      ("to", match l.to_ with | .one p => hx p | .supply _ => "null"), ("free", toString l.free)])),
+      ("to", match l.to_ with | .account p => hx p | .supply _ => "null")])),
     ("sums", array ((← Read.list key keys).map fun k => json [("leaves", quote (toString (Review.leaves k ls))), ("arrives", quote (toString (Review.arrives k ls)))]))]
 
 def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do

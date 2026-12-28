@@ -62,10 +62,15 @@ theorem for_that_ledger {s : rules.State} {me : String} {c : rules.Command} {w :
   obtain ⟨_, x, found, _, _, _, bytes⟩ := Signed.many_sound h
   refine ⟨x, found, fun once => ⟨bytes once, fun b is => ?_⟩⟩
   cases h : c.it <;> simp only [h, Account.Command.deal] at is
+  case pay => split at is <;> cases is; exact ⟨rfl, rfl⟩
   case takeBack id =>
     obtain ⟨a, _, is⟩ := Option.bind_eq_some_iff.mp is
-    split at is <;> cases is; exact ⟨rfl, rfl⟩
-  all_goals split at is <;> cases is; exact ⟨rfl, rfl⟩
+    obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp is; exact ⟨rfl, rfl⟩
+  all_goals
+    split at is
+    · simp only [Account.setAside, Option.map_eq_some_iff] at is
+      obtain ⟨_, _, rfl⟩ := is; exact ⟨rfl, rfl⟩
+    · cases is
 
 end Wallet
 

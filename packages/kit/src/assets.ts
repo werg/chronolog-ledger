@@ -1,6 +1,6 @@
 import { assetId, sha256, unitAsset, utf8, type Definition } from '@chronolog-ledger/core'
-import { accountOf } from './accounts.js'
-import type { Asking, IntentPlan, LedgerId, Party, Taking } from './intent.js'
+import { accountOf, type Sum } from './accounts.js'
+import type { Asking, IntentPlan, LedgerId, Party, Giving } from './intent.js'
 
 /**
  * Assets: money, points, shares (amounts), and tickets, credentials, works (units). Only its issuer makes more of one. That is a key, or a contract: then others make
@@ -47,12 +47,12 @@ const supplied = (supply: Uint8Array, q: Quantity) => 'unit' in q ? { supply, un
 const howMuch = (q: Quantity) => 'unit' in q ? 1n : q.amount
 /** Make more, on the word of its issuer, or by a right to (`byRight`). */
 export const issue = ({ resourceId }: Pick<Asset, 'resourceId'>, by: Party, to: readonly Issue[]): IntentPlan =>
-  ({ takes: to.map((t): Taking => ({ from: supplied(resourceId, t), amount: howMuch(t), to: t.to, by })) })
+  ({ gives: to.map((t): Giving => ({ from: { ...supplied(resourceId, t), by }, amount: howMuch(t), to: t.to })) })
 /** Define an asset and make the first of it. */
 export const defineAsset = (a: Asset, by: Party, first: readonly Issue[] = []): IntentPlan => ({ ...issue(a, by, first), definitions: [a.definition], ...by instanceof Uint8Array ? { signers: [by] } : { asks: [by] } })
 /** Destroy something of one's own. */
-export const burn = ({ resourceId }: Pick<Asset, 'resourceId'>, from: Party, what: Quantity): IntentPlan => ({ takes: [{ from: { owner: accountOf(from),
-  resourceId: 'unit' in what ? unitAsset(resourceId, what.unit) : resourceId }, amount: howMuch(what), to: supplied(resourceId, what), by: from }] })
+export const burn = ({ resourceId }: Pick<Asset, 'resourceId'>, from: Party, what: Quantity): IntentPlan => ({ gives: [{ from: { owner: from,
+  resourceId: 'unit' in what ? unitAsset(resourceId, what.unit) : resourceId }, amount: howMuch(what), to: supplied(resourceId, what) }] })
 
 /** Whose, of what, and why: the hash of a text for them that says it, and where they can object. */
 export interface Freezing { readonly owner: Uint8Array; readonly resourceId: Uint8Array; readonly unit?: Uint8Array; readonly reason: Uint8Array }
@@ -61,3 +61,5 @@ const frozen = (all: readonly Freezing[], by: Party, freeze: boolean): IntentPla
 /** Nothing that these have of the asset leaves them from now on. `by`: the asset's freezer. A thing has to decide about the whole transaction, as an account of several people does. */
 export const freeze = (all: readonly Freezing[], by: Party): IntentPlan => frozen(all, by, true)
 export const release = (all: readonly Freezing[], by: Party): IntentPlan => frozen(all, by, false)
+/** One unit of a collection, as it lies in accounts. */
+export const unitOf = (collection: Uint8Array, unit: Uint8Array): Sum => ({ resourceId: unitAsset(collection, unit), amount: 1n })

@@ -2,7 +2,7 @@
 use crate::ask::Ask;
 use crate::cbor::{encode, ensure, head, write_text, Canonical, Cbor, Read, Reader};
 use crate::ids::{marked, plan_id as hash_plan_id, prefixed, tx_id as hash_tx_id, Amount, DomainId, Id, Signature, NOTHING_TOLD};
-use crate::rows::{Source, Take, Want};
+use crate::gives::{Give, Source, Want};
 use crate::state::Table;
 use crate::{choice, names, record};
 use alloc::{rc::Rc, vec::Vec};
@@ -151,11 +151,11 @@ record! {
     /// What a transition's signers agree to about money and contracts (Spec 03 §2.1).
     Deal {
         asks: Vec<Ask> = "asks",
+        from: Vec<Source> = "from",
         once: Once = "once",
-        rows: Vec<Source> = "rows",
+        gives: Vec<Give> = "gives",
         log_id: Id = "logId",
         shows: u32 = "shows",
-        takes: Vec<Take> = "takes",
         wants: Vec<Want> = "wants",
         signers: Vec<Id> = "signers",
         domain_id: DomainId = "domainId",
@@ -169,10 +169,10 @@ record! {
     /// The plan part of a `Deal`: everything except `signers`, `statements`, and `shows` (Spec 03 §2.1).
     DealPlan {
         asks: Vec<Ask> = "asks",
+        from: Vec<Source> = "from",
         once: Once = "once",
-        rows: Vec<Source> = "rows",
+        gives: Vec<Give> = "gives",
         log_id: Id = "logId",
-        takes: Vec<Take> = "takes",
         wants: Vec<Want> = "wants",
         domain_id: DomainId = "domainId",
         definitions: Vec<Definition> = "definitions",
@@ -192,10 +192,10 @@ impl Deal {
     pub fn plan(&self) -> DealPlan {
         DealPlan {
             asks: self.asks.clone(),
+            from: self.from.clone(),
             once: self.once.clone(),
-            rows: self.rows.clone(),
+            gives: self.gives.clone(),
             log_id: self.log_id,
-            takes: self.takes.clone(),
             wants: self.wants.clone(),
             domain_id: self.domain_id.clone(),
             definitions: self.definitions.clone(),
@@ -262,8 +262,8 @@ record! {
     }
 }
 record! {
-    /// A holder whose freezable asset left them in this deal without returning free (Spec 03 §2.2).
-    LeftHolder { asset: Id = "asset", owner: Id = "owner", }
+    /// An account and a freezable asset in it from which something went to somebody else in this deal (Spec 03 §2.2).
+    LeftHolder { at: Id = "at", of: Id = "of", }
 }
 /// Per-freeze verdict code returned in `BookToRules.freezes`.
 pub const FREEZE_OK: u8 = 0;

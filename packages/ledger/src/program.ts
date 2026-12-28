@@ -8,7 +8,6 @@ export {
   known,
   LedgerState,
   markKey,
-  rowKey,
   rulesOf,
   stateKey,
   stepLeaf,

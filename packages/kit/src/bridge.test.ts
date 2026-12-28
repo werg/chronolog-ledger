@@ -65,12 +65,12 @@ describe('a bridge', () => {
     expect(isBridge({ ...TEST_LEDGER, vault: w.vault.at, book: w.v }, { ...AWAY, claims: w.claims.at, book: w.b })).toBe(true)
     w.pays(1, 600n)
     // Nor is what arrives for a claim that somebody else carried over
-    expect(asAPrice(w.away, enterClaims(w.claims, w.b, name(1), B, w.atHome([stateKey(w.vault.at, inKey(name(1)))])), bob, w.claim.resourceId)).toEqual(['accepted', 'row:underpaid'])
+    expect(asAPrice(w.away, enterClaims(w.claims, w.b, name(1), B, w.atHome([stateKey(w.vault.at, inKey(name(1)))])), bob, w.claim.resourceId)).toEqual(['accepted', 'deal:underpaid'])
     w.enters(1, 600n)
     expect([w.holds(B), w.has(w.vault.at)]).toEqual([600n, 600n])
     w.leaves(1, 250n, B, C)
     // Anybody can carry the exit over, so what it pays is no price of anything
-    expect(asAPrice(w.home, payExit(w.vault, w.v, name(1), C, w.overThere([w.exitKey(1)])), carol, w.usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+    expect(asAPrice(w.home, payExit(w.vault, w.v, name(1), C, w.overThere([w.exitKey(1)])), carol, w.usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
     w.home.apply(payExit(w.vault, w.v, name(1), C, w.overThere([w.exitKey(1)])))
     expect([w.holds(B), w.has(w.vault.at), w.has(C), w.holds(w.claims.at)]).toEqual([350n, 350n, 250n, 650n])
   })
@@ -145,10 +145,10 @@ describe('a bridge', () => {
     w.enters(2, 1_000n, C)
     expect(w.away.outcome(leaveClaims(w.claims, w.b, { name: name(1), from: C, to: C, amount: 5n }))).toBe('no:2')
     // Whoever defined the claim can't make any, nor begin with more than it says
-    expect(w.away.outcome({ takes: [{ from: { supply: w.claim.resourceId }, amount: 1n, to: C, by: C }] })).toBe('supply:fixed')
+    expect(w.away.outcome({ gives: [{ from: { supply: w.claim.resourceId, by: C }, amount: 1n, to: C }] })).toBe('supply:fixed')
     const more = claimAsset(AWAY, C, { name: 'more', limit: 100n }), plan = beginClaims(claimsProgram.id, more, { peer: w.b.peer, vault: w.vault.at }, C)
-    expect(w.away.outcome({ ...plan, takes: [...plan.takes!, { from: { supply: more.resourceId }, amount: 1n, to: C, by: C }] })).toBe('supply:too_large')
-    expect(w.away.outcome({ ...plan, takes: [{ ...plan.takes![0]!, amount: 99n }, { from: { supply: more.resourceId }, amount: 1n, to: C, by: C }] })).toBe('row:underpaid')
+    expect(w.away.outcome({ ...plan, gives: [...plan.gives!, { from: { supply: more.resourceId, by: C }, amount: 1n, to: C }] })).toBe('supply:too_large')
+    expect(w.away.outcome({ ...plan, gives: [{ ...plan.gives![0]!, amount: 99n }, { from: { supply: more.resourceId, by: C }, amount: 1n, to: C }] })).toBe('deal:underpaid')
     const open = w.away.asset(carol, 'open'), begun = beginClaims(claimsProgram.id, { ...open, definition: { ...open.definition, maxSupply: 5n } }, { peer: w.b.peer, vault: w.vault.at }, C)
     expect(w.away.outcome(begun)).not.toBe('accepted')
   })

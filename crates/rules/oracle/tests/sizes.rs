@@ -1,36 +1,33 @@
 //! Canonical CBOR balance encoding (which Chronolog adds to without asking the ledger) and
-//! laid-row + step-evidence size bounds (`9,300 * topics + 80 * fuel <= 512 KiB`, Spec 07 §7.2).
+//! row + step-evidence size bounds (`9,300 * topics + 80 * fuel <= 512 KiB`, Spec 07 §7.2).
 use book::cbor::encode;
-use book::ids::Amount;
-use book::rows::{Laid, Lying, Named, Piece, StandingSpec, Terms, Until};
+use book::ids::{Amount, DomainId};
 use book::state::{Balance, Fault, Stop};
+use book::types::{Definition, Marked, MintedBy, ResourceKind, SupplyRecord};
 use book::work::{step_evidence_bound, EVIDENCE_PER_FUEL, EVIDENCE_PER_TOPIC, MAX_STEP_BYTES};
 
 #[test]
-fn no_row_that_was_laid_is_larger() {
-    let one = || Some(Named::One { id: [255; 32] });
-    let terms = |until| Terms {
-        by: one(),
-        of: [255; 32],
-        per: Some(Piece(Amount([255; 32]))),
-        from: u64::MAX,
-        only: one(),
-        bound: true,
-        least: Amount([255; 32]),
-        until,
-    };
-    let standing = Some(StandingSpec { next_ms: u64::MAX, period_ms: u64::MAX, per_period: Amount([255; 32]) });
-    let row = |form, standing| Lying {
-        laid: Laid { form, lanes: None, terms: terms(Until::Day { day: u64::MAX }), standing },
-        owner: [255; 32],
-        amount: Amount::from_u128(u128::MAX),
-        resource_id: [255; 32],
-    };
-    // Maximum laid row with form + standing stays well within one topic's 9,300-byte evidence budget (Spec 07 §7.2)
-    let biggest = encode(&row(Some(terms(Until::Day { day: u64::MAX })), standing)).len();
-    let plain = encode(&row(None, None)).len();
-    assert!(plain < biggest);
-    assert!(biggest < EVIDENCE_PER_TOPIC as usize);
+fn no_row_of_the_book_is_larger() {
+    let most = Amount::from_u128(u128::MAX);
+    let definition = encode(&Definition {
+        kind: ResourceKind::NonFungible,
+        salt: [255; 32],
+        freezer: Some([255; 32]),
+        minted_by: MintedBy::Issuer,
+        max_supply: Some(most),
+        origin_log_id: [255; 32],
+        metadata_digest: [255; 32],
+        origin_domain_id: DomainId::new(&[&"a".repeat(64)[..]; 4].join("/")[..256]).unwrap(),
+        display_decimals: u32::MAX,
+        issuer: [255; 32],
+    });
+    let supply = encode(&SupplyRecord { circulating: most, total_burned: most, total_minted: most });
+    let mark = encode(&Marked { tx_id: [255; 32] });
+    let balance = Balance { amount: most }.row().unwrap();
+    // The largest of each stays well within one topic's 9,300-byte evidence budget (Spec 07 §7.2)
+    for row in [definition, supply, mark, balance] {
+        assert!(row.len() < EVIDENCE_PER_TOPIC as usize);
+    }
     assert_eq!(step_evidence_bound(1, 0), EVIDENCE_PER_TOPIC);
     assert_eq!(step_evidence_bound(0, 1), EVIDENCE_PER_FUEL);
     assert!(step_evidence_bound(10, 1_000) < MAX_STEP_BYTES);

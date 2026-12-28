@@ -6,26 +6,24 @@
  * Measures real Rust Wasm kernel execution CPU time (fastest, p10, median), `boundOf` fuel ceiling,
  * kernel-metered fuel units, and canonical payload size across four core ledger workloads:
  *   1. plain transfer (`pay`)
- *   2. multi-row take (taking atomically from 4 laid sale rows in one transaction)
+ *   2. multi-account take (taking atomically from 4 offers, each an account under terms, in one transaction)
  *   3. account contract payment (2-of-3 `account.wasm` multisig payment)
  *   4. pool swap (`market.wasm` constant-product swap)
  */
 import { availableParallelism, cpus, loadavg } from 'node:os'
 import { parseArgs } from 'node:util'
-import { rowId, sha256, utf8 } from '@chronolog-ledger/core'
+import { sha256, utf8 } from '@chronolog-ledger/core'
 import {
   acting,
   BOOK_KEY,
-  forDays,
   group,
-  idOf,
   newAccount,
   newPool,
   openPool,
   pay,
   PoolBook,
   rules,
-  sell,
+  terms,
   trade,
   type IntentPlan,
 } from '@chronolog-ledger/kit'
@@ -115,6 +113,7 @@ const D = dan.principalId
 
 const accountProgram = program('account')
 const marketProgram = program('market')
+const termsProgram = program('terms')
 
 const seedLedger = new TestLedger([alice, bob, carol, dan])
 const usd = seedLedger.asset(alice, 'usd')
@@ -133,34 +132,32 @@ const plainRow = measureWorkload('plain transfer', baseLedger, i =>
   pay({ from: A, to: sha256(utf8(`recipient-${i}`)), resourceId: usd.resourceId, amount: BigInt(i + 1) }),
 )
 
-// 2. Multi-row take (4 laid rows taken atomically in a single transaction)
-const rowLedger = new TestLedger([alice, bob, carol, dan], {
+// 2. Multi-account take (4 offers, each an account under terms, taken atomically in a single transaction)
+const offerLedger = new TestLedger([alice, bob, carol, dan], {
   assets: [usd, art],
   accounts: [A, B].flatMap(owner => [
     { owner, resourceId: usd.resourceId, amount: 100_000_000n },
     { owner, resourceId: art.resourceId, amount: 100_000_000n },
   ]),
 })
-const laidRows: Uint8Array[] = []
-for (let r = 0; r < 4; r++) {
-  const offer = rowLedger.sign(
-    sell({
-      from: A,
+const offers = Array.from({ length: 4 }, () => {
+  const offer = terms.aside(
+    termsProgram.id,
+    terms.sale({
+      owner: A,
       sum: { resourceId: art.resourceId, amount: 1_000_000n },
       price: { resourceId: usd.resourceId, amount: 5n },
       per: 1n,
-      until: forDays(30),
+      until: terms.forDays(30),
     }),
   )
-  rowLedger.submit(offer)
-  laidRows.push(rowId(idOf(offer), 0))
-}
-const multiRow = measureWorkload('multi-row take (4 rows)', rowLedger, () => ({
-  takes: [
-    ...laidRows.map(id => ({ from: { rowId: id, resourceId: art.resourceId }, amount: 2n, to: B, by: B })),
-    { from: { owner: B, resourceId: usd.resourceId }, amount: 40n, to: A, by: B },
-  ],
-}))
+  offerLedger.apply(terms.setAside(offer, A))
+  return offer
+})
+const multiAccount = measureWorkload('multi-account take (4 offers)', offerLedger, () => {
+  const takes = offers.map(offer => terms.takeAside(offer, 2n, { taker: B, by: { signers: [B] } }))
+  return { asks: takes.flatMap(t => t.asks ?? []), gives: takes.flatMap(t => t.gives ?? []) }
+})
 
 // 3. Account contract payment (2-of-3 multisig via account.wasm)
 const accountLedger = new TestLedger([alice, bob, carol, dan], {
@@ -171,7 +168,7 @@ const shared = newAccount(accountProgram.id, rules(group(2, A, B, C)))
 accountLedger.apply(pay({ from: A, to: shared, resourceId: usd.resourceId, amount: 50_000_000n }))
 const accountRow = measureWorkload('account contract payment', accountLedger, i =>
   pay({
-    from: acting(shared, { signers: [A, B] }),
+    from: acting({ at: shared.at, program: shared.program }, { signers: [A, B] }),
     to: D,
     resourceId: usd.resourceId,
     amount: BigInt(i + 1),
@@ -186,7 +183,7 @@ const poolLedger = new TestLedger([alice, bob, carol, dan], {
     { owner, resourceId: art.resourceId, amount: 100_000_000n },
   ]),
 })
-const created = newPool(marketProgram.id, A), pool = created.asks![0]!
+const created = newPool(marketProgram.id, A), pool = { at: created.asks![0]!.at, program: marketProgram.id }
 poolLedger.apply(created)
 const poolShare = poolLedger.asset(pool.at, 'lp-share')
 poolLedger.apply(
@@ -206,7 +203,7 @@ const poolRow = measureWorkload(
   true,
 )
 
-const rows: readonly BenchRow[] = [plainRow, multiRow, accountRow, poolRow]
+const rows: readonly BenchRow[] = [plainRow, multiAccount, accountRow, poolRow]
 const cpuModel = cpus()[0]?.model ?? 'unknown CPU'
 const fmt = (n: bigint | number) => n.toLocaleString('en-US')
 

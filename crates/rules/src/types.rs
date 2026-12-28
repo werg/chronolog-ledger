@@ -1,5 +1,5 @@
 //! What an entry of the log carries (Spec 03 §2.1).
-use crate::freezing::{Freeze, Holder};
+use crate::freezing::Freeze;
 use book::ids::{Id, Signature};
 use book::types::NeedsBelow;
 use book::record;
@@ -27,14 +27,13 @@ record! {
         book: bool = "book",
         rules: Option<Id> = "rules",
         freezes: Vec<Freeze> = "freezes",
-        holders: Vec<Holder> = "holders",
     }
 }
 
 impl Own {
-    /// How many rows it makes the rules look at.
-    pub fn rows(&self) -> usize {
-        self.freezes.len() + self.holders.len() + usize::from(self.book)
+    /// How many rows of their own it makes the rules look at.
+    pub fn looked_up(&self) -> usize {
+        self.freezes.len() + usize::from(self.book)
     }
 }
 

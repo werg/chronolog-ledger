@@ -5,7 +5,7 @@ import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dave = testSigner('dave'), all = [alice, bob, carol, dave]
 const [a, b, c, d] = all.map(s => s.principalId) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array]
-const unit = (n: number) => new Uint8Array(32).fill(n), LITTLE = 'row:too_little'
+const unit = (n: number) => new Uint8Array(32).fill(n), LITTLE = 'deal:too_little'
 
 /** Alice has 100 ku, of which there may be 600; and two works. */
 function world() {
@@ -26,7 +26,7 @@ describe('accounts', () => {
     const { deal } = l.draw(send(1n))
     expect(l.enters({ deal: { ...deal, signers: [b], once: { ...deal.once, at: b } } })).toBe('intent:no_say')
     // One after the other in one transaction, and all or none
-    const split = (...n: bigint[]) => payAll(a, n.map((x, i) => ({ ...send(x).takes![0]!, resourceId: world().ku.resourceId, amount: x, to: [b, c, d][i]! })))
+    const split = (...n: bigint[]) => payAll(a, n.map((x, i) => ({ resourceId: world().ku.resourceId, amount: x, to: [b, c, d][i]! })))
     expect(l.outcome(split(30n, 30n, 11n))).toBe(LITTLE)
     l.apply(split(30n, 30n, 10n))
     expect(balances()).toEqual([0n, 60n, 30n, 10n])

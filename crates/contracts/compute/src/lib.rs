@@ -2,7 +2,7 @@
 use compute_sla::{
     apply_latency_sla, bill_tokens, bond_required, can_withdraw, effective_bond_bps, lock_bond, slash_split,
 };
-use contract::{choice, decode, prefixed, record, statement_type, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
+use contract::{choice, decode, prefixed, record, statement_type, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 use std::rc::Rc;
 
 const STATUS_OPEN: u32 = 0;
@@ -170,7 +170,7 @@ fn passed(from_ms: u64, duration_ms: u64, now_ms: u64) -> bool {
 }
 fn pay(q: &Question, me: &Id, said: &mut Word, asset: &Id, to: Id, amount: u128) -> Result<(), No> {
     if amount > 0 {
-        said.pays_out(q.mine(me, asset)?, amount, Goes::One { id: to });
+        said.pays_out(q.mine(me, asset)?, amount, To::Account { owner: to });
     }
     Ok(())
 }

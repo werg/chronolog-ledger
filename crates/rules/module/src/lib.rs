@@ -225,7 +225,7 @@ fn bound(config: &RulesConfig, payload: &[u8]) -> Vec<u8> {
     let Some(entry) = kernel::open_entry(payload) else {
         return empty(work::of_bytes(payload.len()));
     };
-    let own_fuel = work::rules_fuel(payload.len(), entry.book_input.deal.shows, entry.own.rows());
+    let own_fuel = work::rules_fuel(payload.len(), entry.book_input.deal.shows, entry.own.looked_up());
     if own_fuel.saturating_add(u64::from(entry.payload.book.fuel)) > config.max_fuel {
         return empty(work::of_bytes(payload.len()));
     }
@@ -233,6 +233,10 @@ fn bound(config: &RulesConfig, payload: &[u8]) -> Vec<u8> {
     let next_book = entry.own.book.then(|| ("book".to_string(), "write"));
     let own_uses: Vec<(String, &'static str)> =
         next_book.into_iter().chain(freezing::topic_uses(&entry.own, &entry.book_input).into_iter().map(|(id, how)| (freezing::topic_name(&id), how))).collect();
+    // A deal of so many accounts is one that the book can't take, and names nothing
+    if own_uses.len() > book::topics::MAX_NAMED {
+        return empty(work::of_bytes(payload.len()));
+    }
 
     let below = &entry.payload.book;
     let known = || deal::needs_in_all(&entry.book_input, below.input.len(), &decode(&config.book_config).ok()?);

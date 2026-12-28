@@ -11,8 +11,8 @@
 //! `first`, once: Chronolog lets nothing begin where something stands. `run` is what is wanted of it. An entry can have both.
 //! Contracts that have parts (such as `examples/fund`) use `contract::program_with_parts!`.
 pub use book::ask::{
-    Agrees, Begins, Gives, Keep, Mine, Pays, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement,
-    ShownTake, StateKey, Told, Word, MAX_KEY_BYTES, MAX_VALUE_BYTES,
+    Agrees, Begins, Keep, Mine, Pays, ShownAsk, ShownDefinition, ShownRead, ShownStatement, StateKey, Told, Word, MAX_KEY_BYTES,
+    MAX_VALUE_BYTES,
 };
 pub use book::cbor::{decode, encode, ensure, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 pub use book::ids::{account_id, asset_principal, can_freeze, plan_id, prefixed, sha256, statement_type, Amount, DomainId, First, Id};
@@ -21,7 +21,7 @@ pub use book::imports::{
     ShownFrom, ShownPart,
 };
 pub use book::maps::{Fields, Map};
-pub use book::rows::{Goes, Laid, Terms, Want};
+pub use book::gives::{Give, Source, To, Want};
 pub use book::types::MintedBy;
 pub use book::{choice, names, record};
 pub use door;
@@ -48,30 +48,30 @@ pub const MALFORMED: No = No(2);
 /// of something else.
 pub trait WordExt {
     /// So much goes to whom it belongs, or is destroyed: it pays for nothing that is asked for them.
-    fn pays_out(&mut self, row: u32, amount: u128, to: Goes);
+    fn pays_out(&mut self, from: u32, amount: u128, to: To);
     /// So much goes for something: it counts for what `to` is to get.
-    fn spends(&mut self, row: u32, amount: u128, to: Goes);
+    fn spends(&mut self, from: u32, amount: u128, to: To);
     /// `to` gets at least so much of `of`, from others, in this deal.
     fn want(&mut self, to: Id, of: Id, amount: u128);
     /// At least so much of `of` is left here.
     fn keep(&mut self, of: Id, amount: u128);
 }
-fn gives(word: &mut Word, row: u32, amount: u128, to: Goes, owed: bool) {
+fn gives(word: &mut Word, from: u32, amount: u128, to: To, owed: bool) {
     if amount > 0 {
-        word.gives.push(Gives { to, row, laid: None, owed, amount: Amount::from_u128(amount) });
+        word.gives.push(Give { to, from, owed, amount: Amount::from_u128(amount) });
     }
 }
 impl WordExt for Word {
-    fn pays_out(&mut self, row: u32, amount: u128, to: Goes) {
-        let owed = !matches!(to, Goes::Supply { .. });
-        gives(self, row, amount, to, owed);
+    fn pays_out(&mut self, from: u32, amount: u128, to: To) {
+        let owed = !matches!(to, To::Supply { .. });
+        gives(self, from, amount, to, owed);
     }
-    fn spends(&mut self, row: u32, amount: u128, to: Goes) {
-        gives(self, row, amount, to, false);
+    fn spends(&mut self, from: u32, amount: u128, to: To) {
+        gives(self, from, amount, to, false);
     }
     fn want(&mut self, to: Id, of: Id, amount: u128) {
         if amount > 0 {
-            self.wants.push(Want { of, to, form: None, n: Amount::from_u128(amount) });
+            self.wants.push(Want { of, to, amount: Amount::from_u128(amount) });
         }
     }
     fn keep(&mut self, of: Id, amount: u128) {
@@ -208,28 +208,21 @@ impl Question {
 
 /// Lookups on `Question` + `Mine`.
 pub trait Look {
-    /// The thing's own balance row in `Question.rows` (free of terms) for this asset.
+    /// The place in `Question.from` of the account's own balance of this asset.
     fn mine(&self, me: &Id, what: &Id) -> Result<u32, No>;
-    /// What there isn't yet of an asset (its supply row).
+    /// That of what there isn't yet of an asset, or of one unit of a collection.
     fn unmade(&self, what: &Id) -> Result<u32, No>;
     /// What the entry asked this thing (`asks` entry for `me`).
     fn input_of(&self, me: &Id) -> &[u8];
 }
 impl Look for Question {
     fn mine(&self, me: &Id, what: &Id) -> Result<u32, No> {
-        self.rows
-            .iter()
-            .position(|r| r.owner == *me && r.laid.is_none() && r.resource_id == *what)
-            .map(|i| i as u32)
-            .ok_or(NOT_NAMED)
+        let is_it = |s: &Source| matches!(s, Source::Account { owner, resource_id } if owner == me && resource_id == what);
+        self.from.iter().position(is_it).map(|i| i as u32).ok_or(NOT_NAMED)
     }
     fn unmade(&self, what: &Id) -> Result<u32, No> {
-        let issuer = asset_principal(what);
-        self.rows
-            .iter()
-            .position(|r| r.owner == issuer && r.resource_id == *what)
-            .map(|i| i as u32)
-            .ok_or(NOT_NAMED)
+        let is_it = |s: &Source| s.supply().is_some_and(|of| of.what() == *what);
+        self.from.iter().position(is_it).map(|i| i as u32).ok_or(NOT_NAMED)
     }
     fn input_of(&self, me: &Id) -> &[u8] {
         self.input(me)

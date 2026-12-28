@@ -5,8 +5,8 @@ import { askAbout, carried, closeQuestion, leastWait, postKey, request, withdraw
 import { acting, group, newAccount, rules } from './account.js'
 import { pay } from './accounts.js'
 import type { IntentPlan } from './intent.js'
-import { sell, untilDay } from './rows.js'
-import { TestLedger } from './testing.js'
+import * as terms from './terms.js'
+import { program, TestLedger } from './testing.js'
 import { A, account, B, bob, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
 import { asAPrice } from './payouts.fixture.js'
 
@@ -29,7 +29,7 @@ describe('a ledger that is checked', () => {
     expect(w.code(w.ask(1, 1, { kind: 'data' }))).toBe(LATE)
     w.home.apply(w.stand(1))
     expect([w.has(P), w.stands.throughMs]).toEqual([1_000n, through])
-    expect(asAPrice(w.home, payExit(w.vault, w.v, name(1), B, exit), bob, w.usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+    expect(asAPrice(w.home, payExit(w.vault, w.v, name(1), B, exit), bob, w.usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
     w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
     expect([w.has(B), w.has(w.vault.at), w.has(w.watch.at)]).toEqual([1_100n, 200n, 0n])
     expect(w.code(payExit(w.vault, w.v, name(1), B, exit))).toBe('no:2')
@@ -50,10 +50,10 @@ describe('a ledger that is checked', () => {
     w.home.apply(w.stand(1))
     expect(w.has(w.watch.at)).toBe(0n)
   })
-  it('can be shown steps that begin what was not there: an account, a row, a contract', () => {
+  it('can be shown steps that begin what was not there: an account, something set aside, a contract', () => {
     const w = new World(), some = (amount: bigint) => ({ resourceId: w.claim.resourceId, amount }), nobody = name(77)
     w.away.apply(pay({ from: B, to: nobody, ...some(1n) }))
-    w.away.apply(sell({ from: B, sum: some(2n), price: some(3n), until: untilDay(200n * DAY) }))
+    w.away.apply(terms.setAside(terms.aside(program('terms').id, terms.sale({ owner: B, sum: some(2n), price: some(3n), until: terms.untilMs(200n * DAY) })), B))
     const [at] = w.away.apply(pay({ from: B, to: newAccount(account.id, rules(group(1, A, B))), ...some(4n) }))
     w.away.apply(pay({ from: acting({ at: at!, program: account.id }, { signers: [A] }), to: nobody, ...some(1n) }))
     w.home.apply(w.post(1))
@@ -188,10 +188,10 @@ describe('a ledger that is checked', () => {
     expect(w.code(w.post(1, claim, { shown: w.vouched(claim.to, claim.throughMs, 'other') }))).toBe(NOT_FOUND)
     expect(w.code(w.post(1, claim, { shown: w.vouched(name(1), claim.throughMs) }))).toBe(NOT_FOUND)
     expect(w.code(w.post(1, claim, { shown: null }))).toBe(NOT_FOUND)
-    expect(w.code({ ...w.post(1, claim), takes: [] })).toBe('row:underpaid')
+    expect(w.code({ ...w.post(1, claim), gives: [] })).toBe('deal:underpaid')
     w.home.apply(w.post(1, claim))
     expect(w.code(w.post(1, claim))).toBe('no:2')
-    expect(w.code({ ...w.ask(1, 1, { kind: 'data' }), takes: [] })).toBe('row:underpaid')
+    expect(w.code({ ...w.ask(1, 1, { kind: 'data' }), gives: [] })).toBe('deal:underpaid')
     // It can't be taken back while somebody asks
     w.home.apply(w.ask(1, 1, { kind: 'data' }))
     expect(w.code(withdraw(w.watch, w.w, name(1), w.posted(1), { signers: [P] }))).toBe(EARLY)

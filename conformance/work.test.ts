@@ -3,7 +3,7 @@ import { CHECKABLE_FUEL, Payload } from '@chronolog-ledger/core'
 import { boundOf } from '@chronolog-ledger/ledger-program/world'
 import { badTransactions } from './bad-transactions.js'
 import { vectors } from './ledger-scenarios.js'
-import { rowVectors } from './row-scenarios.js'
+import { giveVectors } from './give-scenarios.js'
 import { runs } from './runner.js'
 import { turn } from './turn.js'
 
@@ -25,7 +25,7 @@ const say = (what: string, all: readonly Took[]) => {
 
 it('takes no more than its bytes say, with room to spare, and needs no more evidence than follows from them', { timeout: 240_000 }, async () => {
   const all: Took[] = [], shown: Took[] = []
-  for (const s of [...badTransactions(), ...vectors(), ...rowVectors()]) {
+  for (const s of [...badTransactions(), ...vectors(), ...giveVectors()]) {
     // What fails or never ends takes all that it may, and that is what it is for
     for (const { step, rules, came: { code, fuel, shows } } of runs(s)) {
       const name = `${s.name}: ${step.name}`
@@ -44,7 +44,7 @@ it('takes no more than its bytes say, with room to spare, and needs no more evid
 
 it('can be shown to a home whatever it is, if others check the ledger, and judged there for what a home may take', { timeout: 240_000 }, async () => {
   const bytes: Took[] = []
-  for (const s of [...badTransactions(), ...vectors(), ...rowVectors()]) {
+  for (const s of [...badTransactions(), ...vectors(), ...giveVectors()]) {
     for (const { step, came: { shows, code, fuel } } of runs(s, true)) if (shows && code !== 'bounds:exceeded') {
       const name = `${s.name}: ${step.name}`
       bytes.push({ name, took: shows.witness.length + shows.above.witness.length, of: MAX_STEP_BYTES })

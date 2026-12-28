@@ -1,6 +1,6 @@
 //! Keeps an asset here while claims on it go about on another ledger (`claims`).
 use bridge::{row_of, shown, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
-use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
+use contract::{choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use passage::{fits, is_closed, show, Clock};
 
 record! { Claims { at: Id = "at", asset: Id = "asset", } }
@@ -108,7 +108,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             }
             let e: Exit = decode(v.peer.said(x, &c.at, &key)?).map_err(|_| MALFORMED)?;
             v.pays(e.amount)?;
-            said.pays_out(q.mine(&mine.me, &v.asset)?, e.amount.low(), Goes::One { id: e.to });
+            said.pays_out(q.mine(&mine.me, &v.asset)?, e.amount.low(), To::Account { owner: e.to });
             state.set(&key, &1u64)?;
         }
         (Wish::Arrived { name }, Some(c)) => {
@@ -153,9 +153,9 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             // It is their own money from there, and goes where they say: to themselves it is theirs already
             let row = q.mine(&mine.me, &v.asset)?;
             if payee == principal {
-                said.pays_out(row, balance.low(), Goes::One { id: payee });
+                said.pays_out(row, balance.low(), To::Account { owner: payee });
             } else {
-                said.spends(row, balance.low(), Goes::One { id: payee });
+                said.spends(row, balance.low(), To::Account { owner: payee });
             }
             state.set(&key, &1u64)?;
         }
@@ -173,7 +173,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 }
             }
             v.pays(d.amount)?;
-            said.pays_out(q.mine(&mine.me, &v.asset)?, d.amount.low(), Goes::One { id: d.back });
+            said.pays_out(q.mine(&mine.me, &v.asset)?, d.amount.low(), To::Account { owner: d.back });
             state.drop(&key);
         }
     }

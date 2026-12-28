@@ -8,7 +8,7 @@ import { buildTry, type Over } from '@chronolog/ui/build'
 /** An app, and with `+` the laws that a person may ask beside the log's: an agent's owner wants to be able to stop it, whatever app they use. */
 export const APPS = ['Pay', 'Account', 'Wallet', 'Pool', 'People', 'Money', 'AgentControl+always_can_stop', 'Shared']
 /** What an app needs on the ledger that it is tried on. */
-const CONTRACTS: Readonly<Record<string, Parameters<typeof loadContract>[0]>> = { Pool: 'market', AgentControl: 'agent', Shared: 'account' }
+const CONTRACTS: Readonly<Record<string, Parameters<typeof loadContract>[0]>> = { Account: 'terms', Wallet: 'terms', Pool: 'market', AgentControl: 'agent', Shared: 'account' }
 
 export const at = (path: string): string => fileURLToPath(new URL(path, import.meta.url))
 /** What an app in `formal/pay/out` is, by the name of a file there. */

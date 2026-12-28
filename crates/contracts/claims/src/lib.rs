@@ -1,6 +1,6 @@
 //! Lets claims go about here on what a vault keeps on another ledger.
 use bridge::{row_of, shown, Deposit, Exit, Peer, IN, OUT};
-use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, MintedBy, Needs, No, Question, State, Word, WordExt, MALFORMED};
+use contract::{choice, decode, record, yes, Amount, To, Id, Look, Mine, MintedBy, Needs, No, Question, State, Word, WordExt, MALFORMED};
 
 record! { Book {
     peer: Peer = "peer",
@@ -45,7 +45,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let x = shown(q)?;
             b.peer.sees(mine, x)?;
             let d: Deposit = decode(b.peer.said(x, &b.vault, &key)?).map_err(|_| MALFORMED)?;
-            said.pays_out(q.mine(&mine.me, &b.asset)?, d.amount.low(), Goes::One { id: d.to });
+            said.pays_out(q.mine(&mine.me, &b.asset)?, d.amount.low(), To::Account { owner: d.to });
             state.set(&key, &1u64)?;
         }
         (Wish::Leave { name, payee, amount }, Some(b)) => {

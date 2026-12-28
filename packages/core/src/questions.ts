@@ -1,6 +1,6 @@
 import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
 import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u64, type Codec, type Of } from './codec.js'
-import { Definition, Frozen, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
+import { Definition, Frozen, Mark, Marked, SupplyRecord } from './transition.js'
 
 /** Layer-2 money book read queries and row indexing (`crates/book/src/query.rs`). */
 export const BOOK_QUESTIONS = 'ledger/book/1'
@@ -15,7 +15,6 @@ export const BookQuestion = choice({
   resource: { resourceId: id },
   mark: { mark: Mark, topic: str },
   state: { account: id, rowKey: raw },
-  row: { rowId: id },
   limits: {},
 })
 export type BookQuestion = Of<typeof BookQuestion>
@@ -31,7 +30,6 @@ const BookAnswers = {
   resource: nullable(record({ definition: Definition, supply: SupplyRecord })),
   mark: record({ mark: nullable(Marked), known: flag }),
   state: nullable(raw),
-  row: nullable(LaidRow),
   limits: record({ maxFuel: u64, noticeMs: u64, bounds: asRecordOf(u64) }),
 }
 export type BookLimits = Of<typeof BookAnswers.limits>

@@ -1,12 +1,13 @@
-import { equalBytes, fromHex, suppliedAsset, toHex, type Freeze, type GivesCap, type Goes, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
+import { equalBytes, fromHex, suppliedAsset, toHex, type Freeze, type Give, type GivesCap } from '@chronolog-ledger/core'
 import { AccountOpening, AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
-import { idOf, type Signable } from './intent.js'
+import type { Signable } from './intent.js'
 import { assetsOf, net, type Move } from './sums.js'
+import { Terms, TermsAsk } from './terms.js'
 
 /**
  * What a deal does, to show before somebody's key signs it. An app must call this on the very deal that is about to be signed, not on the plan it built it from. It reads the
- * deal and the rows it names; whether the ledger accepts it is the kernel's to say.
+ * deal alone; whether the ledger accepts it is the kernel's to say.
  *
  * All of it rests on `lines`: so much, from there to there, each with both its ends. They are what `formal/lean/ChronologLedger/Review.lean` calls so, and there it is
  * proved that no more leaves a person than their lines say, whatever programs answer (`no_more_leaves`), and that they are just what happens where the accounts
@@ -17,28 +18,22 @@ import { assetsOf, net, type Move } from './sums.js'
  * An app should not offer to sign while there are `concerns` it cannot explain.
  */
 export type Concern =
-  /** A row that was laid is not known here, so this review is missing something. */
-  | { readonly kind: 'unknown-row'; readonly rowId: string }
   /** An account of this person is asked by a program that this review cannot read, so it may let go whatever lies there. */
   | { readonly kind: 'unknown-program'; readonly ask: number }
-  /** This person lays something out that anybody can have for nothing. */
-  | { readonly kind: 'for-anybody'; readonly take: number }
+  /** This person sets something aside that anybody can have for nothing. */
+  | { readonly kind: 'for-anybody'; readonly ask: number }
   /** Somebody gets to take from an account of this person without a limit on how much. */
   | { readonly kind: 'unlimited-right'; readonly ask: number; readonly right: string }
-/** Where something comes from: what somebody has free, a row that was laid, or nowhere, since it is made here. */
-export type Origin = { readonly kind: 'free' | 'laid'; readonly owner: Uint8Array } | { readonly kind: 'made' }
+/** Where something comes from: somebody's account, or nowhere, since it is made here. */
+export type Origin = { readonly kind: 'account'; readonly owner: Uint8Array } | { readonly kind: 'made' }
 /** So much of it goes from there to there. */
 export interface Line extends Sum {
   readonly from: Origin
   /** Null: it is destroyed. */
   readonly to: Uint8Array | null
-  /** The terms it lies under then. Null: it is `to`'s, with nothing attached. */
-  readonly laid: Laying | null
 }
-/** Something that is laid under terms (Spec 17 §2). `from`: whose it was, null if it is made here. */
-export interface LaidPart extends Sum { readonly owner: Uint8Array; readonly from: Uint8Array | null; readonly laid: Laying }
-/** What somebody has to get from others, or nothing of all this happens. `form`: the terms under which they take it, null if it has to be free. */
-export interface WantedPart extends Sum { readonly to: Uint8Array; readonly form: RowTerms | null }
+/** What somebody has to get from others, or nothing of all this happens. */
+export interface WantedPart extends Sum { readonly to: Uint8Array }
 /** A contract that is asked. */
 export interface AskedPart {
   readonly at: Uint8Array
@@ -49,6 +44,10 @@ export interface AskedPart {
   readonly opening: AccountOpening | null
   /** What is wanted of it, where it is such an account. */
   readonly wish: AccountWish | null
+  /** What it begins with, where that is an account for something set aside (Spec 17 §2): what goes there leaves it only so. */
+  readonly terms: Terms | null
+  /** What is wanted of an account for something set aside. */
+  readonly takes: TermsAsk | null
   /** Optional per-asset spend ceiling declared on this ask (Spec 18 §6). */
   readonly maxGives: readonly GivesCap[] | null
   /** Explicit signer scope (Spec 18 §6), or null if all transaction signers are visible to this ask. */
@@ -60,18 +59,16 @@ export interface IntentReview {
   /** All that moves, as far as the deal and the words of accounts say. */
   readonly lines: readonly Line[]
   /**
-   * What leaves this person, net of what returns to them free. A unit of a collection is an asset by itself (`unitAsset`). What they lay under terms is still theirs,
-   * and so it is in `lays` and not here.
+   * What leaves this person, net of what returns to them. A unit of a collection is an asset by itself (`unitAsset`). What they set aside has left their account,
+   * on the terms that its ask says.
    */
   readonly gives: readonly Sum[]
-  /** What comes to them free. What somebody attached terms to is in `lays`: it may be gone again tomorrow. */
+  /** What comes to them. */
   readonly receives: readonly Sum[]
   /** What they get at least from others. */
   readonly wants: readonly WantedPart[]
-  /** What goes from one to another, one entry a take, but for what comes to this person from others. From one account of theirs to another is here too. */
+  /** What goes from one to another, one entry a give, but for what comes to this person from others. From one account of theirs to another is here too. */
   readonly pays: readonly (Sum & { readonly from: Uint8Array | null; readonly to: Uint8Array })[]
-  /** Whatever lies under terms afterwards. */
-  readonly lays: readonly LaidPart[]
   readonly asks: readonly AskedPart[]
   /** What is made of assets here, and what is destroyed. */
   readonly makes: readonly Sum[]
@@ -88,22 +85,19 @@ export interface IntentReview {
 }
 /** What a device knows of the ledger that a deal names. */
 export interface Known {
-  row(rowId: Uint8Array): LaidRow | null | undefined
   /** Whether a program is that of accounts about which several decide (`account.ts`), whose words can be read. */
   isAccount(program: Uint8Array): boolean
+  /** Whether it is that of accounts for something set aside (`terms.ts`), whose first words say how it may leave. */
+  isTerms(program: Uint8Array): boolean
 }
 
 const same = (a: Uint8Array | null, b: Uint8Array | null) => a === b || !!a && !!b && equalBytes(a, b)
 /** Whose it was. */
 export const ownerOf = (l: Line): Uint8Array | null => l.from.kind === 'made' ? null : l.from.owner
-/** What some lines come to for one person, who may have several accounts: what leaves them, and what comes to them free. */
+/** What some lines come to for one person, who may have several accounts: what leaves them, and what comes to them. */
 export function sheet(lines: readonly Line[], self: readonly Uint8Array[]): { readonly gives: readonly Sum[]; readonly receives: readonly Sum[] } {
   const me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p))
-  const moves = lines.map((l): Move => {
-    const was = me(ownerOf(l))
-    // What they lay for themselves stays theirs. What somebody else laid for them isn't theirs to count on
-    return { what: toHex(l.resourceId), was, is: me(l.to) && (l.laid === null || was), amount: l.amount }
-  })
+  const moves = lines.map((l): Move => ({ what: toHex(l.resourceId), was: me(ownerOf(l)), is: me(l.to), amount: l.amount }))
   // Each asset of a line is here, and here once (`assetsOf`)
   const sums = assetsOf(moves).map(what => ({ resourceId: fromHex(what), amount: net(moves, what) }))
   const side = (sign: bigint): Sum[] => sums.map(({ resourceId, amount }) => ({ resourceId, amount: amount * sign })).filter(s => s.amount > 0n)
@@ -113,43 +107,43 @@ export function sheet(lines: readonly Line[], self: readonly Uint8Array[]): { re
 /** `who` is the person: their key, and any other account that is known to be theirs alone, such as the one their devices share. */
 export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly Uint8Array[], find: Known): IntentReview {
   const concerns: Concern[] = [], self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p))
-  const rows = deal.rows.map((r): { from: Origin; resourceId: Uint8Array } | null => {
-    if (r.kind === 'supply') return { from: { kind: 'made' }, resourceId: suppliedAsset(r) }
-    if (r.kind === 'balance') return { from: { kind: 'free', owner: r.owner }, resourceId: r.resourceId }
-    const row = find.row(r.rowId)
-    if (!row) concerns.push({ kind: 'unknown-row', rowId: toHex(r.rowId) })
-    return row ? { from: { kind: 'laid', owner: row.owner }, resourceId: row.resourceId } : null
-  })
+  const sources = deal.from.map((s): { from: Origin; resourceId: Uint8Array } =>
+    s.kind === 'supply' ? { from: { kind: 'made' }, resourceId: suppliedAsset(s) } : { from: { kind: 'account', owner: s.owner }, resourceId: s.resourceId })
   const asks = deal.asks.map((a, i): AskedPart => {
     const speaksToMe = a.forSigners === null ? deal.signers.some(s => me(s)) : a.forSigners.some(s => me(s))
-    const reads = <T>(codec: { decode(bytes: Uint8Array): T }, bytes: Uint8Array | null | undefined): T | null => {
-      if (bytes && find.isAccount(a.program)) try { return codec.decode(bytes) } catch { /* Nothing its program would do */ }
+    const reads = <T>(of: boolean, codec: { decode(bytes: Uint8Array): T }, bytes: Uint8Array | null | undefined): T | null => {
+      if (bytes && of) try { return codec.decode(bytes) } catch { /* Nothing its program would do */ }
       return null
     }
-    const opening = reads(AccountOpening, a.first?.input), wish = reads(AccountWish, a.input)
-    if ((a.first && !opening || a.input !== null && !wish) && me(a.at) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
+    const account = find.isAccount(a.program)
+    const opening = reads(account, AccountOpening, a.first?.input), wish = reads(account, AccountWish, a.input)
+    const aside = find.isTerms(a.program), terms = reads(aside, Terms, a.first?.input), takes = reads(aside, TermsAsk, a.input)
+    if ((a.first && !opening && !terms || a.input !== null && !wish && !takes) && me(a.at) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
     const given = wish && 'rights' in wish ? wish.rights : wish?.kind === 'pass' ? [wish.right] : []
     const rights = !me(a.at) || !speaksToMe ? [] : [...opening?.rights ?? [], ...given]
     for (const { id, terms: t } of rights) if (t.total === null && t.period === null) concerns.push({ kind: 'unlimited-right', ask: i, right: toHex(id) })
-    return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe }
+    if (terms && me(terms.owner) && !terms.takers && !terms.to && !terms.price) concerns.push({ kind: 'for-anybody', ask: i })
+    return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, terms, takes, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe }
   })
-  const lineOf = (t: { row: number; amount: bigint; to: Goes; laid: Laying | null }): Line[] => {
-    const row = rows[t.row]
-    return row ? [{ ...row, amount: t.amount, to: t.to.kind === 'one' ? t.to.principalId : null, laid: t.laid }] : []
+  const lineOf = (g: Give): Line[] => {
+    const source = sources[g.from]
+    return source ? [{ ...source, amount: g.amount, to: g.to.kind === 'account' ? g.to.owner : null }] : []
   }
-  deal.takes.forEach(({ row, laid }, take) => {
-    const from = rows[row]?.from
-    if (laid && from && from.kind !== 'made' && me(from.owner) && !laid.terms.by && !laid.terms.only && !laid.terms.least) concerns.push({ kind: 'for-anybody', take })
-  })
+  // What an account under terms is asked to let go: the parts of a take, or what goes back to its owner, who is whom its ask may pay
+  const letsGo = ({ at, takes }: AskedPart, i: number): Line[] => {
+    const to = deal.asks[i]!.pays
+    if (!takes || !to[0]) return []
+    const parts = takes.kind === 'take' ? takes.parts : [{ to: to[0].to, amount: takes.amount }]
+    return parts.map(p => ({ from: { kind: 'account', owner: at }, resourceId: to[0]!.of, to: p.to, amount: p.amount }))
+  }
   // The signers' first, and then what each account is told to let go, as the kernel has them
-  const lines = [...deal.takes, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].flatMap(lineOf)
+  const lines = [...[...deal.gives, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].flatMap(lineOf), ...asks.flatMap(letsGo)]
   const sum = ({ resourceId, amount }: Sum): Sum => ({ resourceId, amount })
   const wants = [...deal.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' ? a.wish.wants.filter(w => me(w.to)) : [])]
-    .map(w => ({ to: w.to, resourceId: w.of, amount: w.amount, form: w.form }))
+    .map(w => ({ to: w.to, resourceId: w.of, amount: w.amount }))
   return {
     lines, ...sheet(lines, self), wants,
     pays: lines.flatMap(l => l.to && !same(ownerOf(l), l.to) && (!me(l.to) || me(ownerOf(l))) ? [{ from: ownerOf(l), to: l.to, ...sum(l) }] : []),
-    lays: lines.flatMap(l => l.to && l.laid ? [{ ...sum(l), owner: l.to, from: ownerOf(l), laid: l.laid }] : []),
     asks, makes: lines.filter(l => l.from.kind === 'made').map(sum), destroys: lines.filter(l => !l.to).map(sum), statements: deal.statements.map(toHex), freezes: own.freezes, book: own.book, rules: own.rules, concerns,
   }
 }

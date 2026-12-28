@@ -1,6 +1,6 @@
-# Rows, programs and laws
+# Terms, programs and laws
 
-Status: rows (§2), programs (§3) and contracts with proofs for those that pool or choose (§4) are built: [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md). Letting somebody's code in under a law, and stopping it again (§5, §6), is Chronolog's now, for apps and contracts alike (its `docs/AUTHORITY_MODEL.md`, `Law`); a contract that takes parts under a law of its own does it itself, as the [fund](../../examples/fund/README.md) shows. So are lanes and limits for each period (§2; `lanes` and `standing` of a laid row, `takeAcross` and `standingPurse` in `packages/kit/src/rows.ts`). So are the three means against a hole that nobody has found yet, and the wait before a pool gets another program (§8, §9; `crates/contracts/leaving`, the market's `limit`). The builds of §5 and §7 on the log itself are design. Where a trial is named (`experiments/`, a7236), it lies on the branch `laws-trials`. What is marked *proved* here is proved in Lean about a model and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`, `16bbf7f`). What is proved about the running rules is listed in Spec 03 §6.3, and about the contracts in Spec 04 §7. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
+Status: something set aside on terms (§2), programs (§3) and contracts with proofs for those that pool or choose (§4) are built: [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md). Letting somebody's code in under a law, and stopping it again (§5, §6), is Chronolog's now, for apps and contracts alike (its `docs/AUTHORITY_MODEL.md`, `Law`); a contract that takes parts under a law of its own does it itself, as the [fund](../../examples/fund/README.md) shows. So are the three means against a hole that nobody has found yet, and the wait before a pool gets another program (§8, §9; `crates/contracts/leaving`, the market's `limit`). The builds of §5 and §7 on the log itself are design. Where a trial is named (`experiments/`, a7236), it lies on the branch `laws-trials`. What is marked *proved* in §2 is proved in Lean over the Rust of `terms` and the book; elsewhere it is proved about a model and about programs as functions (`experiments/laws`, branch `laws-trials`, `16bbf7f`). What is proved about the running rules is listed in Spec 03 §6.3, and about the contracts in Spec 04 §7. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
 
 It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md). Spec 16 (being written) says who may change code and laws. How builds run on the log is Chronolog's (`docs/DERIVATIONS.md`).
 
@@ -8,133 +8,84 @@ It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md)
 
 People and their agents submit programs that work with what belongs to others: a shelf, an auction, a lending pot. Nobody can read all those programs. Two things make that safe, and the first does most of the work:
 
-1. **What somebody puts in stays theirs, and says itself how it may leave.** The kernel looks after that. So a bad program can't take anything, whatever it answers, and it needs no proof.
+1. **What somebody puts in stays theirs, under terms that say how it may leave.** It lies in an account of its own under the program `terms`, whose words are fixed when it begins and whose laws are proved, and the book lets nothing leave an account but by its program's word. So a bad program of somebody else can't take anything, whatever it answers, and it needs no proof.
 2. **Where that isn't enough, the contract has laws,** and only a program that is proved to keep them gets in. That is so where money is *pooled*, and where somebody is *chosen*.
 
 | Example | What is needed |
 |---|---|
-| Shelf, exchange, standing offer, loan against a pledge, subscription, an agent's purse | rows |
-| Rental with a deposit, ride with escrow | rows, and a program that anybody may write |
-| Auction | rows, and one law: the highest bid wins |
+| Shelf, exchange, standing offer, loan against a pledge, subscription, an agent's purse | `terms` |
+| Rental with a deposit, ride with escrow | `terms`, and a program that anybody may write |
+| Auction | `terms`, and one law: the highest bid wins |
 | Pot with shares, lending to whoever comes, insurance, automatic market maker | laws and proofs |
 | Fund that others trade for (section 4) | two pools, one within the other |
 
-## 2. Rows
+## 2. Something set aside
 
-```text
-{ owner, what, n, lanes,                       see below; one if it doesn't say
-  by:    a contract, a person, or anybody       who may let it go, besides the owner
-  least, of, per                                for each begun `per` of it the owner gets at least `least` of `of`.
-                                                Without `per` the whole row is one piece
-  only:  one it may go to
-  from, until                                   days. `until` is a day, or so many days from when it is laid
-  bound: whether the owner waits for `until` too
-  form:  in which form the owner takes what they are paid: free, unless this says otherwise }
+**The book has no conditions of its own.** It knows accounts, whose word a give needs, and what has to arrive ([03 §2.3](03-RESOURCES-AND-AUTHORITY.md)). Whoever offers, pledges, holds or sets something aside puts it into an account under the program `terms` (`crates/contracts/terms`, words in `packages/kit/src/terms.ts`, tried in `terms.test.ts`): one account for each thing, whose first words say all of it. Its id is the hash of its program, a salt and those words, so it can be named before it holds anything, and nobody can change them.
+
+```ts
+interface Terms {                             // First.input
+  owner: Id                                   // whose it is: gets what is paid for it, and what goes back
+  of: Id; amount: U256                        // it begins only if this comes in
+  takers: Id[] | null                         // on whose word, besides the owner's. At most 16. null: anybody's
+  to: Id | null                               // where alone it goes, besides back
+  price: null | { of: Id; least: U256; per: U256 | null; as: Form | null }    // for each begun `per`, or for the whole
+  period: null | { ms: U64; amount: U256 }    // no more than this in each period
+  fromMs: U64
+  until: { kind: 'at' | 'for'; ms: U64 } | null      // `for`: from when it begins
+  bound: boolean                              // whether the owner has to wait for `until`. Then there is one
+  reference: Id | null                        // what it is for: an order, a booking, the offer that it pays for
+}
+type Form = Pick<Terms, 'takers' | 'to' | 'price' | 'period' | 'fromMs' | 'until' | 'bound'> & { payer: boolean }     // payer: takers and to are whoever pays, and are not said
+type TermsAsk = { kind: 'take'; taker: Id | null; parts: { to: Id; amount: U256 }[] }     // 1 to 16 parts, one take
+              | { kind: 'back'; taker: Id; amount: U256 }
+state "terms": { terms: Terms; untilMs: U64 | null; used: { all; period; latest } }        // what is left is amount − used.all
 ```
 
-**A balance is a row with nothing attached.** Whoever wants to offer, pledge or set something aside lays a row with conditions.
+*Begins:* sane (`amount`, `per`, period above 0; `bound` has `until`; no price of nothing; the owner isn't among `takers`, else they would hand back to themselves what is bound), writes the state, wants `amount` of `of` for itself. It takes no ask in the same entry. Then, with `n` the sum of the parts and `n ≤ left`:
 
-**An entry names who signs and which contracts are asked.** All see the same rows, and answer with **takes**: so much of this row goes to that one. The kernel checks each take against its row, and one line for everybody:
-
-> All that is due to me for all my rows in this entry, and what I said I want in all, has to come to me from others in this entry, in the form that I wrote down. Where I wrote none, that is free of conditions.
-
-All takes are carried out, or none.
-
-**Proved, whatever programs answer and whoever signs:**
-
-| | |
-|---|---|
-| Nothing is made or lost | `nothing_is_made` |
-| For all that leaves me I get at least what my rows say, each of them its own price | `nobody_loses`, `each_row_is_paid` |
-| I can always leave, alone, and no program is asked: at once, or from the day I wrote down myself. Nobody can move that day or my conditions | `always_leave`, `my_day_stays` |
-| A row that names none of those who spoke stays as it was | `untouched` |
-| In whatever order the answers are put together, everybody ends up with the same | `no_order` |
-| Only the owner attaches conditions | `only_owner_binds` |
-
-**Rules that only trying showed:**
-
-- *The price is rounded once for each row* in an entry, not for each take. Otherwise 15 and 1 of 16 cost more than 16.
-- *Only whoever is named may hand a row back,* besides the owner. Otherwise any stranger could take down everybody's offers.
-- *Only the owner lays a row with conditions,* for themselves or for somebody else. What anybody else takes arrives free. Otherwise a contract could tie up my money on its way back to me, or give a deposit "only to the landlord" so that it can take it on from there (`no_way_round`).
-- *A payment counts only in the form that whoever is paid wrote down,* and that is free unless they say otherwise. Otherwise I could pay with money that I may take back for nothing (`false_money`). And if only free things counted, a pledge would be no payment: who lends either couldn't ask for the watch at all, or would get it on the borrower's terms, "back for 1" in place of 110 (`no_other_terms`). A form is the whole condition, compared field by field. Nothing counts for two forms.
-- *"At least 5 for each 0" is refused.* It would be a price of nothing.
-- *Who signs writes down how much they want in all,* and puts in what they will pay. A rate alone let 6 ku go for one apple when three were wanted, and what is left open goes to the contract.
-
-**In the kernel** (`crates/book/src/rows.rs`, and in Lean `Rows.lean` with `Accounts.lean`; the bytes are in [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) §2.1):
-
-- An entry names its rows, each once: a balance, or a row that was laid. Each take names one of them, how much, to whom, who says so, and what is attached. *A take from a balance that attaches nothing is a payment.*
-- A row's id is a hash over the transition and the take's place in it. All of the row lies in one record in its topic: terms, form, owner, asset, amount. One with nothing left is deleted.
-- What a take brings lands free in the receiver's balance, or in a new row. Neither can be used in the same entry, since every take is from what was there before.
-- Laying a row, and paying into a balance, is an *add* in [14-TOPICS.md](14-TOPICS.md) §3. Taking from either is a *write*.
-- *A form that has a form itself* can't be asked for, and whoever pays with one has paid nothing.
-- The two kernels agree on every refusal, on the uses below and on random deals (`conformance/row-scenarios.ts`).
-
-**What is filled in when a row is laid,** and nowhere else:
-
-- *"Whoever lays this"* becomes their name, for `by` and `only`. It is written as a name that no place can have.
-- *"90 days"* becomes the day, counted from the day of the entry, on which all devices agree. `until` is one field with two forms, so nobody can write both.
-- *Forms are compared as they were written, before anything is filled in.* So a lender's words have to be used exactly: "until day 95" on day 5 is refused, though it is the same day.
-
-So a lender can be asleep. Their offer says "100 for whoever brings a watch that only they may have back for 110, within 90 days", and it holds for whoever comes, on whatever day (`pledger_only`, `asleep`).
-
-All of this is in the model, with everything above proved in it.
-
-**What it is used for, each checked in the model:**
-
-| | As rows | Program |
+| Ask | Goes through if | Word |
 |---|---|---|
-| Shelf | apples, at least 5 ku each | only for extras, such as a fee |
-| Standing offer, matcher | two rows that name nobody. Whoever fits them together keeps what is over | none |
-| Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other. As a standing offer too, while the lender is asleep | none |
+| `take`, `taker` is the owner | the owner speaks, and it isn't bound or `until` has come | gives the parts |
+| `take`, anybody else | `fromMs ≤ now`, before `until`, `taker` is on the list and speaks (without a list, whoever is named speaks), every part fits `to` or goes to the owner, and `n` fits the period | gives the parts, owed where the terms fix `to`; wants the price of `n` for the owner |
+| `back` | before `until`, `taker` is on the list and speaks | gives `amount` to the owner |
+
+A part that goes to the owner is owed in any case, so money on its way back to somebody pays for nothing that is asked for them. *Why parts:* an account is asked once in an entry, and whoever fits two offers together keeps what is over, so one take goes to several. When nothing is left the program drops its state. Money that somebody simply pays to it beside what it began with stays there.
+
+*The price in a form.* With `as` the owner takes no loose money. Then the deal has to begin another account of this very program, whose first words say: this owner, `price.of`, exactly the price, `reference` = this account, and the form word for word, with the taker in the blanks. So a lender can be asleep: "100 for whoever brings a watch that only they may have back for 110 within 90 days". The reference makes each of these pay for one offer alone, Chronolog begins no account where one stands, and that it is really filled is its own want. **What leaves such an offer goes to no account of the same owner that the same deal begins.** Else one offer would fill what another wants with the owner's own money, and two of them could each pay the other.
+
+**Laws, over the Rust** (`crates/contracts/conditions/proof`, `crates/contracts/rights/proof`, as in [04 §7](04-PROGRAMS.md)): `owner_is_paid` (each take by others wants at least the price of begun pieces); `owner_can_leave` (unbound at any moment, bound from `until` on, whatever others did, as long as something is left); `bound_holds` (before that the owner takes nothing); in each period no more than it says (`rights`). *Tried, not proved:* what stands around them, such as that the account that a price begins says the rest of the form.
+
+**The kit's words** for it: `purse` (somebody may spend it until it is taken back), `hold` (only one person can have it, and it is bound until a time), `sale` (for whoever pays the price, whole or in pieces), and `takeAside`, `handBack` and `capture` to take it. An account is named by its id, which is known beforehand, so a form or a bill can name it.
+
+| What | How | Program beyond `terms` |
+|---|---|---|
+| Shelf | apples in an account, at least 5 ku each (`per` 1) | only for extras, such as a fee |
+| Standing offer, matcher | two offers that name nobody. Whoever fits them together keeps what is over | none |
+| Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other. As a standing offer too, while the lender is asleep (`price.as`) | none |
 | Agent's purse | an amount for the agent, back at any time | none |
 | Rental | the deposit, only to the landlord, bound until day 60 | one that says how much. The worst it can do is what the deposit allows |
 | Ride | the fare is the driver's already, and may only go back to the rider, until day 3. So silence pays the driver | one that hears the rider |
-| Auction | the painting from 10 up; bids bound until the day after. The losers' rows aren't touched, and count as their own again from that day | the house, with one law (section 4) |
+| Auction | the painting from 10 up; bids bound until the day after. The losers' accounts aren't touched, and they take theirs back from that day | the house, with one law (section 4) |
 
-**Where a row lies: each in a topic of its own, `row/<id>`,** whoever it is by. In its owner's topic strangers could take places before the owner's own payments ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3), and in one shared topic everybody would wait for everybody. Laying a row is an addition there and makes nobody wait. *Searched* (ac23, `tla/market.py`, dates, votes and delays as bad as can be, 100 ms a message): 1.8 s at most, for leaving as for taking, whatever others do. In one shared topic it is 1.3 s and half a second more for each entry of others.
+**Many buyers at once.** An account and its state are each a topic of their own, so entries at different offers go side by side. A thing that a crowd wants lies in **several accounts under the same terms**, up to 16 in an entry, and the buyer's device picks one with enough left, at random (`takeAcross`; how it is split over several is proved, `fromLane`). *A single thing that many want doesn't go to whoever pressed first:* for such things there is the auction. **What a contract must not leave out, it counts itself.** A bid is an act: it sets the money aside, and the house writes "the highest so far" in its own state, or refuses it. So the house never has to see all accounts, and nobody has to notice that one was left out. **The end moves on with each late bid,** by 10 s unless the house says otherwise and never less than 2, and each bid is higher by at least a set step. Otherwise whoever sees the last bid can still date one at the end for about a second.
 
-- **Only an entry whose take goes through gets a place there.** Members judge that as in Spec 10 §3, item 5: the topics of those who sign, and that of the contract, come first. So when it is the row's turn, what the taker pays and what the contract answers is settled, and only the row is left to look at.
-- *Several rows in one entry* are voted on together, after the signers and the contracts. If one of them is gone by then, the entry has no effect in any, but has had a place in the others. **After one such place at a row, whoever wants that row alone goes first, until the next closing.** Otherwise each such entry costs the owner a second, without end; so it is one second in all. Not only until one of them has had effect, since a lane goes on after a purchase. (Searched by ac23. To bar only the entry that lost isn't enough, since the next comes from another account. Voted on one after the other, an entry over 100 parts with a further row missing would stop a shelf for some 10 s.)
-- **A member waits up to 0.3 s, once for each place, for an earlier dated entry** which it has named in its signer's topic and which is still being decided there. Otherwise somebody who watches one buyer and always buys first in the same lane keeps them out for 10 s, for 11 parts; with it, 0.6 s (`tla/lanes2.py`). It is almost the rule for closings ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3), so one function does for both. *For what a member can't judge at all, nobody waits.*
-- *An entry counts against its sender's limit as many times as it names topics.* Otherwise three entries cause a hundred agreements.
-- *A row that is gone never comes back,* so nobody names an entry over it. In a proposal it still counts, since others may not have seen that yet. After an entry over several rows, nobody can judge the next one in them until that one is in or out.
-- **A row may be laid in lanes, 2 to 64 (built), and each lane is a row of its own,** with its share and the terms. There is nothing above them. A shelf with 100 apples or an offer of 1,000 ku for dollars has several, and a take reads and writes one of them. There are no more lanes than pieces, and if they don't divide evenly, the first lanes get one piece more. A lane that is used up goes like any row. *Things that differ, such as seats, are rows of their own.* (ac23, `LaneRows.tla`, no error found; a purchase needs no closing.)
-  - **A lane's name follows from what was signed:** the transaction that laid it, the place in it, and the lane's number (`laneIds`). It holds no date, since whoever signs doesn't know when the entry will count. Whoever finds no such lane asks for the mark of what that transaction carries out once ([14-TOPICS.md](14-TOPICS.md) §3): if it is there, the lane is used up for good; otherwise it may still come, until the transaction's own time is over.
-  - *All lanes of one entry together* count against the 512 topics that an entry may name, so eight offers of 64 lanes do not fit in one.
-  - *After a change of who orders* ([09-LEAST-WORK.md](09-LEAST-WORK.md) §4), a laying entry that was given up never comes back. It is laid anew, with a new date and so with new names. An entry over all or nothing that didn't get into every lane it names is given up too.
-  - **The buyer's device picks a lane with enough left, at random** (`takeAcross`; how it is split over several is proved, `fromLane`). Whatever comes from one lane is one entry, and as quick as a whole row. So whoever lays the row makes a lane hold several usual purchases: for 1,000 dollars rather 8 lanes than 64, which are for a crowd. Half of an offer with 64 lanes writes 32 topics.
-  - *From the button to final,* with 10,000 pieces in 64 lanes: 0.4 s usually and 0.5 s for 99 of 100 at six purchases a second; 0.5 and 0.7 s at a hundred. Nearly sold out, 1.2 to 1.5 s for 99 of 100. (ac23, `tla/lanes.py`, reckoned with 100 ms a message.) By date in one topic a crowd waited 18 s.
-  - **An entry over several lanes is all or nothing,** like every transaction. It waits 1.1 s, and somebody may be quicker in one of them. *Whoever would rather have whatever is left* sends one entry for each lane, and each goes through or fails by itself. So "up to so much" needs no rule in the kernel, nothing is paid too much, and nothing has to come back.
-  - **Taking back is one entry for each lane, by the owner,** and needs no rule of its own. A sale in between spoils nothing, so a busy shop can change its price at any time.
-  - *Neither a number of parts nor a smallest amount is needed:* `per` is both. Whoever takes less than a piece pays for a whole one, and for whole pieces the price is exact (`price_covers`). *Not "only in multiples":* in an auction for the second price somebody lets go of up to 30, and it may sell for 20. A mere ratio would be a trap: 20 ku for at least 3 apples once bought 1 apple for 6 (`no_mere_ratio`). Whoever wants a rate writes `per` 1.
-  - *For the laws, lanes are rows,* and whoever takes from several never pays less than out of one (`lanes_are_rows`).
-- **A single thing that many want doesn't go to whoever pressed first.** Somebody close to the members who sees a purchase can buy it themselves: 94 times in 100 if votes come at once, and always with the wait of 0.3 s, since they can date theirs back (simulated on 2026-12-23 with ac23's `place`, a buyer and one such rival beside all six members). By date alone it would be the same. For such things there is the auction. *On a shelf it does no harm:* the buyer gets the next piece.
-- *How long at worst,* with one hostile member of six and a rival in every place: 5 s for one row, 8.9 s for a purchase through a shelf (from before there were lanes). Usually a purchase takes 0.3 to 0.4 s, and one over several rows 1.3 s. (Reckoned, 100 ms a message.)
-- **What a contract must not leave out, it counts itself.** A bid is an act: it lays the row, and the house writes "the highest so far" in its own topic, or refuses it. So the house never has to see all rows, and nobody has to notice that one was left out. **The end moves on with each late bid,** by 10 s unless the house says otherwise and never less than 2, and each bid is higher by at least a set step. Otherwise whoever sees the last bid can still date one at the end for about a second (`tla/auction.py`). A row that somebody lays without that act is not counted and isn't bound by it. It is the rule for money that arrives in a pool (section 4).
-- **What that means for whoever builds a contract** (afcb): a program can't count or list the rows by it. It sees only those that an entry names. So whoever needs a total keeps it in their own topic. And a member who doesn't hold the rows' topics can't tell whether a list of offers they were shown is complete. Where that matters, the contract keeps the list. The kernel has no total and no list of its own.
+**What comes again and again** has two forms. *Set aside:* a `period` of `terms` lets others draw up to so much once in each period, out of what lies there, and the owner can have back what is left at any time. *Not set aside:* a right with a `period` in an account of the program `account` takes from what the account has then, or nothing if there isn't enough (`grant`; [04-PROGRAMS.md](04-PROGRAMS.md)). Whoever is to be paid calls for it.
 
-**Leaving and being taken.** A bound row is never open to both on one day (`never_both`). For an unbound one it goes to whoever reaches the members first, and leaving has no precedence. *Precedence was a guess, and the search spoke against it:* in a shared topic each one who left held up trade by 1.8 s, a crowd of 1,000 for half an hour, and somebody with 1,000 rows could do it on purpose. With a topic for each row nobody has to be let through first. A bid is bound while the auction runs, so there nobody leaves.
+**A freeze stops what is in the frozen account,** not what that owner had set aside: an offer lies in an account of its own, which the freezer freezes by its id if they want it stopped. What comes back to a frozen owner is frozen with them.
 
-**What comes again and again has two forms, both built, and neither fills a row anew.** *Set aside:* a row with `standing` lets others draw up to so much once in each period, out of what lies there (`standingPurse`); a period in which nobody draws is gone, and the owner can have back what is left at any time. *Not set aside:* a right with a `period` in an account of the account program takes from what the account has then, or nothing if there isn't enough (`grant`; [04-PROGRAMS.md](04-PROGRAMS.md)). Whoever is to be paid calls for it. A third thing in the kernel that lays a row again when it is due would do nothing that these two don't.
+**What terms can't say:**
 
-**A balance is shown in two parts:** what is free, and what others may still take or what I have bound.
-
-**A device's daily limit counts what it lays,** in the same way as what it pays. Otherwise a stolen phone would lay a row for the thief.
-
-**A freeze stops a frozen owner's rows that aren't bound.** A bound one goes on, since its owner has given it out of their hands already: a borrower gets their watch back though the lender is frozen. What comes back from it to the frozen owner is frozen again, and whoever takes it can be frozen like anybody. So binding can delay a freeze and never get round it. Whoever issues the asset sees for each owner the latest day until which something is bound.
-
-**What rows can't say:**
-
-- *Only if 100 come together.* Somebody can take mine alone (`taken_alone`).
+- *Only if 100 come together.* Somebody can take mine alone.
 - *What I get goes back on the shelf at another price.* So no automatic market maker.
 - *A debt without a pledge.*
 - *Buy wherever it's cheapest at this moment,* where prices are computed. Programs don't hear each other's answers. Whoever signs chooses the place, or the offer is open to anybody.
 
-**The border: what is only set aside needs no proof, what is pooled does.** *Having* a share is a row. What the share is worth is a law of the pool, and the kernel alone lets a pool give everything away (`a_pool_can_rob`).
+**The border: what is only set aside needs no proof of the person's own, what is pooled does.** *Having* a share is a balance. What the share is worth is a law of the pool, and the book alone lets a pool give everything away.
 
 ## 3. Programs
 
-**A program is a function from what it is shown to an answer.** It writes nothing and calls nothing. A contract is a program with a topic: it is shown the rows that name it and its own, and answers with takes, with what it must get, and with what changes in rows of its own that hold no value, such as the state of a game.
+**A program is a function from what it is shown to an answer.** It writes nothing and calls nothing. A contract is a program with a topic: it is shown the deal and its own state, and answers with takes, with what it must get, and with what changes in rows of its own that hold no value, such as the state of a game.
 
 **It may be written in any language** that gives a WebAssembly module, on these conditions (reasoned, not tested):
 
@@ -146,7 +97,7 @@ All of this is in the model, with everything above proved in it.
 - every amount in its answer is a whole number. A strategy or a price model may reckon with floats as it likes; what it hands over is judged by the ledger, whose own rules use none, since a sum that rounds could make or lose something;
 - whoever asks it copes with any answer, and with none.
 
-**What a bad program can still do:** choose unfairly, refuse, let a bound row lie until its day, and keep what a signer left open. The tool shows people that before they agree, with what each can still lose.
+**What a bad program can still do:** choose unfairly, refuse, let something bound lie until its day, and keep what a signer left open. The tool shows people that before they agree, with what each can still lose.
 
 **Whoever enters it pays for the work,** also if it is refused. If a program fails or reaches its limit, that is a no, and nothing changes.
 
@@ -170,7 +121,7 @@ The second cannot be seen in any single run (proved): a rule that gives the firs
 
 - whoever keeps their share never has less in it, whatever others do (`my_share_keeps`);
 - taking out one's part of everything always goes through, in every state (`can_leave`), and the rule isn't even asked;
-- a pledge that goes home by its row leaves no share worth less, *if it counts no more than what it is bought back for* (`goes_home`). Counted lower, it would be a gap: the pool doesn't hear of the row, and a friend could join before it does;
+- a pledge that goes home by its own terms leaves no share worth less, *if it counts no more than what it is bought back for* (`goes_home`). Counted lower, it would be a gap: the pool doesn't hear of the row, and a friend could join before it does;
 - only spending may make shares worth less, and only after a notice in which everybody can still leave with no less than before (`time_to_leave`).
 
 **What is left is proved once, by whoever makes the contract.** Each law has one sentence for people, shown before anybody puts something in. A pool proves at least:
@@ -193,7 +144,7 @@ An auction house proves that the highest bid wins. **If it doesn't, people are s
 - *Without it that would be false.* 100 lie in a pot with 100 shares, and somebody joins with 100 for 100 shares. If 100 more had arrived just before, those 100 shares would take from the others (found and proved in the trial).
 - *Whoever joins shares in what has arrived and is not yet counted.* So a device takes in what it sees before it lets somebody join.
 
-**The base laws stay in the kernel** and rest on no proof by an author: those of section 2.
+**The base laws stay in the book** and rest on no proof by an author: those of [03 §2.3](03-RESOURCES-AND-AUTHORITY.md), and those of `terms` (section 2).
 
 ### What a condition may rest on
 
@@ -335,16 +286,16 @@ If every tightening waits, a hole stays open while the pot is emptied. Three mea
 2. **Holders can stop it.** Those who together have a set part of the shares, such as a tenth, stop everything but the ways out, at once and for a limited time (`who_may_stop_it`). They show how long they have had them by laying them down in the resource, from where they can take them back at any moment. Shares count from `holdMs` after they were laid down, and again that long after each use. So the same shares can do it once in that time, also if somebody takes them out in between or passes them on. Nobody is named. Somebody could buy a tenth to annoy others, but cannot keep anybody's money in.
 3. **Somebody named can stop it,** with the same limits. Nobody, unless the resource says so.
 
-**None of them exists for a person's account, for a row, nor for ku itself.**
+**None of them exists for a person's account, for something set aside, nor for ku itself.**
 
 ## 10. What it takes the place of
 
 | Before | Now |
 |---|---|
 | The predicate that guarded an object, the one asked when it was made, and the one that judged mints and burns | the contract's program, and for a currency the program of the account that issues it. *The author of an entry never chooses them* |
-| Permissions to spend from an account (`SpendCap`), holds, escrows, deposits | rows, and standing orders for what comes again and again |
-| A stall with a proved rule for each standing offer (this page, before) | a row that names nobody. A program only if the price isn't a fixed one |
-| Consent without money, such as taking on a task for me | a permission to act, as in Spec 13. It is no row, since nothing of value leaves |
+| Permissions to spend from an account (`SpendCap`), holds, escrows, deposits | rights in an `account`, and accounts under `terms` with a `period` for what comes again and again |
+| A stall with a proved rule for each standing offer (this page, before) | an offer under `terms` that names nobody. A program only if the price isn't a fixed one |
+| Consent without money, such as taking on a task for me | a permission to act, as in Spec 13. It is no account, since nothing of value leaves |
 | Lists of acts, with each topic asked in the signer's order (`docs/CORE.md`, before) | takes, all asked at once |
 
 **What is lost:** a contract can't react to another one's answer within one entry. Today's kernel can't either. Whoever trades over three places computes the amounts beforehand, names what they want at the end, and tries again if a price has moved.
@@ -360,7 +311,7 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 - **Rattle or Rust with Lean,** for pools and for who is chosen. Both can be used today for the proofs, and a contract names its own checker. *Equal bids need a lot,* a number the kernel draws once all bids are in; how it is drawn is open.
 - How hard proofs are for people's agents to find.
 - **Who reads whose rows, and who rests on whose way out, must not form a circle.** A pool relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
-- **Hidden amounts in rows.** The kernel's line is a sum with known factors, so a hidden proof could show it, with one more range for each owner. Whoever takes a part has to know what is in the row, or take all of it. Reasoned only.
+- **Hidden amounts.** The book's line is a sum with known factors, so a hidden proof could show it, with one more range for each owner. Whoever takes a part has to know what lies in the account, or take all of it. Reasoned only.
 
 ## 13. Laws go down the tree
 
@@ -425,7 +376,7 @@ It is the same law each time, word for word, so whoever rests on it need not kno
 - *What it needs is written down where it is let in.* It is bound only where the power it speaks of has asked for that **since it was given**, or where the day has passed from which the law holds for all (below). Asking for it now is not enough: a law that came later leaves out whatever was there before, and a proof that counts on every child would be wrong. Then nothing has to be looked at when a child sends something.
 - *As long as a program above rests on a law, the power keeps it.* Taking it away is refused, since children that begin later would break the proof above. First the program above goes over to one that doesn't need it.
 - *It may count on this much and no more:* a child keeps its laws, or answers by its way out. A way out isn't checked against the laws (section 6). So for that case a proof has only the base laws, which hold for everybody.
-- *Resting goes one way, down.* What is below may rely on the base laws of the kernel (section 2), never on a law of the program above that relies on it in turn. Otherwise each could be right only because the other is. Down a tree there is no circle, so nothing has to be checked for that. What goes sideways, whose rows one reads and on whose way out one relies, still has to be (section 12).
+- *Resting goes one way, down.* What is below may rely on the base laws of the book ([03 §2.3](03-RESOURCES-AND-AUTHORITY.md)) and of `terms` (section 2), never on a law of the program above that relies on it in turn. Otherwise each could be right only because the other is. Down a tree there is no circle, so nothing has to be checked for that. What goes sideways, whose rows one reads and on whose way out one relies, still has to be (section 12).
 
 **A law about a branch belongs to the program at its top.** "No more than 1,000 a day leaves all of these together" is nothing that one of them can keep. The topic above keeps it with its gate ([04 §6](04-PROGRAMS.md)), and the law is about that program.
 

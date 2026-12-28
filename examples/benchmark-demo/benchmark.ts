@@ -195,7 +195,7 @@ export function createBenchmark(hub: Contract, config: BenchmarkHubConfig, p: Cr
   return {
     // A sponsor that is an account speaks to the hub by being asked before it
     asks: [askHub(hub, wish, { after: p.sponsor instanceof Uint8Array ? [] : [p.sponsor] })],
-    takes: [{ from: { owner: sponsor, resourceId: config.asset }, amount: p.bounty, to: hub.at, by: p.sponsor }],
+    gives: [{ from: { owner: p.sponsor, resourceId: config.asset }, amount: p.bounty, to: hub.at }],
   }
 }
 
@@ -225,8 +225,8 @@ export function submitEval(
   const paysFee = benchmark.queryFee > 0n && !equalBytes(p.author, benchmark.sponsor)
   return {
     asks: [askHub(hub, wish)],
-    takes: paysFee
-      ? [{ from: { owner: p.author, resourceId: config.asset }, amount: benchmark.queryFee, to: benchmark.sponsor, by: p.author }]
+    gives: paysFee
+      ? [{ from: { owner: p.author, resourceId: config.asset }, amount: benchmark.queryFee, to: benchmark.sponsor }]
       : [],
     signers: [p.author],
   }
@@ -253,7 +253,7 @@ export function recordZkScore(hub: Contract, config: BenchmarkHubConfig, p: Reco
     scorePpm: p.scorePpm,
   }
   const payout = p.payoutRecipient
-    ? { rows: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.payoutRecipient }] }
+    ? { from: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.payoutRecipient }] }
     : {}
   return {
     asks: [askHub(hub, wish, payout)],
@@ -273,7 +273,7 @@ export function revealBenchmarkKey(
       askHub(
         hub,
         { kind: 'revealKey', benchId: p.benchId, secretKey: p.secretKey },
-        { rows: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.winner }] },
+        { from: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.winner }] },
       ),
     ],
     signers: [p.caller],
@@ -302,7 +302,7 @@ export function reclaimExpiredBenchmark(
       askHub(
         hub,
         { kind: 'reclaimExpired', benchId: p.benchId },
-        { rows: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.sponsor }] },
+        { from: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.sponsor }] },
       ),
     ],
     signers: [p.caller],

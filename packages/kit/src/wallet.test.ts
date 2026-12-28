@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { fromHex, onceId, onceUntil, toHex } from '@chronolog-ledger/core'
+import { onceId, onceUntil, toHex } from '@chronolog-ledger/core'
 import { asset, bookAsked, defineAsset, entryPayload, formatAmount, parseAmount, pay, swap, unsigned, Wallet, type Approve, type AskBelow, type IntentPlan, type IntentReview, type Signable, type SignedEntry } from './index.js'
-import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
+import * as terms from './terms.js'
+import { program, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), mallory = testSigner('mallory'), a = alice.principalId, b = bob.principalId
 function world() {
@@ -9,7 +10,7 @@ function world() {
   l.apply(defineAsset(usd, a, [{ to: a, amount: 100n }]))
   l.now = BigInt(Date.now())
   const submitted: string[] = []
-  const reads = { accountProgram: null, row: async (id: string) => l.state.lying(fromHex(id)) }, needs = async (below: AskBelow) => l.needs(below), ledger = { terms: async () => l.ref, ...reads, needs, bound: async (entry: Parameters<TestLedger['bound']>[0]) => l.bound(entry),
+  const reads = { accountProgram: null, termsProgram: program('terms').id }, needs = async (below: AskBelow) => l.needs(below), ledger = { terms: async () => l.ref, ...reads, needs, bound: async (entry: Parameters<TestLedger['bound']>[0]) => l.bound(entry),
     submit: async (entry: SignedEntry, { commandId }: { commandId: string }) => {
       submitted.push(commandId)
       const result = l.run(l.entry(entry))
@@ -40,12 +41,13 @@ describe('a wallet', () => {
     for (const id of ids.slice(0, 2)) expect(Math.abs(onceUntil(id)! - began - 7 * 24 * 60)).toBeLessThan(2)
   })
   it('reviews what this device holds, and signs what it reviewed', async () => {
-    const { l, $, wallet, send } = world(), told: IntentReview[] = [], id = new Uint8Array(32).fill(9)
-    // A row this device has never seen says so to whoever is asked
-    await wallet(alice, r => { told.push(r); return false }).send({ takes: [{ from: { rowId: id, resourceId: $(1n).resourceId }, by: a, amount: 1n, to: a }] })
-    expect(told[0]!.concerns).toEqual([{ kind: 'unknown-row', rowId: toHex(id) }])
+    const { l, $, wallet, send } = world(), told: IntentReview[] = []
+    // This device knows the program of what is set aside, so money that anybody could have for nothing says so to whoever is asked
+    const open = terms.aside(program('terms').id, terms.said({ owner: a, of: $(1n).resourceId, amount: 1n }))
+    await wallet(alice, r => { told.push(r); return false }).send(terms.setAside(open, a))
+    expect(told[0]!.concerns).toEqual([{ kind: 'for-anybody', ask: 0 }])
     // An app that changes the intent while the person is reading it gets a signature on what was shown
-    const drawn = l.draw(send(1n)), redirect = ({ deal }: Signable) => { (deal.takes[0] as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId } }
+    const drawn = l.draw(send(1n)), redirect = ({ deal }: Signable) => { (deal.gives[0] as { to: unknown }).to = { kind: 'account', owner: mallory.principalId } }
     const signature = await wallet(alice, () => { redirect(drawn); return true }).sign(drawn)
     expect(signature).not.toBeNull()
     expect(l.run(l.entry({ ...drawn, signatures: [signature!] }))).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
@@ -56,11 +58,11 @@ describe('a wallet', () => {
     expect(await wallet(alice, () => false).send(send(30n))).toBeNull()
     expect(submitted).toEqual([])
     // Neither the app nor somebody who signs beside them can change it once it was shown
-    const plan = pay({ from: a, to: b, ...$(30n) }) as unknown as IntentPlan & { takes: { to: unknown }[] }
-    expect(await wallet(alice, () => { plan.takes[0]!.to = mallory.principalId; return true }).send(plan)).toBe('accepted')
+    const plan = pay({ from: a, to: b, ...$(30n) }) as unknown as IntentPlan & { gives: { to: unknown }[] }
+    expect(await wallet(alice, () => { plan.gives[0]!.to = mallory.principalId; return true }).send(plan)).toBe('accepted')
     const both = { ...send(10n), signers: [b] }, sly = { principalId: b, publicKey: bob.publicKey, sign: async (what: Signable) => {
       const signature = await wallet(bob).sign(what)
-      ;(what.deal.takes[0] as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId }
+      ;(what.deal.gives[0] as { to: unknown }).to = { kind: 'account', owner: mallory.principalId }
       return signature
     } }
     expect(await wallet(alice).send(both, { cosigners: [sly] })).toBe('accepted')

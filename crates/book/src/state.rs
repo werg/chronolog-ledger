@@ -1,10 +1,9 @@
 //! The money book's state (Spec 05 §1): topics below `book`, each with tables, and their rows read one at a time.
 //!
 //! Contracts own their own topics (`book/state/<id>`); rules own theirs (`frozen/<id>`). The book owns only:
-//! `account/<id>`, `asset/<id>`, `row/<id>`, `supply/<id>`, and reads cross-contract state from `state/<id>`.
+//! `account/<id>`, `asset/<id>`, `supply/<id>`, and reads cross-contract state from `state/<id>`.
 use crate::cbor::{decode, encode, whole, write_whole, Cbor};
 use crate::ids::{hex, unhex, Amount, Id};
-use crate::rows::Lying;
 use crate::types::{Definition, Mark, Marked, SupplyRecord};
 use alloc::{borrow::Cow, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 
@@ -50,8 +49,6 @@ pub enum Topic {
     Account(Id),
     /// Immutable asset definition.
     Asset(Id),
-    /// A laid row with its terms; gone once empty.
-    Row(Id),
     /// What an account's program keeps (`book/state/<id>`): the book only reads it, for another account's `reads`.
     State(Id),
     /// Circulating / minted / burned supply and unit marks of an asset.
@@ -69,24 +66,22 @@ pub fn name_below<'a>(place: &str, name: &'a str) -> Option<&'a str> {
 
 impl Topic {
     /// In the order of their names, as the order of the variants is: a list of topics that is sorted is sorted by name.
-    const KINDS: [(&'static str, fn(Id) -> Self); 5] = [
+    const KINDS: [(&'static str, fn(Id) -> Self); 4] = [
         ("account/", Self::Account),
         ("asset/", Self::Asset),
-        ("row/", Self::Row),
         ("state/", Self::State),
         ("supply/", Self::Supply),
     ];
     pub fn id(&self) -> &Id {
-        let (Self::Account(id) | Self::Asset(id) | Self::Row(id) | Self::State(id) | Self::Supply(id)) = self;
+        let (Self::Account(id) | Self::Asset(id) | Self::State(id) | Self::Supply(id)) = self;
         id
     }
     pub fn name(&self) -> String {
         let (kind, id) = match self {
             Self::Account(id) => (0, id),
             Self::Asset(id) => (1, id),
-            Self::Row(id) => (2, id),
-            Self::State(id) => (3, id),
-            Self::Supply(id) => (4, id),
+            Self::State(id) => (2, id),
+            Self::Supply(id) => (3, id),
         };
         [Self::KINDS[kind].0, &hex(id)].concat()
     }
@@ -121,8 +116,6 @@ tables! {
     /// Periodic marks for even / odd `ONCE_PERIOD` buckets.
     MarksEven = "marks/even",
     MarksOdd = "marks/odd",
-    /// A row that was laid, its topic's one row.
-    Rows = "rows",
     /// Of a supply, its one row.
     Supply = "supply",
     /// All that a contract keeps in its topic `state/<id>`: a row's key is its whole path there, and the name of the table is only how others call it.
@@ -131,7 +124,7 @@ tables! {
 impl Table {
     /// Whether it is the single unnamed row of its topic.
     pub fn is_row(self) -> bool {
-        matches!(self, Self::Definitions | Self::Rows | Self::Supply)
+        matches!(self, Self::Definitions | Self::Supply)
     }
     /// Whether its rows are raw bytes rather than CBOR records.
     pub fn has_bytes(self) -> bool {
@@ -237,9 +230,6 @@ impl State<'_> {
     }
     pub fn balance(&self, owner: &Id, asset: &Id) -> Rule<Balance> {
         Balance::read(self.tables.get(&(Topic::Account(*owner), Table::Balances, asset.to_vec()))?.as_deref())
-    }
-    pub fn row(&self, id: &Id) -> Rule<Option<Lying>> {
-        self.read(Topic::Row(*id), Table::Rows, &[])
     }
     pub fn definition(&self, asset: &Id) -> Rule<Option<Definition>> {
         self.read(Topic::Asset(*asset), Table::Definitions, &[])

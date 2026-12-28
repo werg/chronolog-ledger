@@ -12,40 +12,18 @@ namespace ChronologLedger
 def maxFreezes : Nat := 8
 abbrev FrozenRows := List (AccountKey × Frozen)
 
-/-- Each account once, and nobody named without need. -/
+/-- Each account once. -/
 def checkFreezeShapes (o : Own) : Result Unit :=
-  require ((o.freezes.map fun f => frozenId f.owner f.of_.what).Nodup ∧ o.holders.Nodup ∧ ∀ h ∈ o.holders, canFreeze h.2 = true) "freeze:malformed"
+  require (o.freezes.map fun f => frozenId f.owner f.of_.what).Nodup "freeze:malformed"
 
-/-- What its owner gave out of their hands until a day that hasn't come: only those whom its terms name can take it. -/
-def isBound (today : Nat) (r : Rows.Row) : Prop := r.bound = true ∧ today < r.until_
-instance (today : Nat) (r : Rows.Row) : Decidable (isBound today r) := by unfold isBound; infer_instance
-/-- Whose a row is, and what lies in it. -/
-def holderOf (r : Rows.Row) : AccountKey := (principalOf r.owner, resourceOf r.what)
-/-- That a take leaves the row's owner what it takes, free of any terms. -/
-def staysWith (k : AccountKey) (t : Go) : Prop := t.to_ = .one k.1 ∧ t.laid = none
-instance (k : AccountKey) (t : Go) : Decidable (staysWith k t) := by unfold staysWith; infer_instance
-
-/-- Whether the source itself says whose it is. -/
-def namesOwner : RowSource → Bool
-  | .balance _ => true
-  | _ => false
-
-/-- Holders whose freezable non-bound row had anything leave or attach terms (Spec 03 §2.2 `BookToRules.left`). -/
-def leftHolders (d : Deal) (rows : Rows.State) (ts : List Go) (today : Nat) : List AccountKey :=
-  ((d.sources.zip rows).zipIdx.filterMap fun ((src, r), i) =>
-    let k := holderOf r
-    if src.supply?.isSome = true ∨ canFreeze k.2 = false ∨ isBound today r then none
-    else if (∀ t ∈ ts, t.row = i → staysWith k t) then none
-    else some k).eraseDups
-
-def checkFrozenRow (frozen : FrozenRows) (o : Own) (ts : List Go) (today : Nat) (x : (RowSource × Rows.Row) × Nat) : Result Unit :=
-  let k := holderOf x.1.2
-  if x.1.1.supply?.isSome = true ∨ canFreeze k.2 = false ∨ isBound today x.1.2 ∨ (∀ t ∈ ts, t.row = x.2 → staysWith k t) then .ok () else do
-    require (namesOwner x.1.1 = true ∨ k ∈ o.holders) "freeze:holder_not_named"
-    require ((look frozen k).isNone = true) "asset:frozen"
-/-- Nothing leaves a frozen account, and nothing is attached to what it has. -/
-def checkFrozen (frozen : FrozenRows) (d : Deal) (o : Own) (rows : Rows.State) (ts : List Go) (today : Nat) : Result Unit :=
-  each (checkFrozenRow frozen o ts today) (d.sources.zip rows).zipIdx
+/-- Each account and freezable asset in it from which the gives send something to somebody else, each once (`compute_left_holders`). -/
+def leftHolders (sources : List Source) (gs : List Give) : List AccountKey :=
+  (sources.zipIdx.filterMap fun (x, i) => match x with
+    | .account k => if canFreeze k.2 = true ∧ ∃ g ∈ gs, g.from_ = i ∧ g.to_ ≠ .account k.1 then some k else none
+    | .supply _ => none).eraseDups
+/-- Nothing leaves a frozen account for another's. -/
+def checkFrozen (frozen : FrozenRows) (sources : List Source) (gs : List Give) : Result Unit :=
+  each (fun k => require ((look frozen k).isNone = true) "asset:frozen") (leftHolders sources gs)
 
 /-- What a freeze or a release writes, on the word of the asset's freezer. -/
 def settleFreeze (frozen : FrozenRows) (defs : Definitions) (decides : PrincipalId → Bool) (nowMs : Nat) (f : Freeze) : Result (AccountKey × Option Frozen) := do

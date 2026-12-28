@@ -21,10 +21,10 @@ def mainTheorems : List Name := [
   ``Places.one_final, ``Places.final_is_most, ``Places.one_most, ``Places.voted_by_honest, ``Places.one_answer, ``Places.one_state, ``Places.either_ruled_out, ``Places.one_exchange, ``Places.one_history,
   ``Places.out_for_good, ``Places.never_both, ``Places.one_closing, ``Places.one_order, ``Places.lucky_draws,
   ``Places.one_period_list, ``Places.bad_group_draws,
-  ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.everybody_is_paid, ``Rows.more_never_stops, ``no_circle, ``kept_is_there, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
-  ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows,
+  ``deal_is_ok, ``Strike.nothing_is_made, ``Strike.nobody_loses, ``Strike.everybody_is_paid, ``Strike.more_never_stops, ``Strike.only_by_its_word, ``Strike.counted_lies_there, ``Strike.no_order,
+  ``no_circle, ``kept_is_there,
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home, ``only_these_rules,
-  ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
+  ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``gives_by_leave, ``made_by_leave,
   ``Review.no_more_leaves, ``Review.just_what_was_shown, ``Review.nothing_hidden, ``Window.never_more_than_shown,
   ``balance_falls_by_leave, ``answered_by_its_program, ``by_the_book, ``rules_only_refuse, ``untouched_balance, ``step_evidence_covers, ``accepted_step_evidence_within_cap,
   ``fuel_bounded, ``fuel_counted, ``shown_counted, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``issuer_decides_its_definition, ``supply_moved, ``fixed_in_run, ``never_too_much,
@@ -78,10 +78,8 @@ def lookedAt : List Name := [
   ``Places.one_state, ``Places.one_answer,
   -- That it was not accepted
   ``refused_unchanged,
-  -- That what a window knows of a laid row is so. It looks at the rows that one transaction names, and gets each from a replica
-  ``Review.Honest,
-  -- What is due is due for some row or want of the deal, and nothing is due of anything else: `okB` tells it for all by looking at those
-  ``Rows.Ok,
+  -- What somebody must get is due for some want of the deal, and nothing is due of anything else: `okB` tells it for all by looking at those
+  ``Strike.Ok,
   ``StateTree.ChangeOk, ``StateTree.at_built,
   ``StateTree.covered_edit, ``StateTree.map_rebuilt, ``StateTree.one_content_one_root, ``StateTree.other_secret_refused, ``StateTree.refusal_sound,
   ``StateTree.veiled_inj, ``StateTree.veiled_whole]

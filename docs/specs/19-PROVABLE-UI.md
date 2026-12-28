@@ -20,7 +20,7 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 ## 2. The owner's words over a ledger
 
 - **What a command relied on is in it.** A payment names the program and the resource, a pool action the state that somebody saw, a task its terms. If that has changed by the time the entry counts, the ledger refuses it.
-- **Everything that binds somebody for longer, or gives a program room, stands on the Guard's own sheet** with all its terms: rows with how they may leave, limits, pools, votes. An everyday payment is one button with the amount and the name on it.
+- **Everything that binds somebody for longer, or gives a program room, stands on the Guard's own sheet** with all its terms: money set aside with how it may leave, limits, pools, votes. An everyday payment is one button with the amount and the name on it.
 - **A name says who gave it**: the page's directory, the asset's issuer, or the person themselves. Two assets of one name are told apart by their issuer.
 - **Two commands with the same words differ only in `once`**, which nobody has to read.
 - **A person's proposal is written anew by whoever agrees** (`Shared`): their own app makes the sheet from the payment, never from the proposer's text.

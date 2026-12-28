@@ -1,11 +1,11 @@
 //! What the book checks of a `Deal` before asking contracts: form, place, time, signatures, and `once`.
 //! Everybody who signs signs the same, but for whoever wrote the entry: that says it for them, and their place is empty (Spec 03 §2.1).
 use crate::ids::{signed_payload, Id, Signature};
-use crate::rows::Source;
+use crate::gives::{self, Source};
 use crate::state::{require, Host, Rule, State, Stop};
 use crate::supply::strictly_sorted;
 use crate::types::{Deal, SignedStatement, StatementCore, ONCE_PERIOD};
-use crate::{ask, rows};
+use crate::ask;
 use alloc::vec::Vec;
 
 pub const MAX_SIGNERS: usize = 16;
@@ -19,9 +19,9 @@ pub fn fits(d: &Deal) -> bool {
         && d.statements.len() <= MAX_STATEMENTS
         && d.definitions.len() <= MAX_DEFINITIONS
         && d.asks.len() <= ask::MAX_ASKS
-        && d.rows.len() <= rows::MAX_ROWS
-        && d.takes.len() <= rows::MAX_TAKES
-        && d.wants.len() <= rows::MAX_WANTS
+        && d.from.len() <= gives::MAX_FROM
+        && d.gives.len() <= gives::MAX_GIVES
+        && d.wants.len() <= gives::MAX_WANTS
 }
 pub fn is_for(d: &Deal, state: &State) -> Rule<()> {
     require(&d.log_id == state.log_id && &*d.domain_id == state.domain_id, "intent:wrong_domain")
@@ -42,11 +42,11 @@ pub fn is_formed(d: &Deal, signatures: &[Option<Signature>]) -> Rule<()> {
         && !d.statements.iter().enumerate().any(|(i, x)| d.statements[..i].contains(x));
     require(formed, "intent:malformed_inputs")
 }
-/// Every balance source and `once.at` belongs to a signer or an asked account.
+/// Every account that the deal gives from, and `once.at`, signs or is asked.
 pub fn has_say(d: &Deal) -> Rule<()> {
     let says = |id: &Id| d.signed_by(id) || d.asks.iter().any(|x| x.at == *id);
-    let owned = |r: &Source| !matches!(r, Source::Balance { owner, .. } if !says(owner));
-    require(says(&d.once.at) && d.rows.iter().all(owned), "intent:no_say")
+    let owned = |r: &Source| !matches!(r, Source::Account { owner, .. } if !says(owner));
+    require(says(&d.once.at) && d.from.iter().all(owned), "intent:no_say")
 }
 /// The `once` mark has not already been used.
 pub fn is_new(d: &Deal, state: &State) -> Rule<()> {

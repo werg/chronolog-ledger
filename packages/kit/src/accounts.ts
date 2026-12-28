@@ -1,4 +1,4 @@
-import { onceId } from '@chronolog-ledger/core'
+import { onceId, sha256 } from '@chronolog-ledger/core'
 import type { Asking, IntentPlan, Party } from './intent.js'
 
 /** Whose account it is, on whose word something is. */
@@ -24,8 +24,17 @@ export const ONCE_DAYS = 7
 export const newOnce = (days = ONCE_DAYS, nowMs = Date.now()): Uint8Array =>
   onceId(Math.floor(nowMs / 60_000) + days * 24 * 60, globalThis.crypto.getRandomValues(new Uint8Array(28)))
 
+/**
+ * The `once` of something that is done for one order, invoice or claim: nobody can pay it twice, and whoever is paid finds by it what a payment is for.
+ */
+export const onceFor = (reference: Uint8Array, untilMinute: number | null = null): Uint8Array => onceId(untilMinute, sha256(reference).slice(4))
+
 /** From one account to another. */
 export const pay = (p: Payment): IntentPlan => ({ ...payAll(p.from, [p]), ...p.once && { once: p.once } })
 /** Several payments out of one account, all or none. */
 export const payAll = (from: Party, payments: readonly (Sum & { readonly to: Payment['to'] })[]): IntentPlan =>
-  ({ takes: payments.map(({ to, resourceId, amount }) => ({ from: { owner: accountOf(from), resourceId }, amount, to, by: from })) })
+  ({ gives: payments.map(({ to, resourceId, amount }) => ({ from: { owner: from, resourceId }, amount, to })) })
+export interface SwapSide { who: Party; gives: readonly Sum[] }
+/** Two exchange what they have. Both agree; neither can get only half. */
+export const swap = (a: SwapSide, b: SwapSide): IntentPlan =>
+  ({ gives: ([[a, b], [b, a]] as const).flatMap(([x, y]) => x.gives.map(({ resourceId, amount }) => ({ from: { owner: x.who, resourceId }, amount, to: accountOf(y.who) }))) })

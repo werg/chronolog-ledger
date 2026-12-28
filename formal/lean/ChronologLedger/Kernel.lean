@@ -28,8 +28,6 @@ structure LedgerState where
   logId : Digest32
   domainId : String
   accounts : Accounts := []
-  /-- The rows that were laid, by id, with something left in each. -/
-  laid : LaidRows := []
   definitions : List ResourceDescriptor := []
   supply : List SupplyRecord := []
   /-- Contract state rows under `book/state/<id>` (read by others through `ask.reads`). -/
@@ -75,16 +73,16 @@ structure BatchContext where
 def BatchContext.writer (c : BatchContext) : Option PrincipalId := if c.home.isSome then none else c.author
 
 /-- All that the entry does with topics across layers. -/
-def BatchContext.uses (_c : BatchContext) (d : Deal) (o : Own) (id : Digest32) : Uses := topicsOf d o id
+def BatchContext.uses (_c : BatchContext) (d : Deal) (o : Own) : Uses := topicsOf d o
 def BatchContext.brought (c : BatchContext) : Brings := ⟨c.bookBytes, c.statements.map (·.core.signers), c.needs⟩
 /-- What the book may take for a deal, with all that it asks. -/
 def BatchContext.bookCount (c : BatchContext) (d : Deal) : Nat := d.totalBookFuel c.brought
 /-- What an entry counts: what the rules take themselves, and what it lets the book take. -/
-def BatchContext.count (c : BatchContext) (e : Entry) : Nat := rulesFuel c.entryBytes e.deal.shows e.own.rows + e.bookMay
+def BatchContext.count (c : BatchContext) (e : Entry) : Nat := rulesFuel c.entryBytes e.deal.shows e.own.lookedUp + e.bookMay
 /-- What is counted for an entry, whatever becomes of it: where that is more than there may be, only its bytes, as for one that can't be read. -/
 def BatchContext.counted (c : BatchContext) (e : Entry) : Nat := if c.count e ≤ c.maxFuel then c.count e else bytesCost c.entryBytes
 /-- How many topics below `book` an entry touches, that of the book itself among them. -/
-def Entry.bookTopics (e : Entry) (tx : Digest32) : Nat := ((topicsOf e.deal e.own tx).filter fun x => match x.1 with | .frozen _ => false | _ => true).length + 1
+def Entry.bookTopics (e : Entry) : Nat := ((topicsOf e.deal e.own).filter fun x => match x.1 with | .frozen _ => false | _ => true).length + 1
 
 /-- How many bytes the fact shows: as many as each thing that is asked is given of it. -/
 def BatchContext.shownSize (c : BatchContext) : Nat :=
@@ -103,19 +101,19 @@ def maxPayloadBytes : Nat := 4096
 def Deal.fits (d : Deal) : Prop :=
   d.signers.length ≤ maxSigners ∧ d.statements.length ≤ maxStatements ∧
   d.definitions.length ≤ maxDefinitions ∧
-  d.sources.length ≤ maxRows ∧ d.takes.length ≤ maxTakes ∧ d.wants.length ≤ maxWants ∧
+  d.sources.length ≤ maxFrom ∧ d.gives.length ≤ maxGives ∧ d.wants.length ≤ maxWants ∧
   d.asks.length ≤ maxAsks
 instance (d : Deal) : Decidable d.fits := by unfold Deal.fits; infer_instance
 
 /-- Whether the rules' part fits within its list limits. -/
 def Own.fits (o : Own) : Prop :=
-  o.freezes.length ≤ maxFreezes ∧ o.holders.length ≤ maxRows
+  o.freezes.length ≤ maxFreezes
 instance (o : Own) : Decidable o.fits := by unfold Own.fits; infer_instance
 
-def withinBounds (c : BatchContext) (e : Entry) (tx : Digest32) : Prop :=
-  e.deal.fits ∧ c.needs.length = e.deal.asks.length ∧ e.bookTopics tx ≤ maxNamed + 1 ∧ c.bookCount e.deal ≤ c.bookMaxFuel ∧
+def withinBounds (c : BatchContext) (e : Entry) : Prop :=
+  e.deal.fits ∧ c.needs.length = e.deal.asks.length ∧ e.bookTopics ≤ maxNamed + 1 ∧ c.bookCount e.deal ≤ c.bookMaxFuel ∧
     (e.deal.lookedAt c.brought).length ≤ maxLookedAt ∧ e.deal.canBeTold c.bookBytes
-instance (c : BatchContext) (e : Entry) (tx : Digest32) : Decidable (withinBounds c e tx) := by unfold withinBounds; infer_instance
+instance (c : BatchContext) (e : Entry) : Decidable (withinBounds c e) := by unfold withinBounds; infer_instance
 
 /-- Every list that is a set is strictly sorted or free of repetition, and every signer has a place for their signature. -/
 def wellFormed (d : Deal) (sigs : List (Option ByteArray)) : Prop :=
@@ -155,15 +153,15 @@ instance (s : LedgerState) (o : Once) : Decidable (s.done o) := by unfold Ledger
 /-- Whoever has a say in a deal, from its bytes alone: those who sign it, and the accounts it asks. -/
 def hasSay (d : Deal) (who : PrincipalId) : Prop := who ∈ d.signers ∨ who ∈ d.asks.map (·.at_)
 instance (d : Deal) (who : PrincipalId) : Decidable (hasSay d who) := by unfold hasSay; infer_instance
-/-- It takes from nobody's balance and leaves its mark with nobody who has no say in it. -/
+/-- It gives from nobody's account and leaves its mark with nobody who has no say in it. -/
 def onlySayers (d : Deal) : Prop :=
-  hasSay d d.once.at_ ∧ ∀ who ∈ d.sources.filterMap (fun | .balance k => some k.1 | _ => none), hasSay d who
+  hasSay d d.once.at_ ∧ ∀ who ∈ d.sources.filterMap (fun | .account k => some k.1 | _ => none), hasSay d who
 instance (d : Deal) : Decidable (onlySayers d) := by unfold onlySayers; infer_instance
 
 /-- Whether a step of a ledger that others check can be shown to them, whatever stands in the state (Spec 07 §7.2). -/
-def canBeShown (c : BatchContext) (e : Entry) (tx : Digest32) : Prop :=
-  c.home = none ∨ (stepEvidenceBound (e.bookTopics tx) (c.bookCount e.deal) ≤ maxStepBytes ∧ c.bookBytes ≤ maxStepBytes)
-instance (c : BatchContext) (e : Entry) (tx : Digest32) : Decidable (canBeShown c e tx) := by unfold canBeShown; infer_instance
+def canBeShown (c : BatchContext) (e : Entry) : Prop :=
+  c.home = none ∨ (stepEvidenceBound e.bookTopics (c.bookCount e.deal) ≤ maxStepBytes ∧ c.bookBytes ≤ maxStepBytes)
+instance (c : BatchContext) (e : Entry) : Decidable (canBeShown c e) := by unfold canBeShown; infer_instance
 
 /-- What follows from the bytes alone. -/
 structure Prepared where
@@ -205,19 +203,19 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (e : Entry) : Result Prepar
   require (o.book = true → c.bookFrom.isSome = true) "book:stays"
   require o.fits "bounds:exceeded"
   checkFreezeShapes o
-  require (withinBounds c e id ∧ canBeShown c e id) "bounds:exceeded"
+  require (withinBounds c e ∧ canBeShown c e) "bounds:exceeded"
   require (d.logId = s.logId ∧ d.domainId = s.domainId) "intent:wrong_domain"
   require (∀ t ∈ d.validFromMs, t ≤ c.effectiveTimeMs) "bounds:not_yet"
   require (∀ t ∈ d.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:over"
   checkOnce d c.effectiveTimeMs
   require (c.shownSize ≤ d.shows) "bounds:shown"
   require (wellFormed d e.signatures) "intent:malformed_inputs"
-  checkRowShapes d
+  checkDealShapes d
   checkAskShapes d
   require (onlySayers d) "intent:no_say"
   let brings ← resolveBrings d.asks e.brings
   require (¬s.done d.once) "once:done"
-  .ok ⟨id, plan, ownDigest, brings, c.uses d o id⟩
+  .ok ⟨id, plan, ownDigest, brings, c.uses d o⟩
 
 /-! ## Stage 2: signatures -/
 
@@ -264,27 +262,25 @@ def checkDefinition (s : LedgerState) (d : Deal) (speaks : PrincipalId → Bool)
   require ((∀ x ∈ s.definitions, x.resourceId ≠ def_.resourceId) ∧ ∀ x ∈ d.definitions.take p.2, x.resourceId ≠ def_.resourceId)
     "resource:already_defined"
 
-/-- Somebody in whose name something is taken signed, or the issuer of what is made did. -/
-def checkTake (l : Ledgered) (signers : List PrincipalId) (t : Go) : Result Unit := match t.mints with
-  | some of_ => mayMint l (· ∈ signers) of_ t.by_
-  | none => require (t.by_ ∈ signers) "row:not_signed"
+/-- Each give of the signers' is out of an account that signs, or made by an issuer that does. -/
+def checkGiver (l : Ledgered) (signers : List PrincipalId) (sources : List Source) (g : Give) : Result Unit := match sources[g.from_]? with
+  | none => .error "deal:malformed"
+  | some (.account k) => require (k.1 ∈ signers) "word:not_signed"
+  | some (.supply y) => mayMint l (· ∈ signers) y (assetPrincipal y.resourceId)
 
-/-- What arrives free for an account in an asset. -/
-def comesFree (rows : Rows.State) (k : AccountKey) (takes : List Go) : Nat := paidIn rows takes k
-/-- What a contract said must be left with it is there once the takes are through: what stayed of its balance and what came in free. -/
-def keptThere (sources : List RowSource) (rows after : Rows.State) (takes : List Go) (x : PrincipalId × Keep) : Prop :=
-  ∀ i ∈ sources.idxOf? (.balance (x.1, x.2.of_)), ∀ r ∈ after[i]?, x.2.amount.val ≤ r.n + comesFree rows (x.1, x.2.of_) takes
-instance (sources rows after takes x) : Decidable (keptThere sources rows after takes x) := by unfold keptThere; infer_instance
+/-- What a contract said must be left with it is there once all is through: what was left in its account and what came in. -/
+def keptThere (sources : List Source) (lots after : Strike.State) (gives : List Give) (x : PrincipalId × Keep) : Prop :=
+  ∀ i ∈ sources.idxOf? (.account (x.1, x.2.of_)), ∀ q ∈ after[i]?, x.2.amount.val ≤ q.n + paidIn lots gives (x.1, x.2.of_)
+instance (sources lots after gives x) : Decidable (keptThere sources lots after gives x) := by unfold keptThere; infer_instance
 /-- What the contracts said must be left with them. -/
 def keptBy (heard : List Heard) : List (PrincipalId × Keep) := heard.flatMap fun h => h.said.keeps.map fun k => (h.contract.id, k)
-def checkKeeps (sources : List RowSource) (keeps : List (PrincipalId × Keep)) (rows after : Rows.State) (takes : List Go) : Result Unit :=
-  each (fun x => require (keptThere sources rows after takes x) "deal:not_kept") keeps
+def checkKeeps (sources : List Source) (keeps : List (PrincipalId × Keep)) (lots after : Strike.State) (gives : List Give) : Result Unit :=
+  each (fun x => require (keptThere sources lots after gives x) "deal:not_kept") keeps
 
 structure Loaded where
   contracts : List Contract
-  /-- What the signers take with everybody they name, and the rows they take from, as they were. -/
-  takes : List Go
-  rows : Rows.State
+  /-- What lies where the deal gives from, as it was. -/
+  lots : Strike.State
 
 def LedgerState.ledgered (s : LedgerState) (d : Deal) : Ledgered :=
   ⟨d.definitions, s.definitions, s.supply, fun r u => (s.marked (.supply r) (.unit u)).isSome⟩
@@ -293,26 +289,51 @@ def readStage (s : LedgerState) (d : Deal) (p : Prepared) : Result Loaded := do
   let contracts ← collect (readContract s.states) (d.asks.zip p.brings)
   let speaks (who : PrincipalId) : Bool := who ∈ d.signers ∨ who ∈ contracts.map (·.id)
   each (checkDefinition s d speaks) d.definitions.zipIdx
-  let takes := d.gos
   let l := s.ledgered d
-  let rows ← loadRows l d.sources s.accounts s.laid takes
-  each (checkTake l d.signers) takes
-  .ok ⟨contracts, takes, rows⟩
+  let lots ← loadSources l d.sources s.accounts d.gives
+  each (checkGiver l d.signers d.sources) d.gives
+  .ok ⟨contracts, lots⟩
 
 /-! ## Stage 4: what the contracts answer -/
 
 def told (c : BatchContext) (d : Deal) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) : Told :=
-  ⟨p.id, p.plan, c.effectiveTimeMs, d, a.contracts, a.rows, a.takes, statements⟩
+  ⟨p.id, p.plan, c.effectiveTimeMs, d, a.contracts, statements⟩
 
 /-- Whose word a freeze or a new asset needs: that of somebody who signs, or of a thing that decides about all that is carried out here. -/
 def decides (d : Deal) (heard : List Heard) (who : PrincipalId) : Bool :=
   who ∈ d.signers ∨ ∃ h ∈ heard, h.contract.id = who ∧ h.said.agrees = .deal
 
+/-- The answers, in the order in which the deal asks. Chronolog's runner asks in the order of the topics' names, so where several say no, the no of the first of those is heard. -/
+def putAll (put : Contract → Result Word) (asked : List Contract) : Result (List Word) := do
+  let _ ← collect put (asked.mergeSort fun x y => decide (lowerHex x.id ≤ lowerHex y.id))
+  collect put asked
+
+theorem collect_of_each {α β : Type} {f : α → Result β} : ∀ {xs : List α}, (∀ x ∈ xs, ∃ y, f x = .ok y) → ∃ ys, collect f xs = .ok ys
+  | [], _ => ⟨[], rfl⟩
+  | x :: xs, each => by
+    obtain ⟨y, one⟩ := each x (List.mem_cons_self ..)
+    obtain ⟨ys, rest⟩ := collect_of_each fun z hz => each z (List.mem_cons_of_mem _ hz)
+    exact ⟨y :: ys, by simp only [collect, one, rest]; rfl⟩
+
+/-- The order says which no is heard and nothing else: all of them answer in this order where they do in that one. -/
+theorem putAll_ok {put : Contract → Result Word} {asked : List Contract} {answers : List Word} :
+    putAll put asked = .ok answers ↔ collect put asked = .ok answers := by
+  simp only [putAll, bind_ok]
+  refine ⟨fun ⟨_, _, h⟩ => h, fun h => ?_⟩
+  have each : ∀ x ∈ asked, ∃ y, put x = .ok y := by
+    intro x hx
+    obtain ⟨i, found⟩ := List.mem_iff_getElem?.mp hx
+    obtain ⟨y, _, ok⟩ := collect_get h found
+    exact ⟨y, ok⟩
+  obtain ⟨sorted, ok⟩ := collect_of_each (xs := asked.mergeSort fun x y => decide (lowerHex x.id ≤ lowerHex y.id))
+    fun x hx => each x (List.mem_mergeSort.mp hx)
+  exact ⟨sorted, ok, h⟩
+
 def askStage (c : BatchContext) (s : LedgerState) (d : Deal) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) :
     Result (List Heard) := do
-  let answers ← collect (putQuestion c.answers (told c d p statements a)) a.contracts
+  let answers ← putAll (putQuestion c.answers (told c d p statements a)) a.contracts
   let agreed := (a.contracts.zip answers).map fun x => (x.1.id, x.2.agrees)
-  let heard ← collect (hearContract ⟨s.ledgered d, p.uses, d.sources, a.rows, agreed⟩) (a.contracts.zip answers).zipIdx
+  let heard ← collect (hearContract ⟨s.ledgered d, p.uses, d.sources, a.lots, agreed⟩) (a.contracts.zip answers).zipIdx
   -- Nobody can use up what somebody else may want to carry out
   require (d.once.at_ ∈ d.signers ∨ ∃ h ∈ heard, h.contract.id = d.once.at_ ∧ h.said.agrees = .deal) "once:not_by_its_account"
   -- To be asked is not to agree: a contract is the issuer of a new asset only where it decides
@@ -321,37 +342,36 @@ def askStage (c : BatchContext) (s : LedgerState) (d : Deal) (p : Prepared) (sta
 
 /-! ## Stage 5: the deal & rules settle -/
 
-/-- The rows it takes from with what is left in each, then those that its takes leave; supplies; and freezes. -/
+/-- All that is given, what is left where it was given from and what arrived; supplies; and freezes. -/
 structure Settled where
   atMs : Nat
-  takes : List Go
-  after : Rows.State
+  gives : List Give
+  after : Strike.State
   supply : List SupplyRecord
   frozen : List (AccountKey × Option Frozen)
 
 def settleStage (c : BatchContext) (s : LedgerState) (e : Entry) (a : Loaded) (heard : List Heard) :
     Result Settled := do
   let d := e.deal
-  let takes := a.takes ++ heard.flatMap (·.takes)
-  let after ← deal c.effectiveTimeMs a.rows (d.wants ++ heard.flatMap (·.wants)) takes
-  checkKeeps d.sources (keptBy heard) a.rows after takes
+  let gives := d.gives ++ heard.flatMap (·.said.gives)
+  let after ← deal a.lots (d.wants ++ heard.flatMap (·.wants)) gives
+  checkKeeps d.sources (keptBy heard) a.lots after gives
   -- The book has settled all that is its own before the rules hear what it came to
-  let supply ← settleSupplies (s.ledgered d) takes
-  checkFrozen s.frozen d e.own a.rows takes (c.effectiveTimeMs / 86400000)
+  let supply ← settleSupplies (s.ledgered d) d.sources gives
+  checkFrozen s.frozen d.sources gives
   let frozen ← collect (settleFreeze s.frozen (s.ledgered d).definitions (decides d heard) c.effectiveTimeMs) e.own.freezes
-  .ok ⟨c.effectiveTimeMs, takes, after, supply, frozen⟩
+  .ok ⟨c.effectiveTimeMs, gives, after, supply, frozen⟩
 
 /-! ## Stage 6: commit -/
 
 /-- The marks a transition leaves. -/
 def marksOf (d : Deal) (id : Digest32) (x : Settled) : List (Topic × Mark × Marked) :=
-  (madeUnits x.takes).map (fun (r, u) => (.supply r, .unit u, ⟨id⟩)) ++
+  (madeUnits d.sources x.gives).map (fun (r, u) => (.supply r, .unit u, ⟨id⟩)) ++
   [(d.once.mark.1, d.once.mark.2, ⟨id⟩)]
 
 def commit (s : LedgerState) (d : Deal) (p : Prepared) (a : Loaded) (x : Settled) : LedgerState :=
   { (marksOf d p.id x).foldl LedgerState.mark s with
-    accounts := settleAccounts s.accounts d.sources a.rows x.takes
-    laid := settleRows x.atMs s.laid d.sources x.takes p.id x.after
+    accounts := settleAccounts s.accounts d.sources a.lots x.gives
     definitions := d.definitions ++ s.definitions
     supply := x.supply ++ s.supply.filter fun r => r.resourceId ∉ x.supply.map (·.resourceId)
     frozen := x.frozen.foldl writeFrozen s.frozen }
@@ -411,7 +431,7 @@ def Outcome.fuel : Outcome → Nat
 
 /-- What a later state or a later time may still make good, of all that is refused before the programs are asked. -/
 def changes : List String :=
-  ["bounds:not_yet", "once:too_far", "row:absent", "supply:unknown_resource", "supply:wrong_asset", "supply:wrong_kind"]
+  ["bounds:not_yet", "once:too_far", "supply:unknown_resource", "supply:wrong_asset", "supply:wrong_kind"]
 /-- Whether a refusal is for good (`refused_for_good`). -/
 def lasts (code : String) (stage : Nat) : Bool := stage ≤ 3 ∧ code ∉ changes
 
@@ -434,7 +454,6 @@ def LedgerState.rowsAt (s : LedgerState) (top : List String → List ByteArray) 
     ← s.timed.mapM fun ((t, odd), x) => row t (half odd) .empty (.uint x.period),
     (← s.timed.mapM fun ((t, odd), x) => x.done.mapM fun (m, by_) => row t (half odd) m.key by_.encode).flatten,
     s.states.map fun ((id, key), v) => (own (Topic.state id).segments ++ [StateTree.bytesStep key], .bytes v),
-    ← s.laid.mapM fun (id, r) => row (.row id) .rows .empty (encodeRow r),
     ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
     ← s.frozen.mapM fun (k, f) => row (frozenTopic k) .frozen .empty (f.encode k)]
 /-- Those under `["tree", ...domainSegments, ...topicSegments, "", ...tableAndKey]`, as the signers of the ledger's domain sign them. -/

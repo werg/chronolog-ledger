@@ -180,7 +180,7 @@ theorem read_passes (goes : Later c s txs t now) {d : Deal} {l : Loaded}
   have r := read_ok h
   have again := h
   simp only [readStage, bind_ok, each_ok] at again
-  obtain ⟨things', hthings', _, defs, rows', hrows, _, _, _⟩ := again
+  obtain ⟨things', hthings', _, defs, _, _, _, _, _⟩ := again
   have named' := things_named hthings'
   unfold readStage
   refine passes_bind (passes_collect fun _ _ => passes_ok) fun things hthings => ?_
@@ -198,26 +198,20 @@ theorem read_passes (goes : Later c s txs t now) {d : Deal} {l : Loaded}
       have stays := definition_in_run goes.run.book there
       have same := List.find?_some stays
       exact fresh y (List.mem_of_find?_eq_some stays) (by simpa using same)
-  refine passes_bind ?_ fun rows _ => ?_
-  · have got := r.rows
-    rw [r.takes] at got
-    simp only [loadRows, bind_ok, each_ok] at got
-    obtain ⟨_, all, _, returns, _⟩ := got
+  refine passes_bind ?_ fun lots _ => ?_
+  · have got := r.lots
+    simp only [loadSources, bind_ok, each_ok] at got
+    obtain ⟨_, all, _, gone, _⟩ := got
     refine passes_bind (passes_collect fun x hx => ?_) fun _ _ => passes_bind (passes_each fun g hg => ?_) fun _ _ => passes_ok
     · obtain ⟨y, hy⟩ := collected all x hx
       cases x with
-      | balance => exact passes_ok
-      | row id =>
-        simp only [loadRow]
-        split
-        · exact passes_ok
-        · exact passes_error (by decide)
+      | account => exact passes_ok
       | supply x =>
-        simp only [loadRow, unmade, bind_ok] at hy ⊢
+        simp only [loadSource, unmade, bind_ok] at hy ⊢
         obtain ⟨_, known, _⟩ := hy
         exact passes_bind (supply_passes goes known) fun _ _ => passes_ok
-    · have back := returns g hg
-      unfold checkReturn at back ⊢
+    · have back := gone g hg
+      unfold checkGone at back ⊢
       split
       · exact passes_ok
       · rename_i eq
@@ -226,11 +220,12 @@ theorem read_passes (goes : Later c s txs t now) {d : Deal} {l : Loaded}
         obtain ⟨_, known, _⟩ := back
         exact passes_bind (supply_passes goes known) fun _ _ => passes_require (.inr (by decide))
   refine passes_bind (passes_each fun g hg => ?_) fun _ _ => passes_ok
-  have leave := r.leave g (r.takes ▸ hg)
-  unfold checkTake at leave ⊢
+  have leave := r.leave g hg
+  unfold checkGiver at leave ⊢
   split
-  · rename_i eq; rw [eq] at leave; exact mint_passes goes leave
+  · rename_i eq; rw [eq] at leave; cases leave
   · rename_i eq; rw [eq] at leave; exact passes_of leave
+  · rename_i eq; rw [eq] at leave; exact mint_passes goes leave
 
 /-- **What is refused for good stays refused.** If a ledger refuses a transition at one of the first three stages and names nothing of what may change
     (`lasts`), then no state it comes to and no later time makes the same transition good. -/

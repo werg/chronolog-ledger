@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest'
-import { decodeBookAnswers, encodeBookQuestions, encodeLedgerCbor, onceId, rowId, sha256, toCbor, toHex, unitAsset, utf8, type BookQuestion, type RowTerms } from '@chronolog-ledger/core'
+import { decodeBookAnswers, encodeBookQuestions, encodeLedgerCbor, onceId, sha256, toCbor, toHex, unitAsset, utf8, type BookQuestion } from '@chronolog-ledger/core'
 import { topic } from '@chronolog-ledger/ledger-program/world'
 import { idOf } from './intent.js'
 import { AccountRules, group, newAccount, noteKey, rules, RULES_KEY } from './account.js'
+import * as terms from './terms.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dave = testSigner('dave'), nobody = sha256(utf8('nobody'))
@@ -12,8 +13,8 @@ it('tells what a ledger holds, by the program every replica runs', () => {
   const A = alice.principalId, B = bob.principalId, C = carol.principalId, ask = <const Q extends readonly BookQuestion[]>(...questions: Q) => l.state.askBook(l.rules, questions)
   const minute = Number(l.now / 60_000n), first = onceId(minute + 5, sha256(utf8('first')).slice(4))
   const once = { kind: 'mark', topic: topic('account', A), mark: { kind: 'once', onceId: first } } as const, unitMade = (unit: Uint8Array) => ({ kind: 'mark', topic: topic('supply', art.resourceId), mark: { kind: 'unit', unit } }) as const
-  const own = rules(group(1, A)), begins = newAccount(account.id, own, { notes: { deed: utf8('a house') } }), made = (amount: bigint, to: Uint8Array) => ({ from: { supply: usd.resourceId }, amount, to, by: A })
-  const t = l.sign({ asks: [begins], once: { id: first, at: A }, definitions: [usd.definition, art.definition], takes: [made(100n, A), made(50n, B), { from: { supply: art.resourceId, unit }, amount: 1n, to: B, by: A }] })
+  const own = rules(group(1, A)), begins = newAccount(account.id, own, { notes: { deed: utf8('a house') } }), made = (amount: bigint, to: Uint8Array) => ({ from: { supply: usd.resourceId, by: A }, amount, to })
+  const t = l.sign({ asks: [begins], once: { id: first, at: A }, definitions: [usd.definition, art.definition], gives: [made(100n, A), made(50n, B), { from: { supply: art.resourceId, unit, by: A }, amount: 1n, to: B }] })
   expect(ask(once, { kind: 'resource', resourceId: usd.resourceId })).toEqual([{ mark: null, known: true }, null])
   const [deeds] = l.submit(t) as [Uint8Array]
 
@@ -25,13 +26,13 @@ it('tells what a ledger holds, by the program every replica runs', () => {
   const said = (account: Uint8Array, rowKey: Uint8Array) => ({ kind: 'state', account, rowKey }) as const, [rulesOfIt, deed, ...none] = ask(said(deeds, RULES_KEY), said(deeds, noteKey('deed')), said(deeds, noteKey('will')), said(A, RULES_KEY))
   expect([l.state.programOf(deeds), AccountRules.decode(rulesOfIt!), deed, none]).toEqual([account.id, own, utf8('a house'), [null, null]])
 
-  // Half of Bob's money, for somebody else within two days, and what is left of it
-  const terms: RowTerms = { by: null, of: art.resourceId, least: 0n, per: 1n, only: { kind: 'layer' }, from: 0n, until: { kind: 'days', number: 2n }, bound: false }, mine = { owner: B, resourceId: usd.resourceId }
-  const laying = l.sign({ takes: [{ from: mine, amount: 25n, to: B, by: B, laid: { terms, form: null } }] }), row = rowId(idOf(laying), 0)
-  l.submit(laying)
-  l.apply({ takes: [{ from: { rowId: row, resourceId: usd.resourceId }, by: B, amount: 5n, to: C }] })
-  expect(ask({ kind: 'row', rowId: row }, { kind: 'row', rowId: nobody }, { kind: 'balance', ...mine }, { kind: 'balance', ...mine, owner: C })).toEqual([{ ...mine, amount: 20n,
-    laid: { form: null, lanes: null, standing: null, terms: { ...terms, only: { kind: 'one', principalId: B }, until: { kind: 'day', number: l.now / 86_400_000n + 2n } } } }, null, 25n, 5n])
+  // Half of Bob's money, set aside for two days: a state like any other, and a balance of its account
+  const held = terms.aside(program('terms').id, terms.said({ owner: B, of: usd.resourceId, amount: 25n, to: B, until: terms.forDays(2) })), mine = { owner: B, resourceId: usd.resourceId }
+  const at = l.now
+  l.apply(terms.setAside(held, B))
+  l.apply(terms.takeAside(held, 5n, { taker: B, to: C, by: { signers: [B] } }))
+  const [kept, noneKept, ...balances] = ask(said(held.at, terms.TERMS_KEY), said(nobody, terms.TERMS_KEY), { kind: 'balance', ...mine, owner: held.at }, { kind: 'balance', ...mine }, { kind: 'balance', ...mine, owner: C })
+  expect([terms.Kept.decode(kept!), noneKept, balances]).toEqual([{ used: { all: 5n, latest: 0n, period: 0n }, terms: held.terms, untilMs: at + 2n * terms.DAY_MS }, null, [20n, 25n, 5n]])
 
   // Once the marks of its time are gone, nobody can tell from the state whether it was carried out
   l.now += 70n * 24n * 60n * 60_000n

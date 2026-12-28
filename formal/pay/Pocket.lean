@@ -78,7 +78,7 @@ def newRight (s : State) (id : ByteArray) (each days : Nat) : CborVal := fields 
   ("of", .bytes s.pay.currency.asset), ("holder", .bytes s.device), ("to", .null), ("mints", .bool false), ("total", .null), ("once", .null),
   ("period", fields [("ms", .uint DAY_MS), ("amount", amountBytes each)]), ("fromMs", .uint 0), ("untilMs", .uint ((s.today + days) * DAY_MS)), ("depth", .uint 0), ("buys", .bool false)])]
 /-- `owed`: it pays for nothing that is asked for whoever gets it, as whatever goes by a right that may not buy. -/
-def give (much : Nat) (to : PrincipalId) (owed : Bool) : CborVal := fields [("row", .uint 0), ("amount", amountBytes much), ("to", (Goes.one to).encode), ("laid", .null), ("owed", .bool owed)]
+def give (much : Nat) (to : PrincipalId) (owed : Bool) : CborVal := fields [("to", (To.account to).encode), ("from", .uint 0), ("owed", .bool owed), ("amount", amountBytes much)]
 /-- On the word of the passkey, its only member. -/
 def acts (gives rights : List CborVal) (ends : List ByteArray) : CborVal :=
   fields [("kind", .text "act"), ("gives", .array gives), ("wants", none_), ("rights", .array rights), ("revokes", byteStrings ends), ("notes", none_), ("word", .null)]
@@ -95,12 +95,12 @@ def purseId (s : State) : Option PrincipalId := (begins s).map fun b => accountI
 /-- What is asked of the account. `first`: it begins here. -/
 def ask (s : State) (at_ : PrincipalId) (first : Option Begins) (pays : List Pays) (input : ByteArray) : Ask :=
   { at_, first, program := s.program, input := some input, fuel := s.work + (first.map (·.input.size)).getD 0 + input.size, pays }
-def entry (s : State) (once : Once) (who : PrincipalId) (sources : List RowSource) (takes : List RowTake) (a : Ask) : Deal :=
-  { logId := s.pay.currency.logId, domainId := s.pay.currency.domainId, validUntilMs := (untilMinute once.id).map (· * 60000), once, signers := [who], sources, takes, asks := [a] }
+def entry (s : State) (once : Once) (who : PrincipalId) (sources : List Source) (gives : List Give) (a : Ask) : Deal :=
+  { logId := s.pay.currency.logId, domainId := s.pay.currency.domainId, validUntilMs := (untilMinute once.id).map (· * 60000), once, signers := [who], sources, gives, asks := [a] }
 
 /-- What the device's own key signs: that so much goes out of the purse, by its right. -/
 def draw (s : State) (once : Digest32) (at_ to : PrincipalId) (input : ByteArray) : Deal :=
-  entry s ⟨s.device, once⟩ s.device [.balance (at_, s.pay.currency.asset)] [] (ask s at_ none [⟨s.pay.currency.asset, some to⟩] input)
+  entry s ⟨s.device, once⟩ s.device [.account (at_, s.pay.currency.asset)] [] (ask s at_ none [⟨s.pay.currency.asset, to⟩] input)
 
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .pay p => if h : p.much < 2^256 then (match s.fits p.much with
@@ -111,8 +111,8 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       -- What it lets this device pay now ends
       let old := (((s.purse.map (·.rights)).getD []).filter (·.here)).map (·.key)
       (written (acts [] [newRight s once each days] old)).map fun input =>
-        entry s ⟨at_, once⟩ s.pay.me.key (if much = 0 then [] else [.balance (s.pay.me.key, s.pay.currency.asset)])
-          (if much = 0 then [] else [⟨0, ⟨much, h⟩, s.pay.me.key, .one at_, none, false⟩]) (ask s at_ (if s.begun then none else some b) [] input)
+        entry s ⟨at_, once⟩ s.pay.me.key (if much = 0 then [] else [.account (s.pay.me.key, s.pay.currency.asset)])
+          (if much = 0 then [] else [⟨.account at_, 0, false, ⟨much, h⟩⟩]) (ask s at_ (if s.begun then none else some b) [] input)
     else none
   | .stop id => (s.right id).bind fun (_, r) => (purseId s).bind fun at_ => (written (acts [] [] [r.key])).map fun input =>
       entry s ⟨at_, once⟩ s.pay.me.key [] [] (ask s at_ none [] input)
@@ -120,8 +120,8 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       let at_ := accountId s.program b.salt b.input
       let all := u.rights.map (·.key)
       (written (acts (if u.has = 0 then [] else [give u.has s.pay.me.key false]) [] all)).map fun input =>
-        entry s ⟨at_, once⟩ s.pay.me.key (if u.has = 0 then [] else [.balance (at_, s.pay.currency.asset)]) []
-          (ask s at_ (if u.begun then none else some b) (if u.has = 0 then [] else [⟨s.pay.currency.asset, some s.pay.me.key⟩]) input)
+        entry s ⟨at_, once⟩ s.pay.me.key (if u.has = 0 then [] else [.account (at_, s.pay.currency.asset)]) []
+          (ask s at_ (if u.begun then none else some b) (if u.has = 0 then [] else [⟨s.pay.currency.asset, s.pay.me.key⟩]) input)
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption
 
 -- ---- What the owner says of it
@@ -247,9 +247,9 @@ theorem device_reaches {s : State} {c : Command} {once : Digest32} {b : Deal} (h
     obtain ⟨_, _, _, _, h⟩ := h
     obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h; exact .inl rfl
 
-/-- **Nothing that the device signs takes from the passkey's own balance**, or from anybody else's: it has no take of its own in it, only what the account's program lets go. -/
+/-- **Nothing that the device signs takes from the passkey's own balance**, or from anybody else's: it has no give of its own in it, only what the account's program lets go. -/
 theorem device_takes_nothing {s : State} {once : Digest32} {at_ to : PrincipalId} {input : ByteArray} :
-    (draw s once at_ to input).takes = [] ∧ (draw s once at_ to input).signers = [s.device] := ⟨rfl, rfl⟩
+    (draw s once at_ to input).gives = [] ∧ (draw s once at_ to input).signers = [s.device] := ⟨rfl, rfl⟩
 
 /-- **There is enough for each payment** that has words, wherever it comes from. -/
 theorem covered {s : State} {me : String} {p : Pay.Payment} {w : Sentence} (h : means s me (.pay p) = some w) :

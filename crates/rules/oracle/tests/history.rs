@@ -31,20 +31,14 @@ fn first() -> Ledger {
 }
 
 #[derive(Clone)]
-struct Pay(Source, u8, u64, Option<Laid>);
+struct Pay(Source, Id, u64);
 fn pay(from: u8, to: u8, amount: u64) -> Option<Pay> {
-    Some(Pay(free(who(from), gold()), to, amount, None))
-}
-fn gift(day: u64) -> Laid {
-    Laid {
-        form: None,
-        lanes: None,
-        terms: Terms { by: None, of: gold(), per: None, from: 0, only: None, bound: false, least: Amount::ZERO, until: Until::Day { day } },
-        standing: None,
-    }
+    Some(Pay(free(who(from), gold()), who(to), amount))
 }
 struct Plan {
     pay: Option<Pay>,
+    /// What a program's account is told to give away: which account, to whom, how much.
+    draw: Option<(Id, u8, u64)>,
     ask: Option<Ask>,
     signer: u8,
     once: Id,
@@ -58,7 +52,7 @@ fn until(minute: u32, id: Id) -> Id {
 }
 impl Plan {
     fn by(signer: u8, once: Id) -> Self {
-        Self { pay: None, ask: None, signer, once, until: None }
+        Self { pay: None, draw: None, ask: None, signer, once, until: None }
     }
 }
 
@@ -72,7 +66,6 @@ fn ask_obedient(at: Option<Id>, salt: u8) -> Ask {
         at: at.unwrap_or_else(|| account_id(&First { salt: [salt; 32], input: says(&answer), program })),
         first: new,
         input,
-        lays: 0,
         pays: vec![],
         reads: vec![],
         fuel: 500,
@@ -82,30 +75,39 @@ fn ask_obedient(at: Option<Id>, salt: u8) -> Ask {
         for_signers: None,
     }
 }
+/// The account at `at` is asked, and says that it gives `n` of the gold it has to `whom`.
+fn ask_to_give(at: Id, whom: Id, n: u64) -> Ask {
+    let answer = Word { gives: vec![give(0, n, to(whom))], keeps: vec![], wants: vec![], agrees: Agrees::No {}, relies: vec![] };
+    Ask { input: Some(says(&answer)), pays: vec![Pays { of: gold(), to: whom }], ..ask_obedient(Some(at), 0) }
+}
 
 #[derive(Clone)]
 struct Entry {
     at_ms: u64,
     payload: Vec<u8>,
+    /// Whether it has a program give something away.
+    draws: bool,
 }
 impl Entry {
     fn of(at_ms: u64, p: Plan) -> Self {
         let by = who(p.signer);
-        let (rows, takes) = p
-            .pay
-            .map(|Pay(from, to, n, laid)| (from, Take { laid, ..take(by, 0, n, Goes::One { id: who(to) }) }))
-            .into_iter()
-            .unzip();
+        let draws = p.draw.is_some();
+        let (mut from, gives): (Vec<Source>, Vec<Give>) = p.pay.map(|Pay(from, whom, n)| (from, give(0, n, to(whom)))).into_iter().unzip();
+        let mut asks: Vec<Ask> = p.ask.into_iter().collect();
+        if let Some((at, whom, n)) = p.draw {
+            from.push(free(at, gold()));
+            asks.push(ask_to_give(at, who(whom), n));
+        }
         let d = Deal {
-            asks: p.ask.into_iter().collect(),
+            asks,
             once: Once { at: by, id: p.once },
-            rows,
-            takes,
+            from,
+            gives,
             valid_until_ms: p.until,
             ..deal(p.signer, 0)
         };
         let payload = pack_deal(d, vec![]);
-        Self { at_ms, payload }
+        Self { at_ms, payload, draws }
     }
     fn on(&self, l: &mut Ledger) -> Ran {
         let fact_id = sha256(&self.payload);
@@ -115,15 +117,13 @@ impl Entry {
 
 const APART: u64 = 480 * 60_000;
 fn history(random: &mut Random, count: usize) -> Vec<Entry> {
-    let own_hash = NOTHING_TOLD;
     let mut begun: Vec<Id> = Vec::new();
-    let mut lying: Vec<(Id, u64)> = Vec::new();
+    let mut filled: Vec<(Id, u64)> = Vec::new();
     (0..count)
         .map(|at| {
             let (from, to, amount) = (random.below(usize::from(PEOPLE - 4)) as u8, random.below(usize::from(PEOPLE)) as u8, 1 + random.below(5_000) as u64);
             let choice = random.below(10);
             let at_ms = 86_400_000 + at as u64 * APART;
-            let day = at_ms / 86_400_000;
             let once = if choice == 8 { until(((at_ms / 60_000) as u32) + 60, random.id()) } else { forever(random.id()) };
             let mut p = Plan::by(from, once);
             if choice == 8 {
@@ -131,22 +131,15 @@ fn history(random: &mut Random, count: usize) -> Vec<Entry> {
             }
             match choice {
                 0..=4 => p.pay = pay(from, to, amount),
-                5 => {
-                    let laid = gift(day + 20);
-                    let row_p = Plan { pay: Some(Pay(free(who(from), gold()), to, amount, Some(laid.clone()))), ..Plan::by(from, p.once) };
-                    let d = Deal {
-                        once: Once { at: who(from), id: row_p.once },
-                        rows: vec![free(who(from), gold())],
-                        takes: vec![Take { laid: Some(laid.clone()), ..take(who(from), 0, amount, Goes::One { id: who(to) }) }],
-                        ..deal(from, 0)
-                    };
-                    lying.push((row_id(&d.tx_id(&own_hash), 0), amount));
-                    p.pay = Some(Pay(free(who(from), gold()), to, amount, Some(laid)));
+                // Money goes to a program's account, and the program lets some of it go again
+                5 if !begun.is_empty() => {
+                    let t = begun[random.below(begun.len())];
+                    filled.push((t, amount));
+                    p.pay = Some(Pay(free(who(from), gold()), t, amount));
                 }
-                6 if !lying.is_empty() => {
-                    let (rid, amt) = lying[random.below(lying.len())];
-                    let take_amt = 1 + random.below(amt as usize) as u64;
-                    p.pay = Some(Pay(Source::Row { id: rid }, to, take_amt, None));
+                6 if !filled.is_empty() => {
+                    let (t, had) = filled[random.below(filled.len())];
+                    p.draw = Some((t, to, 1 + random.below(had as usize) as u64));
                 }
                 7 => {
                     let a = ask_obedient(None, begun.len() as u8 + 1);
@@ -182,7 +175,7 @@ fn what_has_run_out_stays_so() {
 #[test]
 fn whoever_only_spends_succeeds_with_more_as_well() {
     let (mut random, mut l) = (Random(11), first());
-    let (mut paid, mut asked, mut rows) = (0, 0, 0);
+    let (mut paid, mut asked, mut drawn) = (0, 0, 0);
     let account = |n: u8| format!("book/{}", Topic::Account(who(n)).name());
     for entry in history(&mut random, 300) {
         let before = l.clone();
@@ -194,10 +187,10 @@ fn whoever_only_spends_succeeds_with_more_as_well() {
                 // The rules' own topics come first, then the book's
                 "spend" if person => assert_eq!(*turn, 1),
                 "write" => { asked += 1; assert!(!person && *turn > 1); }
-                "spend" => { rows += 1; assert!(*turn > 1); }
                 _ => assert_eq!(*turn, u64::from(name.starts_with("book/"))),
             }
         }
+        drawn += u32::from(entry.draws && alone.code == "accepted");
         let rich = (0..PEOPLE - 4).find(|n| how(*n).is_none()).unwrap();
         for to in (0..PEOPLE).filter(|n| how(*n) == Some("spend")) {
             let mut l = before.clone();
@@ -209,7 +202,7 @@ fn whoever_only_spends_succeeds_with_more_as_well() {
             }
         }
     }
-    assert!(paid > 100 && asked > 20 && rows > 5, "{paid} {asked} {rows}");
+    assert!(paid > 100 && asked > 20 && drawn > 5, "{paid} {asked} {drawn}");
 }
 
 #[test]

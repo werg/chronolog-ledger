@@ -3,7 +3,7 @@ use book::work::{fuel, BYTE, UNIT};
 
 /// An entry by itself: its two messages, and the topic's record.
 const ENTRY: u64 = 150 * UNIT;
-/// Something that is frozen or let go, somebody whose freeze is looked up, and a book that is announced (`Own::rows`).
+/// Something that is frozen or let go, and a book that is announced (`Own::looked_up`).
 const ROW: u64 = 130 * UNIT;
 
 /// What the rules take themselves for an entry of `bytes` that may be shown `shows` bytes of other logs. What the entry lets the book take comes on top.

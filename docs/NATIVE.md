@@ -35,12 +35,12 @@ export const topics = {
 
 **Reading.** No rule of the ledger can list a table, so lists are not the program's to answer. For every batch program a device keeps a local table that follows the state by `changes` (spec 11 §4): it gets each row that differs between two roots and nothing else. A program says once how its rows are filed, for the ledger by owner, by account, by program and by asset. On top of the local table come:
 
-- live queries, `balances`, `rows`, `history`, which tell the page when their result changes, and say of each row whether it is final;
+- live queries, `balances`, `lots`, `history`, which tell the page when their result changes, and say of each row whether it is final;
 - SQL to read, in the same database as the page's other tables, so that "who paid for lunch" is a join of names and payments. The tables are made from the state and can be made again at any time. Nothing is decided by them.
 
 **What `ledger/book/1` and `ledger/rules/1` answer** is in [Spec 05 §5](specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md). Every question takes a list, so that a screen is one call, and is asked on a root that the host chooses: the final one, or the view with this device's own pending writes.
 
-**Lists come as named rows, `ledger/rows/1`.** `changes` gives raw rows, and a client that decodes those depends on the layout again. So the module turns each changed row into a named one: which table, the key's parts, the value decoded, and the labels it is filed under. One of them is *named*: each 32-byte value in the state of a contract or in the terms of a row. It finds everything open that concerns a person, for any contract, also one the module has never seen. It may find too much, and the client reads the terms anyway.
+**Lists come as named rows, `ledger/rows/1`.** `changes` gives raw rows, and a client that decodes those depends on the layout again. So the module turns each changed row into a named one: which table, the key's parts, the value decoded, and the labels it is filed under. One of them is *named*: each 32-byte value in the state of a contract, such as the terms of money set aside. It finds everything open that concerns a person, for any contract, also one the module has never seen. It may find too much, and the client reads the terms anyway.
 
 **Paying** is a command of the topic with one step in between: the Worker makes the intent, runs it on the present state, and shows the person what would change. Only their yes signs it. The key stays in the Worker, and no option of a page skips the question. A page that wants no question for small sums uses an allowance the person has granted, which has a limit the ledger itself keeps.
 

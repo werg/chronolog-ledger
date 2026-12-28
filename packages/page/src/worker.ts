@@ -1,8 +1,8 @@
 import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-import { contentRef, equalBytes, principalId, rulesHash, toHex, type GenesisForm, type LaidRow } from '@chronolog-ledger/core'
-import { idOf, keySigner, Wallet, type AskBelow, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Needs, type Principal, type Signable } from '@chronolog-ledger/kit'
-import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type LedgerPrograms, type RowFilter, type RulesForm, type RulesStand, type SubmitResult, type ContractFilter } from '@chronolog-ledger/runtime/page'
+import { contentRef, equalBytes, principalId, rulesHash, toHex, type GenesisForm } from '@chronolog-ledger/core'
+import { idOf, keySigner, Wallet, type AskBelow, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Needs, type Principal, type Signable, type terms } from '@chronolog-ledger/kit'
+import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type LedgerPrograms, type RulesForm, type RulesStand, type SubmitResult, type ContractFilter } from '@chronolog-ledger/runtime/page'
 
 import type { TransactionAsked } from './asked.js'
 
@@ -20,6 +20,8 @@ export interface LedgerStatus {
   readonly ref: LedgerTerms | null
   /** The program of accounts that several decide about, as this page uses it (`newAccount`). */
   readonly accountProgram: Uint8Array | null
+  /** That of accounts for something set aside (`terms`). */
+  readonly termsProgram: Uint8Array | null
   /** This device's own principal, which its key signs for. */
   readonly me: Principal
   /** What this device stopped at (`LedgerSession.stopped`): what came after it isn't counted here yet. Null: nothing. */
@@ -48,9 +50,8 @@ export interface LedgerCalls {
   contracts(filter?: ContractFilter): Promise<Map<string, string>>
   /** What stands in the state of an account's program, or under an empty key which program it has. */
   state(at: Uint8Array, key: Uint8Array): Promise<Uint8Array | null>
-  /** What people set aside, hold for somebody or offer, by id (hex): whose it is, whom it names, and of which asset. */
-  rows(filter?: RowFilter): Promise<Map<string, LaidRow>>
-  row(id: string): Promise<LaidRow | null>
+  /** What people set aside, hold for somebody or offer, that names `named`: as its owner, as one who may take it, or as where it goes. By default all of it. */
+  lots(named?: Uint8Array): Promise<terms.Lot[]>
   /** What a contract needs that is asked this, as it says itself: `LedgerClient.propose` draws a plan up with it. */
   needs(below: AskBelow): Promise<Needs>
   /** Keep a contract's program here, for a plan that is the first to ask it. The log gets it with the entry. Its name is what plans ask it by. */
@@ -79,7 +80,7 @@ export interface LedgerCalls {
 export type { AskingMore } from './asking.js'
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
-const ACCESS = { status: 'read', assets: 'read', balances: 'read', contracts: 'read', state: 'read', rows: 'read', row: 'read', fact: 'read', dispute: 'read', rules: 'read',
+const ACCESS = { status: 'read', assets: 'read', balances: 'read', contracts: 'read', state: 'read', lots: 'read', fact: 'read', dispute: 'read', rules: 'read',
   needs: 'read', bring: 'write', propose: 'write', approve: 'write', consider: 'write', sign: 'write', asking: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
 /** Proposals nobody answered; the oldest go first. */
 const WAITING = 32
@@ -109,7 +110,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
     const calls: LedgerCalls = {
       async status() {
         const refusal = await ledger.refusal()
-        return { refusal, ref: refusal === null ? await ledger.terms() : null, me, accountProgram: ledger.accountProgram, stopped: ledger.stopped }
+        return { refusal, ref: refusal === null ? await ledger.terms() : null, me, accountProgram: ledger.accountProgram, termsProgram: ledger.termsProgram, stopped: ledger.stopped }
       },
       async setUp(programs, genesis = {}, config = {}) {
         if (ledger.binding) throw refused('LEDGER_EXISTS', 'This page has a ledger already')
@@ -120,8 +121,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       balances: who => ledger.balances(who),
       contracts: filter => ledger.contracts(filter),
       state: (at, key) => ledger.state(at, key),
-      rows: filter => ledger.rows(filter),
-      row: id => ledger.row(id),
+      lots: named => ledger.lots(named),
       needs: below => ledger.needs(below),
       async bring(program) { await ledger.putContent(program); return contentRef(program) },
       propose: async (drawn, accounts) => { const mine = structuredClone(drawn); return wait({ deal: mine.deal, own: mine.own }, mine, accounts) },
@@ -146,7 +146,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       async asking(id, who, more) {
         const waits = waiting.get(id)
         if (!waits) throw refused('LEDGER_PROPOSAL_UNKNOWN', 'This proposal was answered already or is too old')
-        return await askingFor(app, ledger, waits.what, who, more)
+        return await askingFor(ledger, waits.what, who, more)
       },
       async decline(id) { waiting.delete(id) },
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null, lasts: ledger.lasts(factId) } },

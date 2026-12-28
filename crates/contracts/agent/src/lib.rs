@@ -1,5 +1,5 @@
 //! A purse that somebody else spends from, within limits that its owner set (Spec 22). `runway` has the proved arithmetic.
-use contract::{choice, decode, record, statement_type, yes, Agrees, Amount, Goes, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
+use contract::{choice, decode, record, statement_type, yes, Agrees, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use runway::{amended, check_compute_spend, check_economic_spend, epoch_of, kill_switch_payout, Constitution, Usage};
 
 const NOT_ALLOWED: No = No(3);
@@ -176,7 +176,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let next = check_economic_spend(&s.constitution_values(), &s.usage(), s.held.low(), s.encumbered.low(), q.at_ms, amount.low()).ok_or(OVER_LIMIT)?;
             s.apply_usage(next);
             s.leaves(amount.low())?;
-            said.spends(row, amount.low(), Goes::One { id: to });
+            said.spends(row, amount.low(), To::Account { owner: to });
             state.set(AGENT_KEY, &s)?;
         }
         Wish::RefillCompute { amount, provider } => {
@@ -188,7 +188,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let next = check_compute_spend(&s.constitution_values(), &s.usage(), s.held.low(), s.encumbered.low(), q.at_ms, amount.low()).ok_or(OVER_LIMIT)?;
             s.apply_usage(next);
             s.leaves(amount.low())?;
-            said.spends(row, amount.low(), Goes::One { id: provider });
+            said.spends(row, amount.low(), To::Account { owner: provider });
             state.set(AGENT_KEY, &s)?;
         }
         Wish::PostSubtask { budget, worker, number, verifier, deadline_ms } => {
@@ -217,7 +217,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             s.encumbered = Amount::from_u128(next_encumbered);
             s.leaves(task.budget.low())?;
             // The worker's pay: anybody who has the verdict can carry it there
-            said.pays_out(row, task.budget.low(), Goes::One { id: task.worker });
+            said.pays_out(row, task.budget.low(), To::Account { owner: task.worker });
             state.drop(&key);
             state.set(AGENT_KEY, &s)?;
         }
@@ -253,7 +253,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             s.frozen = true;
             said.agrees = Agrees::Deal {};
             if payout > 0 {
-                said.spends(q.mine(&mine.me, &s.asset)?, payout, Goes::One { id: to });
+                said.spends(q.mine(&mine.me, &s.asset)?, payout, To::Account { owner: to });
             }
             state.set(AGENT_KEY, &s)?;
         }

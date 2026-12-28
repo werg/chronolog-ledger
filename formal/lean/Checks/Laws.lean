@@ -3,7 +3,7 @@ import Checks.Trees
 /-!
 # The ledger's laws, applied (`rules` + `book` + `contracts`, Spec 11 §2)
 
-A small ledger and four transactions, one after the other: Alice pays Bob and the gate, lays a row and begins the gate, an
+A small ledger and four transactions, one after the other: Alice pays Bob and the gate and begins the gate, an
 account with a program; more of the coin is made; the gate pays Bob and makes him a ticket; Bob defines an asset of his own with a signed statement
 and destroys 3 coins. Every main theorem is applied to an example meeting all its hypotheses.
 -/
@@ -32,8 +32,8 @@ theorem works {α : Type} [Inhabited α] {x : Result α} (h : Works x) : x = .ok
   | ok a => rfl
   | error => cases h
 
-deriving instance DecidableEq for Gives, Keep, Word, Contract
-deriving instance DecidableEq for Dest, Go, Heard
+deriving instance DecidableEq for Keep, Word, Contract
+deriving instance DecidableEq for Heard
 deriving instance Inhabited for LedgerState, Prepared, Loaded, Settled, Accepted
 def accepted (o : Outcome) : Option Accepted := match o with
   | .accepted a => some a
@@ -72,23 +72,17 @@ theorem known_listed {s : LedgerState} {y : SupplyOf} (h : s.known y) : y ∈ th
 abbrev OneName (xs : List SupplyOf) : Prop := ∀ x ∈ xs, ∀ y ∈ xs, assetOf x.what = assetOf y.what → x = y
 theorem OneName.apart {s : LedgerState} (h : OneName (things s)) : Apart s := fun x y hx hy => h x (known_listed hx) y (known_listed hy)
 
-def destroyed (a : Accepted) : List SupplyOf := a.settled.takes.filterMap fun t => match t.to_ with
+def destroyed (a : Accepted) : List SupplyOf := a.settled.gives.filterMap fun g => match g.to_ with
   | .supply x => some x
-  | .one _ => none
+  | .account _ => none
 
-abbrev Clear (s : LedgerState) (a : Accepted) : Prop :=
-  (((List.range maxAllLaid).map (candidateRowId a.prepared.id)).Nodup ∧ ∀ i < maxAllLaid, candidateRowId a.prepared.id i ∉ s.laid.map Prod.fst) ∧ OneName (things a.next ++ destroyed a)
+abbrev Clear (a : Accepted) : Prop := OneName (things a.next ++ destroyed a)
 
-theorem nodup_range {α : Type} {f : Nat → α} {n : Nat} (h : ((List.range n).map f).Nodup) {i j : Nat} (hi : i < n) (hj : j < n) (e : f i = f j) : i = j := by
-  have at_ : ∀ {k}, k < n → ((List.range n).map f)[k]? = some (f k) := fun hk => by simp [hk]
-  exact (h.getElem?_inj (by simpa using hi)).mp ((at_ hi).trans (e ▸ (at_ hj).symm))
-
-theorem Clear.apart {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Clear s a) : NoCollision s tx a := by
-  obtain ⟨⟨new, rows⟩, assets⟩ := h
-  refine ⟨⟨fun i j hi hj e => nodup_range new hi hj e, rows⟩, fun x y hx hy => ?_⟩
-  have mem : ∀ z, (a.next.known z ∨ ∃ t ∈ a.settled.takes, t.to_ = .supply z) → z ∈ things a.next ++ destroyed a := fun z hz =>
-    List.mem_append.mpr (hz.imp known_listed fun ⟨t, ht, e⟩ => List.mem_filterMap.mpr ⟨t, ht, by rw [e]⟩)
-  exact assets x (mem x hx) y (mem y hy)
+theorem Clear.apart {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Clear a) : NoCollision s tx a := by
+  refine ⟨fun x y hx hy => ?_⟩
+  have mem : ∀ z, (a.next.known z ∨ ∃ g ∈ a.settled.gives, g.to_ = .supply z) → z ∈ things a.next ++ destroyed a := fun z hz =>
+    List.mem_append.mpr (hz.imp known_listed fun ⟨g, hg, e⟩ => List.mem_filterMap.mpr ⟨g, hg, by rw [e]⟩)
+  exact h x (mem x hx) y (mem y hy)
 
 abbrev Script := List (BatchContext × Entry)
 def steps : LedgerState → Script → List Step
@@ -102,7 +96,7 @@ def after_ : LedgerState → Script → LedgerState
 
 def Plays : LedgerState → Script → Prop
   | _, [] => True
-  | s, (c, e) :: rest => Goes c s e ∧ Clear s (ran c s e) ∧ Plays (ran c s e).next rest
+  | s, (c, e) :: rest => Goes c s e ∧ Clear (ran c s e) ∧ Plays (ran c s e).next rest
 instance decidePlays : (s : LedgerState) → (xs : Script) → Decidable (Plays s xs)
   | _, [] => isTrue trivial
   | s, (c, e) :: rest => have := decidePlays (ran c s e).next rest; inferInstanceAs (Decidable (_ ∧ _ ∧ _))
@@ -132,9 +126,9 @@ def answers : Answers := fun program _ question mine =>
     bytesAt "input" (← asks.find? fun x => bytesAt "at" x == bytesAt "me" m)
   told.elim (.error "program:other") .ok
 
-def givesOf (x : Gives) : CborVal := fields [("row", .uint x.row), ("amount", amountBytes x.amount.val), ("to", x.to_.encode), ("laid", nullable Laying.encode x.laid), ("owed", .bool x.owed)]
-def yes (gives : List Gives) : ByteArray := done <| encodeLedgerCbor <|
-  fields [("gives", .array (gives.map givesOf)), ("keeps", .array []), ("wants", .array []), ("agrees", fields [("kind", .text "no")]), ("relies", .array [])]
+def yes (gives : List Give) (keeps : List Keep := []) : ByteArray := done <| encodeLedgerCbor <|
+  fields [("gives", .array (gives.map Give.encode)), ("keeps", .array (keeps.map fun k => fields [("of", .bytes k.of_), ("amount", amountBytes k.amount.val)])),
+    ("wants", .array []), ("agrees", fields [("kind", .text "no")]), ("relies", .array [])]
 
 def asset (name : String) (fungible : Bool) (issuer : PrincipalId) (by_ : MintedBy) (most : Option U256) : ResourceDescriptor := {
   fungible, originLogId := place, originDomainId := "ledger", issuerPrincipalId := issuer, salt := named name, displayDecimals := 0, mintedBy := by_,
@@ -165,14 +159,10 @@ def context (atMs : Nat) : BatchContext := {
 /-- The same where one contract is asked. -/
 def asking (atMs : Nat) : BatchContext := { context atMs with needs := [[]] }
 
-/-- Alice pays Bob and the gate, lays a row that Bob may let go until day 1000, and begins the gate. -/
+/-- Alice pays Bob and the gate, and begins the gate. -/
 def pays : Entry := signedEntry "alice" { dealOf "alice" "pays" with
-  sources := [.balance (whoIs "alice", coin.resourceId)]
-  takes := [
-    { row := 0, amount := many 30, by_ := whoIs "alice", to_ := .one (whoIs "bob"), laid := none, owed := false },
-    { row := 0, amount := many 10, by_ := whoIs "alice", to_ := .one gate, laid := none, owed := false },
-    { row := 0, amount := many 5, by_ := whoIs "alice", to_ := .one (whoIs "alice"),
-      laid := some ⟨{ by_ := some (placeOf (whoIs "bob")), pay := assetOf coin.resourceId, least := 0, per := 0, until_ := 1000 }, none, none, none⟩, owed := false }]
+  sources := [.account (whoIs "alice", coin.resourceId)]
+  gives := [⟨.account (whoIs "bob"), 0, false, many 30⟩, ⟨.account gate, 0, false, many 10⟩]
   asks := [{ at_ := gate, first := some gateBegins, program := programName obeys, input := some (yes []), fuel := 50 }] }
 def paysIn := asking 1000
 
@@ -180,16 +170,16 @@ def paysIn := asking 1000
 def makes : Entry := signedEntry "alice" { dealOf "alice" "makes" with
   once := ⟨whoIs "alice", until_ 10 "makes"⟩, validUntilMs := some 600000
   sources := [.supply ⟨coin.resourceId, none⟩]
-  takes := [{ row := 0, amount := many 12, by_ := assetPrincipal coin.resourceId, to_ := .one gate, laid := none, owed := false }] }
+  gives := [⟨.account gate, 0, false, many 12⟩] }
 def makesIn := context 2000
 
-/-- Bob asks the gate, which gives him some of what it has and makes him a ticket. -/
+/-- Bob asks the gate, which gives him some of what it has, keeps a coin and makes him a ticket. -/
 def seat : SupplyOf := ⟨ticket.resourceId, some (named "seat 2")⟩
 def draws : Entry := signedEntry "bob" { dealOf "bob" "draws" with
-  sources := [.balance (gate, coin.resourceId), .supply seat]
+  sources := [.account (gate, coin.resourceId), .supply seat]
   asks := [{ at_ := gate, program := programName obeys, fuel := 50
-             input := some <| yes [⟨0, many 5, .one (whoIs "bob"), none, false⟩, ⟨1, many 1, .one (whoIs "bob"), none, false⟩]
-             pays := [⟨coin.resourceId, some (whoIs "bob")⟩, ⟨seat.what, some (whoIs "bob")⟩] }] }
+             input := some <| yes [⟨.account (whoIs "bob"), 0, false, many 5⟩, ⟨.account (whoIs "bob"), 1, false, many 1⟩] [⟨coin.resourceId, many 1⟩]
+             pays := [⟨coin.resourceId, whoIs "bob"⟩, ⟨seat.what, whoIs "bob"⟩] }] }
 def drawsIn := asking 3000
 
 /-- Bob relies on what Carol said, defines an asset of his own with 6 of it, and destroys 3 coins. -/
@@ -197,9 +187,8 @@ def pebble := asset "pebble" true (whoIs "bob") .nobody none
 def told_ : StatementCore := { logId := place, domainId := "ledger", typeId := named "price", signers := [whoIs "carol"], payload := number_ 7 }
 def toldAs : Digest32 := done (statementDigest told_)
 def brings : Entry := signedEntry "bob" { dealOf "bob" "brings" with
-  sources := [.balance (whoIs "bob", coin.resourceId), .supply ⟨pebble.resourceId, none⟩]
-  takes := [{ row := 0, amount := many 3, by_ := whoIs "bob", to_ := .supply ⟨coin.resourceId, none⟩, laid := none, owed := false },
-    { row := 1, amount := many 6, by_ := assetPrincipal pebble.resourceId, to_ := .one (whoIs "bob"), laid := none, owed := false }]
+  sources := [.account (whoIs "bob", coin.resourceId), .supply ⟨pebble.resourceId, none⟩]
+  gives := [⟨.supply ⟨coin.resourceId, none⟩, 0, false, many 3⟩, ⟨.account (whoIs "bob"), 1, false, many 6⟩]
   definitions := [pebble], statements := [toldAs]
   asks := [{ at_ := gate, program := programName obeys, fuel := 50, input := some (yes []) }] }
 def bringsIn : BatchContext := { asking 4000 with statements := [⟨told_, [signed (whoIs "carol") toldAs]⟩] }
@@ -296,28 +285,23 @@ applies balance_falls_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (w : Whol
   (less : balanceOf (did 2).next.accounts fromGate < balanceOf (at_ 2).accounts fromGate) => balance_falls_by_leave (carried (ran_ok h)) (goodAt w p) less
 applies accounts_exact by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) => accounts_exact (carried (ran_ok h)) (goodAt w p) fromGate
 
-def knows (i : Nat) : Review.Look := fun id => ((at_ i).laid.lookup id).map fun r => (principalOf r.owner, resourceOf r.what)
-theorem knows_well (i : Nat) : Review.Honest (knows i) (at_ i).laid := by
-  intro id k h r hr
-  simp only [knows, show (at_ i).laid.lookup id = some r from hr, Option.map_some, Option.some.injEq] at h
-  exact h.symm
-def signed_ (i : Nat) (e : Entry) : List Review.Line := (Review.lines (knows i) e.deal.sources (e.deal.gos)).getD []
-def answered (i : Nat) (e : Entry) : List Review.Line := (Review.lines (knows i) e.deal.sources ((did i).heard.flatMap (·.takes))).getD []
-#guard 0 < Review.leaves fromAlice (signed_ 0 pays)
+def signed_ (e : Entry) : List Review.Line := (Review.lines e.deal.sources e.deal.gives).getD []
+def answered (i : Nat) (e : Entry) : List Review.Line := (Review.lines e.deal.sources ((did i).heard.flatMap (·.said.gives))).getD []
+#guard 0 < Review.leaves fromAlice (signed_ pays)
 #guard 0 < Review.leaves fromGate (answered 2 draws)
 applies Review.no_more_leaves by fun (h : Goes paysIn (at_ 0) pays) (w : Whole_) (p : Plays first (script.take 0))
-  (l : Review.lines (knows 0) pays.deal.sources pays.deal.gos = some (signed_ 0 pays)) (k : whoIs "alice" ∉ (did 0).loaded.contracts.map (·.id)) =>
-  Review.no_more_leaves (carried (ran_ok h)) (goodAt w p) (knows_well 0) l k coin.resourceId
+  (l : Review.lines pays.deal.sources pays.deal.gives = some (signed_ pays)) (k : whoIs "alice" ∉ (did 0).loaded.contracts.map (·.id)) =>
+  Review.no_more_leaves (carried (ran_ok h)) (goodAt w p) l k coin.resourceId
 applies Review.just_what_was_shown by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2))
-  (l : Review.lines (knows 2) draws.deal.sources draws.deal.gos = some (signed_ 2 draws))
-  (m : Review.lines (knows 2) draws.deal.sources ((did 2).heard.flatMap (·.takes)) = some (answered 2 draws)) =>
-  Review.just_what_was_shown (carried (ran_ok h)) (goodAt w p) (knows_well 2) l m fromGate
+  (l : Review.lines draws.deal.sources draws.deal.gives = some (signed_ draws))
+  (m : Review.lines draws.deal.sources ((did 2).heard.flatMap (·.said.gives)) = some (answered 2 draws)) =>
+  Review.just_what_was_shown (carried (ran_ok h)) (goodAt w p) l m fromGate
 
-def approved (i : Nat) (e : Entry) : Window.Yes := ⟨(did i).prepared.id, e.deal, (did i).prepared.ownDigest, knows i, signed_ i e⟩
+def approved (i : Nat) (e : Entry) : Window.Yes := ⟨(did i).prepared.id, e.deal, (did i).prepared.ownDigest, signed_ e⟩
 def alices : List Window.Yes := [approved 0 pays, approved 1 makes]
 def played : List Step := steps first script
 abbrev Kept (who : PrincipalId) (yes : List Window.Yes) (txs : List Step) : Prop :=
-  (∀ v ∈ yes, Works (txId v.deal v.own) ∧ done (txId v.deal v.own) = v.id ∧ Review.lines v.look v.deal.sources v.deal.gos = some v.lines) ∧
+  (∀ v ∈ yes, Works (txId v.deal v.own) ∧ done (txId v.deal v.own) = v.id ∧ Review.lines v.deal.sources v.deal.gives = some v.lines) ∧
   (∀ x ∈ txs, agreedBy x.context x.tx.signatures (sigPayload x.tx.deal.logId x.tx.deal.domainId x.did.prepared.id) who →
     ∃ v ∈ yes, v.id = x.did.prepared.id) ∧
   (∀ x ∈ txs, ∀ v ∈ yes, v.id = x.did.prepared.id → v.deal = x.tx.deal) ∧ ∀ x ∈ txs, who ∉ x.did.loaded.contracts.map (·.id)
@@ -328,20 +312,20 @@ theorem Kept.only {who : PrincipalId} {yes : List Window.Yes} {txs : List Step} 
 applies Window.never_more_than_shown by fun (h : Whole_) (t : ∀ x ∈ first.timed, x.2.period ≤ 0 / 60000 / oncePeriod + 1) (f : Forward 0 played) (k : Kept (whoIs "alice") alices played) =>
   Window.never_more_than_shown coin.resourceId h.2.2.run.book (sound_ h.1 h.2.1) (timely_ t) f k.only
 
-def dealt : List Rows.Row := (did 2).loaded.rows
-def nothingTaken : Go := ⟨9, many 0, .empty, .one .empty, none, false, none, 0⟩
-def takeOf (i n : Nat) : Go := (did i).settled.takes.getD n nothingTaken
-applies deal_is_ok by fun h : Works (deal 3000 dealt [] (did 2).settled.takes) => deal_is_ok (works h)
+def lots : Strike.State := (did 2).loaded.lots
+def nothingGiven : Give := ⟨.account .empty, 9, false, many 0⟩
+def giveOf (i n : Nat) : Give := (did i).settled.gives.getD n nothingGiven
+applies deal_is_ok by fun h : Works (deal lots [] (did 2).settled.gives) => deal_is_ok (works h)
 applies state_conservation by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) => state_conservation (goodAt w p) (carried_deals (carried (ran_ok h))) (only (assetOf coin.resourceId))
-applies account_by_owner by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 0 ∈ (did 2).settled.takes) (f : draws.deal.sources[(takeOf 2 0).row]? = some (.balance fromGate)) =>
-  account_by_owner (carried (ran_ok h)) t f
-applies Review.nothing_hidden by fun (l : Review.lines (knows 2) draws.deal.sources (did 2).settled.takes = some (signed_ 2 draws ++ answered 2 draws)) (t : takeOf 2 0 ∈ (did 2).settled.takes)
-  (f : draws.deal.sources[(takeOf 2 0).row]? = some (.balance fromGate)) (n : (takeOf 2 0).to_ ≠ .one fromGate.1) =>
-  Review.nothing_hidden (tx := draws.toBookTx (did 2).prepared.ownDigest) l t f n
-applies takes_by_leave by fun (h : Goes paysIn (at_ 0) pays) (t : takeOf 0 2 ∈ (did 0).settled.takes) (n : (takeOf 0 2).mints = none) => takes_by_leave (carried (ran_ok h)) t n
-applies takes_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 0 ∈ (did 2).settled.takes) (n : (takeOf 2 0).mints = none) => takes_by_leave (carried (ran_ok h)) t n
-applies made_by_leave by fun (h : Goes makesIn (at_ 1) makes) (t : takeOf 1 0 ∈ (did 1).settled.takes) (n : (takeOf 1 0).mints = some ⟨coin.resourceId, none⟩) => made_by_leave (carried (ran_ok h)) t n
-applies made_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 1 ∈ (did 2).settled.takes) (n : (takeOf 2 1).mints = some seat) => made_by_leave (carried (ran_ok h)) t n
+applies gives_by_leave by fun (h : Goes paysIn (at_ 0) pays) (g : giveOf 0 1 ∈ (did 0).settled.gives) (f : pays.deal.sources[(giveOf 0 1).from_]? = some (.account fromAlice)) =>
+  gives_by_leave (carried (ran_ok h)) g f
+applies gives_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (g : giveOf 2 0 ∈ (did 2).settled.gives) (f : draws.deal.sources[(giveOf 2 0).from_]? = some (.account fromGate)) =>
+  gives_by_leave (carried (ran_ok h)) g f
+applies Review.nothing_hidden by fun (l : Review.lines draws.deal.sources (did 2).settled.gives = some (signed_ draws ++ answered 2 draws)) (g : giveOf 2 0 ∈ (did 2).settled.gives)
+  (f : draws.deal.sources[(giveOf 2 0).from_]? = some (.account fromGate)) (n : (giveOf 2 0).to_ ≠ .account fromGate.1) =>
+  Review.nothing_hidden (tx := draws.toBookTx (did 2).prepared.ownDigest) l g f n
+applies made_by_leave by fun (h : Goes makesIn (at_ 1) makes) (g : giveOf 1 0 ∈ (did 1).settled.gives) (f : makes.deal.sources[(giveOf 1 0).from_]? = some (.supply ⟨coin.resourceId, none⟩)) => made_by_leave (carried (ran_ok h)) g f
+applies made_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (g : giveOf 2 1 ∈ (did 2).settled.gives) (f : draws.deal.sources[(giveOf 2 1).from_]? = some (.supply seat)) => made_by_leave (carried (ran_ok h)) g f
 applies issuer_decides_supply by fun (h : Goes makesIn (at_ 1) makes) (m : ((at_ 1).supplyRecord coin.resourceId).totalMinted < ((did 1).next.supplyRecord coin.resourceId).totalMinted) =>
   issuer_decides_supply (carried (ran_ok h)) m
 applies supply_moved by fun (h : Goes bringsIn (at_ 3) brings) (w : Whole_) (p : Plays first (script.take 3)) (m : (did 3).next.supplyRecord coin.resourceId ≠ (at_ 3).supplyRecord coin.resourceId) =>
@@ -353,11 +337,10 @@ applies kept_is_there by fun h : Goes drawsIn (at_ 2) draws => And.intro trivial
 applies issuer_decides_its_definition by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.deal.definitions) => issuer_decides_its_definition (ran_ok h) pebble d
 applies defined_by_leave by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.deal.definitions) => defined_by_leave (carried (ran_ok h)) d
 
-def nobodyHeard : Heard := ⟨⟨.empty, { at_ := .empty, program := .empty, input := none, fuel := 0 }, [], none⟩, ⟨[], [], [], .no, []⟩, []⟩
+def nobodyHeard : Heard := ⟨⟨.empty, { at_ := .empty, program := .empty, input := none, fuel := 0 }, [], none⟩, ⟨[], [], [], .no, []⟩⟩
 def heard_ (i : Nat) : Heard := (did i).heard.getD 0 nobodyHeard
-instance (x : Gives) (g : Go) : Decidable (x.gives g) := inferInstanceAs (Decidable (_ ∧ _))
 applies answered_by_its_program by fun (h : Goes drawsIn (at_ 2) draws) (x : heard_ 2 ∈ (did 2).heard) => answered_by_its_program (carried (ran_ok h)) x
-#guard (did 0).heard.length == 1 && last.laid.length == 1
+#guard (did 0).heard.length == 1 && (keptBy (did 2).heard).length == 1
 
 /-! ## The book by itself, and `rules_only_refuse` -/
 
@@ -399,7 +382,7 @@ def warm : LedgerState := done (genesisState noted)
 def freezes : Entry := signedEntry "alice" (dealOf "alice" "freezes") { freezes := [⟨whoIs "bob", ⟨note.resourceId, none⟩, true, named "why"⟩] }
 def cold : LedgerState := (ran (context 1000) warm freezes).next
 def takesOwn (to_ : PrincipalId) : Entry := signedEntry "bob" { dealOf "bob" "moves" with
-  sources := [.balance ofBob], takes := [{ row := 0, amount := many 4, by_ := whoIs "bob", to_ := .one to_, laid := none, owed := false }] }
+  sources := [.account ofBob], gives := [⟨.account to_, 0, false, many 4⟩] }
 #guard (transition (context 2000) warm (takesOwn (whoIs "carol"))).code == "accepted"
 #guard (transition (context 2000) cold (takesOwn (whoIs "carol"))).code == "asset:frozen"
 #guard (transition (context 2000) warm (signedEntry "bob" { freezes.deal with signers := [whoIs "bob"], once := (dealOf "bob" "tries").once } freezes.own)).code == "freeze:not_allowed"
@@ -408,12 +391,10 @@ theorem ran_cold (h : Works (genesisState noted)) (n : OneName (things warm)) (p
 def movedBy : Accepted := ran (context 2000) cold (takesOwn (whoIs "bob"))
 applies frozen_keeps by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (w : Works (genesisState noted)) (n : OneName (things warm)) (p : Plays warm [(context 1000, freezes)])
   (can : canFreeze ofBob.2 = true) (is : (look cold.frozen ofBob).isSome = true) => frozen_keeps (ran_ok h) (ran_cold w n p) can is
-def itsTake : Go := movedBy.settled.takes.headD nothingTaken
-def itsRow : Rows.Row := movedBy.loaded.rows.headD (Rows.plain 0 0 0)
-applies frozen_stays by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (t : itsTake ∈ movedBy.settled.takes)
-  (f : (takesOwn (whoIs "bob")).deal.sources[itsTake.row]? = some (.balance ofBob)) (r : movedBy.loaded.rows[itsTake.row]? = some itsRow)
-  (can : canFreeze (holderOf itsRow).2 = true) (is : (look cold.frozen (holderOf itsRow)).isSome = true) (loose : ¬isBound (2000 / 86400000) itsRow) =>
-  frozen_stays (ran_ok h) t f rfl r can is loose
+def itsGive : Give := movedBy.settled.gives.headD nothingGiven
+applies frozen_stays by fun (h : Goes (context 2000) cold (takesOwn (whoIs "bob"))) (g : itsGive ∈ movedBy.settled.gives)
+  (f : (takesOwn (whoIs "bob")).deal.sources[itsGive.from_]? = some (.account ofBob))
+  (can : canFreeze ofBob.2 = true) (is : (look cold.frozen ofBob).isSome = true) => frozen_stays (ran_ok h) g f can is
 applies frozen_by_freezer by fun (h : Goes (context 1000) warm freezes) (new : look (ran (context 1000) warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_by_freezer (ran_ok h) new
 applies frozen_is_marked by fun (h : Goes (context 1000) warm freezes) (new : look (ran (context 1000) warm freezes).next.frozen ofBob ≠ look warm.frozen ofBob) => frozen_is_marked (ran_ok h) new
 applies canFreeze_marked by fun h : (named "x").size = 32 => canFreeze_marked (named "x") true h

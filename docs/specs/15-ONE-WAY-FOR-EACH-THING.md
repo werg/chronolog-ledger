@@ -30,7 +30,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 - *It is an add* under a random name, so no two of them conflict. The row says which entry wrote it, and name and entry together never come back (`jobReference`).
 - *Whoever causes it pays for the row,* and its size has a limit.
 - *Twice outside:* a service that stops between paying and saying "done" finds the job again. So it hands that reference on to whatever it calls, or looks there first. No ledger can take that off its hands.
-- *Where money hangs on it,* that is a row with conditions ([17-LAWS.md](17-LAWS.md) §2), laid by the same entry (`hold`): the service takes what it cost when it is done, and if it does nothing until a day, the owner has it back. No money lies with the list. "Done" is only the service's word.
+- *Where money hangs on it,* that is money set aside under `terms` ([17-LAWS.md](17-LAWS.md) §2), put there by the same entry (`hold`): the service takes what it cost when it is done, and if it does nothing until a day, the owner has it back. No money lies with the list. "Done" is only the service's word.
 
 ## 2. Nothing happens twice
 
@@ -38,7 +38,7 @@ Three things can come twice, and each has one guard.
 
 | What must not come twice | Guard | Where |
 |---|---|---|
-| Something is used up | A row that was laid is gone once nothing is left in it. Its id comes from a transaction's hash and never comes back | its own topic |
+| Something is used up | Money set aside is gone once nothing is left in it, and its program begins no account twice | its own topic |
 | A signature is used | **Its entry.** A log counts an entry once | the log |
 | An intention is carried out | **`once: { at, id }`** in every transaction: an id, and the account where its mark lies. The id says how long it can be tried | the topic of `at` |
 
@@ -103,7 +103,6 @@ The ledger's rules depend on neither. Batches of an agreed order keep their cert
 | `account/<id>` | balances, what has been carried out; of persons and contracts alike |
 | `state/<id>` | a contract: its program, its state |
 | `asset/<id>`, `frozen/<id>`, `supply/<id>` | definition; whether one holder is frozen in it; what circulates |
-| `row/<id>` | a row that was laid |
 
 All but `frozen/<id>` lie below `book` ([05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). Programs are content of the log.
 

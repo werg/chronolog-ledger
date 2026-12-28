@@ -34,7 +34,7 @@ class Below {
 type ProgramRow = ReturnType<typeof ProgramRow.decode>
 const at = (account: Uint8Array) => topic('state', account), nothing: Plan = by(alice)
 const next = (account: Uint8Array, fromMs: bigint, more: Partial<Extract<ProgramChange, { kind: 'next' }>> = {}): ProgramChange => ({ kind: 'next', topic: at(account), fromMs, program: null, config: null, notice: null, stops: null, ...more })
-const pays = (from = CHEST): Plan => ({ takes: [give(tell(from), usd, 1n, bob)] })
+const pays = (from = CHEST): Plan => ({ gives: [give(tell(from), usd, 1n, bob)] })
 
 describe('a money book below rules that hand down changes', () => {
   it('passes on none for a topic that the entry does not name, or that is no contract', () => {
@@ -83,7 +83,7 @@ describe('a money book below rules that hand down changes', () => {
     const b = new Below(), before = toHex(b.state.root)
     for (const given of [NONE, encode([]), encode({ changes: [] })]) expect(b.code(pays(), { given })).toBe('intent:malformed_inputs')
     // Nor may they pass off a signature that is not there: the book looks at each itself
-    expect(b.code({ takes: [give(alice, usd, 1n, bob)] }, { given: RulesToBook.encode({ changes: [], signatures: [null], checkFreezes: [] }) })).toBe('auth:not_signed')
+    expect(b.code({ gives: [give(alice, usd, 1n, bob)] }, { given: RulesToBook.encode({ changes: [], signatures: [null], checkFreezes: [] }) })).toBe('auth:not_signed')
     expect(toHex(b.state.root)).toBe(before)
   })
 })

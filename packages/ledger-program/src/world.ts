@@ -7,7 +7,7 @@ import {
 } from '@chronolog/peer-session/testing'
 import {
   array, balanceKey, BOOK_QUESTIONS, bookOfDigest, bookTopicsAsked, bytes, Carried, carriedHash, codec, contentRef, decodeBalance, decodeBookAnswers, decodeLedgerCbor, decodeRulesAnswers,
-  encodeBookQuestions, encodeGenesis, encodeLedgerCbor, encodeRulesQuestions, equalBytes, expectTag, fromHex, fromPathSteps, Keys, LaidRow, markKey, MAX_CBOR_BYTES, Payload, rowKey, RULES_QUESTIONS,
+  encodeBookQuestions, encodeGenesis, encodeLedgerCbor, encodeRulesQuestions, equalBytes, expectTag, fromHex, fromPathSteps, Keys, markKey, MAX_CBOR_BYTES, Payload, RULES_QUESTIONS,
   RulesConfig, rulesTopicsAsked, RulesToBook, stateKey, StepInput, stepInputHash, stepPath, stepsRoot, SupplyRecord, text, toCbor, toHex, topic, topicIn, toPathSteps, treeRowPath, TopicUse,
   type Above, type BookOf, type BookQuestion, type Bytes32, type Claim, type Evidence, type LedgerRules, type NeedsBelow, type RowKey, type RulesQuestion, type ShownPart, type StepLeaf, topicUse,
 } from '@chronolog-ledger/core'
@@ -69,7 +69,7 @@ export function boundOf(rules: LedgerRules, payload: Uint8Array): Omit<Bound, 'f
   return { ...bound, fuel: BigInt(bound.fuel) }
 }
 
-export { balanceKey, markKey, rowKey, stateKey, topic }
+export { balanceKey, markKey, stateKey, topic }
 export type { RowKey }
 export type Row = readonly [...RowKey, row: Uint8Array]
 type Written = readonly [...RowKey, Uint8Array | null]
@@ -286,7 +286,6 @@ export class LedgerState {
   /** Which program an account has. */
   programOf(at: Uint8Array): Uint8Array | null { const row = this.row([topic('state', at), 'program', NOTHING]); return row && ProgramRow.decode(row).program }
   /** What was laid under terms and lies there still. */
-  lying(id: Uint8Array): LaidRow | null { const row = this.row(rowKey(id)); return row && LaidRow.decode(row) }
 
   /** As a session asks a ledger's programs (`LogSession.query`, `changes`). The book hears its own names for its topics. */
   askBook<const Q extends readonly BookQuestion[]>(rules: LedgerRules, questions: Q) {

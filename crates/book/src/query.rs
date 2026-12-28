@@ -3,7 +3,6 @@ use crate::cbor::{encode, head, write_bytes, Cbor, Malformed, Read, MAX_PART_BYT
 use crate::choice;
 use crate::ids::Id;
 use crate::maps::Map;
-use crate::rows::{Lying, Named};
 use crate::signed::{MAX_DEFINITIONS, MAX_PAYLOAD_BYTES, MAX_SIGNERS, MAX_STATEMENTS};
 use crate::state::{Balance, Rule, State, Table, Topic};
 use crate::types::{BookConfig, Mark};
@@ -19,7 +18,6 @@ choice! {
         Balance = "balance" { owner: Id = "owner", resource_id: Id = "resourceId" },
         Resource = "resource" { resource_id: Id = "resourceId" },
         Mark = "mark" { mark: Mark = "mark", topic: Rc<str> = "topic" },
-        Row = "row" { id: Id = "rowId" },
         /// Another account's raw key, read from `state/<id>`.
         State = "state" { key: Rc<[u8]> = "rowKey", account: Id = "account" },
         Limits = "limits" {},
@@ -36,19 +34,11 @@ pub fn answers(state: &State, config: &BookConfig, questions: &[BookQuestion]) -
 }
 
 fn answer(state: &State, config: &BookConfig, q: &BookQuestion, out: &mut Vec<u8>) -> Rule<()> {
-    let mut row = |topic, table, key: &[u8]| -> Rule<()> {
-        match state.tables.get(&(topic, table, key.to_vec()))? {
-            Some(row) => out.extend(row),
-            None => out.push(0xf6),
-        }
-        Ok(())
-    };
     match q {
         BookQuestion::State { account, key } => {
             state.state_row_of(account, key)?.write(out);
             Ok(())
         }
-        BookQuestion::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),
         BookQuestion::Mark { mark, topic } => {
             let (table, period) = mark.table();
             let there: Option<u32> = if let (Some(topic), Some(_)) = (Topic::read(topic), period) {
@@ -82,10 +72,10 @@ fn answer(state: &State, config: &BookConfig, q: &BookQuestion, out: &mut Vec<u8
 fn limits(config: &BookConfig, out: &mut Vec<u8>) {
     let bounds: [(&'static str, usize); 10] = [
         ("asks", crate::ask::MAX_ASKS),
-        ("askedRows", crate::ask::MAX_ASKED_ROWS),
-        ("rows", crate::rows::MAX_ROWS),
-        ("takes", crate::rows::MAX_TAKES),
-        ("wants", crate::rows::MAX_WANTS),
+        ("asked", crate::ask::MAX_ASKED),
+        ("from", crate::gives::MAX_FROM),
+        ("gives", crate::gives::MAX_GIVES),
+        ("wants", crate::gives::MAX_WANTS),
         ("signers", MAX_SIGNERS),
         ("statements", MAX_STATEMENTS),
         ("definitions", MAX_DEFINITIONS),
@@ -122,7 +112,7 @@ pub fn filed(topic: &Topic, table: Table, key: &[u8], row: Option<&[u8]>) -> Rea
             None if table.has_bytes() => write_bytes(out, row),
             None => out.extend(row),
         });
-    let labels = labels(topic.id(), table, key, row)?;
+    let labels = labels(topic.id(), table, key)?;
     let labels = labels.into_iter().filter(|(_, of)| !of.is_empty()).fold(Map::new(), |map, (name, of)| {
         let of: Vec<Id> = of.into_iter().collect();
         map.value(name, &of)
@@ -138,24 +128,12 @@ fn parts(topic: &Id, key: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'static str, BTreeSet<Id>)>> {
+fn labels(topic: &Id, table: Table, key: &[u8]) -> Read<Vec<(&'static str, BTreeSet<Id>)>> {
     let topic = BTreeSet::from([*topic]);
     Ok(match table {
         Table::Balances => Vec::from([("owner", topic), ("asset", BTreeSet::from([key.try_into().map_err(|_| Malformed)?]))]),
         Table::Definitions | Table::Supply => Vec::from([("asset", topic)]),
         Table::Marks if key.first() == Some(&Mark::UNIT) => Vec::from([("asset", topic)]),
-        Table::Rows => {
-            let r: Lying = crate::cbor::decode(row)?;
-            let named = [&r.laid.terms.by, &r.laid.terms.only]
-                .into_iter()
-                .filter_map(|n| if let Some(Named::One { id }) = n { Some(*id) } else { None });
-            Vec::from([
-                ("owner", BTreeSet::from([r.owner])),
-                ("asset", BTreeSet::from([r.resource_id])),
-                ("price", BTreeSet::from([r.laid.terms.of])),
-                ("named", named.collect()),
-            ])
-        }
         _ => Vec::new(),
     })
 }

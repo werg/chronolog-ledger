@@ -4,7 +4,7 @@ import ChronologLedger.Authorization
 /-!
 # Who decides how much there is of an asset
 
-Its descriptor does, for good: nothing changes a definition (`definition_stays`). How much there is changes only by takes that make or destroy some (`supply_moved`), and
+Its descriptor does, for good: nothing changes a definition (`definition_stays`). How much there is changes only by gives that make or destroy some (`supply_moved`), and
 each that makes some has its issuer's leave (`issuer_decides_supply`). If nobody makes any
 more, none is made after the transition that defines it (`fixed_supply`). And there is never more of it than it says
 (`never_too_much`).
@@ -12,12 +12,16 @@ more, none is made after the transition that defines it (`fixed_supply`). And th
 
 namespace ChronologLedger
 
-open Rows (sum_zero)
-
 /-- Every definition here met the rules for one, and of nothing is there more than its definition lets there be. -/
 structure Governed (s : LedgerState) : Prop where
   described : ∀ d ∈ s.definitions, checkDescriptor d = .ok ()
   within : ∀ r d, s.definition? r = some d → ∀ m ∈ d.maxSupply, (s.supplyRecord r).circulating ≤ m.val
+
+private theorem mints_from {sources : List Source} {n : Nat} {y : SupplyOf} (h : mintsOf sources n = some y) : sources[n]? = some (.supply y) := by
+  obtain ⟨x, hx, is⟩ := Option.bind_eq_some_iff.mp h
+  cases x with
+  | account k => cases is
+  | supply z => cases is; exact hx
 
 section step
 variable {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
@@ -46,7 +50,7 @@ theorem governed_next (governed : Governed s) : Governed a.next := by
     · exact (h.reads.defines x new).1
     · exact governed.described x old
   · obtain ⟨keeps, moves⟩ := supply_next d r
-    by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
+    by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) tx.deal.sources a.settled.gives
     · have := moves ch
       simp only [settleSupply, bind_ok, require_ok, Except.ok.injEq] at this
       obtain ⟨_, ⟨_, _, _, most⟩, e⟩ := this
@@ -62,26 +66,26 @@ theorem governed_next (governed : Governed s) : Governed a.next := by
       simp only [none, Option.none_or] at known
       exact known
 
-/-- **How much there is of an asset changes only by a take** that makes some or destroys some. What was defined just now
+/-- **How much there is of an asset changes only by a give** that makes some or destroys some. What was defined just now
     starts with nothing. -/
 theorem supply_moved (good : Good s) {r : ResourceId} (moved : a.next.supplyRecord r ≠ s.supplyRecord r) :
-    ∃ t ∈ a.settled.takes, ∃ x, t.supply = some x ∧ x.resourceId = r := by
+    ∃ g ∈ a.settled.gives, ∃ x, (mintsOf tx.deal.sources g.from_ = some x ∨ g.to_ = .supply x) ∧ x.resourceId = r := by
   refine Classical.byContradiction fun no => moved ?_
   have d := carried_deals h
-  have away : ∀ t ∈ a.settled.takes, ∀ x, t.supply = some x → x.resourceId ≠ r := by
-    intro t ht x hx e
-    exact no ⟨t, ht, x, hx, e⟩
+  have away : ∀ g ∈ a.settled.gives, ∀ x, mintsOf tx.deal.sources g.from_ = some x ∨ g.to_ = .supply x → x.resourceId ≠ r := by
+    intro g hg x hx e
+    exact no ⟨g, hg, x, hx, e⟩
   obtain ⟨keeps, moves⟩ := supply_next d r
-  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
+  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) tx.deal.sources a.settled.gives
   · -- It was only defined: nothing was made of it before, and nothing is now
-    have made : madeOf r a.settled.takes = 0 := sum_zero fun t ht => by
-      cases hm : t.mints with
+    have made : madeOf r tx.deal.sources a.settled.gives = 0 := sum_zero fun g hg => by
+      cases hm : mintsOf tx.deal.sources g.from_ with
       | none => simp
-      | some x => simp [away t ht x (by simp [Go.supply, hm])]
-    have gone : destroyedOf r a.settled.takes = 0 := sum_zero fun t ht => by
-      cases to_ : t.to_ with
-      | one p => rfl
-      | supply x => simp [away t ht x (by simp [Go.supply, (d.rests.back t ht x to_).2.1, to_])]
+      | some x => simp [away g hg x (.inl hm)]
+    have gone : destroyedOf r a.settled.gives = 0 := sum_zero fun g hg => by
+      cases to_ : g.to_ with
+      | account p => rfl
+      | supply x => simp [away g hg x (.inr to_)]
     have now := moves ch
     simp only [settleSupply, bind_ok, require_ok, Except.ok.injEq, made, gone, Nat.add_zero] at now
     obtain ⟨_, _, e⟩ := now
@@ -100,22 +104,22 @@ theorem supply_moved (good : Good s) {r : ResourceId} (moved : a.next.supplyReco
     exact ⟨named.symm, trivial, trivial, by omega⟩
   · exact keeps ch
 
-/-- **An issuer decides how much there is of their asset**: if more was made of it than before, its issuer gave leave for a take that makes some, as a
+/-- **An issuer decides how much there is of their asset**: if more was made of it than before, its issuer gave leave for a give that makes some, as a
     signer or as a thing whose program answered so. -/
 theorem issuer_decides_supply {r : ResourceId} (more : (s.supplyRecord r).totalMinted < (a.next.supplyRecord r).totalMinted) :
-    ∃ t ∈ a.settled.takes, ∃ y d, t.mints = some y ∧ y.resourceId = r ∧ a.next.definition? r = some d ∧ Leave c s tx a t d.issuerPrincipalId := by
+    ∃ g ∈ a.settled.gives, ∃ y d, mintsOf tx.deal.sources g.from_ = some y ∧ y.resourceId = r ∧ a.next.definition? r = some d ∧ Leave c s tx a g d.issuerPrincipalId := by
   have ds := carried_deals h
   refine Classical.byContradiction fun no => ?_
-  have made : madeOf r a.settled.takes = 0 := sum_zero fun t ht => by
-    cases hm : t.mints with
+  have made : madeOf r tx.deal.sources a.settled.gives = 0 := sum_zero fun g hg => by
+    cases hm : mintsOf tx.deal.sources g.from_ with
     | none => simp
     | some y =>
       by_cases e : y.resourceId = r
-      · obtain ⟨_, d, hd, _, leave⟩ := made_by_leave h ht hm
-        exact absurd ⟨t, ht, y, d, hm, e, e ▸ hd, leave⟩ no
+      · obtain ⟨d, hd, _, leave⟩ := made_by_leave h hg (mints_from hm)
+        exact absurd ⟨g, hg, y, d, hm, e, e ▸ hd, leave⟩ no
       · simp [e]
   obtain ⟨keeps, moves⟩ := supply_next ds r
-  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
+  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) tx.deal.sources a.settled.gives
   · have now := moves ch
     simp only [settleSupply, bind_ok, Except.ok.injEq, made, Nat.add_zero] at now
     obtain ⟨_, _, e⟩ := now
@@ -129,13 +133,13 @@ theorem fixed_supply {r : ResourceId} {d : ResourceDescriptor} (known : s.defini
     (a.next.supplyRecord r).totalMinted = (s.supplyRecord r).totalMinted := by
   have ds := carried_deals h
   have stays := definition_stays h known
-  have made : madeOf r a.settled.takes = 0 := sum_zero fun t ht => by
-    cases hm : t.mints with
+  have made : madeOf r tx.deal.sources a.settled.gives = 0 := sum_zero fun g hg => by
+    cases hm : mintsOf tx.deal.sources g.from_ with
     | none => simp
     | some x =>
       by_cases e : x.resourceId = r
       · exfalso
-        obtain ⟨_, d', hd, may, _⟩ := made_by_leave h ht hm
+        obtain ⟨d', hd, may, _⟩ := made_by_leave h hg (mints_from hm)
         cases (e ▸ hd).symm.trans stays
         rcases may with issuer | here
         · rw [fixed] at issuer; cases issuer
@@ -144,7 +148,7 @@ theorem fixed_supply {r : ResourceId} {d : ResourceDescriptor} (known : s.defini
             ((by simpa using List.find?_some known : d.resourceId = r).trans (ey.trans e).symm)
       · simp [e]
   obtain ⟨keeps, moves⟩ := supply_next ds r
-  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
+  by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) tx.deal.sources a.settled.gives
   · have now := moves ch
     simp only [settleSupply, bind_ok, require_ok, Except.ok.injEq, made, Nat.add_zero] at now
     obtain ⟨_, _, e⟩ := now

@@ -4,8 +4,8 @@ import ChronologLedger.Genesis
 /-!
 # Who authorizes an accepted transition
 
-Every signer agreed to it by a signature on the deal (`signers_signed`). Everything that is taken was given up by
-whoever it belonged to: they signed, or are a thing whose program, asked about this very transition, answered with that very take.
+Every signer agreed to it by a signature on the deal (`signers_signed`). Everything that is given was given up by
+whoever it belonged to: they signed, or are a thing whose program, asked about this very transition, answered with that very give.
 So a balance falls only by its owner's leave (`balance_falls_by_leave`), and nothing is made of an asset but as its descriptor
 lets it be and by its issuer's leave (`made_by_leave`).
 -/
@@ -65,9 +65,9 @@ def Says (c : BatchContext) (tx : BookTx) (a : Accepted) (h : Heard) : Prop :=
     c.answers h.contract.ask.program h.contract.ask.fuel question mine = .ok raw ∧
     decodeAs Read.word raw = .ok h.said
 
-/-- `p` gave leave for this take: they agreed to the whole transition, or are a thing whose program answered with the take. -/
-def Leave (c : BatchContext) (s : LedgerState) (tx : BookTx) (a : Accepted) (g : Go) (p : PrincipalId) : Prop :=
-  (Agreed c s tx a p ∧ g ∈ tx.deal.gos) ∨ ∃ h ∈ a.heard, h.contract.id = p ∧ Says c tx a h ∧ ∃ x ∈ h.said.gives, x.gives g
+/-- `p` gave leave for this give: they agreed to the whole transition, or are a thing whose program answered with the give. -/
+def Leave (c : BatchContext) (s : LedgerState) (tx : BookTx) (a : Accepted) (g : Give) (p : PrincipalId) : Prop :=
+  (Agreed c s tx a p ∧ g ∈ tx.deal.gives) ∨ ∃ h ∈ a.heard, h.contract.id = p ∧ Says c tx a h ∧ g ∈ h.said.gives
 
 section leave
 variable {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
@@ -120,70 +120,67 @@ theorem once_by_leave : Agreed c s tx a tx.deal.once.at_ ∨ ∃ x ∈ a.heard, 
 theorem defined_by_leave {d : ResourceDescriptor} (hd : d ∈ tx.deal.definitions) : Spoke c s tx a d.issuerPrincipalId :=
   speaks_spoke h (h.reads.defines d hd).2.1
 
-private theorem takes_are {g : Go} (hg : g ∈ a.settled.takes) : g ∈ a.loaded.takes ∨ g ∈ a.heard.flatMap (·.takes) := by
-  rw [h.takes] at hg
+private theorem gives_are {g : Give} (hg : g ∈ a.settled.gives) : g ∈ tx.deal.gives ∨ g ∈ a.heard.flatMap (·.said.gives) := by
+  rw [h.gives] at hg
   exact List.mem_append.mp hg
 
-private theorem heard_leave {g : Go} (hg : g ∈ a.heard.flatMap (·.takes)) : ∃ x ∈ a.heard, Leave c s tx a g x.contract.id ∧
-    match g.mints with | none => g.by_ = x.contract.id | some y => mayMint (s.ledgered tx.deal) (· == x.contract.id) y g.by_ = .ok () := by
-  obtain ⟨i, x, y, hi, _, hy, _, al⟩ := heard_take h hg
+private theorem heard_leave {g : Give} (hg : g ∈ a.heard.flatMap (·.said.gives)) : ∃ x ∈ a.heard, Leave c s tx a g x.contract.id ∧
+    ∃ src, tx.deal.sources[g.from_]? = some src ∧ heardFrom (a.allowed s tx.deal) x.contract src = .ok () := by
+  obtain ⟨i, x, hi, _, hx, _, al⟩ := heard_give h hg
   have mem := List.mem_of_getElem? hi
-  exact ⟨x, mem, .inr ⟨x, mem, rfl, (answered_by_its_program h mem).1, y.1, hy, al.gives⟩, al.by_⟩
+  exact ⟨x, mem, .inr ⟨x, mem, rfl, (answered_by_its_program h mem).1, hx⟩, al.own⟩
 
-/-- **Everybody in whose name something is taken gave leave for that very take**, but for an asset, which speaks for what is made of
-    it (`made_by_leave`). -/
-theorem takes_by_leave {g : Go} (hg : g ∈ a.settled.takes) (own : g.mints = none) : Leave c s tx a g g.by_ := by
-  rcases takes_are h hg with hg | hg
-  · have reads := h.reads
-    have signs := reads.leave g hg
-    simp only [checkTake, own, require_ok] at signs
-    exact .inl ⟨signers_signed h _ signs, reads.takes ▸ hg⟩
-  · obtain ⟨x, _, leave, by_⟩ := heard_leave h hg
-    rw [own] at by_
-    exact by_ ▸ leave
+/-- **Whatever leaves an account leaves it by its owner's leave for that very give.** -/
+theorem gives_by_leave {g : Give} (hg : g ∈ a.settled.gives) {k : AccountKey} (from_ : tx.deal.sources[g.from_]? = some (.account k)) :
+    Leave c s tx a g k.1 := by
+  rcases gives_are h hg with hg | hg
+  · have signs := h.reads.leave g hg
+    simp only [checkGiver, from_, require_ok] at signs
+    exact .inl ⟨signers_signed h _ signs, hg⟩
+  · obtain ⟨x, _, leave, src, is, own⟩ := heard_leave h hg
+    cases from_.symm.trans is
+    simp only [heardFrom, require_ok] at own
+    exact own ▸ leave
 
 omit h in
 private theorem mint_ok {l : Ledgered} {speaks : PrincipalId → Bool} {y : SupplyOf} {p : PrincipalId} (ok : mayMint l speaks y p = .ok ()) :
-    p = assetPrincipal y.resourceId ∧ ∃ d, l.definitions y.resourceId = some d ∧ (d.mintedBy = .issuer ∨ y.resourceId ∈ l.brought.map (·.resourceId)) ∧ speaks d.issuerPrincipalId = true := by
+    ∃ d, l.definitions y.resourceId = some d ∧ (d.mintedBy = .issuer ∨ y.resourceId ∈ l.brought.map (·.resourceId)) ∧ speaks d.issuerPrincipalId = true := by
   unfold mayMint at ok
   split at ok
   · cases ok
   · rename_i d hd
     simp only [bind_ok, require_ok] at ok
-    obtain ⟨_, may, own, issuer⟩ := ok
-    exact ⟨own, d, hd, may, issuer⟩
+    obtain ⟨_, may, _, issuer⟩ := ok
+    exact ⟨d, hd, may, issuer⟩
 
-/-- **Nothing is made of an asset but as its definition lets it be**: in the asset's name, by the leave of its issuer for that very take, and of
+/-- **Nothing is made of an asset but as its definition lets it be**: by the leave of its issuer for that very give, and of
     one whose issuer may not make more only in the transition that defines it. -/
-theorem made_by_leave {g : Go} (hg : g ∈ a.settled.takes) {y : SupplyOf} (made : g.mints = some y) :
-    g.by_ = assetPrincipal y.resourceId ∧ ∃ d, a.next.definition? y.resourceId = some d ∧
+theorem made_by_leave {g : Give} (hg : g ∈ a.settled.gives) {y : SupplyOf} (from_ : tx.deal.sources[g.from_]? = some (.supply y)) :
+    ∃ d, a.next.definition? y.resourceId = some d ∧
       (d.mintedBy = .issuer ∨ y.resourceId ∈ tx.deal.definitions.map (·.resourceId)) ∧ Leave c s tx a g d.issuerPrincipalId := by
   have known : ∀ d, (s.ledgered tx.deal).definitions y.resourceId = some d → a.next.definition? y.resourceId = some d := fun d e => by
     rw [LedgerState.definition?, (carried_deals h).definitions]; exact e
-  rcases takes_are h hg with hg | hg
-  · have reads := h.reads
-    have ok := reads.leave g hg
-    simp only [checkTake, made] at ok
-    obtain ⟨own, d, hd, may, issuer⟩ := mint_ok ok
-    exact ⟨own, d, known d hd, may, .inl ⟨signers_signed h _ (of_decide_eq_true issuer), reads.takes ▸ hg⟩⟩
-  · obtain ⟨x, _, leave, by_⟩ := heard_leave h hg
-    rw [made] at by_
-    obtain ⟨own, d, hd, may, issuer⟩ := mint_ok by_
-    exact ⟨own, d, known d hd, may, (beq_iff_eq.mp issuer) ▸ leave⟩
+  rcases gives_are h hg with hg | hg
+  · have ok := h.reads.leave g hg
+    simp only [checkGiver, from_] at ok
+    obtain ⟨d, hd, may, issuer⟩ := mint_ok ok
+    exact ⟨d, known d hd, may, .inl ⟨signers_signed h _ (of_decide_eq_true issuer), hg⟩⟩
+  · obtain ⟨x, _, leave, src, is, own⟩ := heard_leave h hg
+    cases from_.symm.trans is
+    obtain ⟨d, hd, may, issuer⟩ := mint_ok (show mayMint (s.ledgered tx.deal) (· == x.contract.id) y (assetPrincipal y.resourceId) = .ok () from own)
+    exact ⟨d, known d hd, may, (beq_iff_eq.mp issuer) ▸ leave⟩
 
 end leave
 
 /-! ## Balances -/
 
 /-- That what a source names has the length of an id. -/
-def RowSource.sized : RowSource → Prop
-  | .balance k => k.1.size = 32 ∧ k.2.size = 32
-  | .row id => id.size = 32
+def Source.sized : Source → Prop
+  | .account k => k.1.size = 32 ∧ k.2.size = 32
   | .supply x => x.what.size = 32
 
 /-- That every id a deal names something by has the length of one. Whatever was read from bytes has it (`read_sized`). -/
 structure Sized (d : Deal) : Prop where
-  takes : ∀ t ∈ d.takes, t.by_.size = 32
   sources : ∀ x ∈ d.sources, x.sized
   asks : ∀ q ∈ d.asks, q.at_.size = 32
 
@@ -228,22 +225,13 @@ theorem read_sized {v : CborVal} {d : Deal} (h : Read.deal v = .ok d) : Sized d 
   obtain ⟨fs, _, h⟩ := h
   split at h
   · simp only [bind_ok] at h
-    obtain ⟨sources, hs, takes, ht, _, _, asks, hq, h⟩ := h
-    have same : d.sources = sources ∧ d.takes = takes ∧ d.asks = asks := by
+    obtain ⟨sources, hs, gives, _, _, _, asks, hq, h⟩ := h
+    have same : d.sources = sources ∧ d.asks = asks := by
       repeat (obtain ⟨_, _, h⟩ := h)
-      exact ⟨rfl, rfl, rfl⟩
-    refine ⟨fun t m => ?_, fun x m => ?_, fun q m => ?_⟩
-    · obtain ⟨w, hw⟩ := listed_read ht t (same.2.1 ▸ m)
-      simp only [Read.rowTake, bind_ok] at hw
-      obtain ⟨_, _, hw⟩ := hw
-      split at hw
-      · simp only [bind_ok] at hw
-        obtain ⟨_, _, _, _, p, hp, hw⟩ := hw
-        repeat (obtain ⟨_, _, hw⟩ := hw)
-        exact digest_size hp
-      · cases hw
+      exact ⟨rfl, rfl⟩
+    refine ⟨fun x m => ?_, fun q m => ?_⟩
     · obtain ⟨w, hw⟩ := listed_read hs _ (same.1 ▸ m)
-      simp only [Read.rowSource, bind_ok] at hw
+      simp only [Read.source, bind_ok] at hw
       obtain ⟨_, _, hw⟩ := hw
       split at hw
       · obtain ⟨_, _, hw⟩ := bind_ok.mp hw
@@ -251,10 +239,6 @@ theorem read_sized {v : CborVal} {d : Deal} (h : Read.deal v = .ok d) : Sized d 
         · obtain ⟨p, hp, hw⟩ := bind_ok.mp hw
           obtain ⟨r, hr, hw⟩ := bind_ok.mp hw
           cases hw; exact ⟨digest_size hp, digest_size hr⟩
-        · cases hw
-      · obtain ⟨_, _, hw⟩ := bind_ok.mp hw
-        split at hw
-        · obtain ⟨p, hp, hw⟩ := bind_ok.mp hw; cases hw; exact digest_size hp
         · cases hw
       · obtain ⟨y, hy, hw⟩ := bind_ok.mp hw
         cases hw
@@ -271,7 +255,7 @@ theorem read_sized {v : CborVal} {d : Deal} (h : Read.deal v = .ok d) : Sized d 
           · exact (markedId_size _ _).trans (sha256_size _)
         · cases hy
       · cases hw
-    · obtain ⟨w, hw⟩ := listed_read hq q (same.2.2 ▸ m)
+    · obtain ⟨w, hw⟩ := listed_read hq q (same.2 ▸ m)
       simp only [Read.ask, bind_ok] at hw
       obtain ⟨_, _, hw⟩ := hw
       split at hw
@@ -289,7 +273,7 @@ theorem read_sized_own {v : CborVal} {o : Own} (h : Read.own v = .ok o) : SizedO
   obtain ⟨fs, _, h⟩ := h
   split at h
   · simp only [bind_ok] at h
-    obtain ⟨_, _, _, _, freezes, hf, _, _, heq⟩ := h
+    obtain ⟨_, _, _, _, freezes, hf, heq⟩ := h
     cases heq
     refine ⟨fun f m => ?_⟩
     obtain ⟨w, hw⟩ := listed_read hf f m
@@ -319,22 +303,21 @@ theorem placeOf_inj {p q : PrincipalId} (hp : p.size = 32) (hq : q.size = 32) (h
         have := x.toNat_lt
         have := y.toNat_lt
         exact ⟨by omega, by rw [rest, UInt8.toNat_inj.mp (show x.toNat = y.toNat by omega)]⟩
-  have h := Nat.add_right_cancel h
-  unfold fromBigEndian at h
+  unfold placeOf fromBigEndian at h
   rw [← Array.foldl_toList, ← Array.foldl_toList] at h
   exact ByteArray.ext (Array.toList_inj.mp (folds _ _ 0 0 (show p.data.toList.length = q.data.toList.length from hp.trans hq.symm) h).2)
 
-private theorem drawn_from {srcs : List RowSource} {ts : List Go} {k : AccountKey} (h : 0 < takenOut srcs ts k) : ∃ t ∈ ts, srcs[t.row]? = some (.balance k) := by
+private theorem drawn_from {srcs : List Source} {gs : List Give} {k : AccountKey} (h : 0 < takenOut srcs gs k) : ∃ g ∈ gs, srcs[g.from_]? = some (.account k) := by
   refine Classical.byContradiction fun no => ?_
-  have : takenOut srcs ts k = 0 := Rows.sum_zero fun p hp => ite_eq_right fun e => no ?_
+  have : takenOut srcs gs k = 0 := sum_zero fun p hp => ite_eq_right fun e => no ?_
   · omega
-  · obtain ⟨t, ht, hp⟩ := List.mem_flatMap.mp hp
-    refine ⟨t, ht, ?_⟩
-    unfold Go.drawn at hp
+  · obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
+    refine ⟨g, hg, ?_⟩
+    unfold Give.drawn at hp
     split at hp
     · rename_i j is
       rw [List.mem_singleton] at hp; subst hp
-      exact is.trans (congrArg (fun k => some (RowSource.balance k)) e)
+      exact is.trans (congrArg (fun k => some (Source.account k)) e)
     · cases hp
 
 section balances
@@ -357,50 +340,20 @@ theorem accepted_sized : Sized tx.deal := by
     · cases back
   · cases back
 
-/-- **Only the owner takes from an account**: a balance has no terms, so nobody else could be let to. -/
-theorem account_by_owner {t : Go} (ht : t ∈ a.settled.takes) {k : AccountKey} (from_ : tx.deal.sources[t.row]? = some (.balance k)) :
-    t.by_ = k.1 ∧ Leave c s tx a t k.1 := by
-  have sized := accepted_sized h
-  have d := carried_deals h
-  obtain ⟨_, dealt⟩ := d.dealt
-  obtain ⟨_, ok⟩ := deal_is_ok dealt
-  obtain ⟨_, r, hr, may⟩ := ok.allowed _ (List.mem_map_of_mem ht)
-  obtain ⟨r', hr', is⟩ := d.rests.row from_
-  have : r = r' := Option.some.inj (hr.symm.trans hr')
-  subst this
-  simp only [loadRow, Except.ok.injEq] at is
-  subst is
-  have same : placeOf t.by_ = placeOf k.1 := by
-    simp [Rows.may, Rows.own, Rows.plain, Go.law] at may
-    exact of_decide_eq_true may
-  have none : t.mints = none := by rw [d.rests.mints t ht, mintsOf, from_]; rfl
-  have long : t.by_.size = 32 := by
-    rcases takes_are h ht with m | m
-    · rw [h.reads.takes] at m
-      obtain ⟨u, hu, rfl⟩ := List.mem_map.mp m
-      exact sized.takes u.1 (List.mem_of_getElem? (List.mk_mem_zipIdx_iff_getElem?.mp hu))
-    · obtain ⟨x, hx, _, by_⟩ := heard_leave h m
-      rw [none] at by_
-      obtain ⟨_, asked, is⟩ := answered_by_its_program h hx
-      rw [by_, is]
-      exact sized.asks _ asked
-  have one := placeOf_inj long ((sized.sources _ (List.mem_of_getElem? from_)).1) same
-  exact ⟨one, one ▸ takes_by_leave h ht none⟩
-
-/-- **Accounts move by what the takes say, and no other account moves**, and what is taken out was there before. -/
+/-- **Accounts move by what the gives say, and no other account moves**, and what is taken out was there before. -/
 theorem accounts_exact (good : Good s) (k : AccountKey) :
-    balanceOf a.next.accounts k + takenOut tx.deal.sources a.settled.takes k = balanceOf s.accounts k + paidIn a.loaded.rows a.settled.takes k ∧
-    takenOut tx.deal.sources a.settled.takes k ≤ balanceOf s.accounts k := by
+    balanceOf a.next.accounts k + takenOut tx.deal.sources a.settled.gives k = balanceOf s.accounts k + paidIn a.loaded.lots a.settled.gives k ∧
+    takenOut tx.deal.sources a.settled.gives k ≤ balanceOf s.accounts k := by
   obtain ⟨_, each_, most⟩ := accounts_step good (carried_deals h)
   exact ⟨each_ k, most k⟩
 
-/-- **A balance falls only by its owner's leave**: through a take from that very account, which its owner agreed to, or which the
+/-- **A balance falls only by its owner's leave**: through a give from that very account, which its owner agreed to, or which the
     program that speaks for the thing it belongs to answered with (`answered_by_its_program`). -/
 theorem balance_falls_by_leave (good : Good s) {k : AccountKey} (less : balanceOf a.next.accounts k < balanceOf s.accounts k) :
-    ∃ t ∈ a.settled.takes, tx.deal.sources[t.row]? = some (.balance k) ∧ t.by_ = k.1 ∧ Leave c s tx a t k.1 := by
+    ∃ g ∈ a.settled.gives, tx.deal.sources[g.from_]? = some (.account k) ∧ Leave c s tx a g k.1 := by
   have moved := accounts_exact h good k
-  obtain ⟨t, ht, from_⟩ := drawn_from (srcs := tx.deal.sources) (ts := a.settled.takes) (k := k) (by omega)
-  exact ⟨t, ht, from_, account_by_owner h ht from_⟩
+  obtain ⟨g, hg, from_⟩ := drawn_from (srcs := tx.deal.sources) (gs := a.settled.gives) (k := k) (by omega)
+  exact ⟨g, hg, from_, gives_by_leave h hg from_⟩
 
 end balances
 

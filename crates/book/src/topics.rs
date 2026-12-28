@@ -1,8 +1,6 @@
 //! What topics below `book` a `Deal` touches, determined from its bytes alone (Spec 14 §3, Spec 05 §1).
-use crate::ask::{laid_place, MAX_OF_ASK};
-use crate::cbor::place;
-use crate::ids::{lane_row_id, row_id, Id};
-use crate::rows::{Goes, Source, MAX_LANES};
+use crate::gives::{Source, To};
+use crate::ids::Id;
 use crate::state::Topic;
 use crate::supply::Supply;
 use crate::types::{BookInput, Deal, TopicUse};
@@ -20,7 +18,7 @@ pub enum How {
 
 /// Supplies touched by a `Deal` (mints and burns).
 pub fn supplies<'a>(d: &'a Deal) -> impl Iterator<Item = Supply> + 'a {
-    d.rows.iter().filter_map(Source::supply).chain(d.takes.iter().filter_map(|t| t.to.supply()))
+    d.from.iter().filter_map(Source::supply).chain(d.gives.iter().filter_map(|g| g.to.supply()))
 }
 
 /// The topics below `book` that a `Deal` reads, adds to, or writes.
@@ -39,7 +37,7 @@ impl Uses {
     /// Topics the money book itself reads, writes, or adds to for `deal` (plus `state/<at>` for reads of others).
     /// Note: asked accounts' own `state/<id>` topics are declared in `bound.asks`, NOT in book's own `uses`, unless
     /// also read by another ask (`reads`) or changed by `changes`.
-    pub fn of(d: &Deal, tx: &Id) -> Self {
+    pub fn of(d: &Deal) -> Self {
         let mut all = Self {
             asked: d.asks.iter().map(|x| x.at).collect(),
             looked: d.asks.iter().flat_map(|x| x.reads.iter().map(|r| r.at)).collect(),
@@ -48,40 +46,23 @@ impl Uses {
         let mut note = |topic, how| all.note(topic, how);
         let account = |id: &Id| Topic::Account(*id);
         note(account(&d.once.at), How::Write);
-        for r in &d.rows {
-            match r {
-                Source::Balance { owner, .. } => note(account(owner), How::Write),
-                Source::Row { id } => note(Topic::Row(*id), How::Write),
-                Source::Supply { .. } => {}
+        for r in &d.from {
+            if let Source::Account { owner, .. } = r {
+                note(account(owner), How::Write);
             }
         }
-        for (i, t) in d.takes.iter().enumerate() {
-            if let Some(l) = &t.laid {
-                match l.lanes {
-                    Some(k) => {
-                        for lane in 0..k.min(MAX_LANES) {
-                            note(Topic::Row(lane_row_id(tx, place(i), lane)), How::Add);
-                        }
-                    }
-                    None => note(Topic::Row(row_id(tx, place(i))), How::Add),
-                }
-            } else {
-                match &t.to {
-                    Goes::One { id } => note(account(id), How::Add),
-                    Goes::Supply { .. } => {}
-                }
+        for g in &d.gives {
+            if let To::Account { owner } = &g.to {
+                note(account(owner), How::Add);
             }
         }
-        for (i, x) in d.asks.iter().enumerate() {
+        for x in &d.asks {
             // What an ask reads of another account comes from `state/<at>`
             for r in &x.reads {
                 note(Topic::State(r.at), How::Read);
             }
             for p in &x.pays {
-                note(account(&p.to.unwrap_or(x.at)), How::Add);
-            }
-            for j in 0..(x.lays as usize).min(MAX_OF_ASK) {
-                note(Topic::Row(row_id(tx, laid_place(i, j))), How::Add);
+                note(account(&p.to), How::Add);
             }
         }
         for Supply { resource_id, .. } in supplies(d) {
@@ -97,8 +78,8 @@ impl Uses {
     }
 
     /// Topics touched by a full `BookInput` (including extra read assets for freeze checks and write accounts for program changes).
-    pub fn of_input(input: &BookInput, tx: &Id) -> Self {
-        let mut all = Self::of(&input.deal, tx);
+    pub fn of_input(input: &BookInput) -> Self {
+        let mut all = Self::of(&input.deal);
         for asset in &input.freeze_assets {
             all.note(Topic::Asset(*asset), How::Read);
         }

@@ -1,13 +1,13 @@
 import { decodeCanonicalCbor, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor } from '@chronolog/peer-session/canonical'
 import { array, expectTag, text, uint } from './cbor.js'
 import { amount, canonical, choice, Codec, domainId, flag, id, list, nullable, oneOf, raw, record, signature, str, u32, u64, where, type Of } from './codec.js'
-import { compareBytes, concatBytes, encodeUtf8LenPrefixed, equalBytes, fixedBytes, laneRowId, prefixedHash, rowId, sha256, toHex } from './ids.js'
+import { compareBytes, concatBytes, encodeUtf8LenPrefixed, equalBytes, fixedBytes, prefixedHash, sha256, toHex } from './ids.js'
 import type { Bytes32 } from './types.js'
 import type { U256 } from './u256.js'
 
 /**
  * Spec 03 & Spec 11 §2: canonical types (`rules` -> `book` -> `contracts`).
- * Exact mirror of `crates/book/src/{types,rows,ask,work}.rs` and `crates/rules/src/{types,config,freezing}.rs`.
+ * Exact mirror of `crates/book/src/{types,gives,ask,work}.rs` and `crates/rules/src/{types,config,freezing}.rs`.
  */
 
 /** Default notice period for book and contract program exchanges: 4 days (Spec 05 §5). */
@@ -45,62 +45,34 @@ export const assetId = (d: Definition): Bytes32 => marked(prefixedHash('chronolo
 export const SupplyRecord = record({ totalMinted: amount, totalBurned: amount, circulating: amount })
 export type SupplyRecord = Of<typeof SupplyRecord>
 
-/** Somebody the terms of a row name: one, or whoever lays it. */
-export const Named = choice({ one: { principalId: id }, layer: {} })
-export type Named = Of<typeof Named>
-const some = where(amount, n => n > 0n, 'a piece of nothing')
-
-/** How a row may leave its owner without them (Spec 17 §2). Days are counted from 1970, and are the same everywhere. */
-export const RowTerms = record({
-  by: nullable(Named),
-  of: id,
-  least: amount,
-  per: nullable(some),
-  only: nullable(Named),
-  from: u64,
-  until: choice({ day: { number: u64 }, days: { number: where(u64, n => n > 0n && n <= 36_525n, 'days') } }),
-  bound: flag,
-})
-export type RowTerms = Of<typeof RowTerms>
-
-/** Periodic draw allowance attached to a laid row (standing order / agent purse, Spec 17 §2). */
-export const StandingSpec = record({ nextMs: u64, periodMs: u64, perPeriod: amount })
-export type StandingSpec = Of<typeof StandingSpec>
-
-/** What an owner attaches to a row they lay. */
-export const Laying = record({ form: nullable(RowTerms), lanes: nullable(u32), terms: RowTerms, standing: nullable(StandingSpec) })
-export type Laying = Of<typeof Laying>
-
 const SUPPLY = { resourceId: id, unit: nullable(id) }
 export interface SupplyOf { readonly resourceId: Bytes32; readonly unit: Bytes32 | null }
 
-/** A row that a transition takes from: free balance, laid row, or supply (minting). */
-export const RowSource = choice({ balance: { owner: id, resourceId: id }, row: { rowId: id }, supply: SUPPLY })
-export type RowSource = Of<typeof RowSource>
+/** Where a deal gives from: an account in one asset, or what there isn't yet of an asset or of one unit of a collection. A give from that makes it. */
+export const Source = choice({ account: { owner: id, resourceId: id }, supply: SUPPLY })
+export type Source = Of<typeof Source>
 
-/** Where a take goes: to somebody, or back to supply (burning). */
-export const Goes = choice({ one: { principalId: id }, supply: SUPPLY })
-export type Goes = Of<typeof Goes>
+/** Where a give goes: to an account, or back to the supply, which destroys it. */
+export const To = choice({ account: { owner: id }, supply: SUPPLY })
+export type To = Of<typeof To>
 
-/** `owed`: it is theirs already, by the word of who gives it, such as what comes back to them: it pays for nothing that is asked for them (Spec 28 §13). */
-export const RowTake = record({ row: u32, amount, by: id, to: Goes, laid: nullable(Laying), owed: flag })
-export type RowTake = Of<typeof RowTake>
+/**
+ * So much goes out of one of those the deal gives from (`from`: its place there). `owed`: it is theirs already, by the word of who gives it, such as what comes
+ * back to them: it pays for nothing that is asked for them (Spec 28 §13).
+ */
+export const Give = record({ to: To, from: u32, owed: flag, amount })
+export type Give = Of<typeof Give>
 
-export const RowWant = record({ to: id, of: id, amount, form: nullable(RowTerms) })
-export type RowWant = Of<typeof RowWant>
-
-export const LaidRow = record({ owner: id, resourceId: id, amount, laid: Laying })
-export type LaidRow = Of<typeof LaidRow>
+/** What somebody has to get from others in all. Anybody may be wanted for: all that it can do is to refuse. */
+export const Want = record({ of: id, to: id, amount })
+export type Want = Of<typeof Want>
 
 /** A row of another account's state (a program reads its own directly, Spec 03 §2.2). */
 export const StateKey = record({ at: id, key: raw })
 export type StateKey = Of<typeof StateKey>
 
-export const Pays = record({ of: id, to: nullable(id) })
+export const Pays = record({ of: id, to: id })
 export type Pays = Of<typeof Pays>
-
-export const Gives = record({ row: u32, amount, to: Goes, laid: nullable(Laying), owed: flag })
-export type Gives = Of<typeof Gives>
 
 /** At least so much of this asset is left in the account once the deal is through. */
 export const Keep = record({ of: id, amount })
@@ -111,7 +83,7 @@ export const Agrees = choice({ no: {}, deal: {}, to: { accounts: list(id) } })
 export type Agrees = Of<typeof Agrees>
 
 /** What a contract that says yes tells `book` (Spec 28 §13). `relies`: whose agreement it went by, each asked before it. Refusals use Chronolog's `no:<number>` code. */
-export const Word = record({ gives: list(Gives), keeps: list(Keep), wants: list(RowWant), agrees: Agrees, relies: list(id) })
+export const Word = record({ gives: list(Give), keeps: list(Keep), wants: list(Want), agrees: Agrees, relies: list(id) })
 export type Word = Of<typeof Word>
 
 /** Per-asset spend ceiling for an ask (Spec 18 §6). */
@@ -142,7 +114,6 @@ export const Ask = record({
   brings: nullable(id),
   reads: list(StateKey),
   pays: list(Pays),
-  lays: u32,
   fuel: u32,
   maxGives: nullable(list(GivesCap)),
   forSigners: nullable(list(id)),
@@ -157,9 +128,6 @@ export type Freeze = Of<typeof Freeze>
 
 export const Frozen = record({ atMs: u64, owner: id, reason: id, resourceId: id })
 export type Frozen = Of<typeof Frozen>
-
-export const Holder = record({ owner: id, resourceId: id })
-export type Holder = Of<typeof Holder>
 
 // ---- Spec 03 §2.1: The entry in layers ----
 
@@ -188,12 +156,12 @@ export type SignedStatement = Of<typeof SignedStatement>
 /** What a transaction's signers agree to about money and contracts (Spec 03 §2.1). */
 export const Deal = record({
   asks: list(Ask),
+  from: list(Source),
   once: Once,
-  rows: list(RowSource),
+  gives: list(Give),
   logId: id,
   shows: u32,
-  takes: list(RowTake),
-  wants: list(RowWant),
+  wants: list(Want),
   signers: list(id),
   domainId,
   statements: list(id),
@@ -206,11 +174,11 @@ export type Deal = Of<typeof Deal>
 /** The plan part of a `Deal`: everything except `signers`, `statements`, and `shows` (Spec 03 §2.1). */
 export const DealPlan = record({
   asks: list(Ask),
+  from: list(Source),
   once: Once,
-  rows: list(RowSource),
+  gives: list(Give),
   logId: id,
-  takes: list(RowTake),
-  wants: list(RowWant),
+  wants: list(Want),
   domainId,
   definitions: list(Definition),
   validFromMs: nullable(u64),
@@ -224,11 +192,10 @@ export const Own = record({
   book: flag,
   rules: nullable(id),
   freezes: list(Freeze),
-  holders: list(Holder),
 })
 export type Own = Of<typeof Own>
 
-export const EMPTY_OWN: Own = { book: false, rules: null, freezes: [], holders: [] }
+export const EMPTY_OWN: Own = { book: false, rules: null, freezes: [] }
 export const EMPTY_OWN_BYTES: Uint8Array = Own.encode(EMPTY_OWN)
 export const EMPTY_OWN_HASH: Bytes32 = sha256(EMPTY_OWN_BYTES)
 export const ownHash = (own: Own): Bytes32 => sha256(Own.encode(own))

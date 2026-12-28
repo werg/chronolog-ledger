@@ -56,7 +56,7 @@ const bundled = await build({
   outExtension: { '.js': '.mjs' }, chunkNames: '[name]-[hash]', legalComments: 'inline', charset: 'utf8', metafile: true, logLevel: 'silent',
   external: ['node:*', '@chronolog/peer-session', '@chronolog/materializer', '@chronolog/ui'],
   // The ledger's programs as `tendriller/money` and `tendriller/approve` name them: those that are shipped here
-  define: await programNames(await shippedBytes('rules-module'), await shippedBytes('book-module'), await shippedBytes('contracts/account')),
+  define: await programNames(await shippedBytes('rules-module'), await shippedBytes('book-module'), await shippedBytes('contracts/account'), await shippedBytes('contracts/terms')),
   plugins: [{ name: 'shipped-content', setup: b => {
     const shipped = join(root, 'packages/ledger-program/src/rust.packaged.ts')
     b.onResolve({ filter: /^\.\/rust\.js$|^@chronolog-ledger\/ledger-program\/rust$/ }, () => ({ path: shipped }))

@@ -1,6 +1,6 @@
 //! Something that becomes somebody's over time (`rights::unvested` has the proved arithmetic). It takes all of it in when it begins, and counts what it has paid.
 //! What anybody sends it beside that is the beneficiary's at once: whoever claims says how much (`more`), and what isn't paid out yet has to stay.
-use contract::{choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
+use contract::{choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use rights::unvested;
 
 record! { Terms {
@@ -67,7 +67,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
     if n == 0 {
         return Err(NOTHING);
     }
-    word.pays_out(q.mine(&mine.me, &v.terms.asset)?, n, Goes::One { id: to });
+    word.pays_out(q.mine(&mine.me, &v.terms.asset)?, n, To::Account { owner: to });
     state.set(b"vesting", &v)?;
     Ok(word)
 }

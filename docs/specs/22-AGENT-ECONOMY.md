@@ -21,7 +21,7 @@ Chronolog Ledger supports two distinct tiers of agent economic autonomy—using 
 For lightweight or short-lived agents that only need a bounded allowance out of a human's or organization's treasury, no custom contract is needed:
 
 - **Scoped `Right` on `account.wasm` (`crates/contracts/account`):** the human passkey or board grants the agent's key a `Right` with `total`, `once`, `period: { ms, amount }`, optional `to` restriction, and `untilMs` expiry. The owner can revoke the right in one transaction (`act.revokes`).
-- **Standing offers & escrows via Rows (`03-RESOURCES-AND-AUTHORITY.md`):** the human or agent lays rows with explicit `RowTerms` (`of`, `least`, `per`, `from`, `until`, `only`), relying on kernel-enforced conservation so no counterparty can take more than the row's terms allow.
+- **Standing offers & escrows via `terms` ([17-LAWS.md](17-LAWS.md) §2):** the human or agent sets money aside under terms (`of`, `price`, `takers`, `to`, `period`, `fromMs`, `until`), and the program's proved laws keep any counterparty from taking more than they allow.
 
 ### 2.2 Sovereign Agent Treasuries (`agent.wasm` + `runway`)
 

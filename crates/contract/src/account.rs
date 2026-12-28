@@ -1,5 +1,5 @@
 //! The words by which an account about which several decide is asked (`crates/contracts/account`), for its program and for others that go by what it says.
-use crate::{choice, plan_id, record, sha256, Amount, Gives, Id, Want};
+use crate::{choice, plan_id, record, sha256, Amount, Give, Id, Want};
 use std::rc::Rc;
 
 record! {
@@ -93,9 +93,9 @@ record! {
 
 choice! { Wish {
     /// Whatever its members decide. With nothing in it: they agree to the entry. `word`: where some of them left theirs for it (`OpenWord`).
-    Act = "act" { word: Option<Id> = "word", gives: Vec<Gives> = "gives", notes: Vec<Note> = "notes", wants: Vec<Want> = "wants", rights: Vec<NewRight> = "rights", ends: Vec<Id> = "revokes" },
+    Act = "act" { word: Option<Id> = "word", gives: Vec<Give> = "gives", notes: Vec<Note> = "notes", wants: Vec<Want> = "wants", rights: Vec<NewRight> = "rights", ends: Vec<Id> = "revokes" },
     /// By a right. `uses`: so much of what isn't an asset.
-    Take = "take" { uses: Amount = "uses", of: Id = "asset", gives: Vec<Gives> = "gives", right: Id = "right" },
+    Take = "take" { uses: Amount = "uses", of: Id = "asset", gives: Vec<Give> = "gives", right: Id = "right" },
     /// The holder of a right passes on part of it. What is taken by the new one counts for both.
     Pass = "pass" { right: NewRight = "right", of: Id = "source" },
     /// Who holds a right ends one that came from it.

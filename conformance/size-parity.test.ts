@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { BookInput, ownHash, ownOf, ownPart, Payload } from '@chronolog-ledger/core'
 import { fixed, oracle, rowsOf, type Scenario, type Step } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
-import { rowVectors } from './row-scenarios.js'
+import { giveVectors } from './give-scenarios.js'
 import { rust } from './rust-oracle.js'
 import { turn } from './turn.js'
 
@@ -23,7 +23,7 @@ interface Tried { readonly step: Step; fits: number; over: number }
 const OVER = 'bounds:exceeded@1'
 
 it('is the same to a byte, whatever a deal does', async () => {
-  const scenarios = [...vectors(), ...rowVectors()]
+  const scenarios = [...vectors(), ...giveVectors()]
   const tried = new Map(scenarios.flatMap(s => s.steps.filter(readable).map((step): [Step, Tried] => [step, { step, fits: 0, over: MOST }]))), all = tried.size
   /** Each history once, where others check it, and before each of its steps the same step with so much shown: what became of these. */
   const ask = (of: readonly Scenario[], shows: (t: Tried) => readonly number[], run: (lines: readonly Uint8Array[]) => readonly unknown[]) => {

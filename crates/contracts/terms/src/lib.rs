@@ -2,7 +2,7 @@
 //! they name, where they allow, for what they ask, no more in a period than they give, until when they hold. What an ask comes to is `conditions`' and how
 //! much a period allows `rights`', both proved.
 use conditions::{decide, pays_for, Who};
-use contract::{choice, decode, names, record, yes, Amount, Cbor, Goes, Id, Look, Mine, Needs, No, Question, Read, Reader, ShownAsk, State, Word, WordExt, MALFORMED};
+use contract::{choice, decode, names, record, yes, Amount, Cbor, To, Id, Look, Mine, Needs, No, Question, Read, Reader, ShownAsk, State, Word, WordExt, MALFORMED};
 use rights::{take, Limit, Used};
 
 /// How many may be named whose word takes it, and how many places one take goes to.
@@ -142,7 +142,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         Ask::Take { parts, taker: by } => {
             let named = t.takers.as_ref().is_none_or(|list| by.is_some_and(|by| list.contains(&by)));
             let speaks = named && by.is_none_or(|by| q.speaks(&by, mine, &mut word));
-            let fits = t.to.is_none_or(|only| parts.iter().all(|p| p.to == only));
+            // Where it says a place, others have it go there, or back
+            let fits = t.to.is_none_or(|only| parts.iter().all(|p| p.to == only || p.to == t.owner));
             (parts, by, Who::Other { speaks, fits, fixed: t.to.is_some() })
         }
     };
@@ -173,9 +174,9 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
     let row = q.mine(&mine.me, &t.of)?;
     for Part { to, amount } in parts {
         if goes.owed || to == t.owner {
-            word.pays_out(row, amount.low(), Goes::One { id: to });
+            word.pays_out(row, amount.low(), To::Account { owner: to });
         } else {
-            word.spends(row, amount.low(), Goes::One { id: to });
+            word.spends(row, amount.low(), To::Account { owner: to });
         }
     }
     word.keep(t.of, amount - used.all.low());

@@ -1,11 +1,11 @@
 import ChronologLedger.Cbor
-import ChronologLedger.Rows
+import ChronologLedger.Strike
 
 /-!
 # Spec 03 and Spec 11 §2's canonical types and encodings
 
-Assets, rows, accounts that are asked, signed statements, `Deal`, `Own`, `BookTx`, and `Entry`, as
-`crates/book/src/types.rs`, `rows.rs`, `ask.rs`, and `crates/rules/src/types.rs` define them.
+Assets, gives, accounts that are asked, signed statements, `Deal`, `Own`, `BookTx`, and `Entry`, as
+`crates/book/src/types.rs`, `gives.rs`, `ask.rs`, and `crates/rules/src/types.rs` define them.
 -/
 
 namespace ChronologLedger
@@ -79,108 +79,67 @@ def untilMinute (id : Digest32) : Option Nat :=
   if n = 2^32 - 1 then none else some n
 def Once.until_ (o : Once) : Option Nat := untilMinute o.id
 
-/-! ## Rows (Spec 17 §2)
+/-! ## Gives and wants (Spec 03 §2.1)
 
-The laws of `Rows.lean` speak of numbers. A principal is one more than its bytes as a number, since 0 stands for whoever
-lays a row; an asset is its bytes as a number. -/
+The laws of `Strike.lean` speak of numbers. A principal is its bytes as a number, and so is an asset. -/
 
-def placeOf (p : PrincipalId) : Rows.Place := fromBigEndian p + 1
-def principalOf (p : Rows.Place) : PrincipalId := bigEndian 32 (p - 1)
-def assetOf (r : ResourceId) : Rows.Asset := fromBigEndian r
-def resourceOf (a : Rows.Asset) : ResourceId := bigEndian 32 a
-
-def encodeNamed (p : Rows.Place) : CborVal :=
-  if p = Rows.layer then fields [("kind", .text "layer")]
-  else fields [("kind", .text "one"), ("principalId", .bytes (principalOf p))]
-/-- `per` 0 is the whole row, and is written as nothing. -/
-def encodeTerms (c : Rows.Cond) : CborVal := fields [
-  ("by", nullable encodeNamed c.by_), ("of", .bytes (resourceOf c.pay)), ("least", amountBytes c.least),
-  ("per", if c.per = 0 then .null else amountBytes c.per), ("only", nullable encodeNamed c.only), ("from", .uint c.from_),
-  ("until", if c.days = 0 then fields [("kind", .text "day"), ("number", .uint c.until_)]
-    else fields [("kind", .text "days"), ("number", .uint c.days)]), ("bound", .bool c.bound)]
-def minLanes : Nat := 2
-def maxLanes : Nat := 64
-def minStandingPeriodMs : Nat := 60000
-
-def encodeStanding (s : Rows.Standing) : CborVal := fields [
-  ("nextMs", .uint s.nextMs), ("periodMs", .uint s.periodMs), ("perPeriod", amountBytes s.perPeriod)]
-
-/-- What an owner attaches to a row they lay. -/
-structure Laying where
-  terms : Rows.Cond
-  form : Option Rows.Cond
-  lanes : Option Nat := none
-  standing : Option Rows.Standing := none
-  deriving DecidableEq
-def Laying.encode (l : Laying) : CborVal := fields [
-  ("form", nullable encodeTerms l.form),
-  ("lanes", nullable .uint l.lanes),
-  ("terms", encodeTerms l.terms),
-  ("standing", nullable encodeStanding l.standing)]
+def placeOf (p : PrincipalId) : Strike.Place := fromBigEndian p
+def principalOf (p : Strike.Place) : PrincipalId := bigEndian 32 p
+def assetOf (r : ResourceId) : Strike.Asset := fromBigEndian r
+def resourceOf (a : Strike.Asset) : ResourceId := bigEndian 32 a
 
 /-- What a supply is of: an asset that is counted, or one unit of a collection. -/
 structure SupplyOf where
   resourceId : ResourceId
   unit : Option Digest32
   deriving DecidableEq
-/-- What of it lies in rows. -/
+/-- What of it lies in accounts. -/
 def SupplyOf.what (of_ : SupplyOf) : ResourceId := match of_.unit with
   | none => of_.resourceId
   | some u => unitId of_.resourceId u
 def SupplyOf.encode (of_ : SupplyOf) : CborVal := fields [("kind", .text "supply"), ("resourceId", .bytes of_.resourceId), ("unit", nullable .bytes of_.unit)]
 
-/-- A row that a transition takes from: what somebody has free of an asset, one that was laid, or what there isn't yet of
-    an asset or of one unit of a collection. A take from that makes it. -/
-inductive RowSource where
-  | balance (k : AccountKey)
-  | row (id : Digest32)
+/-- Where a deal gives from: an account in one asset, or what there isn't yet of an asset, or of one unit of a
+    collection. A give from that makes it. -/
+inductive Source where
+  | account (k : AccountKey)
   | supply (of_ : SupplyOf)
   deriving DecidableEq
-def RowSource.encode : RowSource → CborVal
-  | .balance k => fields [("kind", .text "balance"), ("owner", .bytes k.1), ("resourceId", .bytes k.2)]
-  | .row id => fields [("kind", .text "row"), ("rowId", .bytes id)]
+def Source.encode : Source → CborVal
+  | .account k => fields [("kind", .text "account"), ("owner", .bytes k.1), ("resourceId", .bytes k.2)]
   | .supply x => x.encode
-def RowSource.supply? : RowSource → Option SupplyOf
+def Source.supply? : Source → Option SupplyOf
   | .supply x => some x
   | _ => none
 
-/-- Where a take goes: to somebody, or back to the supply, which destroys it. -/
-inductive Goes where
-  | one (p : PrincipalId)
+/-- Where a give goes: to an account, or back to the supply, which destroys it. -/
+inductive To where
+  | account (p : PrincipalId)
   | supply (of_ : SupplyOf)
   deriving DecidableEq
-def Goes.encode : Goes → CborVal
-  | .one p => fields [("kind", .text "one"), ("principalId", .bytes p)]
+def To.encode : To → CborVal
+  | .account p => fields [("kind", .text "account"), ("owner", .bytes p)]
   | .supply x => x.encode
-def Goes.supply? : Goes → Option SupplyOf
+def To.supply? : To → Option SupplyOf
   | .supply x => some x
   | _ => none
 
-/-- So much of the row at `row` among the transition's goes to `to_`, on the word of `by_`: somebody who signs, or an asset, for what
-    its issuer makes of it. -/
-structure RowTake where
-  row : Nat
-  amount : U256
-  by_ : PrincipalId
-  to_ : Goes
-  laid : Option Laying
+/-- So much of the `from_`th of those that the deal gives from goes to `to_`. -/
+structure Give where
+  to_ : To
+  from_ : Nat
   /-- Whether it is theirs already, such as what comes back to them: it arrives like any other money, and pays for nothing that is asked for them. -/
   owed : Bool
-  deriving DecidableEq
-def RowTake.encode (t : RowTake) : CborVal := fields [("row", .uint t.row), ("amount", amountBytes t.amount.val), ("by", .bytes t.by_),
-  ("to", t.to_.encode), ("laid", nullable Laying.encode t.laid), ("owed", .bool t.owed)]
-/-- What somebody has to get from others in all, beside what their rows say. -/
-structure RowWant where
-  to_ : PrincipalId
-  of_ : ResourceId
   amount : U256
-  form : Option Rows.Cond
   deriving DecidableEq
-def RowWant.encode (w : RowWant) : CborVal := fields [("to", .bytes w.to_), ("of", .bytes w.of_), ("amount", amountBytes w.amount.val),
-  ("form", nullable encodeTerms w.form)]
-/-- A row that was laid, as its topic keeps it. -/
-def encodeRow (r : Rows.Row) : CborVal := fields [("owner", .bytes (principalOf r.owner)), ("resourceId", .bytes (resourceOf r.what)),
-  ("amount", amountBytes r.n), ("laid", (Laying.mk r.toCond r.form none r.standing).encode)]
+def Give.encode (g : Give) : CborVal := fields [("to", g.to_.encode), ("from", .uint g.from_), ("owed", .bool g.owed), ("amount", amountBytes g.amount.val)]
+/-- What somebody has to get from others in all. -/
+structure Want where
+  of_ : ResourceId
+  to_ : PrincipalId
+  amount : U256
+  deriving DecidableEq
+def Want.encode (w : Want) : CborVal := fields [("of", .bytes w.of_), ("to", .bytes w.to_), ("amount", amountBytes w.amount.val)]
 
 /-! ## Accounts that are asked (Spec 04, Spec 03 §2.1) -/
 
@@ -193,9 +152,9 @@ def StateKey.encode (k : StateKey) : CborVal := fields [("at", .bytes k.at_), ("
 /-- An account that the answer may pay in this asset: somebody's, or the thing's own. -/
 structure Pays where
   of_ : ResourceId
-  to_ : Option PrincipalId
+  to_ : PrincipalId
   deriving DecidableEq
-def Pays.encode (p : Pays) : CborVal := fields [("of", .bytes p.of_), ("to", nullable .bytes p.to_)]
+def Pays.encode (p : Pays) : CborVal := fields [("of", .bytes p.of_), ("to", .bytes p.to_)]
 /-- Per-asset spend ceiling for an ask (Spec 18 §6). -/
 structure GivesCap where
   of_ : ResourceId
@@ -224,8 +183,6 @@ structure Ask where
   /-- Cross-thing rows of state read by the book and shown to this contract. -/
   reads : List StateKey := []
   pays : List Pays := []
-  /-- How many rows its answer may lay. -/
-  lays : Nat := 0
   /-- Optional per-asset spend ceiling (Spec 18 §6). -/
   maxGives : Option (List GivesCap) := none
   /-- Optional signer scope (Spec 18 §6): when present, only these signers are shown in `Mine.signers`. -/
@@ -234,7 +191,7 @@ structure Ask where
 def Ask.encode (a : Ask) : CborVal := fields [("at", .bytes a.at_), ("first", nullable Begins.encode a.first), ("program", .bytes a.program),
   ("input", nullable .bytes a.input), ("fuel", .uint a.fuel), ("brings", nullable .bytes a.brings),
   ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))),
-  ("lays", .uint a.lays), ("maxGives", nullable (fun cs => .array (cs.map (·.encode))) a.maxGives),
+  ("maxGives", nullable (fun cs => .array (cs.map (·.encode))) a.maxGives),
   ("forSigners", nullable byteStrings a.forSigners)]
 
 /-! ## Freezing (Spec 13 §6, layer 1 `rules`) -/
@@ -255,29 +212,24 @@ structure Frozen where
   reason : Digest32
   deriving DecidableEq
 def Frozen.encode (k : AccountKey) (f : Frozen) : CborVal := fields [("atMs", .uint f.atMs), ("owner", .bytes k.1), ("reason", .bytes f.reason), ("resourceId", .bytes k.2)]
-/-- Whose a laid row is, and what lies in it. -/
-def encodeHolder (k : AccountKey) : CborVal := fields [("owner", .bytes k.1), ("resourceId", .bytes k.2)]
-
 /-! ## The entry in layers (Spec 03 §2.1) -/
 
-/-- The rules' own part of an entry: what is frozen or let go, whose laid rows are looked at, and what it says about the rules themselves. -/
+/-- The rules' own part of an entry: what is frozen or let go, and what it says about the rules themselves. -/
 structure Own where
   /-- It announces the money book that the rules name, which stands from `bookFrom` of their config on (Spec 05 §5). -/
   book : Bool := false
   freezes : List Freeze := []
-  holders : List AccountKey := []
   /-- Good under these rules of the ledger alone. None: also under later ones (Spec 12 §6). -/
   rules : Option Digest32 := none
   deriving DecidableEq
 
 /-- How many rows it makes the rules look at. -/
-def Own.rows (o : Own) : Nat := o.freezes.length + o.holders.length + if o.book then 1 else 0
+def Own.lookedUp (o : Own) : Nat := o.freezes.length + if o.book then 1 else 0
 
 def Own.encode (o : Own) : CborVal := fields [
   ("book", .bool o.book),
   ("rules", nullable .bytes o.rules),
-  ("freezes", .array (o.freezes.map (·.encode))),
-  ("holders", .array (o.holders.map encodeHolder))]
+  ("freezes", .array (o.freezes.map (·.encode)))]
 
 def ownHash (o : Own) : Result Digest32 := (encodeLedgerCbor o.encode).map sha256
 
@@ -290,11 +242,11 @@ structure Deal where
   validUntilMs : Option Nat := none
   once : Once
   signers : List PrincipalId
-  /-- The rows that `takes` take from, each once. In the bytes they are called `rows`. -/
-  sources : List RowSource := []
+  /-- Where `gives` give from, each once. In the bytes it is called `from`. -/
+  sources : List Source := []
   /-- All carried out or none. -/
-  takes : List RowTake := []
-  wants : List RowWant := []
+  gives : List Give := []
+  wants : List Want := []
   /-- What accounts are asked in it. -/
   asks : List Ask := []
   /-- The statements it relies on, by their digests. -/
@@ -307,7 +259,7 @@ structure Deal where
 def encodeDeal (d : Deal) := fields [
   ("logId", .bytes d.logId), ("domainId", .text d.domainId),
   ("validFromMs", nullable .uint d.validFromMs), ("validUntilMs", nullable .uint d.validUntilMs),
-  ("rows", .array (d.sources.map (·.encode))), ("takes", .array (d.takes.map (·.encode))), ("wants", .array (d.wants.map (·.encode))),
+  ("from", .array (d.sources.map (·.encode))), ("gives", .array (d.gives.map (·.encode))), ("wants", .array (d.wants.map (·.encode))),
   ("once", d.once.encode), ("signers", byteStrings d.signers), ("asks", .array (d.asks.map (·.encode))),
   ("statements", byteStrings d.statements), ("definitions", .array (d.definitions.map (·.encode))), ("shows", .uint d.shows)]
 
@@ -315,7 +267,7 @@ def encodeDeal (d : Deal) := fields [
 def encodeDealPlan (d : Deal) := fields [
   ("logId", .bytes d.logId), ("domainId", .text d.domainId),
   ("validFromMs", nullable .uint d.validFromMs), ("validUntilMs", nullable .uint d.validUntilMs),
-  ("rows", .array (d.sources.map (·.encode))), ("takes", .array (d.takes.map (·.encode))), ("wants", .array (d.wants.map (·.encode))),
+  ("from", .array (d.sources.map (·.encode))), ("gives", .array (d.gives.map (·.encode))), ("wants", .array (d.wants.map (·.encode))),
   ("once", d.once.encode), ("asks", .array (d.asks.map (·.encode))),
   ("definitions", .array (d.definitions.map (·.encode)))]
 
@@ -450,64 +402,36 @@ def descriptor (v : CborVal) : Result ResourceDescriptor := do
     issuerPrincipalId := ← digest iss, freezer := ← opt digest fr, salt := ← digest salt, displayDecimals := ← u32 dec, mintedBy,
     maxSupply := ← opt amount mx, metadataDigest := ← digest about }
 
-def named (v : CborVal) : Result Rows.Place := do
-  match ← kind v with
-  | "layer" => let _ ← record ["kind"] v; return Rows.layer
-  | "one" =>
-    let [_, p] ← record ["kind", "principalId"] v | throw invalid
-    return placeOf (← digest p)
-  | _ => throw invalid
-def positive (n : Nat) : Result Nat := if n = 0 then throw invalid else return n
-/-- "At least 5 for each 0" would be a price of nothing, and "for 0 days" open to nobody: neither can be written. -/
-def terms (v : CborVal) : Result Rows.Cond := do
-  let [b, of_, l, p, o, f, u, w] ← record ["by", "of", "least", "per", "only", "from", "until", "bound"] v | throw invalid
-  let [_, n] ← record ["kind", "number"] u | throw invalid
-  let isDay := (← kind u) == "day"
-  unless isDay || (← kind u) == "days" do throw invalid
-  let number ← if isDay then u64 n else do positive (← upTo 36525 n)
-  let piece ← opt (fun v => do positive (← amount v).val) p
-  return {
-    by_ := ← opt named b, pay := assetOf (← digest of_), least := (← amount l).val, per := piece.getD 0,
-    only := ← opt named o, from_ := ← u64 f, until_ := if isDay then number else 0, days := if isDay then 0 else number, bound := ← flag w }
-def standingSpec (v : CborVal) : Result Rows.Standing := do
-  let [nx, pm, pp] ← record ["nextMs", "periodMs", "perPeriod"] v | throw invalid
-  return { nextMs := ← u64 nx, periodMs := ← u64 pm, perPeriod := (← amount pp).val }
-def laying (v : CborVal) : Result Laying := do
-  let [f, ls, t, st] ← record ["form", "lanes", "terms", "standing"] v | throw invalid
-  return { terms := ← terms t, form := ← opt terms f, lanes := ← opt u32 ls, standing := ← opt standingSpec st }
 def supplyOf (v : CborVal) : Result SupplyOf := do
   let [_, r, u] ← record ["kind", "resourceId", "unit"] v | throw invalid
   return ⟨← digest r, ← opt digest u⟩
-def rowSource (v : CborVal) : Result RowSource := do
+def source (v : CborVal) : Result Source := do
   match ← kind v with
-  | "balance" =>
+  | "account" =>
     let [_, o, r] ← record ["kind", "owner", "resourceId"] v | throw invalid
-    return .balance (← digest o, ← digest r)
-  | "row" =>
-    let [_, i] ← record ["kind", "rowId"] v | throw invalid
-    return .row (← digest i)
+    return .account (← digest o, ← digest r)
   | "supply" => return .supply (← supplyOf v)
   | _ => throw invalid
-def goes (v : CborVal) : Result Goes := do
+def to (v : CborVal) : Result To := do
   match ← kind v with
-  | "one" =>
-    let [_, p] ← record ["kind", "principalId"] v | throw invalid
-    return .one (← digest p)
+  | "account" =>
+    let [_, p] ← record ["kind", "owner"] v | throw invalid
+    return .account (← digest p)
   | "supply" => return .supply (← supplyOf v)
   | _ => throw invalid
-def rowTake (v : CborVal) : Result RowTake := do
-  let [r, n, b, t, l, o] ← record ["row", "amount", "by", "to", "laid", "owed"] v | throw invalid
-  return ⟨← u32 r, ← amount n, ← digest b, ← goes t, ← opt laying l, ← flag o⟩
-def rowWant (v : CborVal) : Result RowWant := do
-  let [t, o, n, f] ← record ["to", "of", "amount", "form"] v | throw invalid
-  return ⟨← digest t, ← digest o, ← amount n, ← opt terms f⟩
+def give (v : CborVal) : Result Give := do
+  let [t, f, o, n] ← record ["to", "from", "owed", "amount"] v | throw invalid
+  return ⟨← to t, ← u32 f, ← flag o, ← amount n⟩
+def want (v : CborVal) : Result Want := do
+  let [o, t, n] ← record ["of", "to", "amount"] v | throw invalid
+  return ⟨← digest o, ← digest t, ← amount n⟩
 
 def stateKey (v : CborVal) : Result StateKey := do
   let [a, k] ← record ["at", "key"] v | throw invalid
   return ⟨← digest a, ← bytes k⟩
 def pays (v : CborVal) : Result Pays := do
   let [o, t] ← record ["of", "to"] v | throw invalid
-  return ⟨← digest o, ← opt digest t⟩
+  return ⟨← digest o, ← digest t⟩
 def givesCap (v : CborVal) : Result GivesCap := do
   let [o, m] ← record ["of", "max"] v | throw invalid
   return ⟨← digest o, ← amount m⟩
@@ -515,25 +439,22 @@ def begins (v : CborVal) : Result Begins := do
   let [s, i] ← record ["salt", "input"] v | throw invalid
   return ⟨← digest s, ← bytes i⟩
 def ask (v : CborVal) : Result Ask := do
-  let [a, b, p, i, u, br, rs, ps, l, mg, fs] ← record ["at", "first", "program", "input", "fuel", "brings", "reads", "pays", "lays", "maxGives", "forSigners"] v | throw invalid
+  let [a, b, p, i, u, br, rs, ps, mg, fs] ← record ["at", "first", "program", "input", "fuel", "brings", "reads", "pays", "maxGives", "forSigners"] v | throw invalid
   return {
     at_ := ← digest a, first := ← opt begins b, program := ← digest p, input := ← opt bytes i, fuel := ← u32 u, brings := ← opt digest br,
-    reads := ← list stateKey rs, pays := ← list pays ps, lays := ← u32 l,
+    reads := ← list stateKey rs, pays := ← list pays ps,
     maxGives := ← opt (list givesCap) mg, forSigners := ← opt (list digest) fs }
 def freeze (v : CborVal) : Result Freeze := do
   let [o, r, u, f, why] ← record ["owner", "resourceId", "unit", "freeze", "reason"] v | throw invalid
   return ⟨← digest o, ⟨← digest r, ← opt digest u⟩, ← flag f, ← digest why⟩
-def holder (v : CborVal) : Result AccountKey := do
-  let [o, r] ← record ["owner", "resourceId"] v | throw invalid
-  return (← digest o, ← digest r)
 def own (v : CborVal) : Result Own := do
-  let [b, only, fs, hs] ← record ["book", "rules", "freezes", "holders"] v | throw invalid
-  return { book := ← flag b, rules := ← opt digest only, freezes := ← list freeze fs, holders := ← list holder hs }
+  let [b, only, fs] ← record ["book", "rules", "freezes"] v | throw invalid
+  return { book := ← flag b, rules := ← opt digest only, freezes := ← list freeze fs }
 def deal (v : CborVal) : Result Deal := do
-  let [rs, sh, ts, ws, as_, l, dom, o, sig, sts, defs, a, z] ← record ["rows", "shows", "takes", "wants", "asks", "logId", "domainId",
+  let [rs, sh, ts, ws, as_, l, dom, o, sig, sts, defs, a, z] ← record ["from", "shows", "gives", "wants", "asks", "logId", "domainId",
     "once", "signers", "statements", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
   return {
-    sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, asks := ← list ask as_,
+    sources := ← list source rs, gives := ← list give ts, wants := ← list want ws, asks := ← list ask as_,
     logId := ← digest l, domainId := ← domainId dom, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
     signers := ← list digest sig, statements := ← list digest sts, definitions := ← list descriptor defs, shows := ← u32 sh }
 

@@ -16,7 +16,7 @@ This page has one design for everything that the other specs still leave open, i
 | **What somebody may write** | nothing holds anybody back but the right to write | a share for each person, that gets smaller when it is busy | 5 |
 | **Hidden payments** | a design with open ends | a contract, `hidden`, below the book like any other | 6 |
 | **Persons known only by a name** | a design | Chronolog's people. A name in a ledger is a person like any other | 7 |
-| **Accounts** | conditions on money are fixed words in the book; an allowance out of a key's account locks money; a payout can be made to count as a price | the book knows accounts and their words alone. An id says who speaks for it. What was a row with terms is a program of the library | 13 |
+| **Accounts** | an allowance out of a key's account locks money; people's accounts aren't `account` yet, and a right's holder can't be a program | rights with `buys` and `holds`, programs as holders; people's accounts are `account` | 13 |
 | **The rest** | in twelve specs | §8, each with where it goes | 8 |
 
 **Three rules for all of it**
@@ -363,16 +363,11 @@ Only the second is built. Each can still go the other way.
 
 ## 13. Accounts, words and deals
 
-*Steps 1 and 2 of §13.16 are built,* and what they say is in [03 §1.2 and §2](03-RESOURCES-AND-AUTHORITY.md), [04 §2 to §5 and §7](04-PROGRAMS.md) and [05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md); the rest is not built. Asked for by the owner on 28 December 2026: whether setting money aside is cruft or something people should be able to script, whether plain keys need a special case, whether all money should lie under code, and what else belongs in a library. This is the second design of that day. The first let a program begin at a key's id and kept rows with terms in the book (§13.13 says why it went). It changes [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md), [07 §8](07-DISPUTES.md), [13 §6](13-people.md), [14](14-TOPICS.md) and [17 §2](17-LAWS.md). Nothing is converted and no old name stays.
+*Steps 1 to 4 of §13.16 are built:* the book knows accounts and their words alone, and what was a row with terms is a program of the library, `terms`. What they say is in [03 §1 and §2](03-RESOURCES-AND-AUTHORITY.md), [04 §2 to §5 and §7](04-PROGRAMS.md), [05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md) and [17 §2](17-LAWS.md). Asked for by the owner on 28 December 2026: whether setting money aside is cruft or something people should be able to script, whether plain keys need a special case, whether all money should lie under code, and what else belongs in a library. This is the second design of that day. The first let a program begin at a key's id and kept rows with terms in the book (§13.13 says why it went). Nothing is converted and no old name stays.
 
-### 13.1 What is wrong today
+### 13.1 What was wrong
 
-1. **A payout can be made to count as a payment.** *Closed by step 1.* Bob sells 3 pictures for 30 dollars, in a row that names nobody. An escrow of his has run out, so anybody may send its 30 dollars back to him. Eve does both in one entry: 30 dollars reach Bob, his price is met, and Eve has the pictures for nothing. *Tried on 28 December 2026 with the kit and the modules at `39e7263`: `accepted`.* The book adds up all that comes to somebody "from others" and doesn't know that some of it was theirs already. By their code, whatever pays out on anybody's word can be used so: `vesting`, a vault's exits, an escrow that ran out. The theorems about rows are true, and say less than they seem to.
-2. **Conditions are written in the core, in fixed words.** Who, at what price, from when, in which form, in how many lanes, so much in each period: each was one more field of a row, with its own checks, topics, prices and proofs. Nobody can add one of their own.
-3. **A key can only sign.** So whoever has their money under a key gives permission only by locking money, and Namlu's allowances fail on that.
-4. **A contract's id is known only once its first entry is.** *Closed by step 2.* So nobody can pay it before, define an asset for it, or write its name into a deal. Half of the "whoever lays this" and "the thing that begins with ask 3" in the formats is there for this alone.
-5. **A contract can't rest on another one's word.** *Built (`relies`).* `account` reads the other's input by itself, and only for its own program. So a right can't be given to a program.
-6. **A contract is told what lies in its account.** *No longer (`keeps`).* So money that arrives can change its answer, and members who agree topic by topic have to wait before they call such a payment final.
+A payout could be made to count as a payment; conditions on money were fixed words in the core that nobody could extend; a contract's id was known only once its first entry was; a contract couldn't rest on another one's word, and was told what lay in its account. Steps 1 to 4 closed all of these. *Left:* a key can only sign. So whoever has their money under a key gives permission only by locking money, and Namlu's allowances fail on that.
 
 ### 13.2 The whole of it
 
@@ -414,123 +409,9 @@ A **program** is Chronolog's: a function with a state of its own. A **law** is C
 
 These are the axioms, and home checks just these ([07 §8.2](07-DISPUTES.md)). Everything else that somebody relies on is a promise of a program, and so a matter for a law.
 
-### 13.4 Ids
+### 13.4 Ids, 13.5 The formats and 13.6 How a deal is struck
 
-*Built by step 2,* and said in [03 §1.2](03-RESOURCES-AND-AUTHORITY.md): `accountId`, `First`, paying an account before it begins, the salt. The topics are `account/<id>`, `state/<id>`, `asset/<id>` and `supply/<id>` ([15 §5](15-ONE-WAY-FOR-EACH-THING.md)).
-
-*Left for step 4:* `rowId`, `laneRowId` and `row/<id>` go with the rows. Then no id depends on `txId` any more, so a deal can name everything in it by its id.
-
-### 13.5 The formats
-
-All are strict CBOR as in [00 §2.3](00-CHRONOLOG-REFACTORS.md), with these field names. `Id` is `bstr(32)`, amounts are `U256` below 2^128.
-
-```ts
-type SupplyOf = { resourceId: Id; unit: Id | null }
-type From = { kind: 'account'; at: Id; of: Id } | { kind: 'supply' } & SupplyOf
-type To   = { kind: 'account'; at: Id }         | { kind: 'supply' } & SupplyOf
-interface Give { from: U32; amount: U256; to: To; owed: boolean }     // `from`: a place in Deal.from. `owed`: §13.6
-interface Want { to: Id; of: Id; amount: U256 }                       // `to` gets at least so much in this deal
-interface Keep { of: Id; amount: U256 }                               // at least so much is left with whoever says it
-
-interface Deal {
-  logId: Id; domainId: string
-  once: { at: Id; id: Id }
-  validFromMs: U64 | null; validUntilMs: U64 | null
-  signers: Id[]                  // keys, sorted, each once
-  from: From[]                   // each once. At most 32
-  gives: Give[]                  // what the signers give out of their keys' accounts, or make as issuers. At most 32
-  wants: Want[]                  // at most 16
-  asks: Ask[]                    // at most 16, each account once
-  shows: U32; statements: Id[]; definitions: Definition[]             // as now
-}
-interface Ask {
-  at: Id
-  program: Id                    // what stands there, as its asker has agreed to
-  first: { salt: Id; input: bstr } | null      // it begins here. Then `at` is the id of program, salt and input
-  input: bstr | null             // what is wanted of it. null only where it begins and that is all
-  brings: Id | null; reads: { at: Id; key: bstr }[]; fuel: U32
-  pays: { of: Id; to: Id }[]     // whom it may pay in what, itself too
-  maxGives: { of: Id; max: U256 }[] | null; forSigners: Id[] | null
-}
-interface Word {                 // what a program answers
-  gives: Give[]                  // from its own account, or from the supply of an asset that it issues. At most 32
-  wants: Want[]                  // for itself or for anybody. At most 16
-  keeps: Keep[]                  // at most 16
-  agrees: { kind: 'no' } | { kind: 'deal' } | { kind: 'to'; accounts: Id[] }
-  relies: Id[]                   // at most 16
-}
-interface Question {             // told to all that are asked
-  log: Id; domain: string; tx: Id; plan: Id; atMs: U64
-  asks: { at: Id; program: Id; first: { salt: Id; input: bstr } | null; input: bstr | null }[]
-  from: From[]                   // no amounts
-  gives: Give[]; wants: Want[]   // the signers'
-  statements: { id: Id; core: StatementCore }[]; defined: { id: Id; definition: Definition }[]
-}
-interface Mine { me: Id; signers: Id[]; reads: { at: Id; key: bstr; value: bstr | null }[]; brings: bstr | null }
-```
-
-What the rules are told and tell: `Own` loses `holders`, and `BookToRules.left` is the pairs `{ at, of }` from which something went to somebody else. `BookInput`, statements, `Definition`, `txId`, `planId` and signatures stay as they are, over the new `Deal`.
-
-- **`by` of a take is gone.** Whose word a give needs follows from where it comes from: the account, or the issuer in the asset's definition.
-- **`agrees: deal`** is today's `once: true`: those speak who may decide everything about this account, and they agree to the whole deal. The mark of `once`, an asset defined in its name, and a freeze need it.
-- **`agrees: to`** says less: "I have looked at what these accounts are asked here, and it is what I want".
-- **`relies`** names whose agreement this word rests on (§13.7).
-
-**What the programs' crate offers**
-
-```rust
-word.pays_out(from, n, to)                      // owed
-word.spends(from, n, to)                        // counts for what `to` is to get
-```
-
-The rest of the crate stays as [04 §5](04-PROGRAMS.md) says it: `needs`, `begin` and `run`, and `q.speaks`. `at`, `first` and `input` of an ask and of `Question.asks` are built too ([04 §2](04-PROGRAMS.md)).
-
-### 13.6 How a deal is struck
-
-`G` is all gives: the signers', then those of each ask in order. `W` all wants, `K` all keeps, each with the account that said it. `B` is what lies in an account before the deal.
-
-```text
-word     a give from (a, x) is a's: a signs, or a is asked and this stands in its answer
-         a give from the supply of x is that of x's issuer, in the same two ways, where the definition lets it make some
-enough   for each (a, x) in `from`:   Σ { g.amount | g from (a, x) } ≤ B(a, x)
-paid     for each (p, x) in W:        Σ { g.amount | g to p, in x, not owed, not from p's own account } ≥ Σ { w.amount | w for (p, x) }
-after    B'(a, x) = B(a, x) − what it gives + what it gets
-kept     for each (a, x, n) in K:     B'(a, x) ≥ n
-supply   minted, burned and circulating as now; at most maxSupply
-```
-
-- **`owed` says: this is theirs already.** It arrives like any other money and pays for nothing that is asked for them here. So Eve's entry is refused: the escrow's 30 are owed to Bob, and his 30 for the pictures are still missing. *There is no default.* Each program says it of each give, and the crate's two words make it a choice that nobody can overlook. A signer's give has it too, so a paid bill can be told from the price of something: whoever looks for one counts only what was owed.
-- **A want can be for anybody,** since all it can do is to refuse. That is how an offer sees to it that its owner gets paid.
-- *All from what was there before.* What a deal pays in can't be given on in the same one. As now.
-- **A program is told no amount.** It counts what it has let in, as [17 §4](17-LAWS.md) already asks of pools, and says in `keeps` what has to be there. So "take in 50 that arrived" is an ask that writes `counted + 50` and keeps that much: the book refuses it if less is there.
-- With that every line above only gets easier when `B` grows. So **each account is `spend` in the uses, asked or not**, and each `state/<id>` as well, since nobody but its program ever writes there.
-
-**The checks, in this order.** The first that fails gives the code.
-
-```text
-Going down    counts and size; what the contracts are told fits                       bounds:exceeded
-              this ledger; the time; the time in once.id; shows                       intent:wrong_domain | bounds:* | once:window | once:too_far
-              signers, statements sorted or unique, a place for each signature        intent:malformed_inputs
-              `from` unique, `from` of each give there, amounts above 0 and below 2^128, a give to a supply is
-              from an account and says `owed: false`                                  deal:malformed
-              asks within bounds, each account once; `at` is the hash of `first`; input or first there;
-              brings match                                                            ask:malformed
-              each account in `from`, and once.at, signs or is asked                  intent:no_say
-              not carried out before                                                  once:done
-              signatures, statements                                                  auth:* | statement:*
-              definitions; what is made or destroyed is of an asset known here, counted that way   resource:* | supply:*
-              each give of the signers' is from an account that signs, or made by an issuer that does   word:not_signed | supply:fixed | supply:not_allowed
-Going up      each answered in this form                                              ask:no_answer
-              its gives are from its own account or its own asset's supply, to whom `pays` names, within maxGives;
-              its keeps are of accounts in `from`                                     ask:beyond | ask:exceeded_cap | supply:*
-              whom it relies on is asked before it and agrees to the deal, or to it   word:not_agreed
-              once.at, issuers of new assets: sign, or agree to the deal              once:not_by_its_account | resource:issuer_unsigned
-              the deal, as above                                                      deal:too_little | deal:underpaid | deal:not_kept | supply:too_large
-```
-
-`deal:*` and `word:not_agreed` may come out otherwise later. For the rest `lasts` stays as it is.
-
-**Prices and topics.** The price of a lane and of a row that an ask lays goes. The price of a source, a give, a want, an ask, a payee and a signer stays, and each keep costs as much as a want. The uses follow from the bytes as now: `account/` of `once.at` and of all in `from` is `spend`, that of whoever is paid is `add`; `state/` of whoever is read is `read`. What is asked says its own.
+*Built,* and said in [03 §1.2, §2.1 to §2.3](03-RESOURCES-AND-AUTHORITY.md) and [04 §2 to §4](04-PROGRAMS.md): `accountId`, `First`, paying an account before it begins; `Deal`, `Give`, `Want`, `Ask`, `Word`; the order of the checks and their codes.
 
 ### 13.7 Resting on another's word
 
@@ -546,42 +427,7 @@ A program can't hear what another one answers, and must not. So it says **"I say
 
 #### `terms`: something set aside
 
-*Built* (`crates/contracts/terms`, words in `terms.ts` of the kit, tried in `terms.test.ts`). The base `rights` counts a period, the base `conditions` decides, both proved. One account for each thing set aside.
-
-```ts
-interface Terms {                             // First.input
-  owner: Id                                   // whose it is: gets what is paid for it, and what goes back
-  of: Id; amount: U256                        // it begins only if this comes in
-  takers: Id[] | null                         // on whose word, besides the owner's. At most 16. null: anybody's
-  to: Id | null                               // where alone it goes, besides back
-  price: null | { of: Id; least: U256; per: U256 | null; as: Form | null }    // for each begun `per`, or for the whole
-  period: null | { ms: U64; amount: U256 }    // no more than this in each period
-  fromMs: U64
-  until: { kind: 'at' | 'for'; ms: U64 } | null      // `for`: from when it begins
-  bound: boolean                              // whether the owner has to wait for `until`. Then there is one
-  reference: Id | null                        // what it is for: an order, a booking, the offer that it pays for
-}
-type Form = Pick<Terms, 'takers' | 'to' | 'price' | 'period' | 'fromMs' | 'until' | 'bound'> & { payer: boolean }     // payer: takers and to are whoever pays, and are not said
-type TermsAsk = { kind: 'take'; taker: Id | null; parts: { to: Id; amount: U256 }[] }     // 1 to 16 parts, one take
-              | { kind: 'back'; taker: Id; amount: U256 }
-state "terms": { terms: Terms; untilMs: U64 | null; used: { all; period; latest } }        // `left` is amount − used.all
-```
-
-*Begins:* sane (`amount`, `per`, period above 0; `bound` has `until`; no price of nothing; the owner isn't among `takers`, else they would hand back to themselves what is bound), writes the state, wants `amount` of `of` for itself. It takes no ask in the same entry. Then, with `n` the sum of the parts and `n ≤ left`:
-
-| Ask | Goes through if | Word |
-|---|---|---|
-| `take`, `taker` is the owner | the owner speaks, and it isn't bound or `until` has come | gives the parts |
-| `take`, anybody else | `fromMs ≤ now`, before `until`, `taker` is on the list and speaks (without a list, whoever is named speaks), every part fits `to`, and `n` fits the period | gives the parts, owed where the terms fix `to`; wants the price of `n` for the owner |
-| `back` | before `until`, `taker` is on the list and speaks | gives `amount` to the owner |
-
-A part that goes to the owner is owed in any case. *Why parts:* an account is asked once in an entry, and whoever fits two offers together keeps what is over, so one take goes to several.
-
-*The price in a form.* With `as` the owner takes no loose money. Then the deal has to begin another account of this very program, whose `First` says: this owner, `price.of`, exactly the price, `reference` = this account, and the form word for word, with the taker in the blanks. So a lender can be asleep: "100 for whoever brings a watch that only they may have back for 110 within 90 days". The reference makes each of these pay for one offer alone, Chronolog begins no account where one stands, and that it is really filled is its own want. *What leaves such an offer goes to no account of the same owner that the same deal begins.* Else one offer would fill what another wants with the owner's own money, and two of them could each pay the other.
-
-*Laws, over the Rust as in [04 §7](04-PROGRAMS.md):* `owner_is_paid` (each take by others wants at least the price of begun pieces); `owner_can_leave` (unbound at any moment, bound from `until` on, whatever others did, as long as something is left); `bound_holds` (before that the owner takes nothing); `only_as_named` (on whose word, where to, from when until when); `never_more` (than is left; in each period by `rights`); `pieces_cost_the_whole`; `back_is_owed`; `form_pays_once` (what is begun pays for one offer and just its price). *Tried, not proved:* what stands around them, such as that the begun account says the rest of the form.
-
-When nothing is left the program drops its state. Money that somebody simply pays to it beside what it began with stays there.
+*Built,* and said in [17 §2](17-LAWS.md), with what gets worse by it: a freeze doesn't follow what was set aside, an offer costs an answer by a program, and crowds go to 16 accounts where a row had 64 lanes.
 
 #### `account`
 
@@ -594,28 +440,6 @@ What changes in it, and nothing else does:
 - `act` gives what the members say, with `owed` as they say it.
 
 **The kit's accounts of people are `account`,** with one member at first. So a second device, helpers, an allowance or a new key change nothing for anybody else, and nobody ever has to move house. A key's own account is there for whoever wants the cheapest payment: a machine, a key used once.
-
-#### What goes, and where its ability is
-
-| Goes from the book | Where it is |
-|---|---|
-| Rows with terms, their topic, `Laying`, `LaidRow`, `RowTerms`, `Named`, days | `terms` |
-| `form` | `price.as` |
-| `standing`, `standingPurse` | `terms.period` for money set aside, a right's `period` for money that isn't |
-| `lanes`, `laneIds` | several accounts under the same terms, up to 16 in an entry. The kit's `takeAcross` picks among them as now. *Lost:* 64 in one entry |
-| `purse`, `setAside`, `hold`, `sell`, `takeFrom`, `handBack`, `capture` | the kit's words for `terms`, with the same meaning. An allowance is a right |
-| "Whoever lays it" | the id, which is known beforehand |
-| `ask.lays`, a take by an answer with terms | a give to an account that begins in the same deal |
-| The amounts a program is told | what it counts itself, and `keeps` |
-| `agrees(input)` and the place in the list that `account` looked at | `agrees` and `relies` |
-| `Own.holders`, `freeze:holder_not_named` | not needed: whose money it is stands in `from` |
-| The hold's reference in a statement of the app (Namlu's `HoldRef`) | `terms.reference` |
-
-**What gets worse, plainly**
-
-- *Freezing reaches less far.* What a frozen person had set aside lies in accounts of their own, so an offer goes on until the freezer freezes that one too, by its id. Today only a bound row does. What comes back to them is frozen. Its state names the owner, so an issuer finds it.
-- *An offer costs an answer by a program* (§13.11), and a deal takes from 16 of them at most, where it was 32 rows.
-- *What is said of an offer is a law of `terms`* and no longer one of the book. It rests on the same tools: the Rust that strikes a deal is proved by Aeneas today as well.
 
 ### 13.9 What laws add, and why they didn't do it already
 
@@ -720,19 +544,10 @@ It would add one field to a definition and change nothing else here. So it can c
 
 ### 13.14 To be proved
 
-**About the book** (Lean's model, and the Rust of `crates/book/strike` against it):
+Proved of the book and of `terms` is in [03 §6.3](03-RESOURCES-AND-AUTHORITY.md) and [17 §2](17-LAWS.md). *Left:*
 
-1. `state_conservation`, `run_conservation`, `never_too_much`, `carried_out_once`, `rules_only_refuse`, `by_the_book`, `untouched_balance`, as now over the smaller state.
-2. `only_by_its_word`: what an account has falls only by a give that its key signed or its program answered with. *Replaces* `balance_falls_by_leave` and the theorems on who may take.
-3. `everybody_is_paid`: whoever wants are for gets, from others, at least their sum **and all that was owed to them on top.** That is the sentence today's theorems don't say.
-4. `more_never_stops`: with the same words and larger balances a deal still goes through, and leaves just so much more. So `spend` is true. *It settles the row on [14 §9](14-TOPICS.md) in §8 as far as `spend` goes.*
-5. `no_circle`: whoever is relied on agreed by a word that rests only on ones before it.
-6. `id_says_its_first`: two different `First` have different ids unless SHA-256 collides, and no key's id is an account's.
-7. The size of a step, as now without rows.
-
-**About programs:** the laws of `terms` (§13.8); those of `rights` as they are, and that a give under a right without `buys` is owed; for each program that pays out on anybody's word, that the give is owed.
-
-**About the window:** `no_more_leaves` and `just_what_was_shown`, for deals in which `account` and `terms` are the programs that can be read. An offer begun is shown as what can leave later, for what, and by whose word.
+1. `id_says_its_first`: two different `First` have different ids unless SHA-256 collides, and no key's id is an account's.
+2. Those of `rights` that steps 5 and 6 add, and that a give under a right without `buys` is owed.
 
 ### 13.15 Attacks
 
@@ -762,7 +577,7 @@ Each step lands whole, in Rust, Lean, the kit, the runtime, the page and the spe
 | **1, built** | **Words.** `owed`, wants for anybody, `keeps`, no amounts told, `agrees`, `relies`. Rows still stand: what a row pays back is owed, and its price is a want for its owner. Closes the hole | `Said.once`, `agrees(input)`, `says`, amounts of balances in the question. `vesting`, `vault`, `agent`, `solvers` and the example `fund` count for themselves | Eve's entry is a scenario that fails in all three evaluators, and so is each program that pays out; `everybody_is_paid`, `more_never_stops`, `no_circle` |
 | **2, built** | **Ids.** `First`, `accountId`, `state/<id>`, `begin` and `run` | `thingId`, `ask.thing: null`, `Goes.ask`, `Named.ask`, contracts in the genesis, `agreed` | an account is paid, issues an asset and is named in a deal before it begins |
 | **3, built** | **`terms`** with its base and proofs, and the kit's words over it, beside rows for this step alone | – | the eight laws; every use in [17 §2](17-LAWS.md)'s table as a test; measured against the bar of §13.11 |
-| **4** | **Rows go** | all of §13.8's table that is left: `rows.rs` but for gives and wants, `row/`, `Own.holders`, the lanes' and standing orders' tests, two thirds of `Rows.lean`, `lawful` checks of them in `Checks` | none of the names in the table is in the code, the tests or the specs; the module of the book is smaller; principles 3 and 5 of `AGENTS.md` say it as it is now |
+| **4, built** | **Rows go** | rows with terms, their topic, lanes, standing orders, `Own.holders` | – |
 | **5** | **Rights with `buys` and `holds`, programs as holders; people's accounts are `account`** in the wallet, the page, the proved apps and the review | the kit's two ways to give an allowance | a script as a holder, in a test, that says no and can't say more; an allowance from an empty account; an agent that reserves |
 | **6** | *Only with the owner's yes:* `becomes` (§13.12.2) | `changes` in rules and book | an account goes over to another program after its notice and keeps its id; a pool can't |
 | **7** | **Namlu** | see below | its two payment tests pass, and all others |
@@ -778,11 +593,9 @@ C10 and C11 are Chronolog's and can come at any time. If step 3 misses its bar, 
 - `purseTerms`, `spendingRight`, `rowLookup` and the two branches of `allowPlan` go.
 - The approval window names the two programs it knows by their hashes, and refuses to ask for a signature under any other at the person's own account.
 
-**How much it is.** The two crates of the book and rules, the dozen contracts of the kit, some 30 files of Lean, the kit's review and rows with their tests, two proved apps, and Namlu's `packages/money`, follower and fiat service. The Lean side is the largest piece: `Rows`, `Accounting`, `History`, `Review` and `Window` rest on rows today, some 3,300 lines, and get shorter. Steps 1 and 4 are the heavy ones, 3 is mostly proofs, 2, 5 and 6 are smaller.
-
 ### 13.17 Not settled
 
-- **Whether `terms` can be as cheap as the estimate,** and what one exchange more does to a purchase among members. Step 3 measures both.
+- **What one exchange more does to a purchase among members.** Not measured.
 - **A step for home with several contracts in it.** By the estimate an account that buys from one offer fits into 512 KiB and one that buys from two doesn't. Then the kit makes it two deals, or the bound grows.
 - **What an auction does.** The bases bid with their own money lying in the contract. Whether a bid is better an account under `terms` with the house as its taker, so that losers never have to be paid back, is for whoever ports `solver_auction` and `solvers` to compare. Both can be said.
 - **How a wallet finds what is mine.** An offer's state names its owner, and `changes` labels it so. For a private ledger with many of them, whether that is quick enough isn't measured.

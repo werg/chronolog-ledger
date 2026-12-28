@@ -70,13 +70,12 @@ def payment_id(log_id, domain, payer, body, once):
     deal = {
         'asks': [], 'once': {'at': payer, 'id': once}, 'logId': _id(log_id, 'log_id'), 'domainId': domain,
         'validFromMs': None, 'validUntilMs': None if until == 0xffffffff else until * 60_000, 'signers': [payer],
-        'rows': [{'kind': 'balance', 'owner': payer, 'resourceId': asset}],
-        'takes': [{'row': 0, 'amount': int(amount).to_bytes(32, 'big'), 'by': payer,
-                   'to': {'kind': 'one', 'principalId': _id(body['to'], 'to')}, 'laid': None, 'owed': False}],
+        'from': [{'kind': 'account', 'owner': payer, 'resourceId': asset}],
+        'gives': [{'from': 0, 'amount': int(amount).to_bytes(32, 'big'), 'to': {'kind': 'account', 'owner': _id(body['to'], 'to')}, 'owed': False}],
         'wants': [], 'shows': 0, 'statements': [], 'definitions': [],
     }
     # What the ledger's rules decide themselves, beside its money book: nothing here
-    own = {'book': False, 'rules': None, 'freezes': [], 'holders': []}
+    own = {'book': False, 'rules': None, 'freezes': []}
     return _sha256(b'chronolog-ledger/tx/v3' + _sha256(_cbor(deal)) + _sha256(_cbor(own))).hex()
 
 

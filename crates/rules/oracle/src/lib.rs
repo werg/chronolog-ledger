@@ -137,7 +137,7 @@ impl Ledger {
         };
         let entry = kernel::open_entry(payload_bytes);
         if let Some(entry) = &entry {
-            let all = rules::work::rules_fuel(payload_bytes.len(), entry.book_input.deal.shows, entry.own.rows()) + u64::from(entry.payload.book.fuel);
+            let all = rules::work::rules_fuel(payload_bytes.len(), entry.book_input.deal.shows, entry.own.looked_up()) + u64::from(entry.payload.book.fuel);
             if all <= config.max_fuel {
                 ran.fuel = all;
                 ran.uses = uses_of(entry, &book_config);
@@ -163,7 +163,9 @@ impl Ledger {
         };
 
         // Who is asked has to be there before anybody runs
-        let asks: Vec<_> = input.deal.asks.iter().map(|ask| (ask.at, ask)).collect();
+        let mut asks: Vec<_> = input.deal.asks.iter().map(|ask| (ask.at, ask)).collect();
+        // The runner asks in the order of the topics' names, so where several say no, the no of the first of those is heard
+        asks.sort_by_key(|(at, _)| *at);
         let all = admitted.all.unwrap_or_default();
         let each: BTreeMap<String, Vec<u8>> = admitted.each.into_iter().collect();
         let absent = asks.iter().find_map(|(me, ask)| {
@@ -284,6 +286,10 @@ fn uses_of(OpenEntry { own, book_input: input, payload, .. }: &OpenEntry, config
         uses.extend(of_book.told().map(|t| (format!("book/{}", t.name), (t.how.to_string(), 1 + t.turn))));
         let after = 2 + of_book.told().map(|t| t.turn).max().unwrap_or(0);
         uses.extend(input.deal.asks.iter().map(|ask| (format!("book/{}", Topic::State(ask.at).name()), ("write".into(), after))));
+    }
+    // What names more than anything can is told to nobody
+    if uses.len() > book::topics::MAX_NAMED {
+        return Vec::new();
     }
     uses.into_iter().map(|(name, (how, turn))| (name, how, turn)).collect()
 }

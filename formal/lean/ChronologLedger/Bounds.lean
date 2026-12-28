@@ -48,7 +48,7 @@ theorem shown_counted {c : BatchContext} {s : LedgerState} {e : Entry} (later : 
     every accepted step's evidence bound `9,300 * topics + 80 * bookFuel`, the topic of the book itself among them, is at most `maxStepBytes = 512 KiB`. -/
 theorem accepted_step_evidence_within_cap {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted}
     (h : transition c s e = .accepted a) (checked : c.home.isSome) :
-    stepEvidenceBound (e.bookTopics a.prepared.id) (c.bookCount e.deal) ≤ maxStepBytes := by
+    stepEvidenceBound e.bookTopics (c.bookCount e.deal) ≤ maxStepBytes := by
   rcases (syntax_ok (accepted_stages h).syntaxOk).shown with none_ | ⟨fits, _⟩
   · rw [none_] at checked; cases checked
   · exact fits

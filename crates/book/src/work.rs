@@ -2,7 +2,6 @@
 //!
 //! Chronolog's runner bills evidence directly at 125 instructions/byte (1 fuel = 80 bytes), so a step's
 //! witness size is bounded by `9,300 * topics + 80 * fuel` without any separate row-size counter.
-use crate::rows::MAX_LANES;
 use crate::ids::Id;
 use crate::types::{BookInput, Deal};
 use alloc::collections::BTreeSet;
@@ -16,12 +15,12 @@ pub const UNIT: u64 = 10_000;
 pub const ENTRY: u64 = 450 * UNIT;
 /// Reading and hashing a byte.
 pub const BYTE: u64 = 1_000;
-/// A row that something is taken from, with the definition and the supply of what lies there.
-pub const ROW: u64 = 420 * UNIT;
-/// A take: the balance it goes to, or the row it is laid in.
-pub const TAKE: u64 = 300 * UNIT;
-/// One more row that a contract or a take lays (`lanes`), and one of another contract that is read.
-pub const LAID: u64 = 160 * UNIT;
+/// Somewhere that the deal gives from, with the definition and the supply of what lies there.
+pub const SOURCE: u64 = 420 * UNIT;
+/// A give: the balance it goes to.
+pub const GIVE: u64 = 300 * UNIT;
+/// A row of another program's state that is read.
+pub const READ: u64 = 160 * UNIT;
 /// What a deal has to give somebody, and what is made of it in the ledger's own words: a want, a statement, a contract that is asked.
 pub const PART: u64 = 130 * UNIT;
 /// An asset that is new.
@@ -48,14 +47,12 @@ pub fn looked_at(input: &BookInput) -> BTreeSet<&Id> {
 /// What the book itself takes for an entry that brings `bytes` in all, beside what those it asks take (`total_book_fuel`).
 pub fn book_fuel(input: &BookInput, bytes: usize) -> u64 {
     let d = &input.deal;
-    let lanes: u64 = d.takes.iter().filter_map(|t| t.laid.as_ref()?.lanes).map(|k| u64::from(k.min(MAX_LANES)).saturating_sub(1)).sum();
-    let asked: u64 = d.asks.iter().map(|x| PART + LAID * (u64::from(x.lays) + x.reads.len() as u64) + PAY * x.pays.len() as u64).sum();
+    let asked: u64 = d.asks.iter().map(|x| PART + READ * x.reads.len() as u64 + PAY * x.pays.len() as u64).sum();
     fuel(
         ENTRY
             + BYTE * (bytes as u64 + u64::from(d.shows))
-            + ROW * d.rows.len() as u64
-            + TAKE * d.takes.len() as u64
-            + LAID * lanes
+            + SOURCE * d.from.len() as u64
+            + GIVE * d.gives.len() as u64
             + PART * (d.wants.len() + input.statements.len()) as u64
             + DEFINITION * d.definitions.len() as u64
             + asked
@@ -84,11 +81,11 @@ pub fn total_book_fuel(input: &BookInput, bytes: usize) -> u64 {
 pub const fn step_evidence_bound(topics: u64, fuel: u64) -> u64 {
     EVIDENCE_PER_TOPIC.saturating_mul(topics).saturating_add(EVIDENCE_PER_FUEL.saturating_mul(fuel))
 }
-/// The most that this book tells the contracts, with room for the rows, takes and ids of the largest deal: Chronolog's runner hands down 1 MiB for all of them.
+/// The most that this book tells the contracts, with room for the gives and ids of the largest deal: Chronolog's runner hands down 1 MiB for all of them.
 pub const MAX_TOLD_BYTES: u64 = 960 * 1024;
 /// A row of another contract that is read, at its largest.
 pub const READ_BYTES: u64 = 4_300;
-/// Whether that is enough for all that a deal of `bytes` has them told: what it says and brings itself, the rows of other logs, and those of other contracts.
+/// Whether that is enough for all that a deal of `bytes` has them told: what it says and brings itself, the rows of other logs, and those of other programs.
 pub fn can_be_told(deal: &Deal, bytes: usize) -> bool {
     let reads: usize = deal.asks.iter().map(|x| x.reads.len()).sum();
     bytes as u64 + u64::from(deal.shows) + READ_BYTES * reads as u64 <= MAX_TOLD_BYTES

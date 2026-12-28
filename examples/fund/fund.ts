@@ -30,7 +30,7 @@ export const newFund = (program: Uint8Array, terms: FundTerms, by: Uint8Array): 
  * it wasn't asked to count, it doesn't trade with.
  */
 export const putIntoFund = (at: Contract, terms: FundTerms, from: Party | null, side: 0 | 1, amount: bigint): IntentPlan =>
-  ({ asks: [asked(at, { kind: 'put', side, amount }, { rows: [mine(at, terms)[side]!] })], takes: from ? [{ from: { owner: accountOf(from), resourceId: terms.of[side]! }, amount, to: at.at, by: from }] : [] })
+  ({ asks: [asked(at, { kind: 'put', side, amount }, { from: [mine(at, terms)[side]!] })], gives: from ? [{ from: { owner: from, resourceId: terms.of[side]! }, amount, to: at.at }] : [] })
 /** Have this strategy trade. `begins`: for the first time in this fund. `word`: of the fund's checkers (`keepsLaw`), if it has a law. */
 export const letTrade = (at: Contract, by: Speaking, program: Uint8Array, { begins = true, word }: { readonly begins?: boolean; readonly word?: SignedStatement } = {}): IntentPlan =>
   ({ asks: [asked(at, { kind: 'trades', begins, program }, { ...wordOf(by), content: begins ? [program] : [] })], statements: word ? [word] : [] })
@@ -39,11 +39,11 @@ export const putUnder = (at: Contract, by: Speaking, law: FundLaw | null): Inten
 /** Bring `brings` of one asset for at least `least` of the other. `note`: a number that the strategy may go by. `units`: what it may take of the entry's fuel. */
 export function dealWithFund(at: Contract, terms: FundTerms, program: Uint8Array, by: Party, side: 0 | 1, brings: bigint, least: bigint, { note = 0n, units = 400 } = {}): IntentPlan {
   const payee = accountOf(by)
-  return { asks: [asked(at, { kind: 'deal', note, side, least, payee, units, brings, program }, { rows: mine(at, terms), pays: terms.of.map(of => ({ of, to: payee })), content: [program] })],
-    takes: brings ? [{ from: { owner: payee, resourceId: terms.of[side]! }, amount: brings, to: at.at, by }] : [], wants: least ? [{ by, of: terms.of[1 - side]!, amount: least }] : [] }
+  return { asks: [asked(at, { kind: 'deal', note, side, least, payee, units, brings, program }, { from: mine(at, terms), pays: terms.of.map(of => ({ of, to: payee })), content: [program] })],
+    gives: brings ? [{ from: { owner: by, resourceId: terms.of[side]! }, amount: brings, to: at.at }] : [], wants: least ? [{ by, of: terms.of[1 - side]!, amount: least }] : [] }
 }
 export const withdrawFromFund = (at: Contract, terms: FundTerms, by: Speaking, side: 0 | 1, amount: bigint, payee: Uint8Array): IntentPlan =>
-  ({ asks: [asked(at, { kind: 'withdraw', side, payee, amount }, { ...wordOf(by), rows: [mine(at, terms)[side]!], pays: [{ of: terms.of[side]!, to: payee }] })] })
+  ({ asks: [asked(at, { kind: 'withdraw', side, payee, amount }, { ...wordOf(by), from: [mine(at, terms)[side]!], pays: [{ of: terms.of[side]!, to: payee }] })] })
 
 /** What a checker's run came to: which program and proof it was about, and the marks that nobody knows who hasn't run it. */
 export interface Checked { readonly module: Uint8Array; readonly proof: Uint8Array; readonly marks: Uint8Array }

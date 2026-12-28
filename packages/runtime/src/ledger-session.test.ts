@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { admitAs, BATCH_LIMITS, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
 import { BookConfig, encodeGenesis, encodeLedgerCbor, fromHex, sha256, text, toHex, utf8 } from '@chronolog-ledger/core'
 import {
-  acting, approve, asset, byRight, capture, change, decide, defineAsset, ESCROW_RIGHTS, forDays, group, hold, idOf, join, keySigner, newAccount, noteKey, onceFor, pay, payAll, Right, right, rightKey, rules, setAside, takeFrom,
+  acting, approve, asset, byRight, change, decide, defineAsset, draw, ESCROW_RIGHTS, group, idOf, join, keySigner, newAccount, noteKey, onceFor, pay, payAll, Right, right, rightKey, rules, signDrawn, terms,
   type IntentPlan, type LedgerId, type SignedEntry, type Signer,
 } from '@chronolog-ledger/kit'
 import { loadLedgerPrograms } from './content.js'
@@ -13,13 +13,14 @@ import { program } from '@chronolog-ledger/kit/testing'
 import { beginning, enter, genesisOf, give, purchase, signed, type Start } from './testing.js'
 
 const QUIET = 1_000
+const under = program('terms')
 
 /** A log of an owner and an admin, whose anchors make it final together: no notary. Both hold a replica; nothing is bound yet. */
 async function log() {
   const clock = { t: 100_000 }, now = () => clock.t, owner = createLogIdentity(), peer = createLogIdentity()
   const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: QUIET, intervalMs: 0 },
     initialAuthority: admitAs(peer.id, 'admin') })
-  const a = await openLedger({ genesis, identity: owner, now }), b = await openLedger({ genesis, identity: peer, now })
+  const a = await openLedger({ genesis, identity: owner, now, termsProgram: under.id }), b = await openLedger({ genesis, identity: peer, now, termsProgram: under.id })
   await give(a, entries)
   const ref: LedgerId = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }
   // One key per person: the log identity signs entries and intents
@@ -49,7 +50,7 @@ const root = (l: LedgerSession): string => l.session.captureSnapshot().stateRoot
 /** Alice has 200 dollars; she and Bob agreed on a purchase for 100. */
 async function setup() {
   const w = await log(), p = purchase(w.ref, w.alice, w.bob, { purchases: 2, deadlineMs: BigInt(w.clock.t + 60_000) })
-  await w.bind(p.start)
+  await w.bind({ ...p.start, contracts: [...p.start.contracts, under.bytes] })
   const document = sha256(utf8('Purchase one desk for 100 TEST_USD.')), fund = await w.sign(p.lock(document))
   return { ...w, p, document, fund, escrow: beginning(fund), usd: toHex(p.usd.resourceId) }
 }
@@ -85,7 +86,7 @@ describe('the ledger on a page log', () => {
     expect(first.outcome).toBe('accepted')
     expect((await run(p.release(escrow))).outcome).toBe('accepted')
     const before = await a.balances(p.buyer.principalId)
-    expect((await run(p.release(escrow))).outcome).toBe('row:too_little')
+    expect((await run(p.release(escrow))).outcome).toBe('deal:too_little')
     // The buyer's signature replaced by one of the seller's
     const onB = await sign(p.lock(document), [], b), theirs = await sign({ signers: [p.seller.principalId] }), as = (t: SignedEntry, { signatures }: SignedEntry) => ({ ...t, signatures })
     expect((await submit(b, as(onB, theirs))).outcome).toBe('auth:invalid_signature')
@@ -137,17 +138,21 @@ describe('the ledger on a page log', () => {
   })
 
   it('pays between accounts and settles a hold, final on both replicas', async () => {
-    const { p, a, b, sign, submit, run, settle, usd } = await setup(), [from, to] = [p.buyer.principalId, p.seller.principalId], sum = (amount: bigint) => ({ resourceId: p.usd.resourceId, amount })
+    const w = await setup(), { p, a, b, sign, submit, run, settle, usd } = w, [from, to] = [p.buyer.principalId, p.seller.principalId], sum = (amount: bigint) => ({ resourceId: p.usd.resourceId, amount })
     // Two payments signed before either was sent
     const both = [await sign(pay({ from, to, ...sum(10n) })), await sign(pay({ from, to, ...sum(10n) }))]
     for (const t of both) expect((await submit(a, t)).outcome).toBe('accepted')
-    expect((await run(pay({ from, to, ...sum(181n) }))).outcome).toBe('row:too_little')
-    expect((await run({ takes: [{ from: { owner: from, ...sum(1n) }, amount: 1n, to, by: to }] })).outcome).toBe('intent:no_say')
-    expect((await run(hold({ from, to, sum: sum(30n), until: forDays(3) }))).outcome).toBe('accepted')
-    const [[rowId, row]] = await a.rows({ owner: from }) as unknown as [[string, NonNullable<Awaited<ReturnType<LedgerSession['row']>>>]]
-    expect([row, await a.rows({ named: to }), (await a.balances(from)).get(usd)]).toEqual([await a.row(rowId), new Map([[rowId, row]]), 150n])
-    expect((await run(capture({ rowId: fromHex(rowId), row }, to, 25n))).outcome).toBe('accepted')
-    expect([await a.row(rowId), (await a.rows()).size]).toEqual([null, 0])
+    expect((await run(pay({ from, to, ...sum(181n) }))).outcome).toBe('deal:too_little')
+    // The payee signs alone for money that isn't theirs
+    const current = await a.terms(), drawn = await draw(current, { gives: [{ from: { owner: from, resourceId: p.usd.resourceId }, amount: 1n, to }], once: { id: onceNo(99) } }, below => a.needs(below))
+    const alone = signDrawn(current, { ...drawn, deal: { ...drawn.deal, signers: [to], once: { ...drawn.deal.once, at: to } } }, [w.bob])
+    expect((await enter(a, alone, { commandId: 'not-theirs' })).outcome).toBe('intent:no_say')
+    const held = terms.aside(under.id, terms.hold({ owner: from, to, sum: sum(30n), until: terms.forDays(3) }))
+    expect((await run(terms.setAside(held, from))).outcome).toBe('accepted')
+    const [lot] = await a.lots(from)
+    expect([lot!.aside.at, lot!.has, await a.lots(to), (await a.balances(from)).get(usd)]).toEqual([held.at, 30n, [lot], 150n])
+    expect((await run(terms.capture(lot!, 25n, to))).outcome).toBe('accepted')
+    expect([await a.balances(held.at), await a.lots()]).toEqual([new Map(), []])
     await settle()
     for (const l of [a, b]) expect([(await l.balances(from)).get(usd), (await l.balances(to)).get(usd)]).toEqual([155n, 45n])
   })
@@ -155,15 +160,15 @@ describe('the ledger on a page log', () => {
   it('finds what was given, by whom, and what is defined', async () => {
     const { p, a, b, sync, run, alice, bob } = await setup(), points = asset((await a.terms()), bob.principalId, { name: 'points' })
     expect((await run(defineAsset(points, bob.principalId, [{ to: alice.principalId, amount: 7n }]))).outcome).toBe('accepted')
-    expect((await run(setAside({ from: alice.principalId, sum: { resourceId: points.resourceId, amount: 5n }, by: bob.principalId, until: forDays(2) }))).outcome).toBe('accepted')
+    const purse = terms.aside(under.id, terms.purse({ owner: alice.principalId, sum: { resourceId: points.resourceId, amount: 5n }, to: bob.principalId, until: terms.forDays(2) }))
+    expect((await run(terms.setAside(purse, alice.principalId))).outcome).toBe('accepted')
     await sync()
     for (const l of [a, b]) {
       expect((await l.assets()).sort((x, y) => Number(x.supply.circulating - y.supply.circulating))).toMatchObject([{ definition: points.definition, supply: { circulating: 7n } }, { definition: p.usd.definition, supply: { circulating: 200n } }])
-      expect((await l.rows({ asset: points.resourceId })).size).toBe(1)
-      expect((await l.rows({ asset: p.usd.resourceId })).size).toBe(0)
+      expect((await l.lots()).map(x => [x.aside.terms.of, x.has])).toEqual([[points.resourceId, 5n]])
     }
-    const [[rowId, row]] = await b.rows({ named: bob.principalId }) as unknown as [[string, NonNullable<Awaited<ReturnType<LedgerSession['row']>>>]]
-    expect((await run(takeFrom({ rowId: fromHex(rowId), row }, 5n, bob.principalId), b)).outcome).toBe('accepted')
+    const [lot] = await b.lots(bob.principalId)
+    expect((await run(terms.takeAside(lot!.aside, 5n, { taker: bob.principalId, by: terms.speaking(bob.principalId) }), b)).outcome).toBe('accepted')
     expect((await b.balances(bob.principalId)).get(toHex(points.resourceId))).toBe(5n)
     // What only one device has is on the other's tables too, once it hears of it
     expect((await a.balances(bob.principalId)).size).toBe(0)

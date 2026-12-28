@@ -20,7 +20,7 @@ it('pays what has become theirs, whoever asks, and all of it at the end', () => 
   expect(l.outcome(claimVested(locked, terms, B))).toBe(NOTHING)
   l.now = 4_000n
   // Anybody may send it, and it is theirs: no price of anything
-  expect(asAPrice(l, claimVested(locked, terms, C), bob, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+  expect(asAPrice(l, claimVested(locked, terms, C), bob, usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
   l.apply(claimVested(locked, terms, C))
   expect(has()).toBe(200n)
   expect(l.outcome(claimVested(locked, terms, B))).toBe(NOTHING)

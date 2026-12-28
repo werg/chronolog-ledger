@@ -1,4 +1,4 @@
-import { codec, concatBytes, equalBytes, statementType, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
+import { codec, concatBytes, statementType, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
 import { accountOf } from './accounts.js'
 import { newContract, signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Contract } from './intent.js'
@@ -114,7 +114,6 @@ const speakingOf = (by: Authority | undefined): { readonly signers?: readonly Ui
   if (by instanceof Uint8Array) return { signers: [by] }
   return { ...(by.signers ? { signers: by.signers } : {}), ...(by.accounts ? { after: by.accounts } : {}) }
 }
-const payTo = (it: Contract, asset: Uint8Array, to: Uint8Array) => ({ of: asset, to: equalBytes(to, it.at) ? null : to })
 
 export interface NewAgentParams {
   readonly owner: Uint8Array
@@ -157,7 +156,7 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
   const { from, amount: initialAmount } = params.initialFunding
   return {
     asks: [at],
-    takes: [{ from: { owner: accountOf(from), resourceId: params.asset }, amount: initialAmount, to: at, by: from }],
+    gives: [{ from: { owner: from, resourceId: params.asset }, amount: initialAmount, to: at }],
   }
 }
 
@@ -167,8 +166,8 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
  */
 export function fundAgent(it: Contract, asset: Uint8Array, from: Party | null, deposit: bigint): IntentPlan {
   return {
-    asks: [{ ...it, input: AgentWish.encode({ kind: 'fund', amount: deposit }), rows: [{ owner: it.at, resourceId: asset }] }],
-    takes: from ? [{ from: { owner: accountOf(from), resourceId: asset }, amount: deposit, to: it.at, by: from }] : [],
+    asks: [{ ...it, input: AgentWish.encode({ kind: 'fund', amount: deposit }), from: [{ owner: it.at, resourceId: asset }] }],
+    gives: from ? [{ from: { owner: from, resourceId: asset }, amount: deposit, to: it.at }] : [],
   }
 }
 
@@ -178,8 +177,8 @@ export function agentSpend(it: Contract, asset: Uint8Array, by: Authority, to: U
     asks: [{
       ...it,
       input: AgentWish.encode({ kind: 'spend', payee: to, amount: spend }),
-      rows: [{ owner: it.at, resourceId: asset }],
-      pays: [payTo(it, asset, to)],
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: [{ of: asset, to: to }],
       ...speakingOf(by),
     }],
   }
@@ -191,8 +190,8 @@ export function refillCompute(it: Contract, asset: Uint8Array, by: Authority, pr
     asks: [{
       ...it,
       input: AgentWish.encode({ kind: 'refillCompute', provider, amount: spend }),
-      rows: [{ owner: it.at, resourceId: asset }],
-      pays: [payTo(it, asset, provider)],
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: [{ of: asset, to: provider }],
       ...speakingOf(by),
     }],
   }
@@ -220,7 +219,7 @@ export function postSubtask(it: Contract, asset: Uint8Array, by: Authority, task
         budget: task.budget,
         deadlineMs: task.deadlineMs,
       }),
-      rows: [{ owner: it.at, resourceId: asset }],
+      from: [{ owner: it.at, resourceId: asset }],
       ...speakingOf(by),
     }],
   }
@@ -257,8 +256,8 @@ export function settleSubtask(
     asks: [{
       ...it,
       input: AgentWish.encode({ kind: 'settleSubtask', subtask: task.number, artifactHash: task.artifactHash }),
-      rows: [{ owner: it.at, resourceId: asset }],
-      pays: [payTo(it, asset, task.worker)],
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: [{ of: asset, to: task.worker }],
       ...speakingOf(auth.by),
     }],
     ...(auth.verdict ? { statements: [auth.verdict] } : {}),
@@ -300,8 +299,8 @@ export function killAgent(it: Contract, asset: Uint8Array, by: Authority, to: Ui
     asks: [{
       ...it,
       input: AgentWish.encode({ kind: 'killSwitch', payee: to }),
-      rows: [{ owner: it.at, resourceId: asset }],
-      pays: [payTo(it, asset, to)],
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: [{ of: asset, to: to }],
       decides: true,
       ...speakingOf(by),
     }],

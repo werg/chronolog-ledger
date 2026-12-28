@@ -102,6 +102,7 @@ export interface LedgerSessionOptions {
   readonly domain?: string
   /** The kit's `account` (`loadContract`), for whoever reviews with a `Wallet` what such accounts are asked. */
   readonly accountProgram?: Uint8Array
+  readonly termsProgram?: Uint8Array
   /** Where the replica keeps what it holds, to go on from there when it is opened again (default: only in memory). */
   readonly store?: BytesStore
   /** Content this replica is given with it, such as the ledger's program and its genesis. What it lacks it asks linked peers for, and waits with the entries until it has it. */
@@ -124,10 +125,10 @@ export async function openLedger({ genesis, identity, domain = LEDGER_DOMAIN, co
   const cas = new ContentAddressedStore({ store: options.store ?? new MemoryBytesStore() })
   // The content goes in first: a replica opened again folds what it holds at once
   for (const bytes of content) await putGenesis(cas, bytes)
-  const { now, after, store, orderingKey, gatherMs, signing, accountProgram } = options
+  const { now, after, store, orderingKey, gatherMs, signing, accountProgram, termsProgram } = options
   const session = await LogSession.open({ logId: genesis.logId, genesis, identity, engine: loadCommitteeEngine, modules: { cas, sandbox: new QuickJsSandbox({ builtins: createBuiltinRuntime({}) }) },
     ...(now && { now }), ...(after && { after }), ...(store && { store }), ...(orderingKey && { orderingKey }), ...(gatherMs !== undefined && { gatherMs }), ...(signing && { signing }) })
-  return LedgerSession.over(hostless(session, genesis, cas), { domain, ...(accountProgram && { accountProgram }) })
+  return LedgerSession.over(hostless(session, genesis, cas), { domain, ...(accountProgram && { accountProgram }), ...(termsProgram && { termsProgram }) })
 }
 
 /**

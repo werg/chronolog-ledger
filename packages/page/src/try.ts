@@ -8,7 +8,7 @@ import { ofAccount, ofAgent, ofLedger, ofPool, ofShared, type About, type AgentA
 import type { WorkerContext } from './worker.js'
 
 const SHOP = 'shop'
-/** `rules` and `book`: the ledger's programs (`loadLedgerPrograms`). `contract`: `market.wasm` when trying `Pool`, `agent.wasm` for `AgentControl`, `account.wasm` for `Shared`. `passkey`: the first person's money is their passkey's, and their device hands it over once it knows the key. `module`: which app it is for. */
+/** `rules` and `book`: the ledger's programs (`loadLedgerPrograms`). `contract`: `market.wasm` when trying `Pool`, `agent.wasm` for `AgentControl`, `account.wasm` for `Shared`, `terms.wasm` for `Account` and `Wallet`. `passkey`: the first person's money is their passkey's, and their device hands it over once it knows the key. `module`: which app it is for. */
 export const over = ({ rules, book, contract, passkey }: { readonly rules: Uint8Array; readonly book: Uint8Array; readonly contract?: Uint8Array; readonly passkey?: Uint8Array }, module: string): TryWorld => ({
   // `Wallet` is tried over two ledgers of one log
   settings: order => ({ ...ledgerSettings(order), ...module === 'Wallet' && ledgerSettings(order, { domain: SHOP }) }),
@@ -18,7 +18,8 @@ export const over = ({ rules, book, contract, passkey }: { readonly rules: Uint8
     const gold = asset(ref, who[1]!, { name: 'gold', decimals: 2, supply: 'fixed' })
     const resources = [points, gold].map(({ definition: { issuerPrincipalId: issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } }) => ({ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }))
     const isPool = module === 'Pool', isAgent = module === 'AgentControl', isShared = module === 'Shared'
-    if ((isPool || isAgent || isShared) && !contract) throw new Error(`Trying ${module} needs its contract`)
+    const setsAside = module === 'Account' || module === 'Wallet'
+    if ((isPool || isAgent || isShared || setsAside) && !contract) throw new Error(`Trying ${module} needs its contract`)
     await ledger.bind({ rules, book, contracts: contract ? [contract] : [] }, {
       resources,
       accounts: isPool
@@ -33,7 +34,7 @@ export const over = ({ rules, book, contract, passkey }: { readonly rules: Uint8
     const stamps = asset({ ...ref, domainId: SHOP }, who[0]!, { name: 'stamps', decimals: 2, supply: 'fixed' })
     if (module === 'Wallet') {
       const { issuerPrincipalId: issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } = stamps.definition
-      await LedgerSession.on(app, { domain: SHOP }).bind({ rules, book }, { resources: [{ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }], accounts: [{ owner: who[0]!, resourceId: stamps.resourceId, amount: 900n }] })
+      await LedgerSession.on(app, { domain: SHOP }).bind({ rules, book, contracts: [contract!] }, { resources: [{ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }], accounts: [{ owner: who[0]!, resourceId: stamps.resourceId, amount: 900n }] })
     }
     /** Entered by the device whose key signs it. */
     const does = async (plan: IntentPlan, key: Uint8Array): Promise<void> => {
@@ -79,12 +80,12 @@ export const over = ({ rules, book, contract, passkey }: { readonly rules: Uint8
       if (sharedAbout) return ofShared(async () => sharedAbout, theirs)(context, later)
       if (agentAbout) return ofAgent(async () => agentAbout, theirs)(context, later)
       if (module === 'Wallet') {
-        const over = (currency: About['currency']) => ofAccount(async () => ({ ...await about(), currency, quoteCurrency: currency, everyday: 2000n }), theirs)
+        const over = (currency: About['currency']) => ofAccount(async () => ({ ...await about(), currency, quoteCurrency: currency, everyday: 2000n, termsProgram: contentRef(contract!) }), theirs)
         return several<WorkerContext>(async () => [
           { name: 'Club', context, world: over({ name: 'points', asset: points.resourceId }) }, { name: 'Shop', context: { ...context, domain: SHOP }, world: over({ name: 'stamps', asset: stamps.resourceId }) },
         ])(context, later)
       }
-      return module === 'Account' ? ofAccount(async () => ({ ...await about(), quoteCurrency: { name: 'gold', asset: gold.resourceId }, everyday: 2000n }), theirs)(context, later) : ofLedger(about, theirs)(context, later)
+      return module === 'Account' ? ofAccount(async () => ({ ...await about(), quoteCurrency: { name: 'gold', asset: gold.resourceId }, everyday: 2000n, termsProgram: contentRef(contract!) }), theirs)(context, later) : ofLedger(about, theirs)(context, later)
     }
   },
 })

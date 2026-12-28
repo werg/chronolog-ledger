@@ -37,7 +37,7 @@ const wordOf = (by: Party): Partial<Asking> => by instanceof Uint8Array ? { sign
 /** Put in `terms.amount` of `terms.sell`, for whoever pays most of `terms.want` for all of it. The first of what the plan begins is the job. */
 export function newJob(program: Uint8Array, owner: Party, terms: JobTerms): IntentPlan {
   const who = accountOf(owner), job: Asking = { ...newContract(program, JobOpening.encode({ owner: who, terms })), ...wordOf(owner) }
-  return { asks: [job], takes: [{ from: { owner: who, resourceId: terms.sell }, amount: terms.amount, to: job, by: owner }] }
+  return { asks: [job], gives: [{ from: { owner: owner, resourceId: terms.sell }, amount: terms.amount, to: job }] }
 }
 /** What stands for an offer until it is opened. The job is in it, so nobody can take somebody's offer over to another one. */
 export const offerCommitment = (job: Uint8Array, solver: Uint8Array, amount: bigint, salt: Uint8Array): Uint8Array =>
@@ -50,8 +50,8 @@ export function offerTo(it: Contract, job: SolverJob, solver: Party, offer: { re
   const gives = job.offers.length < MAX_OFFERS ? null : job.offers.reduce((a, b) => b.bond < a.bond ? b : a)
   return {
     asks: [asked(it, { kind: 'offer', stake: bond, solver: who, commitHash: offerCommitment(it.at, who, offer.amount, offer.salt) },
-      { ...wordOf(solver), ...gives ? { rows: [{ owner: it.at, resourceId: bondOf }], pays: [{ of: bondOf, to: gives.solver }] } : {} })],
-    takes: [{ from: { owner: who, resourceId: bondOf }, amount: bond, to: it.at, by: solver }],
+      { ...wordOf(solver), ...gives ? { from: [{ owner: it.at, resourceId: bondOf }], pays: [{ of: bondOf, to: gives.solver }] } : {} })],
+    gives: [{ from: { owner: solver, resourceId: bondOf }, amount: bond, to: it.at }],
   }
 }
 /**
@@ -78,13 +78,13 @@ export function settleJob(it: Contract, job: SolverJob, solver: Party, parts?: r
   const all = parts ?? [{ to: who, amount }]
   if (all.reduce((n, p) => n + p.amount, 0n) !== amount) throw new RangeError(`solvers: the parts have to be ${amount} together`)
   return {
-    asks: [asked(it, { kind: 'settle', parts: [...all], solver: who }, { ...wordOf(solver), rows: [{ owner: it.at, resourceId: sell }], pays: all.map(p => ({ of: sell, to: p.to })) })],
-    takes: [{ from: { owner: who, resourceId: want }, amount: mine.amount, to: it.at, by: solver }],
+    asks: [asked(it, { kind: 'settle', parts: [...all], solver: who }, { ...wordOf(solver), from: [{ owner: it.at, resourceId: sell }], pays: all.map(p => ({ of: sell, to: p.to })) })],
+    gives: [{ from: { owner: solver, resourceId: want }, amount: mine.amount, to: it.at }],
   }
 }
 /** Hand everything out, once it was done or all turns went by: anybody may. The owner may also before anybody made an offer. */
 export function endJob(it: Contract, job: SolverJob, by: Party): IntentPlan {
   const { sell, want, bondOf } = job.terms, assets = [sell, want, bondOf].filter((a, i, all) => all.findIndex(b => equalBytes(a, b)) === i)
-  return { asks: [asked(it, { kind: 'end' }, { ...wordOf(by), rows: assets.map(resourceId => ({ owner: it.at, resourceId })),
+  return { asks: [asked(it, { kind: 'end' }, { ...wordOf(by), from: assets.map(resourceId => ({ owner: it.at, resourceId })),
     pays: [...assets.map(of => ({ of, to: job.owner })), ...job.offers.filter(o => !equalBytes(o.solver, job.owner)).map(o => ({ of: bondOf, to: o.solver }))] })] }
 }

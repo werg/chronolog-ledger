@@ -429,8 +429,8 @@ export function registerProvider(
   })
   return {
     asks: [ask],
-    takes: bondDeposit > 0n
-      ? [{ from: { owner: who, resourceId: cfg.asset }, amount: bondDeposit, to: it.at, by: provider }]
+    gives: bondDeposit > 0n
+      ? [{ from: { owner: provider, resourceId: cfg.asset }, amount: bondDeposit, to: it.at }]
       : [],
   }
 }
@@ -446,7 +446,7 @@ export function withdrawBond(
   const auth = partyAuth(provider)
   return {
     asks: [marketAsk(it, { kind: 'withdrawBond', provider: who, amount: amountValue }, {
-      rows: [{ owner: it.at, resourceId: cfg.asset }],
+      from: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: who }],
       signers: auth.signers,
       after: auth.after,
@@ -495,7 +495,7 @@ export function openComputeJob(
   })
   return {
     asks: [ask],
-    takes: [{ from: { owner: buyerId, resourceId: cfg.asset }, amount: params.escrow, to: it.at, by: params.buyer }],
+    gives: [{ from: { owner: params.buyer, resourceId: cfg.asset }, amount: params.escrow, to: it.at }],
   }
 }
 
@@ -519,7 +519,7 @@ export function settleTier1Job(
       tokensUsed: params.tokensUsed,
       outputCommitment: params.outputCommitment,
     }, {
-      rows: [{ owner: it.at, resourceId: cfg.asset }],
+      from: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: job.provider }, { of: cfg.asset, to: job.buyer }],
     })],
     statements: [params.receipt],
@@ -554,7 +554,7 @@ export function deliverJob(
       outputCommitment: params.outputCommitment,
     }, {
       ...(instantSettle ? {
-        rows: [{ owner: it.at, resourceId: cfg.asset }],
+        from: [{ owner: it.at, resourceId: cfg.asset }],
         pays: [{ of: cfg.asset, to: job.provider }, { of: cfg.asset, to: job.buyer }],
       } : {}),
       signers: auth.signers,
@@ -574,7 +574,7 @@ export function finalizeJob(
 ): IntentPlan {
   return {
     asks: [marketAsk(it, { kind: 'finalize', jobId }, {
-      rows: [{ owner: it.at, resourceId: cfg.asset }],
+      from: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [job.provider, job.buyer, ...(job.challenger ? [job.challenger] : [])].map(to => ({ of: cfg.asset, to })),
     })],
     signers: submitter ? [submitter] : [],
@@ -601,7 +601,7 @@ export function challengeJob(
     }, {
       after: auth.after,
     })],
-    takes: [{ from: { owner: challengerId, resourceId: cfg.asset }, amount: bondRequired(job.escrow, cfg.challengeBondBps), to: it.at, by: params.challenger }],
+    gives: [{ from: { owner: params.challenger, resourceId: cfg.asset }, amount: bondRequired(job.escrow, cfg.challengeBondBps), to: it.at }],
   }
 }
 
@@ -629,7 +629,7 @@ export function resolveComputeDispute(
       jobId: params.jobId,
       providerCheated: params.providerCheated,
     }, {
-      rows: [{ owner: it.at, resourceId: cfg.asset }],
+      from: [{ owner: it.at, resourceId: cfg.asset }],
       pays,
     })],
     statements: params.verdict ? [params.verdict] : [],
@@ -669,7 +669,7 @@ export function refundExpiredJob(
 ): IntentPlan {
   return {
     asks: [marketAsk(it, { kind: 'refundExpired', jobId }, {
-      rows: [{ owner: it.at, resourceId: cfg.asset }],
+      from: [{ owner: it.at, resourceId: cfg.asset }],
       pays: [{ of: cfg.asset, to: job.buyer }],
     })],
     signers: submitter ? [submitter] : [],

@@ -2,15 +2,15 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  bookConfig, BookConfig, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, laidPlace, LaidRow, onceId, Payload, principalId, rowId, rulesConfig, sha256, SignedStatement, suppliedAsset, toCbor, toHex, toPathSteps, unitAsset, utf8, Word,
+  bookConfig, BookConfig, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, onceId, Payload, principalId, rulesConfig, sha256, SignedStatement, suppliedAsset, toCbor, toHex, toPathSteps, unitAsset, utf8, Word,
   type Deal, type Once, type Own, type RulesConfig, type ShownPart,
 } from '@chronolog-ledger/core'
 import {
-  asset, begun, belowOf, bookAsked, contentOf, DAY_MS, drawUp, entryPayload, idOf, newContract, signDrawn,
-  type AskBelow, type Asking, type AssetTerms, type Drawn, type IntentPlan, type LedgerId, type LedgerTerms, type Needs, type Party, type RowTo, type SignedEntry, type Signer, type Taking,
+  asset, begun, belowOf, bookAsked, contentOf, drawUp, entryPayload, newContract, signDrawn, terms,
+  type AskBelow, type Asking, type AssetTerms, type Drawn, type Giving, type IntentPlan, type LedgerId, type LedgerTerms, type Needs, type Party, type SignedEntry, type Signer, type Target,
 } from '@chronolog-ledger/kit'
 import { program, startRows, testSigner, type Start } from '@chronolog-ledger/kit/testing'
-import { balanceKey, BOOK_MODULE, bookRow, host, MODULE, needsOf, ProgramRow, rowKey, stateKey, topic, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
+import { balanceKey, BOOK_MODULE, bookRow, host, MODULE, needsOf, ProgramRow, stateKey, topic, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import { given, LEAN_COMMANDS, Ledger, rust } from './rust-oracle.js'
 
 /**
@@ -52,7 +52,7 @@ export interface Of { readonly resourceId: Uint8Array }
 export interface Coin extends Of { readonly issuer: Uint8Array }
 type Somebody = Uint8Array | Pick<Signer, 'principalId'>
 const personOf = (who: Somebody): Uint8Array => who instanceof Uint8Array ? who : who.principalId
-const placed = (to: Somebody | RowTo): RowTo => 'principalId' in to ? to.principalId : to
+const placed = (to: Somebody | Target): Target => 'principalId' in to ? to.principalId : to
 /** Whose word it is, and whose account: a signer, or an account that is asked. */
 const partyOf = (who: Somebody | Asking): Party => 'program' in who ? who : personOf(who)
 const accountOf = (who: Somebody | Asking): Uint8Array => 'program' in who ? who.at : personOf(who)
@@ -62,16 +62,17 @@ export const coin = (issuer: Somebody, name: string, more: Partial<AssetTerms> =
   return { definition, resourceId, issuer: personOf(issuer) }
 }
 export const by = (...signers: Somebody[]) => ({ signers: signers.map(personOf) })
-export const give = (from: Somebody | Asking, of: Of, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
-  ({ from: { owner: accountOf(from), resourceId: of.resourceId }, amount, to: placed(to), by: partyOf(from), ...more })
-export const make = (of: Coin, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
-  ({ from: { supply: of.resourceId }, amount, to: placed(to), by: of.issuer, ...more })
-export const destroy = (from: Somebody | Asking, of: Of, amount: bigint, more: Partial<Taking> = {}): Taking => give(from, of, amount, { supply: of.resourceId }, more)
+export const give = (from: Somebody | Asking, of: Of, amount: bigint, to: Somebody | Target, more: Partial<Giving> = {}): Giving =>
+  ({ from: { owner: partyOf(from), resourceId: of.resourceId }, amount, to: placed(to), ...more })
+/** `by`: whose word makes it, the asset's issuer unless said otherwise. */
+export const make = (of: Coin, amount: bigint, to: Somebody | Target, { by = of.issuer, ...more }: Partial<Giving> & { readonly by?: Party } = {}): Giving =>
+  ({ from: { supply: of.resourceId, by }, amount, to: placed(to), ...more })
+export const destroy = (from: Somebody | Asking, of: Of, amount: bigint, more: Partial<Giving> = {}): Giving => give(from, of, amount, { supply: of.resourceId }, more)
 export const unitId = (n: number) => sha256(utf8('unit ' + n))
 export const unit = (of: Of, n: number): Of => ({ resourceId: unitAsset(of.resourceId, unitId(n)) })
 const supplied = (of: Of, n: number) => ({ supply: of.resourceId, unit: unitId(n) })
-export const makeUnit = (of: Coin, n: number, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking => ({ from: supplied(of, n), amount: 1n, to: placed(to), by: of.issuer, ...more })
-export const destroyUnit = (from: Somebody | Asking, of: Of, n: number, more: Partial<Taking> = {}): Taking => give(from, unit(of, n), 1n, supplied(of, n), more)
+export const makeUnit = (of: Coin, n: number, to: Somebody | Target, more: Partial<Giving> = {}): Giving => ({ from: { ...supplied(of, n), by: of.issuer }, amount: 1n, to: placed(to), ...more })
+export const destroyUnit = (from: Somebody | Asking, of: Of, n: number, more: Partial<Giving> = {}): Giving => give(from, unit(of, n), 1n, supplied(of, n), more)
 /** What somebody has to start with. */
 export const has = (who: Somebody, of: Of, amount: bigint) => ({ owner: personOf(who), resourceId: of.resourceId, amount })
 export type Holding = ReturnType<typeof has>
@@ -156,8 +157,8 @@ function carrying(input: Uint8Array, statements: readonly Uint8Array[]): Uint8Ar
   if (at < 0 || statements.length > 23) throw new TypeError('fixture: no place for statements')
   return fromHex(hex.slice(0, at + none.length - 2) + (0x80 | statements.length).toString(16) + statements.map(toHex).join('') + hex.slice(at + none.length))
 }
-/** What came of a plan: the accounts that began, in the order of the asks, and the row of each of the plan's takes that lays one. */
-export interface Done { readonly begun: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
+/** What came of a plan: the accounts that began, in the order of the asks. */
+export interface Done { readonly begun: readonly Uint8Array[] }
 
 export class Scenario {
   readonly steps: Step[] = []
@@ -235,26 +236,17 @@ export class Scenario {
     const payload = entryPayload({ changing: says }, entry, book, this.needs(book))
     return wraps ? Payload.encode(wraps(Payload.decode(payload))) : payload
   }
-  /** Add an entry and run it. Nothing began and nothing was laid when it is refused. */
+  /** Add an entry and run it. Nothing began when it is refused. */
   run(name: string, plan: Plan, expected: string | null = 'accepted', o: StepOptions = {}): Done {
     const entry = this.signed(plan, o)
     this.add(name, this.payloadOf(entry, o), expected, { shown: plan.shown ?? [], ...o }, contentOf(this.terms(), entry))
-    if (this.last!.code !== 'accepted') return { begun: [], rows: [] }
-    const { asks } = entry.deal, tx = idOf(entry), counts = new Map<number, number>()
-    let signed = 0
-    // Signers' takes keep their order, and each account's rows are counted by themselves
-    const rows = (plan.takes ?? []).map(t => {
-      if (t.by instanceof Uint8Array) return rowId(tx, signed++)
-      const { at } = t.by, i = asks.findIndex(a => equalBytes(a.at, at)), j = counts.get(i) ?? 0
-      if (t.laid) counts.set(i, j + 1)
-      return rowId(tx, laidPlace(i, j))
-    })
-    for (const t of plan.takes ?? []) {
-      if (t.laid || !(t.to instanceof Uint8Array) && 'supply' in t.to) continue
-      const what = 'supply' in t.from ? suppliedAsset({ resourceId: t.from.supply, unit: t.from.unit ?? null }) : t.from.resourceId
-      this.touch(accountOf(t.to), what)
+    if (this.last!.code !== 'accepted') return { begun: [] }
+    for (const g of plan.gives ?? []) {
+      if (!(g.to instanceof Uint8Array) && 'supply' in g.to) continue
+      const what = 'supply' in g.from ? suppliedAsset({ resourceId: g.from.supply, unit: g.from.unit ?? null }) : g.from.resourceId
+      this.touch(accountOf(g.to), what)
     }
-    return { begun: begun(entry), rows }
+    return { begun: begun(entry) }
   }
   /** Add an entry from its bytes. */
   add(name: string, payload: Uint8Array, expected: string | null, o: StepOptions = {}, content: readonly Uint8Array[] = [BOOK_MODULE]): void {
@@ -266,12 +258,8 @@ export class Scenario {
     // Later steps name what this one was to create
     if (expected === 'accepted') throw new Error(`${this.name}: ${name}: ${this.last.code}`)
   }
-  lying(id: Uint8Array): LaidRow | null {
-    const row = this.row(rowKey(id))
-    return row && LaidRow.decode(row)
-  }
   /** Goes on at the start of a day. */
-  on(day: number): this { this.now = BigInt(day) * DAY_MS; return this }
+  on(day: number): this { this.now = BigInt(day) * terms.DAY_MS; return this }
 }
 
 // ---- Engines ----------------------------------------------------------------------------------

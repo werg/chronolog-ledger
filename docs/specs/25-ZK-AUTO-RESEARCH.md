@@ -70,7 +70,7 @@ flowchart LR
 
 Adaptive querying of a private test set leaks information over time (adaptive overfitting / Goodhart's Law). The application layer counters this with three orthogonal mechanisms:
 
-1. **Paid Evaluation Rows (`queryFee`):** Every `SubmitEval` atomically transfers `queryFee` (in the hub's settlement asset, `U256`) directly from the submitting author to `benchmark.sponsor` (validated via `q.takes` with `laid: None`, guaranteeing free, unconditional settlement).
+1. **Paid evaluations (`queryFee`):** Every `SubmitEval` atomically transfers `queryFee` (in the hub's settlement asset, `U256`) directly from the submitting author to `benchmark.sponsor` (validated via `q.takes` with `laid: None`, guaranteeing free, unconditional settlement).
 2. **Monotonic Per-Principal Query Caps (`maxQueries`):** For each `(benchId, author)` pair, the hub maintains a state row at `b"q/" || benchId[..16] || author[..16]` holding `QueryCount { used: u32 }`. Every submission invokes `consume_query_budget(used, maxQueries)`:
    - Strictly monotonic: `used' = used + 1`.
    - Refuses with `BUDGET_EXHAUSTED` (`ask:no(8)`) once `used >= maxQueries`.

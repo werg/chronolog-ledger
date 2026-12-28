@@ -1,17 +1,17 @@
-import { onceId, rowId, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { onceId, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
 import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, goesIn, group, join, newAccount, openPlan, openPlans, passOn, propose, right, RULES_KEY, rules, say, stop, unsay, votesOf, wordKey } from './account.js'
 import { pay } from './accounts.js'
 import { defineAsset, issue } from './assets.js'
-import { idOf, type IntentPlan, type Party, type Contract } from './intent.js'
+import type { IntentPlan, Party, Contract } from './intent.js'
 import { BOOK_KEY, leavePool, newPool, openPool, PoolBook, trade } from './market.js'
-import { sell, setAside, takeFrom, untilDay } from './rows.js'
+import * as terms from './terms.js'
 import { program, TestLedger, testSigner } from './testing.js'
 import { asAPrice } from './payouts.fixture.js'
 
 const [alice, bob, carol, dan] = ['alice', 'bob', 'carol', 'dan'].map(testSigner) as [ReturnType<typeof testSigner>, ...ReturnType<typeof testSigner>[]] as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId, name = (s: string) => sha256(utf8(s)), DAY = 86_400_000n
-const account = program('account'), market = program('market')
+const account = program('account'), market = program('market'), under = program('terms')
 function start() {
   const l = new TestLedger([alice, bob, carol, dan]), usd = l.asset(alice, 'usd'), art = l.asset(alice, 'art')
   const accounts = [A, B].flatMap(owner => [usd, art].map(({ resourceId }) => ({ owner, resourceId, amount: 1_000n })))
@@ -22,6 +22,8 @@ function shared(own: AccountRules, more: Parameters<typeof newAccount>[2] = {}) 
   const s = start(), [id] = s.l.apply(pay({ from: A, to: newAccount(account.id, own, more), ...s.dollars(500n) }))
   return { ...s, joint: { at: id!, program: account.id } satisfies Contract }
 }
+/** What lies in an account for something set aside, as it stands now. */
+const lot = (l: TestLedger, a: terms.Aside): terms.Lot => terms.lot(a.program, a.at, l.state.said(a.at, terms.TERMS_KEY)!)
 const NOT_DECIDED = 'no:3', NOT_YET = 'no:4', TOO_MUCH = 'no:5', NO_RIGHT = 'no:6', NOT_ITS_OWN = 'ask:malformed'
 
 it('pays, sells and trades on the word of as many as it takes', () => {
@@ -30,18 +32,16 @@ it('pays, sells and trades on the word of as many as it takes', () => {
   expect(l.outcome(pay({ from: board(A), to: D, ...dollars(10n) }))).toBe(NOT_DECIDED)
   l.apply(pay({ from: board(B, C), to: D, ...dollars(10n) }))
   expect([l.balance(joint.at, usd), l.balance(dan, usd)]).toEqual([490n, 10n])
-  // The same words as for a key: a row that whoever pays may have
-  const offer = l.sign(sell({ from: board(A, B), sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: untilDay(9n * DAY) }))
-  l.submit(offer)
-  const row = rowId(idOf(offer), 32), lying = { rowId: row, row: l.state.lying(row)! }
-  expect(lying.row).toMatchObject({ owner: joint.at, amount: 100n })
-  l.apply(takeFrom(lying, 100n, B))
+  // The same words as for a key: an offer that whoever pays may have
+  const offer = terms.aside(under.id, terms.sale({ owner: joint.at, sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: terms.untilMs(9n * DAY) }))
+  l.apply(terms.setAside(offer, board(A, B)))
+  expect(lot(l, offer)).toMatchObject({ has: 100n, aside: { terms: { owner: joint.at } } })
+  l.apply(terms.takeAside(offer, 100n, { taker: B, by: { signers: [B] } }))
   expect([l.balance(joint.at, art), l.balance(bob, usd)]).toEqual([7n, 1_100n])
   // And in the other place: the account buys
-  const laid = l.sign(sell({ from: B, sum: { resourceId: art.resourceId, amount: 3n }, price: dollars(30n), until: untilDay(9n * DAY) }))
-  l.submit(laid)
-  const bobs = rowId(idOf(laid), 0)
-  l.apply(takeFrom({ rowId: bobs, row: l.state.lying(bobs)! }, 3n, board(A, C)))
+  const bobs = terms.aside(under.id, terms.sale({ owner: B, sum: { resourceId: art.resourceId, amount: 3n }, price: dollars(30n), until: terms.untilMs(9n * DAY) })), buyer = board(A, C)
+  l.apply(terms.setAside(bobs, B))
+  l.apply(terms.takeAside(bobs, 3n, { taker: joint.at, by: terms.speaking(buyer), payer: buyer }))
   expect([l.balance(joint.at, art), l.balance(joint.at, usd)]).toEqual([10n, 360n])
 })
 
@@ -89,7 +89,8 @@ it('gathers their words one after the other, each for just one plan', () => {
 
   // Anything that an account does can wait so: here a sale, and other rules. Who left has no say in it any more
   const other = name('other'), third = name('third'), end = { id: onceId(100, name('sale').slice(4)) }
-  const sale = openPlan(other, l.draw({ ...sell({ from: acting(joint, {}, { word: other }), sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: untilDay(9n * DAY) }), once: end }))
+  const offered = terms.aside(under.id, terms.sale({ owner: joint.at, sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: terms.untilMs(9n * DAY) }))
+  const sale = openPlan(other, l.draw({ ...terms.setAside(offered, acting(joint, {}, { word: other })), once: end }))
   l.apply(say(joint, by(A, B), sale))
   l.apply(change(joint, by(A, B, C), rules(group(2, A, C))))
   expect([l.enters(goesIn(sale, B)), l.enters(goesIn(sale, C), true), l.balance(joint.at, usd)]).toEqual([NOT_DECIDED, 'accepted', 380n])
@@ -198,7 +199,7 @@ it('keeps a deal between two and an arbiter', () => {
   l.now = 9n * DAY
   expect([l.outcome(go(A, R.release, B)), l.outcome(go(D, R.expire, A))]).toEqual([NOT_YET, 'accepted'])
   // Anybody may send the money back, and nobody can make it pay the buyer for something of theirs
-  expect(asAPrice(l, go(D, R.expire, A), alice, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+  expect(asAPrice(l, go(D, R.expire, A), alice, usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
 })
 
 it('trades in a pool, for a person and for an account', () => {
@@ -214,9 +215,8 @@ it('trades in a pool, for a person and for an account', () => {
   l.apply(leavePool(pool, book(), A, shares))
   expect([l.balance(pool.at, usd), l.balance(pool.at, art)]).toEqual([0n, 0n])
   // Money set aside for somebody by an account
-  const laying = l.sign(setAside({ from: acting(joint, { signers: [A, B] }), sum: dollars(40n), by: C, until: untilDay(5n * DAY) }))
-  l.submit(laying)
-  const row = rowId(idOf(laying), 32)
-  l.apply(takeFrom({ rowId: row, row: l.state.lying(row)! }, 15n, C))
-  expect([l.balance(carol, usd), l.state.lying(row)!.amount]).toEqual([15n, 25n])
+  const carols = terms.aside(under.id, terms.purse({ owner: joint.at, sum: dollars(40n), to: C, until: terms.untilMs(5n * DAY) }))
+  l.apply(terms.setAside(carols, acting(joint, { signers: [A, B] })))
+  l.apply(terms.takeAside(carols, 15n, { taker: C, by: { signers: [C] } }))
+  expect([l.balance(carol, usd), lot(l, carols).has]).toEqual([15n, 25n])
 })

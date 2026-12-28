@@ -1,21 +1,23 @@
 # 03 — Resources and Authority
 
 **Central question:** *Who has what, who may take it from them, and what does each entry change?*  
-**Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `First` and the id of an account, `SupplyRecord`, `Mark`, `RowTerms`, `LaidRow`, `StatementCore`, `SignedStatement`, what the ledger's tables hold ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md) owns their layout), `Payload`, `Deal`, `Own`, what the rules and the book say to each other, and the order of all checks. `Ask` and what a program says are [Spec 04](04-PROGRAMS.md)'s. Code: `crates/rules/src` and `crates/book/src`; types in TypeScript: `packages/core/src/transition.ts`; in Lean: `formal/lean/ChronologLedger/{Types,Kernel}.lean`. No format is frozen before the first public release.
+**Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `First` and the id of an account, `SupplyRecord`, `Mark`, `Source`, `To`, `Give`, `Want`, `StatementCore`, `SignedStatement`, what the ledger's tables hold ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md) owns their layout), `Payload`, `Deal`, `Own`, what the rules and the book say to each other, and the order of all checks. `Ask` and what a program says are [Spec 04](04-PROGRAMS.md)'s. Code: `crates/rules/src` and `crates/book/src`; types in TypeScript: `packages/core/src/transition.ts`; in Lean: `formal/lean/ChronologLedger/{Types,Kernel}.lean`. No format is frozen before the first public release.
 
 ---
 
 ## 1. What there is
 
-### 1.1 Rows and accounts
+### 1.1 Accounts
 
 | | What it is | Where it lies |
 |---|---|---|
 | **Asset** | A kind of thing somebody can have: a currency, a share, a collection. Its definition never changes | `book/asset/<id>`, and how much of it there is in `book/supply/<id>` |
-| **Row** | So much of an asset that belongs to somebody. **All value lies in rows, and nowhere else.** A balance is a row with nothing attached; one that was laid says how it may leave its owner without them | a balance with its owner, `book/account/<id>`; a laid row in a topic of its own, `book/row/<id>` |
-| **Account with a program** | An account whose word is its program's: a contract, a pool, an account that several share. It has balances like anybody, and a state that only its program writes ([Spec 04](04-PROGRAMS.md)) | its state in a topic of its own, `book/state/<id>`; its balances in `book/account/<id>` |
+| **Account** | Who has it: a key, a program, or an asset where some of it is made. **All value lies in the balances of accounts, and nowhere else** | `book/account/<id>` |
+| **Account with a program** | An account whose word is its program's: a contract, a pool, an account that several share, something set aside. It has balances like anybody, and a state that only its program writes ([Spec 04](04-PROGRAMS.md)) | its state in a topic of its own, `book/state/<id>`; its balances in `book/account/<id>` |
 
 And one thing about the past: a **mark** says that something which can happen once has happened (§1.3).
+
+**Money that is somebody's on conditions is an account under the program that says them.** The book knows no conditions: it knows who has what, and whose word a give needs. An offer, a hold, a purse, a deposit, a standing order are accounts under `terms` ([Spec 17 §2](17-LAWS.md)), and an allowance out of money that stays where it is is a right in an `account`.
 
 **Two programs have a say in every entry, and each contract in those that ask it.** The *rules* stand at the ledger's own topic: who may enter what, and freezing. They can say no and move nothing. The *book* stands below them, at `book`: all value and all marks. A contract stands below the book, at `book/state/<id>`. Each has its own state, which no other can write. Why it is cut like this: [Spec 07 §8](07-DISPUTES.md).
 
@@ -66,9 +68,9 @@ unitAsset  = SHA-256("chronolog-ledger/unit/v1" || resourceId || unit)          
 
 **An asset is called by all that is said of it**, so nobody can put another definition under its id. It is defined by the genesis or by a transition in which its issuer agrees, as a signer or as an account whose program decides about all of it, as for a freeze (`resource:issuer_unsigned`; being asked is not enough, or whoever holds a right in an account could define in its name), once (`resource:already_defined`), and for this ledger.
 
-* **Some of it is made** by a take from its supply (§2.3), by its issuer's word: a signer's, or a contract's whose program answers with that very take (`supply:not_allowed`). So who may make how much, and on what conditions, is up to the issuer's program, and an `account` gives others rights to. Of an asset that is `mintedBy` nobody, only the transition that defines it makes some (`supply:fixed`).
-* **Some of it is destroyed** by a take that goes back to the supply. Whoever has something may destroy it, and needs no other right.
-* **A unit of a collection** is an asset by itself, `unitAsset`, of which there is one. So rows, takes and terms need no second form for units. A mark says that a unit was made, and one that was destroyed is never made again.
+* **Some of it is made** by a give from its supply (§2.3), by its issuer's word: a signer's, or a contract's whose program answers with that very give (`supply:not_allowed`). So who may make how much, and on what conditions, is up to the issuer's program, and an `account` gives others rights to. Of an asset that is `mintedBy` nobody, only the transition that defines it makes some (`supply:fixed`).
+* **Some of it is destroyed** by a give that goes back to the supply. Whoever has something may destroy it, and needs no other right.
+* **A unit of a collection** is an asset by itself, `unitAsset`, of which there is one. So nothing needs a second form for units. A mark says that a unit was made, and one that was destroyed is never made again.
 
 ### 1.3 The state: topics, tables, marks
 
@@ -79,7 +81,6 @@ The state is a tree over topics, each with a tree of its own over the rows of it
 | `frozen` | a holder and an asset, `frozen/<id>` | its one row | since when they are frozen in it, and why ([Spec 13 §6](13-people.md)). The rules' |
 | `balances` | an account | asset | what its owner has free of it, above zero |
 | `marks`, `marks/even`, `marks/odd` | an account or a supply | the mark | `{ txId }` |
-| `rows` | a row | its one row | `LaidRow` |
 | `definitions` | an asset | its one row | the descriptor |
 | `supply` | a supply | its one row | `{ totalMinted, totalBurned, circulating }` |
 
@@ -99,8 +100,8 @@ A mark stays for good. The one exception is a `once` that could be tried only un
 There is nothing to open. An account exists while something lies in it. A key's and a program's are the same.
 
 * **In:** anybody can pay anybody. That is an *add*: nothing rests on what was there, so payments to one account don't wait for each other.
-* **Out:** only by the owner's word, or for an account with a program by that program's, in an answer with that very take.
-* What a transition pays in can't be spent in the same one, since every take is from what was there before.
+* **Out:** only by the owner's word, or for an account with a program by that program's, in an answer with that very give.
+* What a transition pays in can't be spent in the same one, since every give is from what was there before.
 * When a contract is over, nobody can take out what is left in its account.
 
 #### Programs
@@ -112,7 +113,7 @@ A program is content that the entry declares and the log keeps, so everybody who
 
 ### 2.1 What is signed
 
-The ids of the rows it lays depend on `txId`, so nothing that is signed names them. An account is named by its id (§1.2), also one that begins in this very entry.
+An account is named by its id (§1.2), also one that begins in this very entry, so a transition names all that it touches and no id in it follows from the transition itself.
 
 ```text
 own        = SHA-256(CBOR(Own))                          of what the rules are told; where that is nothing, the hash of an empty Own
@@ -126,28 +127,12 @@ So whoever checks the book alone can check every signature, and isn't shown what
 A statement cannot name the `txId` of a transition that relies on it, since the deal names the statement. It can name the `planId`, which programs are shown. So people can agree to one exact transition, each on their own device and before it is known who else will. An `account` counts such approvals like signatures. It counts a word left in it beforehand the same way, by the same `planId` (`say`, Spec 04): that is for people who agree on different days, and a statement for those who bring everything along in one entry.
 
 ```ts
-type Named = { kind: 'one'; principalId } | { kind: 'layer' }   // one by their id, or whoever lays the row, filled in when it is laid
-interface RowTerms {
-  by: Named | null                    // who may let it go, besides the owner. null: anybody
-  of: Bytes32; least: U256; per: U256 | null   // at least `least` of `of` for each begun `per`, never 0. null: the whole row is one piece
-  only: Named | null                  // to whom alone, besides the owner
-  from: U64; until: { kind: 'day' | 'days'; number: U64 }   // days: 1 to 36,525, from the one on which it is laid
-  bound: boolean                      // whether the owner has to wait for `until` too
-}
-interface Laying {
-  terms: RowTerms
-  form: RowTerms | null               // how the owner takes what they are paid. null: free
-  lanes: U32 | null                   // laid as so many rows side by side, so that people who take from it don't wait for each other (Spec 17 §2)
-  standing: { nextMs: U64; periodMs: U64; perPeriod: U256 } | null   // others take at most so much in each period, not before `nextMs`
-}
-interface LaidRow { owner: Bytes32; resourceId: Bytes32; amount: U256; laid: Laying }
-
-type SupplyOf  = { resourceId: Bytes32; unit: Bytes32 | null }
-type RowSource = { kind: 'balance'; owner; resourceId } | { kind: 'row'; rowId } | { kind: 'supply' } & SupplyOf
-type Goes      = { kind: 'one'; principalId } | { kind: 'supply' } & SupplyOf
-interface RowTake { row: number; amount: U256; by: Bytes32; to: Goes; laid: Laying | null
-                    owed: boolean }                                      // it is theirs already (§2.3); never to a supply
-interface RowWant { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }
+type SupplyOf = { resourceId: Bytes32; unit: Bytes32 | null }
+type Source   = { kind: 'account'; owner: Bytes32; resourceId: Bytes32 } | { kind: 'supply' } & SupplyOf
+type To       = { kind: 'account'; owner: Bytes32 }                      | { kind: 'supply' } & SupplyOf
+interface Give { from: U32; amount: U256; to: To                         // `from`: a place in Deal.from
+                 owed: boolean }                                         // it is theirs already (§2.3); never to a supply
+interface Want { of: Bytes32; to: Bytes32; amount: U256 }                // `to` gets at least so much of `of` in this deal
 
 type Definition = ResourceDescriptor                                       // §1.2
 interface Deal {
@@ -155,9 +140,9 @@ interface Deal {
   logId: Bytes32; domainId: string
   validFromMs: U64 | null; validUntilMs: U64 | null
   signers: Bytes32[]                  // sorted, unique
-  rows: RowSource[]                   // what the takes take from, each once
-  takes: RowTake[]                    // what the signers let go
-  wants: RowWant[]                    // what somebody has to get from others in all, beside what their rows say
+  from: Source[]                      // what the gives give from, each once
+  gives: Give[]                       // what the signers give out of their accounts, or make as issuers
+  wants: Want[]                       // what somebody has to get from others in all
   asks: Ask[]                         // the accounts whose programs' word it needs (Spec 04 §2)
   shows: U32                          // how many bytes of other logs it shows at most (Spec 06 §1). 0 for most
   statements: Bytes32[]               // by their digests
@@ -166,7 +151,6 @@ interface Deal {
 interface Own {                       // what the rules are told
   rules: Bytes32 | null               // good under these rules alone (Spec 12 §6)
   freezes: Freeze[]                   // whom it freezes in an asset or releases (Spec 13 §6)
-  holders: Holder[]                   // whose the laid rows are that it takes from, where that can be frozen
   book: boolean                       // announces the book that the rules' config names (Spec 12)
 }
 ```
@@ -207,10 +191,10 @@ interface Needs { uses: TopicUse[]; signers: Bytes32[] }
 
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
-| rows, takes | 32 each | asks (Spec 04 §2) | 16 |
+| sources (`from`), gives | 32 each | asks (Spec 04 §2) | 16 |
 | wants, signers, statements | 16 each | an ask's input | 16 KiB |
 | definitions | 8 | topics | 512 |
-| a statement's payload | 4,096 bytes | freezes, holders | 8, 32 |
+| a statement's payload | 4,096 bytes | freezes | 8 |
 | keys that are looked at | 64 | told to all contracts together | 960 KiB (Spec 04 §3) |
 
 #### Signed statements
@@ -230,7 +214,7 @@ The entry carries statements and the deal names each by digest, so the transacti
 ### 2.2 Whose word is needed, and in which order
 
 #### Nobody is passed over
-Whoever something is taken from has a say, and the book derives who that is from the rows. A person says it by signing. An account with a program says it by its program's answer to an ask, and a take in its name comes from there and from nowhere else. An ask that isn't needed does no harm: its program can still refuse.
+Whoever something is given from has a say, and the book derives who that is from `from`. A person says it by signing. An account with a program says it by its program's answer to an ask, and a give from it comes from there and from nowhere else. An ask that isn't needed does no harm: its program can still refuse.
 
 #### Down and up again
 Chronolog's runner asks each layer twice, from the top down (`admit`) and from the bottom up (`settle`); a contract is asked once, in between (`run`). All that they write counts, or nothing does. The first check that fails decides the code. It is reported with its stage and with whose it was (`at`), and the state stays as it was.
@@ -245,7 +229,7 @@ Rules, going down (crates/rules/src/kernel.rs)
   on a ledger that others check, nothing of its home but rows of a
   contract's state (Spec 07 §7)                                       import:not_checkable
   a book is announced only where the config names one                 book:stays
-  nobody frozen twice, and no holder named without need               freeze:malformed
+  nobody frozen twice                                                 freeze:malformed
 Book, going down (crates/book/src/deal.rs)
   Form and time
     counts, and what it counts; what the contracts would be told fits;
@@ -255,12 +239,13 @@ Book, going down (crates/book/src/deal.rs)
     the time in once.id                                               once:window | once:too_far
     it shows no more of other logs than it says                       bounds:shown
     lists sorted and unique, a place for each signer's signature      intent:malformed_inputs
-    rows unique, takes and wants above zero and below 2^128, each take
-    from a row that is named and to something that can have it        row:malformed
+    `from` unique, gives and wants above zero and below 2^128, each give
+    from somewhere that is named; one to a supply is from an account
+    and isn't owed                                                    deal:malformed
     asks within their bounds, each account once; an ask that begins one
     names the id of its `First`; an input or a beginning              ask:malformed
-    whose balance is named, and with whom the mark lies, signs or is
-    asked                                                             intent:no_say
+    whose account is in `from`, and with whom the mark lies, signs or
+    is asked                                                          intent:no_say
     what is brought for one contract is what its ask names            ask:malformed
     it was not carried out before                                     once:done
   Signatures
@@ -268,10 +253,10 @@ Book, going down (crates/book/src/deal.rs)
     each named statement: digest, ledger, shape, and every signature  statement:mismatch | statement:wrong_domain | statement:malformed
   Reads
     new definitions                                                   resource:*
-    rows that were laid are there; what is taken from or goes to a
-    supply is of that asset                                           row:absent | supply:unknown_resource | supply:wrong_kind |
+    what is made or destroyed is of an asset that is known and
+    counted that way                                                  supply:unknown_resource | supply:wrong_kind |
                                                                       supply:wrong_asset
-    who says each take of the signers', and who issues what is made   row:not_signed | supply:fixed | supply:not_allowed
+    who says each give of the signers', and who issues what is made   word:not_signed | supply:fixed | supply:not_allowed
 Contracts, each by itself (Spec 04)
   each says yes, with a word                                          no:<number>
 Book, going up
@@ -281,15 +266,14 @@ Book, going up
     an account with which `once` lies agrees to the deal              once:not_by_its_account
     and so does an account in whose name an asset is defined          resource:issuer_unsigned
   The deal: what the signers said and the programs answered (§2.3)
-    each take in order: its sayer owns the row and is not bound, or
-    its terms allow it; enough is left                                row:not_allowed | row:too_little
-    everybody is paid what their rows and wants say                   row:underpaid
+    enough is there where each gives from                             deal:too_little
+    everybody gets what was wanted for them, from others              deal:underpaid
     what a word keeps is there                                        deal:not_kept
     supplies                                                          supply:too_large
     programs that others are to take the place of (Spec 04 §6)        program:invalid_change
-  It writes balances, rows, supplies, definitions and marks, and tells the rules what left whom
+  It writes balances, supplies, definitions and marks, and tells the rules what left whom
 Rules, going up (crates/rules/src/freezing.rs)
-  nothing left whoever is frozen in it (Spec 13 §6)                   freeze:holder_not_named | asset:frozen
+  nothing left whoever is frozen in it (Spec 13 §6)                   asset:frozen
   who freezes and releases is the asset's freezer                     freeze:not_freezable | freeze:not_allowed | freeze:not_frozen
   They write the freezes
 ```
@@ -298,7 +282,7 @@ Rules, going up (crates/rules/src/freezing.rs)
 
 * **The rules believe the book, and the book believes nobody.** It checks every signature itself, though the rules hand them down. So rules that are wrong, or hostile, can say no and no more ([Spec 07 §8](07-DISPUTES.md)). Proved: `rules_only_refuse`.
 * **No layer waits for another in the middle of its work.** Every contract is told the same deal, none hears another's answer, and none calls anything. So there is no re-entry.
-* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came before any contract was asked and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `supply:wrong_kind`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the contracts answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same programs and config (`refused_for_good` in Lean, for any contracts). So nobody who votes has to wait for it.
+* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came before any contract was asked and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`supply:unknown_resource`, `supply:wrong_asset`, `supply:wrong_kind`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the contracts answer and what lies in the accounts. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same programs and config (`refused_for_good` in Lean, for any contracts). So nobody who votes has to wait for it.
 
 #### What a transition counts
 Everything whose size the sender chooses costs replicas work, not only programs. So all of it has a price, in instructions of Chronolog's runner. The sum is told in *fuel*, 10,000 instructions each, rounded up, and the rules' `maxFuel` bounds it. (`crates/rules/src/work.rs`, `crates/book/src/work.rs`, `formal/lean/ChronologLedger/Work.lean`.)
@@ -307,15 +291,15 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 |---|---:|
 | An entry, also one that cannot be read | 150 |
 | Each byte of the payload, and each byte of other logs that it says it shows (`shows`) | 0.1 |
-| Each freeze and each holder that is named, and a book that is announced | 130 |
+| Each freeze that is named, and a book that is announced | 130 |
 
 | What the book takes | Fuel |
 |---|---:|
 | An entry, with the mark of its `once` | 450 |
 | Each byte that it is told, and each byte of `shows` | 0.1 |
-| Each row that is taken from | 420 |
-| Each take | 300 |
-| Each further lane of a take, each row that an ask may lay, and each row of another contract that it reads | 160 |
+| Each source that is given from | 420 |
+| Each give of the signers' | 300 |
+| Each row of another contract's state that an ask reads | 160 |
 | Each want, each statement and each ask | 130 |
 | Each asset that is defined | 260 |
 | Each account that an ask may pay | 300 |
@@ -332,22 +316,23 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 * **That the prices cover what is really taken** is measured, not proved: `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, in Chronolog's runner, which counts instructions and words alike and lets none take more than it said.
 * **What it shows of other logs, it names itself.** Those rows lie beside the payload, and every program that is asked is given all of them. So the deal says in `shows` how many bytes that is at most, measured as the program is given them (`shownSize`; `showsOf` tells it of what `showRows` gave). That counts, whether it shows so much or not (`shown_counted`), and what shows more is refused. Thus whoever orders, whoever runs it and whoever judges the step later count the same, though the first and the last don't have the rows from the author. `planId` leaves it out, like the signers and statements.
 
-### 2.3 Rows, takes and supplies
+### 2.3 Gives, wants and supplies
 
-A deal is a list of takes. All are carried out, or none. [Spec 17 §2](17-LAWS.md) says why it is built like this; the rules are these (`crates/book/src/rows.rs`, its arithmetic `crates/book/strike`; `formal/lean/ChronologLedger/Rows.lean`):
+A deal is a list of gives, the signers' and then those of each ask in order, with wants and keeps beside them. All of it is carried out, or none. The rules are these (`crates/book/src/gives.rs`, its arithmetic `crates/book/strike`; `formal/lean/ChronologLedger/Strike.lean`):
 
-1. **Whose word it is.** A signer's, a contract's by its answer, or the asset's, by its issuer's word, for what is made of it (`row:not_signed`).
-2. **Whether they may.** The owner may take from a row at any time, or once `until` has come if it is `bound`. Anybody else only as its terms say: `by`, `only`, from the day `from` on and before `until`. Only the owner attaches something to what they take. Whoever is named in `by` may also hand it back. A balance has no terms, so nobody but its owner takes from it (`row:not_allowed`).
-3. **Enough is there** (`row:too_little`).
-4. **Everybody is paid.** What is due to somebody for all their rows in this entry, and what their wants say, has to come to them from others in this entry, in the form they wrote down, or free where they wrote none (`row:underpaid`). The price is rounded up once for each row. **What is theirs already pays for nothing:** a take that says `owed`, and one by which somebody else only carries a row to where its terms give it for nothing. So money on its way back to somebody can't be made the price of what they sell. There is no default: each give says it. `Rows.everybody_is_paid` is the law: whoever wants are for gets their sum from others *and all that was theirs on top*; `Rows.more_never_stops`, that more money in a row never stops a deal.
-5. **What a program says is left in its account, is** (`deal:not_kept`): its balance, less what left it, with what came in free. So a program counts what it has taken in and says `keeps` or a want for it, and is told no amount.
-6. **What lands.** A take without terms adds to the receiver's balance. One with terms lays a new row, `rowId = SHA-256("chronolog-ledger/row/v1" || txId || uint32be(i))`, where *i* is the place of the signers' take, or 32 + 16 × ask + the how manyth row that ask lays. In it "whoever lays it" becomes their name and "so many days" becomes the day. A row with nothing left is gone, and never comes back.
+1. **Whose word it is.** A give from an account is its owner's: a signature, or for an account with a program its answer. A give from a supply makes some of the asset, and is its issuer's word in the same two ways (`word:not_signed`, `ask:beyond`).
+2. **Enough is there.** What the gives draw from a source is no more than what lay there before the deal (`deal:too_little`).
+3. **Everybody gets what was wanted for them.** A want says that `to` gets at least so much of `of`: from others, so a give from their own account doesn't count, and not what is theirs already (`deal:underpaid`). Wants for the same account and asset add up. **What is theirs already pays for nothing:** a give that says `owed`. So money on its way back to somebody can't be made the price of what they sell. There is no default: each give says it.
+4. **What a program says is left in its account, is** (`keeps`, `deal:not_kept`): its balance, less what left it, with what arrived. A program is told no amount: it counts what it has taken in and says `keeps` or a want for it.
+5. **What lands.** A give adds to the balance of the account it goes to, or takes from what there is of the asset.
 
-**A supply is a row too:** what there isn't yet of an asset. A take from it makes some, a take to it destroys some. So making, destroying and paying are one mechanism under one check.
+**A supply is a source too:** what there isn't yet of an asset. A give from it makes some, a give to it destroys some. So making, destroying and paying are one mechanism under one check.
 
-* A counted asset's supply row has 2^128 − 1 less what there is; that of a unit has 1 until the unit was made (`supply:wrong_kind` if `unit` doesn't fit the asset).
+* A counted asset's supply has 2^128 − 1 less what there is; that of a unit has 1 until the unit was made (`supply:wrong_kind` if `unit` doesn't fit the asset).
 * Who may make some: §1.2.
 * Afterwards `circulating = totalMinted − totalBurned`, below 2^128 and at most `maxSupply` (`supply:too_large`).
+
+What the laws say of this: nothing is made or lost (`conserve`, `moved_are_gives`), nothing leaves an account but by its own word (`gives_by_leave`), everybody gets what was asked for them (`Strike.Ok`, `paidIn`), and more money never stops a deal (`more_never_stops`).
 
 ### 2.4 Where the earlier forms went
 
@@ -356,15 +341,17 @@ Value once lay in objects too, and each kind of thing had rules of its own. Ever
 | Before | Now |
 |---|---|
 | Resources inside objects, coins, change, consolidation | balances. A contract's value lies in its account |
-| Withdrawals and payments into accounts | takes from and to balances |
-| `resourceDeltas`, `BurnCap` | takes from and to a supply. Whoever has something may destroy it |
+| Withdrawals and payments into accounts | gives from and to accounts |
+| `resourceDeltas`, `BurnCap` | gives from and to a supply. Whoever has something may destroy it |
 | Lists of units in an entry | each unit is an asset of its own |
 | Objects, with owners, versions and programs over them; capabilities; redeemers; the roles of the log | [Spec 04 §9](04-PROGRAMS.md) |
-| `SpendCap` | a row laid for whoever may spend, taken back at any time; or a right in an `account` |
-| Its list of recipients | one row for each, or a right for each |
+| `SpendCap` | a right in an `account`, or an account under `terms` set up for whoever may spend, taken back at any time |
+| Its list of recipients | one account under `terms` for each, or a right for each |
 | An id that came from the transaction which began a contract, and its ask's number in place of that id in the same transaction | the id of its `First`, known before (§1.2), and named like any other |
 | Contracts that stood from the genesis | money at their ids in the genesis, and whoever needs one first begins it ([Spec 05 §4](05-AUTHENTICATED-STATE-AND-WITNESSES.md)) |
-| Holds, offers and orders as contracts | rows with terms: `bound`, or a price in `of`, `least`, `per` |
+| Holds, offers and orders built into the book, as rows with terms | accounts under `terms` ([Spec 17 §2](17-LAWS.md)), whose laws are proved over its Rust |
+| A row laid in lanes, up to 64 | several accounts under the same terms, up to 16 in an entry (`takeAcross`) |
+| `Own.holders`: whose the rows are that an entry takes from | gone: who gives stands in `from` |
 | `supplyPolicy`, an asset's program | `mintedBy` and `maxSupply`; the issuer can be an account with a program, which decides |
 | `consumed`, `units`, `requests`, `receipts` | marks. Which entry or time it was stands in the log, by `txId` |
 | `commandId`, `requestKey`, a mark for each plan | `once` |
@@ -457,11 +444,11 @@ interface MigrationDirective {
 
 ## 5. What a wallet shows
 
-There are no coins to select. What somebody has is their balances, the rows that are theirs, and what lies in accounts they are part of.
+There are no coins to select. What somebody has is their balances, and what lies in accounts that are theirs by their terms or that they are part of.
 
 * **Free:** the balance. Final and not yet final are shown apart ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)).
-* **Set aside, offered, pledged:** rows of theirs with terms, each with what it may leave for and until when.
-* **Before somebody signs,** they see what the whole transaction does to them, worked out from the transaction and the rows it names (`packages/kit/src/review.ts`): what leaves them, what comes, what can still leave later and by whose word.
+* **Set aside, offered, pledged:** accounts under `terms` whose first words name them, each with what it may leave for and until when.
+* **Before somebody signs,** they see what the whole transaction does to them, worked out from the transaction, the first words of the accounts that begin in it and what the programs it asks answer (`packages/kit/src/review.ts`): what leaves them, what comes, what can still leave later and by whose word.
 * `Wallet.send` runs the transaction on the state that is there before it enters it, so a refusal is known before anything is signed.
 
 ---
@@ -485,27 +472,25 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 
 ### 6.2 What is not proved yet
 
-* **That money which was somebody's already doesn't count as a price. It does, and that is a hole.** `Rows.nobody_loses` says that whoever's rows are taken from gets at least their price from others in the same deal. What an escrow that ran out or a vesting pays them there counts too, though it was theirs, and anybody can put the two together. Found and tried on 28 December 2026. [28 §13](28-WHAT-IS-LEFT-TO-BUILD.md) closes it.
-
 * **The contracts**, but for the bases of those that pool or choose ([Spec 04 §7](04-PROGRAMS.md)).
-* **The Rust of rules and book**, but for how a deal's takes are struck. That runs in a small crate of its own (`crates/book/strike`), and Lean proves of its very source that it lets the same takes through as the model, leaves the same in each row and reckons the same prices (`strike_is`, `price_is`). All else is compared with the model.
+* **The Rust of rules and book**, but for how a deal is struck. That runs in a small crate of its own (`crates/book/strike`), and Lean proves of its very source that it lets the same deals through as the model and leaves the same in each account (`strike_is`). All else is compared with the model.
 * **That the five sentences of [Spec 07 §8.2](07-DISPUTES.md) hold of a book that runs by itself elsewhere.** Lean has them of the model.
 
 ### 6.3 What is proved
 
 | | Lean |
 |---|---|
-| **Value.** What lies in accounts and rows after a run, with everything it destroyed, is what lay there before with everything it made; of a unit too | `state_conservation`, `run_conservation` |
-| Accounts move by what the takes say, no other moves, and no payment is spent in the transition that makes it | `accounts_exact` |
-| What the kernel lets through is a deal as the laws of rows speak of it | `deal_is_ok` |
-| In a deal nothing is made; nobody gets less than their rows say, each row its own price; whoever is not named loses nothing; the owner can always leave, at once or from the day they wrote themselves; only the owner attaches terms; the order of takes makes no difference; pieces cost what the whole costs, and lanes are rows | `Rows.nothing_is_made`, `nobody_loses`, `each_row_is_paid`, `untouched`, `always_leave`, `only_owner_binds`, `no_order`, `never_both`, `price_covers`, `lanes_are_rows` |
+| **Value.** What lies in accounts after a run, with everything it destroyed, is what lay there before with everything it made; of a unit too | `state_conservation`, `run_conservation` |
+| Accounts move by what the gives say, no other moves, and no payment is spent in the transition that makes it | `accounts_exact` |
+| What the kernel lets through is a deal as the laws of deals speak of it | `deal_is_ok` |
+| In a deal nothing is made; everybody gets what was wanted for them on top of what was theirs already; nothing leaves an account but by its own word; the order of gives makes no difference; more money in an account never stops a deal | `Strike.nothing_is_made`, `everybody_is_paid`, `nobody_loses`, `only_by_its_word`, `no_order`, `more_never_stops` |
 | There is never more than `maxSupply` of an asset; what nobody may mint changes only downwards after its definition; a definition never changes | `never_too_much`, `fixed_in_run`, `definition_stays` |
 | **Once.** No intention is carried out twice, marks stay | `carried_out_once`, `once_until`, `marks_stay` |
 | **Leave.** Every signer signed the deal or the entry and never both; every statement was signed by all it names. A mark lies only with a signer, or with an account whose program took it | `signers_signed`, `statements_signed`, `once_by_leave` |
-| Everybody in whose name something is taken gave leave for that very take, by signing or by an answer that has it. A balance falls only by its owner's leave | `takes_by_leave`, `account_by_owner`, `balance_falls_by_leave` |
+| Every give has the leave of whoever gives, a signature under this very deal or an answer that has it. A balance falls only by such a give | `gives_by_leave`, `balance_falls_by_leave` |
 | **What was shown.** No more leaves somebody in a transaction than the approval window showed, and over any history no more than it showed in all they said yes to, each once, beside what they agreed to pay for entries of their own ([Spec 18](18-END-TO-END.md)) | `Review.no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, `Window.never_more_than_shown` |
-| Nothing is made of an asset but as its definition lets it be, and by its issuer's leave; nobody defines one in another's name; how much there is changes only by a take | `made_by_leave`, `defined_by_leave`, `issuer_decides_supply`, `supply_moved` |
-| **Freezing.** What a frozen account has doesn't get less, and what is taken from any row of theirs that isn't bound comes back to them free; only the asset's freezer freezes and releases; an asset whose id says that nobody can freeze it is never frozen for anybody | `frozen_keeps`, `frozen_stays`, `frozen_by_freezer`, `frozen_is_marked`, `canFreeze_marked` |
+| Nothing is made of an asset but as its definition lets it be, and by its issuer's leave; nobody defines one in another's name; how much there is changes only by a give | `made_by_leave`, `defined_by_leave`, `issuer_decides_supply`, `supply_moved` |
+| **Freezing.** What a frozen account has doesn't get less; only the asset's freezer freezes and releases; an asset whose id says that nobody can freeze it is never frozen for anybody | `frozen_keeps`, `frozen_stays`, `frozen_by_freezer`, `frozen_is_marked`, `canFreeze_marked` |
 | **Contracts.** What counted as a contract's word is what the program it has answered to a question about this very transition. A contract's own state is no part of this model: that only its program writes it is the runner's, and stands in Chronolog's models | `answered_by_its_program`, `balance_falls_by_leave` |
 | **Layers.** Whatever the rules say, the book is afterwards as it was or as it comes to by itself. Whoever has the book and what the contracts said comes to the same book without the rules. Whoever signed nothing keeps what they have, and so does a contract that nobody asked | `rules_only_refuse`, `by_the_book`, `untouched_balance` |
 | **A step elsewhere.** Its evidence is never more than follows from its topics and its fuel, and one that a checkable ledger accepts is small enough to be shown | `step_evidence_covers`, `accepted_step_evidence_within_cap` |
@@ -515,7 +500,7 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 
 Assumed, not proved:
 
-* **Hashes.** That the rows one transition can lay have ids of their own, that no two assets there are have one (`NoCollision`), and that no two different strings hashed for the states in question have one hash. No theorem assumes that a hash has no collisions at all: every hash has some. The tree writes an empty part as 32 zero bytes, and assumes that nothing hashed there gives those.
+* **Hashes.** That no two assets there are have one (`NoCollision`), and that no two different strings hashed for the states in question have one hash. No theorem assumes that a hash has no collisions at all: every hash has some. The tree writes an empty part as 32 zero bytes, and assumes that nothing hashed there gives those.
 * **Signatures.** The verifier is a parameter, so a theorem says that a signature verified, not that it cannot be forged.
 * **Time.** `once_until` assumes that the time that counts never goes back.
 * **What is shown of another ledger.** Chronolog checks the signers and the way to each row before the program runs. The theorems here take what it hands over as given.
@@ -529,5 +514,5 @@ Assumed, not proved:
 * **[02](02-TEMPORAL-SEMANTICS.md), [10](10-MEMBER-CONSENSUS.md), [14](14-TOPICS.md):** order, finality, and what can go side by side.
 * **[04](04-PROGRAMS.md), [17](17-LAWS.md):** programs, what they see, and what is proved about them.
 * **[05](05-AUTHENTICATED-STATE-AND-WITNESSES.md):** how the state is stored and shown.
-* **[06](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md):** rows of other ledgers, vaults, and checking another ledger's steps.
+* **[06](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md):** rows of other ledgers' states, vaults, and checking another ledger's steps.
 * **[13](13-people.md):** who somebody is, what happens once, hidden payments, freezing.

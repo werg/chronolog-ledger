@@ -1,17 +1,17 @@
 //! The money book (Spec 07 §8, Spec 03 §2.2): two-phase `admit` (before contracts) and `settle` (after contracts).
 //!
-//! `admit` writes nothing: it validates form, domain, time, `once`, signatures, statements, definitions, rows,
-//! take signers, and `brings`, then prepares `Question` (`all`) and per-contract `Mine` (`each`).
+//! `admit` writes nothing: it validates form, domain, time, `once`, signatures, statements, definitions, gives,
+//! that whoever gives has said so, and `brings`, then prepares `Question` (`all`) and per-contract `Mine` (`each`).
 //! `settle` hears contracts' words, strikes the deal, computes supplies/balances/marks, reports
 //! `BookToRules { left, freezes }` upward to `rules`, and produces `Writes` for book-owned topics only.
 use crate::accounts::{self, Touched};
 use crate::ask::{
-    self, Agrees, Keep, Mine, Question, Word, ShownAsk, ShownDefinition, ShownRead, ShownRow, ShownStatement, ShownTake,
+    self, Agrees, Keep, Mine, Question, Word, ShownAsk, ShownDefinition, ShownRead, ShownStatement,
 };
 use crate::cbor::{decode, encode};
-use crate::ids::{can_freeze, lane_row_id, row_id, Amount, Id};
+use crate::gives::{self, Give, Held, Source, To, Want};
+use crate::ids::{asset_principal, can_freeze, Amount, Id};
 use crate::imports::{self, ShownPart};
-use crate::rows::{self, Dealt, Go, Row, Source, To, Want};
 use crate::signed;
 use crate::state::{refuse, require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, Definitions, Supply};
@@ -26,10 +26,9 @@ use alloc::{collections::{BTreeMap, BTreeSet}, format, rc::Rc, string::String, v
 pub const ACCEPTED: &str = "accepted";
 
 /// Refusal codes from stages 1–3 that a later state or time may still make good.
-const TRANSIENT: [&str; 6] = [
+const TRANSIENT: [&str; 5] = [
     "bounds:not_yet",
     "once:too_far",
-    "row:absent",
     "supply:unknown_resource",
     "supply:wrong_asset",
     "supply:wrong_kind",
@@ -91,11 +90,6 @@ impl<'a> BookCall<'a> {
     }
 }
 
-/// What a deal comes to, from the rows and nothing else of the state. Who takes how much of which row is `book_strike`'s to say, which is proved.
-pub fn strike(effective_time_ms: u64, rows: &[Row], wants: &[Want], takes: &[Go]) -> Rule<Dealt> {
-    rows::deal(effective_time_ms, rows, wants, takes)
-}
-
 /// The most keys that Chronolog has ready for an entry.
 const MAX_LOOKED_AT: usize = 64;
 
@@ -106,7 +100,7 @@ pub fn check_bounds(input: &BookInput, input_bytes: usize, config: &BookConfig) 
         return None;
     }
     let tx_id = deal.tx_id(&input.told());
-    let uses = Uses::of_input(input, &tx_id);
+    let uses = Uses::of_input(input);
     let (topics, total) = (uses.count(), work::total_book_fuel(input, input_bytes));
     let fits = topics <= MAX_NAMED && work::looked_at(input).len() <= MAX_LOOKED_AT && total <= config.max_fuel && work::can_be_told(deal, input_bytes) && (!config.checkable || work::can_be_shown(topics, total, input_bytes));
     fits.then_some((tx_id, uses, total))
@@ -171,7 +165,7 @@ fn admit_inner(
     signed::in_time(deal, call.at_ms)?;
     require(imports::size(shown) <= deal.shows as usize, "bounds:shown")?;
     signed::is_formed(deal, &call.rules.signatures)?;
-    rows::check_shapes(deal)?;
+    gives::check_shapes(deal)?;
     ask::check_shapes(deal)?;
     signed::has_say(deal)?;
     let brings = ask::resolve_brings(deal, &input.brings)?;
@@ -182,9 +176,8 @@ fn admit_inner(
 
     *stage = 3;
     let definitions = open_definitions(&state, deal)?;
-    let takes = rows::takes(deal);
-    let lying = rows::load(&state, &definitions, deal, &takes)?;
-    check_take_signers(deal, &definitions, &takes)?;
+    let held = gives::load(&state, &definitions, deal)?;
+    check_givers(deal, &definitions, &held)?;
 
     if deal.asks.is_empty() {
         return Ok(AdmittedBook { tx_id, all: None, each: Vec::new() });
@@ -200,8 +193,8 @@ fn admit_inner(
             .collect(),
         at_ms: call.at_ms,
         plan: deal.plan_id(&input.told()),
-        rows: lying.iter().map(ShownRow::of).collect(),
-        takes: takes.iter().map(ShownTake::of).collect(),
+        from: deal.from.clone(),
+        gives: deal.gives.clone(),
         wants: deal.wants.clone(),
         domain: deal.domain_id.clone(),
         defined: definitions
@@ -258,10 +251,9 @@ fn settle_inner(
 ) -> Rule<SettledBook> {
     let deal = &input.deal;
     let tx_id = deal.tx_id(&input.told());
-    let uses = Uses::of_input(input, &tx_id);
+    let uses = Uses::of_input(input);
     let definitions = Definitions::new(&deal.definitions, state);
-    let takes = rows::takes(deal);
-    let lying = rows::load(&state, &definitions, deal, &takes)?;
+    let held = gives::load(&state, &definitions, deal)?;
 
     // Decode each program's `Word` from `below` (matched by topic name `state/<hex>`).
     let by_topic: BTreeMap<&str, Option<&[u8]>> = below.iter().map(|(t, up)| (t.as_str(), up.as_deref())).collect();
@@ -274,7 +266,7 @@ fn settle_inner(
         words.push(word);
     }
 
-    let heard = ask::hear(deal, words, &lying, &uses, &definitions)?;
+    let heard = ask::hear(deal, words, &held, &uses, &definitions)?;
     // Signed, or an account that agrees to the whole deal
     let decides = |id: &Id| deal.signed_by(id) || heard.agrees.iter().any(|(who, a)| who == id && *a == Agrees::Deal {});
     require(decides(&deal.once.at), "once:not_by_its_account")?;
@@ -284,32 +276,20 @@ fn settle_inner(
     }
 
     *stage = 5;
-    let all_takes: Vec<Go> = takes.into_iter().chain(heard.takes).collect();
+    let all_gives: Vec<Give> = deal.gives.iter().cloned().chain(heard.gives).collect();
     let all_wants: Vec<Want> = deal.wants.iter().cloned().chain(heard.wants).collect();
-    let dealt = strike(call.at_ms, &lying, &all_wants, &all_takes)?;
-    check_keeps(deal, &heard.keeps, &dealt.left, &lying, &all_takes)?;
+    let left = gives::strike(&held, &all_wants, &all_gives)?;
+    check_keeps(deal, &heard.keeps, &left, &held, &all_gives)?;
 
-    let supplies = supply::settle(&state, &definitions, &all_takes)?;
-    let accounts = accounts::touched(&state, &uses, &lying, &all_takes)?;
+    let supplies = supply::settle(&state, &definitions, &deal.from, &all_gives)?;
+    let accounts = accounts::touched(&state, &uses, &deal.from, &held, &all_gives)?;
     let balances = accounts.iter().map(Touched::left).collect::<Rule<Vec<_>>>()?;
 
-    let left = compute_left_holders(deal, &lying, &all_takes, rows::day(call.at_ms));
+    let left = compute_left_holders(deal, &held, &all_gives);
     let freezes = check_freezes(&definitions, &call.rules.check_freezes, &decides)?;
     let changes = validate_changes(input, &call.rules.changes)?;
 
-    let writes = build_writes(
-        &state,
-        deal,
-        &tx_id,
-        call.at_ms,
-        &definitions,
-        &lying,
-        &all_takes,
-        dealt,
-        &supplies,
-        &accounts,
-        &balances,
-    )?;
+    let writes = build_writes(&state, deal, &tx_id, &definitions, &all_gives, &supplies, &accounts, &balances)?;
 
     Ok(SettledBook { tx_id, writes, up: BookToRules { left, freezes: freezes.into() }, changes })
 }
@@ -327,42 +307,41 @@ fn open_definitions<'a>(state: &State<'a>, deal: &'a Deal) -> Rule<Definitions<'
     Ok(definitions)
 }
 
-fn check_take_signers(deal: &Deal, definitions: &Definitions, takes: &[Go]) -> Rule<()> {
-    for t in takes {
-        match &t.mints {
-            Some(of) => definitions.may_mint(of, &t.by, |id| deal.signed_by(id))?,
-            None => require(deal.signed_by(&t.by), "row:not_signed")?,
+/// Each give of the signers' is out of an account that signs, or made by an issuer that does.
+fn check_givers(deal: &Deal, definitions: &Definitions, held: &[Held]) -> Rule<()> {
+    for g in &deal.gives {
+        let (source, lot) = deal.from.get(g.from as usize).zip(held.get(g.from as usize)).or_refuse("deal:malformed")?;
+        match source.supply() {
+            Some(of) => definitions.may_mint(&of, &asset_principal(&of.resource_id), |id| deal.signed_by(id))?,
+            None => require(deal.signed_by(&lot.owner), "word:not_signed")?,
         }
     }
     Ok(())
 }
 
-/// What each keeps is there once all is through: what was there, less what was taken, with what arrived.
-fn check_keeps(deal: &Deal, keeps: &[(Id, Keep)], left: &[u128], lying: &[Row], all_takes: &[Go]) -> Rule<()> {
+/// What each keeps is there once all is through: what was there, less what was given, with what arrived.
+fn check_keeps(deal: &Deal, keeps: &[(Id, Keep)], left: &[u128], held: &[Held], gives: &[Give]) -> Rule<()> {
     for (me, keep) in keeps {
-        let is_it = |r: &Source| matches!(r, Source::Balance { owner, resource_id } if owner == me && *resource_id == keep.of);
-        let before = deal.rows.iter().position(is_it).and_then(|i| left.get(i));
-        let arrives = |t: &&Go| t.to == To::One(*me) && t.laid.is_none() && lying.get(t.row).is_some_and(|r| r.what == keep.of);
+        let is_it = |r: &Source| matches!(r, Source::Account { owner, resource_id } if owner == me && *resource_id == keep.of);
+        let before = deal.from.iter().position(is_it).and_then(|i| left.get(i));
+        let arrives = |g: &&Give| g.to == To::Account { owner: *me } && held.get(g.from as usize).is_some_and(|h| h.what == keep.of);
         // More than there can be of anything is enough for whatever is asked
-        let after = all_takes.iter().filter(arrives).fold(*before.or_refuse("ask:beyond")?, |sum, t| sum.saturating_add(t.n));
+        let after = gives.iter().filter(arrives).fold(*before.or_refuse("ask:beyond")?, |sum, g| sum.saturating_add(g.amount.low()));
         require(after >= keep.amount.low() && keep.amount.is_u128(), "deal:not_kept")?;
     }
     Ok(())
 }
 
-/// Every freezable `(owner, asset)` whose non-bound row had anything leave or attach terms (Spec 03 §2.2).
-fn compute_left_holders(deal: &Deal, lying: &[Row], all_takes: &[Go], today: u64) -> Vec<LeftHolder> {
+/// Each account and freezable asset in it from which something went to somebody else, each once (Spec 03 §2.2).
+fn compute_left_holders(deal: &Deal, held: &[Held], gives: &[Give]) -> Vec<LeftHolder> {
     let mut out: Vec<LeftHolder> = Vec::new();
-    for (i, (source, row)) in deal.rows.iter().zip(lying).enumerate() {
-        if source.supply().is_some() || !can_freeze(&row.what) || row.is_bound(today) {
+    for (i, (source, lot)) in deal.from.iter().zip(held).enumerate() {
+        if source.supply().is_some() || !can_freeze(&lot.what) {
             continue;
         }
-        let stays = |t: &Go| t.to == To::One(row.owner) && t.laid.is_none();
-        if !all_takes.iter().filter(|t| t.row == i).all(stays) {
-            let h = LeftHolder { owner: row.owner, asset: row.what };
-            if !out.contains(&h) {
-                out.push(h);
-            }
+        let elsewhere = |g: &Give| g.from as usize == i && g.to != To::Account { owner: lot.owner };
+        if gives.iter().any(elsewhere) {
+            out.push(LeftHolder { at: lot.owner, of: lot.what });
         }
     }
     out
@@ -410,16 +389,12 @@ fn build_writes(
     state: &State,
     deal: &Deal,
     tx_id: &Id,
-    at_ms: u64,
     definitions: &Definitions,
-    lying: &[Row],
-    all_takes: &[Go],
-    dealt: Dealt,
+    gives: &[Give],
     supplies: &[(Id, SupplyRecord)],
     accounts: &[Touched],
     balances: &[Option<Amount>],
 ) -> Rule<Writes> {
-    let Dealt { left, advanced, rows: landed } = dealt;
     let mut writes = Writes::default();
     for (a, bal) in accounts.iter().zip(balances) {
         let topic = Topic::Account(a.owner);
@@ -430,30 +405,13 @@ fn build_writes(
             None => writes.adds.entry(topic).or_default().push(Add::Money(a.resource_id, a.paid_in)),
         }
     }
-    for (((source, r), left), adv) in deal.rows.iter().zip(lying).zip(&left).zip(&advanced) {
-        if let (Source::Row { id }, Some(row)) = (source, r.lying_drawn(*left, adv.then_some(at_ms))) {
-            writes.rows.insert((Topic::Row(*id), Table::Rows, Vec::new()), (*left > 0).then(|| encode(&row)));
-        }
-    }
-    let mut lay = |id: Id, r: &Row, n: u128| {
-        if let Some(row) = r.lying(n) {
-            writes.adds.entry(Topic::Row(id)).or_default().push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
-        }
-    };
-    for (t, r) in all_takes.iter().zip(&landed) {
-        match t.laid.as_ref().map(|laid| (laid.lanes, laid.terms.per)) {
-            Some((Some(k), per)) => rows::lane_amounts(r.n, per, k).into_iter().for_each(|(lane, n)| lay(lane_row_id(tx_id, t.place, lane), r, n)),
-            Some((None, _)) => lay(row_id(tx_id, t.place), r, r.n),
-            None => {}
-        }
-    }
     for (id, d) in definitions.brought() {
         writes.put(Topic::Asset(*id), Table::Definitions, &[], &**d);
     }
     for (id, s) in supplies {
         writes.put(Topic::Supply(*id), Table::Supply, &[], s);
     }
-    for of in all_takes.iter().filter_map(|t| t.mints) {
+    for of in gives.iter().filter_map(|g| deal.from.get(g.from as usize)?.supply()) {
         if let Some(unit) = &of.unit {
             writes.mark(state, Topic::Supply(of.resource_id), &Mark::Unit { unit: *unit }, &Marked { tx_id: *tx_id })?;
         }

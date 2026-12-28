@@ -5,7 +5,8 @@ open Ui ChronologLedger Finality
 /-!
 # Somebody's money, what they set aside of it, and paying others (Spec 19 §4)
 
-Four commands, each just what `@chronolog-ledger/kit` makes: pay somebody, offer some for a price (`sell`), let somebody take some (`purse`), and take either back (`handBack`).
+Four commands, each just what `@chronolog-ledger/kit` makes: pay somebody, offer some for a price (`sale`), let somebody take some (`purse`), and take either back
+(`takeAside`). What is set aside lies in an account of its own, under terms that its first words say (`crates/contracts/terms`).
 
 A payment up to `everyday` goes out with a press on the button that says it. All else stands on a sheet of the Guard's first, wherever an app has it.
 -/
@@ -17,11 +18,11 @@ open Pay (Person Currency amount)
 inductive Use
   | offer (least : Nat)
   | allowance (who : String)
-/-- A row of theirs on the ledger that they can have back whenever they like. -/
+/-- An account of something set aside of theirs that they can have back whenever they like. -/
 structure Aside where
-  /-- `row`, as a text. -/
+  /-- `account`, as a text. -/
   id : String
-  row : ByteArray
+  account : ByteArray
   much : Nat
   use : Use
   /-- The day on which it ends. -/
@@ -40,6 +41,10 @@ structure State where
   dispute : Option String := none
   /-- What is said of a change of the ledger's rules that is decided and waits, or that came too soon (Spec 12 §4). -/
   change : Option String := none
+  /-- The program of accounts for something set aside. -/
+  termsProgram : ByteArray
+  /-- What it needs for what it is asked, beside as much as that has bytes (`workOf` on the device). -/
+  work : Nat
 
 inductive Command
   | pay (to : ByteArray) (much : Nat)
@@ -54,20 +59,39 @@ def State.byId (s : State) (id : String) : Option Aside := s.asides.find? (·.id
 
 -- ---- What it is on the ledger
 
-/-- One entry of `me`'s, of one source and one take. -/
-def entry (s : State) (once : Digest32) (from_ : RowSource) (much : U256) (to : PrincipalId) (laid : Option Laying) : Deal :=
+def DAY_MS : Nat := 86400000
+def written (v : CborVal) : Option ByteArray := (encodeLedgerCbor v).toOption
+/-- The first words of an account for something set aside (`Terms` of `@chronolog-ledger/kit`): it is theirs, `much` of this money, anybody's for so much of the
+    other money, or `taker`'s alone, for so many days. -/
+def termsOf (s : State) (much : Nat) (taker : Option PrincipalId) (price : Option Nat) (days : Nat) : CborVal := fields [
+  ("owner", .bytes s.me.key), ("of", .bytes s.currency.asset), ("amount", amountBytes much), ("reference", .null),
+  ("takers", match taker with | some t => .array [.bytes t] | none => .null), ("to", .null),
+  ("price", match price with | some least => fields [("of", .bytes s.quoteCurrency.asset), ("least", amountBytes least), ("per", .null), ("as", .null)] | none => .null),
+  ("period", .null), ("fromMs", .uint 0), ("until", fields [("kind", .text "for"), ("ms", .uint (days * DAY_MS))]), ("bound", .bool false)]
+/-- What the account of something set aside is asked, or the beginning of it. -/
+def asideAsk (s : State) (at_ : PrincipalId) (first : Option Begins) (pays : List Pays) (input : Option ByteArray) : Ask :=
+  { at_, first, program := s.termsProgram, input, fuel := s.work + (first.map (·.input.size)).getD 0 + (input.map (·.size)).getD 0, pays }
+/-- One entry of `me`'s. -/
+def entry (s : State) (once : Digest32) (sources : List Source) (gives : List Give) (asks : List Ask) : Deal :=
   { logId := s.currency.logId, domainId := s.currency.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.me.key, once⟩, signers := [s.me.key],
-    sources := [from_], takes := [⟨0, much, s.me.key, .one to, laid, false⟩] }
+    sources, gives, asks }
+/-- So much of theirs, to somebody or something. -/
+def fromMine (s : State) (once : Digest32) (much : U256) (to : PrincipalId) (asks : List Ask) : Deal :=
+  entry s once [.account (s.me.key, s.currency.asset)] [⟨.account to, 0, false, much⟩] asks
+/-- Set aside: an account begins with these words, named by what was signed, and all of it goes in. -/
+def setAside (s : State) (once : Digest32) (much : U256) (terms : CborVal) : Option Deal := (written terms).map fun input =>
+  let at_ := accountId s.termsProgram once input
+  fromMine s once much at_ [asideAsk s at_ (some ⟨once, input⟩) [] none]
+/-- All that lies in such an account, back to them, on their own word (`TermsAsk`). -/
+def backIn (s : State) (a : Aside) : CborVal := fields [("kind", .text "take"),
+  ("parts", .array [fields [("to", .bytes s.me.key), ("amount", amountBytes a.much)]]), ("taker", .bytes s.me.key)]
 
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
-  | .pay to much => if h : much < 2^256 then some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ to none) else none
-  | .offer give least days => if h : give < 2^256 ∧ least < 2^256 then
-      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨give, h.1⟩ s.me.key (some ⟨{ by_ := none, pay := assetOf s.quoteCurrency.asset, least, until_ := 0, days }, none, none, none⟩))
-    else none
-  | .allow to much days => if h : much < 2^256 then
-      some (entry s once (.balance (s.me.key, s.currency.asset)) ⟨much, h⟩ s.me.key (some ⟨{ by_ := some (placeOf to), pay := assetOf s.currency.asset, until_ := 0, days }, none, none, none⟩))
-    else none
-  | .takeBack id => (s.byId id).bind fun a => if h : a.much < 2^256 then some (entry s once (.row a.row) ⟨a.much, h⟩ s.me.key none) else none
+  | .pay to much => if h : much < 2^256 then some (fromMine s once ⟨much, h⟩ to []) else none
+  | .offer give least days => if h : give < 2^256 ∧ least < 2^256 then setAside s once ⟨give, h.1⟩ (termsOf s give none (some least) days) else none
+  | .allow to much days => if h : much < 2^256 then setAside s once ⟨much, h⟩ (termsOf s much (some to) none days) else none
+  | .takeBack id => (s.byId id).bind fun a => (written (backIn s a)).map fun input =>
+      entry s once [.account (a.account, s.currency.asset)] [] [asideAsk s a.account none [⟨s.currency.asset, s.me.key⟩] (some input)]
 
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray := (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption
 
@@ -216,15 +240,47 @@ theorem same_effect : rules.SameEffect := by
         rw [of_decide_eq_true (List.all_eq_true.mp plain b hb) (Pay.after wb).symm]
       · rw [wb.2]
 
-/-- **Only a payment gives money away.** Whatever else is signed here lays or takes back a row that stays theirs. -/
+/-- **Only a payment gives money away.** Whatever else is signed here puts money of theirs into an account that begins right there with words that say it is theirs,
+    or asks such an account to let go: to nobody but them. -/
 theorem stays_mine {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
-    b.signers = [s.me.key] ∧ b.asks = [] ∧ ∀ t ∈ b.takes, t.by_ = s.me.key ∧ (t.to_ = .one s.me.key ∨ ∃ to, c = .pay to t.amount.val ∧ t.to_ = .one to ∧ t.laid = none) := by
-  cases c <;> simp only [Command.deal, Option.bind_eq_some_iff] at h
-  case takeBack =>
-    obtain ⟨a, _, h⟩ := h
+    b.signers = [s.me.key] ∧ (∀ a ∈ b.asks, ∀ p ∈ a.pays, p.to_ = s.me.key) ∧ ∀ g ∈ b.gives, b.sources[g.from_]? = some (.account (s.me.key, s.currency.asset)) ∧
+      ((∃ to, c = .pay to g.amount.val ∧ g.to_ = .account to ∧ b.asks = []) ∨
+       ∃ a ∈ b.asks, g.to_ = .account a.at_ ∧ a.program = s.termsProgram ∧ ∃ first, a.first = some first ∧ a.at_ = accountId s.termsProgram first.salt first.input ∧
+         ∃ taker price days, written (termsOf s g.amount.val taker price days) = some first.input) := by
+  have aside (much : U256) (taker : Option PrincipalId) (price : Option Nat) (days : Nat) {b : Deal} (h : setAside s once much (termsOf s much.val taker price days) = some b) :
+      b.signers = [s.me.key] ∧ (∀ a ∈ b.asks, ∀ p ∈ a.pays, p.to_ = s.me.key) ∧ ∀ g ∈ b.gives, b.sources[g.from_]? = some (.account (s.me.key, s.currency.asset)) ∧
+        ∃ a ∈ b.asks, g.to_ = .account a.at_ ∧ a.program = s.termsProgram ∧ ∃ first, a.first = some first ∧ a.at_ = accountId s.termsProgram first.salt first.input ∧
+          ∃ taker price days, written (termsOf s g.amount.val taker price days) = some first.input := by
+    simp only [setAside, Option.map_eq_some_iff] at h
+    obtain ⟨input, is, rfl⟩ := h
+    refine ⟨rfl, by simp [fromMine, entry, asideAsk], fun g hg => ?_⟩
+    simp only [fromMine, entry, List.mem_singleton] at hg ⊢
+    subst hg
+    exact ⟨rfl, _, rfl, rfl, rfl, _, rfl, rfl, taker, price, days, is⟩
+  cases c with
+  | pay to much =>
+    simp only [Command.deal] at h
     split at h <;> cases h
-    exact ⟨rfl, rfl, by simp [entry]⟩
-  all_goals split at h <;> cases h; exact ⟨rfl, rfl, by simp [entry]⟩
+    refine ⟨rfl, by simp [fromMine, entry], fun g hg => ?_⟩
+    simp only [fromMine, entry, List.mem_singleton] at hg
+    subst hg
+    exact ⟨rfl, .inl ⟨to, rfl, rfl, rfl⟩⟩
+  | offer give least days =>
+    simp only [Command.deal] at h
+    split at h
+    · obtain ⟨signed, pays, gives⟩ := aside _ _ _ _ h
+      exact ⟨signed, pays, fun g hg => ⟨(gives g hg).1, .inr (gives g hg).2⟩⟩
+    · cases h
+  | allow to much days =>
+    simp only [Command.deal] at h
+    split at h
+    · obtain ⟨signed, pays, gives⟩ := aside _ _ _ _ h
+      exact ⟨signed, pays, fun g hg => ⟨(gives g hg).1, .inr (gives g hg).2⟩⟩
+    · cases h
+  | takeBack id =>
+    simp only [Command.deal, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨a, _, input, _, rfl⟩ := h
+    exact ⟨rfl, by simp [entry, asideAsk], by simp [entry]⟩
 
 -- ---- What somebody has before them
 

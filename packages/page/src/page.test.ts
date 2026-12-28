@@ -17,13 +17,14 @@ import { TRANSACTION, type TransactionAsked } from './asked.js'
 import { buildPageFiles } from './build.js'
 
 /** What a page gets: the built files, and nothing of this repository's sources. */
-let page: typeof Client, extension: ReturnType<typeof ledgerExtension>, programs: { readonly rules: Uint8Array; readonly book: Uint8Array }, account: Uint8Array
+let page: typeof Client, extension: ReturnType<typeof ledgerExtension>, programs: { readonly rules: Uint8Array; readonly book: Uint8Array }, account: Uint8Array, under: Uint8Array
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ledger-page-')), files = await buildPageFiles()
   try {
     for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content)
     programs = { rules: files['rules.wasm'], book: files['book.wasm'] }
     account = files['account.wasm']
+    under = files['terms.wasm']
     // Every visit loads them. With Chronolog's process compiler in it the first was 15 MB
     expect(files['worker-extensions.mjs'].length).toBeLessThan(5_000_000)
     page = await import(/* @vite-ignore */ join(dir, 'ledger.mjs')) as typeof Client
@@ -59,7 +60,7 @@ describe('the ledger a page ships', () => {
     const { all: [a, b], sync } = await devices(createLogIdentity())
     expect(await a!.ledger.status()).toMatchObject({ refusal: 'LEDGER_UNBOUND', ref: null })
     await expect(b!.ledger.setUp(programs)).rejects.toThrow()
-    const { ref, me: owner } = await a!.ledger.setUp(programs)
+    const { ref, me: owner, termsProgram } = await a!.ledger.setUp({ ...programs, contracts: [under] })
     await expect(a!.ledger.setUp(programs)).rejects.toMatchObject({ code: 'LEDGER_EXISTS' })
     await sync()
     const { me: member, refusal } = await b!.ledger.status()
@@ -77,12 +78,12 @@ describe('the ledger a page ships', () => {
     await expect(a!.ledger.approve(shown)).rejects.toMatchObject({ code: 'LEDGER_PROPOSAL_UNKNOWN' })
     const paid = await a!.ledger.send(pay, () => true)
     expect(paid).toMatchObject({ outcome: 'accepted' })
-    await a!.ledger.send(page.setAside({ from: owner.principalId, by: member.principalId, sum: { resourceId: points.resourceId, amount: 5n }, until: page.forDays(3) }), () => true)
+    const purse = page.terms.aside(termsProgram!, page.terms.purse({ owner: owner.principalId, to: member.principalId, sum: { resourceId: points.resourceId, amount: 5n }, until: page.terms.forDays(3) }))
+    await a!.ledger.send(page.terms.setAside(purse, owner.principalId), () => true)
     await sync()
     expect([await b!.ledger.balances(owner.principalId), await b!.ledger.balances(member.principalId)]).toEqual([new Map([[id, 65n]]), new Map([[id, 30n]])])
-    const [[rowId, row]] = await b!.ledger.rows({ named: member.principalId }) as unknown as [[string, Client.LaidRow]]
-    expect(row).toMatchObject({ owner: owner.principalId, amount: 5n })
-    expect(await b!.ledger.row(rowId)).toEqual(row)
+    expect(await b!.ledger.lots(member.principalId)).toMatchObject([{ has: 5n, aside: { at: purse.at, terms: { owner: owner.principalId, takers: [member.principalId] } } }])
+    expect(await b!.ledger.balances(purse.at)).toEqual(new Map([[id, 5n]]))
     expect(await b!.ledger.assets()).toMatchObject([{ definition: points.definition, supply: { circulating: 100n } }])
     expect(await b!.ledger.fact(paid!.factId)).toEqual({ status: 'provisional', outcome: 'accepted', lasts: false })
   })
@@ -95,7 +96,7 @@ describe('the ledger a page ships', () => {
     await sync()
     // Both put in 4 for a third account: one entry, two signatures
     const shared = new Uint8Array(32).fill(7), part = (who: Uint8Array) => page.pay({ from: who, to: shared, ...entry, amount: 4n })
-    const plan = { signers: [x.principalId, y.principalId].sort((p, q) => Buffer.compare(p, q)), takes: [x, y].flatMap(w => part(w.principalId).takes!) }
+    const plan = { signers: [x.principalId, y.principalId].sort((p, q) => Buffer.compare(p, q)), gives: [x, y].flatMap(w => part(w.principalId).gives!) }
     const mine = await a!.ledger.propose(plan), theirs = await b!.ledger.consider(mine.what)
     expect([theirs.id, theirs.review.gives]).toEqual([mine.id, [{ ...entry, amount: 4n }]])
     await expect(a!.ledger.approve(mine.id)).rejects.toThrow('missing signer')
@@ -145,11 +146,11 @@ describe('the ledger a page ships', () => {
     expect(await has(home, mallory)).toBe(20n)
   })
   it('has what is above its allowance signed in a window that is not the page\'s, which shows it from its bytes', async () => {
-    const { all: [a], creator } = await pageOf([], true), { ref, me: device, accountProgram } = await a!.ledger.setUp({ ...programs, contracts: [account] }), yes = () => true
+    const { all: [a], creator } = await pageOf([], true), { ref, me: device, accountProgram, termsProgram } = await a!.ledger.setUp({ ...programs, contracts: [account, under] }), yes = () => true
     /** The window with a passkey, on another origin than the page. `lies`: what the page changes in what it hands over. */
     const seen: ShownWrite[] = [], open = (passkey = 1, lies: (of: TransactionAsked) => TransactionAsked = of => of) => ({ request: async (kind: string, of: unknown) => {
       expect(kind).toBe(TRANSACTION)
-      const asked = await transactionKind([accountProgram!]).show({ origin: 'https://page.example', of: structuredClone(lies(of as TransactionAsked)), object: () => Promise.reject(new Error('nothing else is asked for')) })
+      const asked = await transactionKind({ accounts: [accountProgram!], terms: [termsProgram!] }).show({ origin: 'https://page.example', of: structuredClone(lies(of as TransactionAsked)), object: () => Promise.reject(new Error('nothing else is asked for')) })
       seen.push(...asked.shown.writes)
       return (await asked.yes(testPasskey(passkey))).answer
     } })
@@ -189,20 +190,17 @@ describe('the ledger a page ships', () => {
     const draw = (amount: bigint) => page.pay({ from: page.byRight(joint, { signers: [device.principalId] }, points.resourceId, new Uint8Array(32).fill(1)), to: mallory, ...asset, amount })
     expect([(await a!.ledger.send(draw(20n), yes))!.outcome, (await a!.ledger.send(draw(1n), yes))!.outcome, await has(mallory)]).toEqual(['accepted', 'no:5', 520n])
 
-    // Something that was laid is shown by the word of the ledger's signers
-    await a!.ledger.send(page.setAside({ from: device.principalId, sum: { ...asset, amount: 10n }, by: who, until: page.forDays(3) }), yes)
-    const [[rowId, row]] = await a!.ledger.rows({ named: who }) as unknown as [[string, Client.LaidRow]], take = page.takeFrom({ rowId: page.fromHex(rowId), row }, 10n, who)
-    const proposed = await a!.ledger.propose(take)
-    await expect.poll(async () => { await a!.app.sync(); return a!.ledger.asking(proposed.id, who).then(() => 'signed', (e: { code?: string }) => e.code) }, { timeout: 20_000 }).toBe('signed')
-    for (const lies of [(of: TransactionAsked) => ({ ...of, rows: null }), (of: TransactionAsked) => ({ ...of, rows: { ...of.rows!, keys: [] } })])
-      await expect(a!.ledger.approveIn(open(1, lies), (await a!.ledger.propose(take)).id, who, { names })).rejects.toThrow(/didn't show|don't vouch for/u)
+    // What was set aside for them is taken with the passkey, and the window says from the bytes what comes to them
+    const purse = page.terms.aside(termsProgram!, page.terms.purse({ owner: device.principalId, to: who, sum: { ...asset, amount: 10n }, until: page.terms.forDays(3) }))
+    await a!.ledger.send(page.terms.setAside(purse, device.principalId), yes)
+    const [lot] = await a!.ledger.lots(who), take = page.terms.takeAside(lot!.aside, 10n, { taker: who, by: { signers: [who] } })
     expect(await a!.ledger.approveIn(open(), (await a!.ledger.propose(take)).id, who, { names })).toMatchObject({ outcome: 'accepted' })
-    expect([seen.at(-1)!.facts.find(([name]) => name === 'You get')![1], await has(who)]).toEqual(['1 “points” [1]', 10n])
+    expect([seen.at(-1)!.facts.find(([name]) => name === 'You get')![1], await has(who), await a!.ledger.lots()]).toEqual(['1 “points” [1]', 10n, []])
   }, 90_000)
   it('pays what a program asks for once, and the program sees by a signed row that just that was paid', async () => {
     const { all: [a], creator } = await pageOf([], true), { ref, me: device } = await a!.ledger.setUp(programs), shop = new Uint8Array(32).fill(9), seen: ShownWrite[] = []
     const open = { request: async (_: string, of: unknown) => {
-      const asked = await transactionKind([]).show({ origin: 'https://page.example', of: structuredClone(of), object: () => Promise.reject(new Error('nothing else is asked for')) })
+      const asked = await transactionKind({ accounts: [], terms: [] }).show({ origin: 'https://page.example', of: structuredClone(of), object: () => Promise.reject(new Error('nothing else is asked for')) })
       seen.push(...asked.shown.writes)
       return (await asked.yes(testPasskey(1))).answer
     } }
@@ -221,7 +219,7 @@ describe('the ledger a page ships', () => {
     expect([first.sent, first.outcome, seen[0]!.title]).toEqual([true, 'accepted', 'Pay 30 “points” [1]?'])
     // The same request again, and another one for just as much
     expect((await page.payAsked(a!.ledger, open, one, who, more)).sent).toBe(true)
-    expect((await page.payAsked(a!.ledger, open, tooMuch, who, more))).toMatchObject({ sent: false, outcome: 'row:too_little' })
+    expect((await page.payAsked(a!.ledger, open, tooMuch, who, more))).toMatchObject({ sent: false, outcome: 'deal:too_little' })
     // Under the id of the second one they pay themselves
     await a!.ledger.approveIn(open, (await a!.ledger.propose({ ...page.pay({ from: who, to: who, resourceId, amount: 30n }), once: { id: page.fromHex(two.once) } })).id, who, more)
     expect((await a!.ledger.balances(shop)).get(page.toHex(resourceId))).toBe(30n)

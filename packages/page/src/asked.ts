@@ -1,7 +1,5 @@
 /** What a page asks the approval window with (`approval.ts` is the window's side). */
-import type { Path } from '@chronolog/peer-session/canonical'
-import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
-import { fromHex, rowKey, treeRowPath, type Definition } from '@chronolog-ledger/core'
+import type { Definition } from '@chronolog-ledger/core'
 
 /** The kind under which a page asks for it (`ApprovalWindow.request`). */
 export const TRANSACTION = 'transaction'
@@ -17,11 +15,7 @@ export interface TransactionAsked {
   readonly deal: Uint8Array
   readonly own: Uint8Array
   readonly assets: readonly AssetNamed[]
-  /** The rows that it takes from, where some were laid (`LogApplicationSession.show`). */
-  readonly rows: ShownWithKeys | null
   /** What the page calls somebody, by their id (hex). The window shows it as the page's words. */
   readonly names?: Readonly<Record<string, string>>
 }
 
-/** Where a row that was laid stands in the state of the log whose ledger is at `domain`, as `LogApplicationSession.show` names it. */
-export const rowPath = (domain: string, id: string): Path => treeRowPath(domain, rowKey(fromHex(id)))

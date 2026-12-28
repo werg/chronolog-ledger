@@ -45,7 +45,7 @@ it('goes to whoever offers most, who pays just that, and gives everybody their b
     l.apply(settleJob(jobAt, job(), C))
     expect(l.outcome(settleJob(jobAt, job(), C))).toBe('no:13')
     // Ending it pays back what is held for others, on anybody's word
-    expect(asAPrice(l, endJob(jobAt, job(), D), bob, (bonds === 'usd' ? usd : bond).resourceId)).toEqual(['accepted', 'row:underpaid'])
+    expect(asAPrice(l, endJob(jobAt, job(), D), bob, (bonds === 'usd' ? usd : bond).resourceId)).toEqual(['accepted', 'deal:underpaid'])
     l.apply(endJob(jobAt, job(), D))
     expect([has(A), has(B), has(C)]).toEqual([[900n, 170n, 0n], [0n, 1_000n, 1_000n], [100n, 830n, 1_000n]])
     expect(has(jobAt.at)).toEqual([0n, 0n, 0n])
@@ -86,7 +86,7 @@ it('gives the owner their own back when nobody does it, and at once while nobody
 
 it('has nobody end it who leaves out what lies there', () => {
   const { l, jobAt, job } = start(), whole = endJob(jobAt, job(), A), [ask] = whole.asks!
-  expect(l.outcome({ asks: [{ ...ask!, rows: ask!.rows!.slice(1) }] })).toMatch(/^no:/)
+  expect(l.outcome({ asks: [{ ...ask!, from: ask!.from!.slice(1) }] })).toMatch(/^no:/)
 })
 
 it('takes a larger bond in the place of the smallest in a full job', () => {
@@ -106,7 +106,7 @@ it('takes a larger bond in the place of the smallest in a full job', () => {
 
 it('is done through two pools in one transaction', () => {
   const { l, tok, usd, jobAt, job, offer, has } = start()
-  l.apply({ takes: [{ from: { owner: A, resourceId: tok.resourceId }, amount: 800n, to: B, by: A }] })
+  l.apply({ gives: [{ from: { owner: A, resourceId: tok.resourceId }, amount: 800n, to: B }] })
   const pools = [400n, 300n].map((n, i) => {
     const [made] = l.apply(newPool(market.id, B)), pool = { at: made!, program: market.id }
     l.apply(openPool(pool, l.asset(pool.at, `share ${i}`), B, [{ resourceId: tok.resourceId, amount: n }, { resourceId: usd.resourceId, amount: n + 100n }]))
@@ -119,9 +119,9 @@ it('is done through two pools in one transaction', () => {
   // What the owner put in goes straight to the pools, and not from Carol
   const [first, second] = pools.map(p => trade(p, PoolBook.decode(l.state.said(p.at, BOOK_KEY)!), C, 0, 50n, 40n)) as [IntentPlan, IntentPlan]
   const settled = settleJob(jobAt, job(), C, pools.map(p => ({ to: p.at, amount: 50n })))
-  const whole: IntentPlan = { asks: [...settled.asks!, ...first.asks!, ...second.asks!], takes: settled.takes!, wants: [...first.wants!, ...second.wants!] }
+  const whole: IntentPlan = { asks: [...settled.asks!, ...first.asks!, ...second.asks!], gives: settled.gives!, wants: [...first.wants!, ...second.wants!] }
   // Whoever has nothing can't pay with what the pools are only about to give
-  expect(l.outcome({ ...whole, takes: [{ from: { owner: C, resourceId: usd.resourceId }, amount: before[1]!, to: B, by: C }, ...whole.takes!] })).toBe('row:too_little')
+  expect(l.outcome({ ...whole, gives: [{ from: { owner: C, resourceId: usd.resourceId }, amount: before[1]!, to: B }, ...whole.gives!] })).toBe('deal:too_little')
   l.apply(whole)
   const after = has(C)
   expect(after[0]).toBe(0n)

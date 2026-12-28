@@ -1,1 +1,0 @@
-../../../../formal/lean/ChronologLedger/Rows.lean

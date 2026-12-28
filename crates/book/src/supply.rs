@@ -1,6 +1,6 @@
-//! Assets: what is known of each, and how much of it there is. It grows only by a take from its supply, and falls by one to it.
+//! Assets: what is known of each, and how much of it there is. It grows only by a give from its supply, and falls by one to it.
 use crate::ids::{asset_principal, unit_id, Amount, Id};
-use crate::rows::{Go, Row, To};
+use crate::gives::{Give, Held, Source};
 use crate::state::{require, Fault, OrRefuse, Rule, State, Stop, Topic};
 use crate::types::{Definition, Mark, MintedBy, ResourceKind, SupplyRecord};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
@@ -63,20 +63,20 @@ pub struct Supply {
     pub unit: Option<Id>,
 }
 impl Supply {
-    /// What lies in rows.
+    /// What lies in accounts.
     pub fn what(&self) -> Id {
         self.unit.map_or(self.resource_id, |unit| unit_id(&self.resource_id, &unit))
     }
 }
-/// The row that a mint takes from: all that isn't there yet. Whether there may be as much, the last look at the supply says.
-pub fn unmade(state: &State, definitions: &Definitions, of: &Supply) -> Rule<Row> {
+/// What a mint gives from: all that isn't there yet. Whether there may be as much, the last look at the supply says.
+pub fn unmade(state: &State, definitions: &Definitions, of: &Supply) -> Rule<Held> {
     let id = &of.resource_id;
     check(definitions, of)?;
     let n = match &of.unit {
         Some(unit) => u128::from(state.marked(Topic::Supply(*id), &Mark::Unit { unit: *unit })?.is_none()),
         None => u128::MAX - record(state, definitions, id)?.circulating.low(),
     };
-    Ok(Row { owner: asset_principal(id), what: of.what(), n, laid: None })
+    Ok(Held { owner: asset_principal(id), what: of.what(), n })
 }
 /// That it is known here, and counted like this.
 pub fn check(definitions: &Definitions, of: &Supply) -> Rule<Rc<Definition>> {
@@ -94,13 +94,10 @@ fn record(state: &State, definitions: &Definitions, id: &Id) -> Rule<SupplyRecor
     state.supply(id)?.ok_or(Stop::Fault(Fault::State("supply")))
 }
 /// The supplies a deal leaves: those of new assets, and of all it makes or destroys some of.
-pub fn settle(state: &State, definitions: &Definitions, takes: &[Go]) -> Rule<Vec<(Id, SupplyRecord)>> {
+pub fn settle(state: &State, definitions: &Definitions, from: &[Source], gives: &[Give]) -> Rule<Vec<(Id, SupplyRecord)>> {
     let mut all: Vec<(Id, SupplyRecord)> = definitions.brought().iter().map(|(id, _)| (*id, NO_SUPPLY)).collect();
-    let made = takes.iter().filter_map(|t| t.mints.map(|of| (of.resource_id, t.n, true)));
-    let gone = takes.iter().filter_map(|t| match t.to {
-        To::Supply(of) => Some((of.resource_id, t.n, false)),
-        To::One(_) => None,
-    });
+    let made = gives.iter().filter_map(|g| Some((from.get(g.from as usize)?.supply()?.resource_id, g.amount.low(), true)));
+    let gone = gives.iter().filter_map(|g| Some((g.to.supply()?.resource_id, g.amount.low(), false)));
     for (id, n, is_made) in made.chain(gone) {
         let at = match all.iter().position(|(x, _)| *x == id) {
             Some(at) => at,

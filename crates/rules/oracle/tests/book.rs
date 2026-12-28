@@ -14,12 +14,12 @@ impl FrozenState for EmptyFrozen {
 #[test]
 fn rules_write_in_their_own_tables_alone() {
     // Under the 3-layer split (Spec 11 §2), `rules` owns ONLY `frozen/<id>` topics and can NEVER
-    // return writes to any `book/*` topic (`account`, `row`, `asset`, `supply`, `thing`).
+    // return writes to any `book/*` topic (`account`, `asset`, `supply`, `thing`).
     let mut l = Ledger::new(&[]);
     let before_book = l.is.book_root();
     let d = Deal {
-        rows: vec![free(who(ALICE), gold())],
-        takes: vec![take(who(ALICE), 0, 100, Goes::One { id: who(BOB) })],
+        from: vec![free(who(ALICE), gold())],
+        gives: vec![give(0, 100, to(who(BOB)))],
         ..deal(ALICE, 1)
     };
     assert_eq!(l.code(ALICE, d), "accepted");
@@ -30,7 +30,6 @@ fn rules_write_in_their_own_tables_alone() {
     let own = Own {
         book: false,
         freezes: vec![Freeze { owner: who(BOB), resource_id: gold(), unit: None, freeze: true, reason: [1; 32] }],
-        holders: vec![],
         rules: None,
     };
     let own_bytes = encode(&own);
@@ -69,4 +68,9 @@ fn the_writers_signature_on_the_entry_is_their_word() {
     assert_eq!([code(false, Some(ALICE), false), code(false, Some(BOB), true), code(false, None, true)], ["accepted"; 3]);
     assert_eq!([code(false, Some(BOB), false), code(false, None, false), code(true, Some(ALICE), false)], ["auth:not_signed"; 3]);
     assert_eq!([code(false, Some(ALICE), true), code(true, Some(ALICE), true)], ["auth:signed_twice", "accepted"]);
+}
+
+#[test]
+fn a_rules_part_with_nothing_in_it_has_the_hash_that_the_book_names() {
+    assert_eq!(sha256(&encode(&Own::default())), book::ids::NOTHING_TOLD);
 }

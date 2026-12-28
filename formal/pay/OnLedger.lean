@@ -23,9 +23,8 @@ structure Made where
   deal : Deal
   bytes : ByteArray
   are : encodeLedgerCbor (encodeDeal deal) = .ok bytes
-  look : Look
   lines : List Line
-  shown : Review.lines look deal.sources deal.gos = some lines
+  shown : Review.lines deal.sources deal.gives = some lines
 
 theorem Made.name (m : Made) : txId m.deal NO_OWN = .ok (nameOf m.bytes) := by simp only [txId, m.are, Except.map, nameOf]
 
@@ -62,7 +61,7 @@ theorem Writes.most {r : Signed} (w : Writes r) {s t : LedgerState} {me : Princi
     (sent : List (Sent r)) (onces : List Digest32) {txs : List Step} {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
     (only : OnlyMade me (w.all sent onces) txs) :
     balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun x => takes x.known.state x.command).sum := by
-  let yes : List Window.Yes := (w.all sent onces).map fun m => ⟨nameOf m.bytes, m.deal, NO_OWN, m.look, m.lines⟩
+  let yes : List Window.Yes := (w.all sent onces).map fun m => ⟨nameOf m.bytes, m.deal, NO_OWN, m.lines⟩
   have window : OnlyWindow me yes txs := by
     refine ⟨fun v hv => ?_, fun z hz u => ?_, fun z hz v hv e => ?_, only.key⟩
     · obtain ⟨m, _, rfl⟩ := List.mem_map.mp hv
@@ -91,11 +90,11 @@ structure Handed where
   are : encodeLedgerCbor (encodeDeal (Payment.deal at_ payment.to much once)) = .ok bytes
 
 abbrev Handed.deal (h : Handed) : Deal := Payment.deal h.at_ h.payment.to h.much h.once
-def Handed.line (h : Handed) : Line := ⟨.free (h.at_.me, h.at_.asset), h.payment.much, .one h.payment.to, true⟩
+def Handed.line (h : Handed) : Line := ⟨.account (h.at_.me, h.at_.asset), h.payment.much, .account h.payment.to⟩
 
-theorem Handed.lines_ (h : Handed) : lines (fun _ => none) h.deal.sources h.deal.gos = some [h.line] := by
-  simp only [Handed.deal, Payment.deal, Deal.gos, List.zipIdx, List.map, RowTake.go, lines, List.mapM_cons, List.mapM_nil, Review.line, origin, List.getElem?_cons_zero, Option.bind_some,
-    Option.map_some, Option.isNone_none, Handed.line, h.same, bind, pure]
+theorem Handed.lines_ (h : Handed) : lines h.deal.sources h.deal.gives = some [h.line] := by
+  simp only [Handed.deal, Payment.deal, lines, List.mapM_cons, List.mapM_nil, Review.line, origin, List.getElem?_cons_zero, Option.bind_some,
+    Option.map_some, Handed.line, h.same, bind, pure]
 
 def hand (s : State) (p : Payment) (once : Digest32) : Option Handed :=
   if h : p.much < 2^256 then
@@ -123,7 +122,7 @@ variable {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted}
 /-- **The ledger does what stood on the button.** If it carries the payment out, that much goes from the one to the other, and no other balance changes. -/
 theorem does_just_that (h : transition c s e = .accepted a) (good : Good s) {p : Handed} (is : e.deal = p.deal) (k : AccountKey) :
     balanceOf a.next.accounts k + (if k = (p.at_.me, p.at_.asset) then p.payment.much else 0) = balanceOf s.accounts k + (if k = (p.payment.to, p.at_.asset) then p.payment.much else 0) := by
-  have quiet : a.heard.flatMap (·.takes) = [] := by
+  have quiet : a.heard.flatMap (·.said.gives) = [] := by
     have st := carried h
     have asked := st.reads.contracts
     rw [show (e.toBookTx a.prepared.ownDigest).deal = p.deal from is] at asked
@@ -133,9 +132,9 @@ theorem does_just_that (h : transition c s e = .accepted a) (good : Good s) {p :
     rw [List.eq_nil_of_length_eq_zero len]; rfl
   have shown := p.lines_
   rw [← show (e.toBookTx a.prepared.ownDigest).deal = p.deal from is] at shown
-  have all := just_what_was_shown (carried h) good (look := fun _ => none) (fun _ _ e => by cases e) shown (ms := []) (by rw [quiet]; rfl) k
+  have all := just_what_was_shown (carried h) good shown (ms := []) (by rw [quiet]; rfl) k
   obtain ⟨who, r⟩ := k
-  simp only [List.append_nil, arrives, leaves, Handed.line, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, Origin.what, true_and, Origin.free.injEq, Dest.one.injEq, Prod.mk.injEq] at all ⊢
+  simp only [List.append_nil, arrives, leaves, Handed.line, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, Origin.what, Origin.account.injEq, To.account.injEq, Prod.mk.injEq] at all ⊢
   have e1 : (p.at_.me = who ∧ p.at_.asset = r) = (who = p.at_.me ∧ r = p.at_.asset) := by simp only [eq_comm]
   have e2 : (p.payment.to = who ∧ p.at_.asset = r) = (who = p.payment.to ∧ r = p.at_.asset) := by simp only [eq_comm]
   simp only [e1, e2] at all
@@ -143,7 +142,7 @@ theorem does_just_that (h : transition c s e = .accepted a) (good : Good s) {p :
 
 theorem or_nothing {code : String} {stage fuel : Nat} (h : transition c s e = .rejected code stage fuel) : (transition c s e).state s = s := by rw [h]; rfl
 
-def Handed.made (h : Handed) : Made := ⟨h.deal, h.bytes, h.are, fun _ => none, [h.line], h.lines_⟩
+def Handed.made (h : Handed) : Made := ⟨h.deal, h.bytes, h.are, [h.line], h.lines_⟩
 def writes : Writes rules where
   make s p once := (hand s p once).map Handed.made
   same s p once := by rw [Option.map_map]; exact hand_bytes s p once
@@ -175,37 +174,48 @@ end Pay
 namespace Account
 open Ui OnLedger ChronologLedger ChronologLedger.Window ChronologLedger.Review
 
-/-- What a command takes from what its owner has free. Unless it is a payment it lies in a row then that is still theirs (`stays_mine`). -/
+/-- What a command takes from what its owner has. Unless it is a payment it goes into an account that is theirs under its terms (`stays_mine`). -/
 def Command.free : Command → Nat
   | .pay _ much | .offer much _ _ | .allow _ much _ => much
   | .takeBack _ => 0
-
-/-- A row that they take back is one of theirs, of this currency. The ledger refuses it if it isn't. -/
-def State.look (s : State) : Look := fun _ => some (s.me.key, s.currency.asset)
 def State.takes (s : State) (k : AccountKey) (c : Command) : Nat := if (s.me.key, s.currency.asset) = k then c.free else 0
 
 theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
-    ∃ ls, (Review.lines s.look b.sources b.gos = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
-  have one (from_ : RowSource) (o : Origin) (is : origin s.look from_ = some o) (much : U256) (to : PrincipalId) (laid : Option Laying) :
-      Review.lines s.look (entry s once from_ much to laid).sources (entry s once from_ much to laid).gos = some [⟨o, much.val, .one to, laid.isNone⟩] := by
-    cases laid <;> simp [entry, Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, is, bind, pure]
+    ∃ ls, (Review.lines b.sources b.gives = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+  have one (much : U256) (to : PrincipalId) (asks : List Ask) :
+      Review.lines (fromMine s once much to asks).sources (fromMine s once much to asks).gives = some [⟨.account (s.me.key, s.currency.asset), much.val, .account to⟩] := by
+    simp [fromMine, entry, Review.lines, Review.line, origin, bind, pure]
+  have aside (much : U256) (terms : CborVal) {b : Deal} (h : setAside s once much terms = some b) :
+      ∃ ls, (Review.lines b.sources b.gives = some ls) ∧ ∀ k, leaves k ls ≤ if (s.me.key, s.currency.asset) = k then much.val else 0 := by
+    simp only [setAside, Option.map_eq_some_iff] at h
+    obtain ⟨input, _, rfl⟩ := h
+    exact ⟨_, one _ _ _, fun k => by simp [leaves]⟩
   cases c with
   | takeBack id =>
-    simp only [Command.deal, Option.bind_eq_some_iff] at h
-    obtain ⟨a, _, h⟩ := h
-    split at h <;> cases h
-    exact ⟨_, one _ (.laid (s.me.key, s.currency.asset)) rfl _ _ _, fun k => by simp [leaves]⟩
-  | _ =>
+    simp only [Command.deal, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨a, _, input, _, rfl⟩ := h
+    exact ⟨[], by simp [entry, Review.lines], fun k => by simp [leaves]⟩
+  | pay to much =>
     simp only [Command.deal] at h
     split at h <;> cases h
-    exact ⟨_, one _ (.free (s.me.key, s.currency.asset)) rfl _ _ _, fun k => by simp [leaves, State.takes, Command.free]⟩
+    exact ⟨_, one _ _ _, fun k => by simp [leaves, State.takes, Command.free]⟩
+  | offer give least days =>
+    simp only [Command.deal] at h
+    split at h
+    · exact aside _ _ h
+    · cases h
+  | allow to much days =>
+    simp only [Command.deal] at h
+    split at h
+    · exact aside _ _ h
+    · cases h
 
 def make (s : State) (c : Command) (once : Digest32) : Option Made :=
   match is : c.deal s once with
   | none => none
   | some b => match are : encodeLedgerCbor (encodeDeal b) with
     | .error _ => none
-    | .ok bytes => some ⟨b, bytes, are, s.look, (Review.lines s.look b.sources b.gos).getD [], by obtain ⟨ls, all, _⟩ := deal_lines is; rw [all]; rfl⟩
+    | .ok bytes => some ⟨b, bytes, are, (Review.lines b.sources b.gives).getD [], by obtain ⟨ls, all, _⟩ := deal_lines is; rw [all]; rfl⟩
 
 def writes : Writes rules where
   make := make
@@ -241,15 +251,15 @@ def State.takes (s : State) (k : AccountKey) : Command → Nat
   | .collect => 0
 
 theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
-    ∃ ls, (Review.lines (fun _ => none) b.sources b.gos = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+    ∃ ls, (Review.lines b.sources b.gives = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
   cases c with
   | swap side brings least =>
     simp only [Command.deal] at h
     split at h
     · simp only [Option.map_eq_some_iff] at h
       obtain ⟨inp, _, rfl⟩ := h
-      refine ⟨[⟨.free (s.meKey, if side = 0 then s.assetA.asset else s.assetB.asset), brings, .one s.poolId, true⟩], ?_, ?_⟩
-      · simp [Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+      refine ⟨[⟨.account (s.meKey, if side = 0 then s.assetA.asset else s.assetB.asset), brings, .account s.poolId⟩], ?_, ?_⟩
+      · simp [Review.lines, Review.line, origin, bind, pure]
       · intro k
         simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
         by_cases h1 : k = (s.meKey, if side = 0 then s.assetA.asset else s.assetB.asset) <;> simp [h1, eq_comm]
@@ -259,8 +269,8 @@ theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c
     split at h
     · simp only [Option.map_eq_some_iff] at h
       obtain ⟨inp, _, rfl⟩ := h
-      refine ⟨[⟨.free (s.meKey, s.shareAsset), shares, .supply ⟨s.shareAsset, none⟩, true⟩], ?_, ?_⟩
-      · simp [Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+      refine ⟨[⟨.account (s.meKey, s.shareAsset), shares, .supply ⟨s.shareAsset, none⟩⟩], ?_, ?_⟩
+      · simp [Review.lines, Review.line, origin, bind, pure]
       · intro k
         simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
         by_cases h1 : k = (s.meKey, s.shareAsset) <;> simp [h1, eq_comm]
@@ -268,14 +278,14 @@ theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c
   | collect =>
     simp only [Command.deal, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
     obtain ⟨w, _, inp, _, rfl⟩ := h
-    exact ⟨[], by simp [Deal.gos, Review.lines], fun k => by simp [leaves]⟩
+    exact ⟨[], by simp [Review.lines], fun k => by simp [leaves]⟩
 
 def make (s : State) (c : Command) (once : Digest32) : Option Made :=
   match is : c.deal s once with
   | none => none
   | some b => match are : encodeLedgerCbor (encodeDeal b) with
     | .error _ => none
-    | .ok bytes => some ⟨b, bytes, are, fun _ => none, (Review.lines (fun _ => none) b.sources b.gos).getD [],
+    | .ok bytes => some ⟨b, bytes, are, (Review.lines b.sources b.gives).getD [],
         by obtain ⟨ls, all, _⟩ := deal_lines is; rw [all]; rfl⟩
 
 def writes : Writes rules where
@@ -315,14 +325,12 @@ def State.free (s : State) : Command → Nat
 def State.takes (s : State) (k : AccountKey) (c : Command) : Nat := if (s.pay.me.key, s.pay.currency.asset) = k then s.free c else 0
 
 theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
-    ∃ ls, Review.lines (fun _ => none) b.sources b.gos = some ls ∧ ∀ k, leaves k ls ≤ s.takes k c := by
-  have none_ (o : Once) (who : PrincipalId) (from_ : List RowSource) (a : Ask) : Review.lines (fun _ => none) (entry s o who from_ [] a).sources (entry s o who from_ [] a).gos = some [] := rfl
-  have one (o : Once) (who : PrincipalId) (much : U256) (to : Goes) (a : Ask) (d : Dest)
-      (is : (match to with | .one p => Dest.one p | .supply x => .supply x) = d) :
-      Review.lines (fun _ => none) (entry s o who [.balance (s.pay.me.key, s.pay.currency.asset)] [⟨0, much, s.pay.me.key, to, none, false⟩] a).sources
-        (entry s o who [.balance (s.pay.me.key, s.pay.currency.asset)] [⟨0, much, s.pay.me.key, to, none, false⟩] a).gos = some [⟨.free (s.pay.me.key, s.pay.currency.asset), much.val, d, true⟩] := by
-    subst is
-    cases to <;> simp [entry, Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+    ∃ ls, Review.lines b.sources b.gives = some ls ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+  have none_ (o : Once) (who : PrincipalId) (from_ : List Source) (a : Ask) : Review.lines (entry s o who from_ [] a).sources (entry s o who from_ [] a).gives = some [] := rfl
+  have one (o : Once) (who : PrincipalId) (much : U256) (to : PrincipalId) (a : Ask) :
+      Review.lines (entry s o who [.account (s.pay.me.key, s.pay.currency.asset)] [⟨.account to, 0, false, much⟩] a).sources
+        (entry s o who [.account (s.pay.me.key, s.pay.currency.asset)] [⟨.account to, 0, false, much⟩] a).gives = some [⟨.account (s.pay.me.key, s.pay.currency.asset), much.val, .account to⟩] := by
+    simp [entry, Review.lines, Review.line, origin, bind, pure]
   cases c with
   | pay p =>
     simp only [Command.deal] at h
@@ -333,8 +341,8 @@ theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c
         exact ⟨[], none_ _ _ _ _, fun k => by simp [leaves]⟩
       · rename_i none_fits
         cases h
-        refine ⟨[⟨.free (s.pay.me.key, s.pay.currency.asset), p.much, .one p.to, true⟩], ?_, fun k => by simp [leaves, State.takes, State.free, none_fits]⟩
-        simp [Pay.Payment.deal, Pay.State.at_, Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+        refine ⟨[⟨.account (s.pay.me.key, s.pay.currency.asset), p.much, .account p.to⟩], ?_, fun k => by simp [leaves, State.takes, State.free, none_fits]⟩
+        simp [Pay.Payment.deal, Pay.State.at_, Review.lines, Review.line, origin, bind, pure]
     · cases h
   | allow much each days =>
     simp only [Command.deal] at h
@@ -345,7 +353,7 @@ theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c
       · simp only [nothing, ite_true]
         exact ⟨[], none_ _ _ _ _, fun k => by simp [leaves]⟩
       · simp only [nothing, ite_false]
-        exact ⟨_, one _ _ _ _ _ _ rfl, fun k => by simp [leaves, State.takes, State.free]⟩
+        exact ⟨_, one _ _ _ _ _, fun k => by simp [leaves, State.takes, State.free]⟩
     · cases h
   | stop id =>
     simp only [Command.deal] at h
@@ -365,7 +373,7 @@ def make (s : State) (c : Command) (once : Digest32) : Option Made :=
   | none => none
   | some b => match are : encodeLedgerCbor (encodeDeal b) with
     | .error _ => none
-    | .ok bytes => some ⟨b, bytes, are, fun _ => none, (Review.lines (fun _ => none) b.sources b.gos).getD [], by obtain ⟨ls, all, _⟩ := deal_lines is; rw [all]; rfl⟩
+    | .ok bytes => some ⟨b, bytes, are, (Review.lines b.sources b.gives).getD [], by obtain ⟨ls, all, _⟩ := deal_lines is; rw [all]; rfl⟩
 
 def writes : Writes rules where
   make := make
@@ -405,18 +413,18 @@ def State.takes (s : State) (k : AccountKey) : Command → Nat
 
 /-- What the owner says to the purse takes nothing from anybody by itself. -/
 theorem says_nothing_of_mine (s : State) (once : Digest32) (input : ByteArray) (paid : Bool) :
-    Review.lines (fun _ => none) (ownerSays s once input paid).sources (ownerSays s once input paid).gos = some [] := by
-  simp [ownerSays, Deal.gos, Review.lines]
+    Review.lines (ownerSays s once input paid).sources (ownerSays s once input paid).gives = some [] := by
+  simp [ownerSays, Review.lines]
 theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
-    ∃ ls, (Review.lines (fun _ => none) b.sources b.gos = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+    ∃ ls, (Review.lines b.sources b.gives = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
   cases c with
   | fund much =>
     simp only [Command.deal] at h
     split at h
     · simp only [Option.map_eq_some_iff] at h
       obtain ⟨inp, _, rfl⟩ := h
-      refine ⟨[⟨.free (s.meKey, s.asset), much, .one s.account, true⟩], ?_, ?_⟩
-      · simp [Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+      refine ⟨[⟨.account (s.meKey, s.asset), much, .account s.account⟩], ?_, ?_⟩
+      · simp [Review.lines, Review.line, origin, bind, pure]
       · intro k
         simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
         by_cases h1 : k = (s.meKey, s.asset) <;> simp [h1, eq_comm]
@@ -439,7 +447,7 @@ def make (s : State) (c : Command) (once : Digest32) : Option Made :=
   | none => none
   | some b => match are : encodeLedgerCbor (encodeDeal b) with
     | .error _ => none
-    | .ok bytes => some ⟨b, bytes, are, fun _ => none, (Review.lines (fun _ => none) b.sources b.gos).getD [],
+    | .ok bytes => some ⟨b, bytes, are, (Review.lines b.sources b.gives).getD [],
         by obtain ⟨ls, all, _⟩ := deal_lines is; rw [all]; rfl⟩
 
 def writes : Writes rules where
@@ -476,24 +484,24 @@ def State.takes (s : State) (k : AccountKey) : Command → Nat
   | _ => 0
 
 /-- A body in which nobody who signs takes anything. -/
-theorem no_lines {b : Deal} (h : b.takes = []) : Review.lines (fun _ => none) b.sources b.gos = some [] := by
-  simp [Deal.gos, h, Review.lines]
-theorem plan_takes {s : State} {word : Option ByteArray} {fuel : Option Nat} {once to : ByteArray} {much : Nat} {signers : List PrincipalId} {b : Deal}
-    (h : s.plan word fuel once to much signers = some b) : b.takes = [] := by
+theorem no_lines {b : Deal} (h : b.gives = []) : Review.lines b.sources b.gives = some [] := by
+  simp [h, Review.lines]
+theorem plan_gives {s : State} {word : Option ByteArray} {fuel : Option Nat} {once to : ByteArray} {much : Nat} {signers : List PrincipalId} {b : Deal}
+    (h : s.plan word fuel once to much signers = some b) : b.gives = [] := by
   simp only [State.plan, Option.map_eq_some_iff] at h; obtain ⟨_, _, rfl⟩ := h; rfl
-theorem says_takes {s : State} {once : Digest32} {word planOnce to : ByteArray} {fuel : Option Nat} {much : Nat} {b : Deal} (h : s.says once word fuel planOnce to much = some b) : b.takes = [] := by
+theorem says_gives {s : State} {once : Digest32} {word planOnce to : ByteArray} {fuel : Option Nat} {much : Nat} {b : Deal} (h : s.says once word fuel planOnce to much = some b) : b.gives = [] := by
   simp only [State.says, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h; obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := h; rfl
 theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
-    ∃ ls, (Review.lines (fun _ => none) b.sources b.gos = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
-  have none_ : b.takes = [] → ∃ ls, (Review.lines (fun _ => none) b.sources b.gos = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := fun h =>
+    ∃ ls, (Review.lines b.sources b.gives = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := by
+  have none_ : b.gives = [] → ∃ ls, (Review.lines b.sources b.gives = some ls) ∧ ∀ k, leaves k ls ≤ s.takes k c := fun h =>
     ⟨[], no_lines h, fun k => by simp [leaves]⟩
   cases c with
   | putIn much =>
     simp only [Command.deal] at h
     split at h
     · cases h
-      refine ⟨[⟨.free (s.meKey, s.asset), much, .one s.account, true⟩], ?_, ?_⟩
-      · simp [Deal.gos, List.zipIdx, RowTake.go, Review.lines, Review.line, origin, bind, pure]
+      refine ⟨[⟨.account (s.meKey, s.asset), much, .account s.account⟩], ?_, ?_⟩
+      · simp [Review.lines, Review.line, origin, bind, pure]
       · intro k
         simp only [leaves, List.map, List.sum_cons, List.sum_nil, Nat.add_zero, State.takes]
         by_cases h1 : k = (s.meKey, s.asset) <;> simp [h1, eq_comm]
@@ -502,16 +510,16 @@ theorem deal_lines {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c
     simp only [Command.deal] at h
     split at h
     · split at h
-      · exact none_ (plan_takes h)
-      · exact none_ (says_takes h)
+      · exact none_ (plan_gives h)
+      · exact none_ (says_gives h)
     · cases h
   | agree id =>
     simp only [Command.deal, Option.bind_eq_some_iff] at h
     obtain ⟨_, _, h⟩ := h
     split at h
     · split at h
-      · exact none_ (plan_takes h)
-      · exact none_ (says_takes h)
+      · exact none_ (plan_gives h)
+      · exact none_ (says_gives h)
     · cases h
   | takeBack id =>
     simp only [Command.deal, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
@@ -523,7 +531,7 @@ def make (s : State) (c : Command) (once : Digest32) : Option Made :=
   | none => none
   | some b => match are : encodeLedgerCbor (encodeDeal b) with
     | .error _ => none
-    | .ok bytes => some ⟨b, bytes, are, fun _ => none, (Review.lines (fun _ => none) b.sources b.gos).getD [],
+    | .ok bytes => some ⟨b, bytes, are, (Review.lines b.sources b.gives).getD [],
         by obtain ⟨ls, all, _⟩ := deal_lines is; rw [all]; rfl⟩
 
 def writes : Writes rules where

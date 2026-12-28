@@ -1,18 +1,19 @@
 import {
   assetPrincipal, BookInput, codec, compareBytes, EMPTY_OWN_BYTES, equalBytes, fromHex, onceId, Own, ownOf, Payload, rulesHash, sha256, shownSize, statementDigest, statementType, toCbor, toHex, txId, utf8,
-  type Definition, type Freeze, type RowTerms, type SignedStatement, type Word,
+  type Definition, type Freeze, type Give, type SignedStatement, type Word,
 } from '@chronolog-ledger/core'
 import { rulesOf } from '@chronolog-ledger/ledger-program/world'
-import { signStatement, type Asking, type Signer, type SignedEntry, type Taking } from '@chronolog-ledger/kit'
+import { signStatement, terms, type Asking, type Giving, type Signer, type SignedEntry } from '@chronolog-ledger/kit'
+import { program } from '@chronolog-ledger/kit/testing'
 import {
   alice, answer, bob, by, bySort, carol, coin, configOf, dave, DECIDES, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, shownRows, SIGNERS, tell, times, unit, unitId,
   type Draft, type Holding, type Keeps, type Plan, type Random, type Start, type StepOptions,
 } from './ledger-fixtures.js'
 
 /**
- * What a ledger's rules and its money book decide, one reason at a time: each refusal beside an entry that differs from it in one thing and is accepted. Rows and their
- * terms are in `row-scenarios.ts`. What the contracts of `crates/contracts` answer is theirs, and tested where they are; here a thing answers what a
- * scenario tells it to (`tell`).
+ * What a ledger's rules and its money book decide, one reason at a time: each refusal beside an entry that differs from it in one thing and is accepted. More of gives,
+ * wants and what is set aside is in `give-scenarios.ts`. What the contracts of `crates/contracts` answer is theirs, and tested where they are; here a thing answers
+ * what a scenario tells it to (`tell`).
  */
 export const U64_MAX = 2n ** 64n - 1n
 const MOST = 2n ** 128n - 1n, MINUTE = 60_000n
@@ -35,7 +36,9 @@ export function world() {
 }
 type World = ReturnType<typeof world>
 /** Alice pays Bob from the 100 she has. */
-const pay = (w: World, ...amounts: bigint[]): Plan => ({ takes: amounts.map(n => give(alice, w.usd, n, bob)) })
+const pay = (w: World, ...amounts: bigint[]): Plan => ({ gives: amounts.map(n => give(alice, w.usd, n, bob)) })
+/** Something set aside for `owner`, under an id that is the same in every run. */
+const aside = (name: string, t: Pick<terms.Terms, 'owner' | 'of' | 'amount'> & Partial<terms.Terms>) => terms.aside(program('terms').id, terms.said(t), sha256(utf8(name)))
 /** Alice signs, and that is all. */
 export const nothing: Plan = by(alice)
 const some = (n: number) => times(n, i => sha256(utf8('some ' + i))).sort(bySort)
@@ -190,13 +193,13 @@ export function definitions(): Scenario[] {
   define('not signed by its issuer', 'resource:issuer_unsigned@3', euro.definition, alice)
   define('defined before', twice, w.usd.definition, alice)
   s.run('defined twice', { ...by(bob), definitions: [euro.definition, euro.definition] }, twice)
-  s.run('with its first supply', { ...by(bob), definitions: [euro.definition], takes: [make(euro, 5n, bob)] })
+  s.run('with its first supply', { ...by(bob), definitions: [euro.definition], gives: [make(euro, 5n, bob)] })
   define('defined by the entry before', twice, euro.definition)
-  s.run('more of it later', { takes: [make(euro, 5n, carol)] })
+  s.run('more of it later', { gives: [make(euro, 5n, carol)] })
   const rare = coin(dave, 'rare', { supply: 'fixed' }), few = coin(dave, 'few', { supply: 3n })
-  s.run('more than there may be', { ...by(dave), definitions: [few.definition], takes: [make(few, 4n, dave)] }, 'supply:too_large@5')
-  s.run('a fixed one with all there will be', { ...by(dave), definitions: [rare.definition], takes: [make(rare, 5n, dave)] })
-  s.run('one more', { takes: [make(rare, 1n, dave)] }, 'supply:fixed@3')
+  s.run('more than there may be', { ...by(dave), definitions: [few.definition], gives: [make(few, 4n, dave)] }, 'supply:too_large@5')
+  s.run('a fixed one with all there will be', { ...by(dave), definitions: [rare.definition], gives: [make(rare, 5n, dave)] })
+  s.run('one more', { gives: [make(rare, 1n, dave)] }, 'supply:fixed@3')
   s.run('of a thing that is not asked', { ...nothing, definitions: [coin(CHEST, 'shares').definition] }, 'resource:issuer_unsigned@3')
   s.run('of a thing that is asked, and does not decide', { ...nothing, asks: [tell(CHEST)], definitions: [coin(CHEST, 'shares').definition] }, 'resource:issuer_unsigned@4')
   s.run('of a thing that decides', { ...nothing, asks: [tell(CHEST, DECIDES)], definitions: [coin(CHEST, 'shares').definition] })
@@ -205,46 +208,45 @@ export function definitions(): Scenario[] {
 
 /** Making and destroying. */
 export function supplies(): Scenario[] {
-  const w = world(), s = new Scenario('supplies', w.genesis), little = 'row:too_little@5', kind = 'supply:wrong_kind@3', large = 'supply:too_large@5'
-  const takes = (...takes: Taking[]): Plan => ({ takes })
-  s.run('over the cap', takes(make(w.capped, 51n, alice)), large)
-  s.run('over it in two parts', takes(make(w.capped, 50n, alice), make(w.capped, 1n, bob)), large)
-  s.run('at the cap', takes(make(w.capped, 50n, alice)))
-  s.run('and one', takes(make(w.capped, 1n, alice)), large)
-  s.run('ten destroyed, which makes room', takes(destroy(alice, w.capped, 10n)))
-  s.run('and ten made', takes(make(w.capped, 10n, bob)))
-  s.run('an amount of what has units', takes(make(w.art, 2n, alice)), kind)
-  s.run('a unit of what has amounts', takes(makeUnit(w.usd, 1, alice)), kind)
-  s.run('destroyed as an amount, and has units', takes(give(alice, unit(w.art, 1), 1n, { supply: w.art.resourceId })), kind)
-  s.run('destroyed as something else', takes(give(alice, w.usd, 1n, { supply: w.gold.resourceId })), 'supply:wrong_asset@3')
-  s.run('a unit destroyed as another', takes(give(alice, unit(w.art, 1), 1n, { supply: w.art.resourceId, unit: unitId(2) })), 'supply:wrong_asset@3')
-  s.run('made of what nobody defined', takes(make({ resourceId: fixed(9), issuer: alice.principalId }, 1n, alice)), 'supply:unknown_resource@3')
-  s.run('destroyed of what nobody defined', takes(give(alice, w.usd, 1n, { supply: fixed(9) })), 'supply:unknown_resource@3')
-  s.run('made of a fixed supply', takes(make(w.gold, 1n, bob)), 'supply:fixed@3')
-  s.run('destroyed of one', takes(destroy(bob, w.gold, 1n)))
-  s.run('made by somebody else than its issuer', takes(make({ ...w.usd, issuer: bob.principalId }, 1n, bob)), 'supply:not_allowed@3')
-  s.run('made on the word of who has none', { ...nothing, takes: [make(w.usd, 1n, alice)] }, 'supply:not_allowed@3', { edit: b => { b.takes[0]!.by = alice.principalId } })
-  s.run('made of what a thing issues, by who signs', takes(make({ ...w.points, issuer: alice.principalId }, 1n, alice)), 'supply:not_allowed@3')
-  s.run('a unit that exists', takes(makeUnit(w.art, 1, alice)), little)
-  s.run('a unit twice', takes(makeUnit(w.art, 3, alice), makeUnit(w.art, 3, bob)), little)
-  s.run('two of a unit', takes({ ...makeUnit(w.art, 3, alice), amount: 2n }), little)
-  s.run('a new unit', takes(makeUnit(w.art, 3, alice)))
-  s.run('a unit given away', takes(give(alice, unit(w.art, 2), 1n, bob)))
-  s.run('and once more', takes(give(alice, unit(w.art, 2), 1n, carol)), little)
-  s.run('a unit that is another\'s, destroyed', takes(destroyUnit(alice, w.art, 2)), little)
-  s.run('destroyed', takes(destroyUnit(alice, w.art, 3)))
-  s.run('a unit that was destroyed', takes(makeUnit(w.art, 3, alice)), little)
-  s.run('more destroyed than she has', takes(destroy(alice, w.usd, 101n)), little)
-  s.run('what is another\'s, destroyed', { ...nothing, takes: [destroy(carol, w.usd, 1n)], once: { at: alice.principalId } }, 'intent:no_say@1', { edit: b => { b.signers = [alice.principalId] } })
-  s.run('destroyed and made at once', takes(destroy(alice, w.usd, 40n), make(w.usd, 10n, bob)))
-  s.run('what is made, spent before it is there', takes(make(w.usd, 10n, alice), give(alice, w.usd, 61n, bob)), little)
+  const w = world(), s = new Scenario('supplies', w.genesis), little = 'deal:too_little@5', kind = 'supply:wrong_kind@3', large = 'supply:too_large@5'
+  const gives = (...gives: Giving[]): Plan => ({ gives })
+  s.run('over the cap', gives(make(w.capped, 51n, alice)), large)
+  s.run('over it in two parts', gives(make(w.capped, 50n, alice), make(w.capped, 1n, bob)), large)
+  s.run('at the cap', gives(make(w.capped, 50n, alice)))
+  s.run('and one', gives(make(w.capped, 1n, alice)), large)
+  s.run('ten destroyed, which makes room', gives(destroy(alice, w.capped, 10n)))
+  s.run('and ten made', gives(make(w.capped, 10n, bob)))
+  s.run('an amount of what has units', gives(make(w.art, 2n, alice)), kind)
+  s.run('a unit of what has amounts', gives(makeUnit(w.usd, 1, alice)), kind)
+  s.run('destroyed as an amount, and has units', gives(give(alice, unit(w.art, 1), 1n, { supply: w.art.resourceId })), kind)
+  s.run('destroyed as something else', gives(give(alice, w.usd, 1n, { supply: w.gold.resourceId })), 'supply:wrong_asset@3')
+  s.run('a unit destroyed as another', gives(give(alice, unit(w.art, 1), 1n, { supply: w.art.resourceId, unit: unitId(2) })), 'supply:wrong_asset@3')
+  s.run('made of what nobody defined', gives(make({ resourceId: fixed(9), issuer: alice.principalId }, 1n, alice)), 'supply:unknown_resource@3')
+  s.run('destroyed of what nobody defined', gives(give(alice, w.usd, 1n, { supply: fixed(9) })), 'supply:unknown_resource@3')
+  s.run('made of a fixed supply', gives(make(w.gold, 1n, bob)), 'supply:fixed@3')
+  s.run('destroyed of one', gives(destroy(bob, w.gold, 1n)))
+  s.run('made by somebody else than its issuer', gives(make({ ...w.usd, issuer: bob.principalId }, 1n, bob)), 'supply:not_allowed@3')
+  s.run('made of what a thing issues, by who signs', gives(make({ ...w.points, issuer: alice.principalId }, 1n, alice)), 'supply:not_allowed@3')
+  s.run('a unit that exists', gives(makeUnit(w.art, 1, alice)), little)
+  s.run('a unit twice', gives(makeUnit(w.art, 3, alice), makeUnit(w.art, 3, bob)), little)
+  s.run('two of a unit', gives({ ...makeUnit(w.art, 3, alice), amount: 2n }), little)
+  s.run('a new unit', gives(makeUnit(w.art, 3, alice)))
+  s.run('a unit given away', gives(give(alice, unit(w.art, 2), 1n, bob)))
+  s.run('and once more', gives(give(alice, unit(w.art, 2), 1n, carol)), little)
+  s.run('a unit that is another\'s, destroyed', gives(destroyUnit(alice, w.art, 2)), little)
+  s.run('destroyed', gives(destroyUnit(alice, w.art, 3)))
+  s.run('a unit that was destroyed', gives(makeUnit(w.art, 3, alice)), little)
+  s.run('more destroyed than she has', gives(destroy(alice, w.usd, 101n)), little)
+  s.run('what is another\'s, destroyed', { ...nothing, gives: [destroy(carol, w.usd, 1n)], once: { at: alice.principalId } }, 'intent:no_say@1', { edit: b => { b.signers = [alice.principalId] } })
+  s.run('destroyed and made at once', gives(destroy(alice, w.usd, 40n), make(w.usd, 10n, bob)))
+  s.run('what is made, spent before it is there', gives(make(w.usd, 10n, alice), give(alice, w.usd, 61n, bob)), little)
 
-  const all = new Scenario('as much as there can be', { assets: [w.usd], accounts: [has(alice, w.usd, 100n)] }), print = (n: bigint, who = alice) => takes(make(w.usd, n, who))
-  all.run('one more than any number', print(MOST + 1n), 'row:malformed@1')
+  const all = new Scenario('as much as there can be', { assets: [w.usd], accounts: [has(alice, w.usd, 100n)] }), print = (n: bigint, who = alice) => gives(make(w.usd, n, who))
+  all.run('one more than any number', print(MOST + 1n), 'deal:malformed@1')
   all.run('one too many with what there is', print(MOST - 99n), little)
   all.run('all there can be', print(MOST - 100n))
   all.run('and one', print(1n, bob), little)
-  all.run('half of it destroyed', takes(destroy(alice, w.usd, 1n << 127n)))
+  all.run('half of it destroyed', gives(destroy(alice, w.usd, 1n << 127n)))
   all.run('and made again', print(1n << 127n, bob))
   all.run('and one more', print(1n, bob), little)
   return [s, all]
@@ -252,32 +254,33 @@ export function supplies(): Scenario[] {
 
 /** Accounts: who pays out of one, and what is left. */
 export function accounts(): Scenario {
-  const w = world(), s = new Scenario('accounts', w.genesis), unsigned = 'intent:no_say@1', little = 'row:too_little@5'
-  const send = (n: bigint, from = alice, who = bob): Plan => ({ takes: [give(from, w.usd, n, who)] }), signedBy = (who: Signer) => ({ edit: (b: Draft) => { b.signers = [who.principalId] } })
+  const w = world(), s = new Scenario('accounts', w.genesis), unsigned = 'intent:no_say@1', little = 'deal:too_little@5'
+  const send = (n: bigint, from = alice, who = bob): Plan => ({ gives: [give(from, w.usd, n, who)] }), signedBy = (who: Signer) => ({ edit: (b: Draft) => { b.signers = [who.principalId] } })
   s.run('that nobody signs', { ...send(10n), once: { at: bob.principalId } }, unsigned, signedBy(bob))
-  s.run('on the word of who signs, from another\'s', { takes: [give(alice, w.usd, 10n, bob, { by: bob.principalId })] }, unsigned)
-  s.run('one of two owners signs', { takes: [give(alice, w.usd, 9n, bob), give(carol, w.usd, 1n, bob)] }, unsigned, signedBy(alice))
-  s.run('what nobody defined', { takes: [give(alice, { resourceId: fixed(9) }, 10n, bob)] }, little)
-  s.run('a collection as an amount', { takes: [give(alice, w.art, 1n, bob)] }, little)
+  // Who is asked has a say and need not sign. What the signers give out of its account needs its signature all the same
+  s.run('on the word of who signs, from the account of a thing that is asked', { asks: [tell(CHEST)], ...by(bob) }, 'word:not_signed@3',
+    { edit: b => { b.from = [{ kind: 'account', owner: CHEST, resourceId: w.usd.resourceId }]; b.gives = [{ to: { kind: 'account', owner: bob.principalId }, from: 0, owed: false, amount: 1n }] } })
+  s.run('one of two owners signs', { gives: [give(alice, w.usd, 9n, bob), give(carol, w.usd, 1n, bob)] }, unsigned, signedBy(alice))
+  s.run('what nobody defined', { gives: [give(alice, { resourceId: fixed(9) }, 10n, bob)] }, little)
+  s.run('a collection as an amount', { gives: [give(alice, w.art, 1n, bob)] }, little)
   s.run('more than there is', send(101n), little)
-  s.run('more than there is, in two parts', { takes: [give(alice, w.usd, 60n, bob), give(alice, w.usd, 41n, carol)] }, little)
+  s.run('more than there is, in two parts', { gives: [give(alice, w.usd, 60n, bob), give(alice, w.usd, 41n, carol)] }, little)
   s.run('from an account that never was', send(1n, dave), little)
-  s.run('spending what it pays in', { takes: [give(carol, w.usd, 20n, alice), give(alice, w.usd, 110n, bob)] }, little)
-  s.run('and in the other order', { takes: [give(alice, w.usd, 110n, bob), give(carol, w.usd, 20n, alice)] }, little)
+  s.run('spending what it pays in', { gives: [give(carol, w.usd, 20n, alice), give(alice, w.usd, 110n, bob)] }, little)
+  s.run('and in the other order', { gives: [give(alice, w.usd, 110n, bob), give(carol, w.usd, 20n, alice)] }, little)
   s.run('a payment', send(30n))
-  s.run('two payments to one account', { takes: [give(alice, w.usd, 4n, bob), give(alice, w.usd, 6n, bob)] })
-  s.run('out and back in', { takes: [give(alice, w.usd, 60n, alice)] })
-  s.run('all of it, and no row left', send(60n))
+  s.run('two payments to one account', { gives: [give(alice, w.usd, 4n, bob), give(alice, w.usd, 6n, bob)] })
+  s.run('out and back in', { gives: [give(alice, w.usd, 60n, alice)] })
+  s.run('all of it, and nothing left', send(60n))
   s.run('one more', send(1n), little)
-  s.run('two owners trade', { takes: [give(bob, w.gold, 7n, carol), give(carol, w.usd, 20n, bob)] })
-  s.run('a piece of art for money', { takes: [give(alice, unit(w.art, 1), 1n, bob), give(bob, w.usd, 25n, alice)] })
-  s.run('made into an account', { takes: [make(w.usd, 5n, carol)] })
-  s.run('destroyed from one', { takes: [destroy(alice, w.usd, 25n)] })
-  s.run('to a thing', { takes: [give(carol, w.usd, 5n, CHEST)] })
+  s.run('two owners trade', { gives: [give(bob, w.gold, 7n, carol), give(carol, w.usd, 20n, bob)] })
+  s.run('a piece of art for money', { gives: [give(alice, unit(w.art, 1), 1n, bob), give(bob, w.usd, 25n, alice)] })
+  s.run('made into an account', { gives: [make(w.usd, 5n, carol)] })
+  s.run('destroyed from one', { gives: [destroy(alice, w.usd, 25n)] })
+  s.run('to a thing', { gives: [give(carol, w.usd, 5n, CHEST)] })
   return s
 }
 
-const free = (of: { resourceId: Uint8Array }, more: Partial<RowTerms> = {}): RowTerms => ({ by: null, of: of.resourceId, least: 0n, per: null, only: null, from: 0n, until: { kind: 'days', number: 30n }, bound: false, ...more })
 /** Contracts: what an entry may ask of them, and that whatever they answer they give away their own and nothing else (Spec 04). */
 export function contracts(): Scenario[] {
   const w = world(), s = new Scenario('contracts', w.genesis), shape = 'ask:malformed@1', beyond = 'ask:beyond@4', none = 'ask:no_answer@4', chest = tell(CHEST)
@@ -292,8 +295,8 @@ export function contracts(): Scenario[] {
   bad('a row of its own, which it reads itself', shape, b => { b.asks[0]!.reads = [{ at: CHEST, key: NAME }] })
   bad('17 rows', shape, b => { b.asks[0]!.reads = times(17, i => ({ at: SHELF, key: Uint8Array.of(i) })) })
   bad('17 that it may pay', shape, b => { b.asks[0]!.pays = times(17, i => ({ of: w.usd.resourceId, to: fixed(i) })) })
-  bad('17 rows to lay', shape, b => { b.asks[0]!.lays = 17 })
-  s.run('65 rows for all of them', { asks: [chest, tell(SHELF), ...times(3, () => tell(null))] }, shape, { edit: b => { b.asks.forEach((a, i) => { a.lays = i === 4 ? 1 : 16 }) } })
+  s.run('65 payees and rows for all of them', { asks: [chest, tell(SHELF), ...times(3, () => tell(null))] }, shape,
+    { edit: b => { b.asks.forEach((a, i) => { a.pays = times(i === 4 ? 1 : 16, j => ({ of: w.usd.resourceId, to: fixed(j) })) }) } })
   s.run('something that is no thing', { asks: [tell(alice.principalId)] }, other)
   s.run('one that has another program', { asks: [{ ...chest, program: NO_PROGRAM }] }, other)
   s.run('a new one of a program that nobody has', { ...nothing, asks: [tell(null, {}, { program: NO_PROGRAM })] }, 'program:none@4')
@@ -304,50 +307,49 @@ export function contracts(): Scenario[] {
   s.run('it says yes to nothing', { asks: [chest] })
 
   // What it lets go
-  const pays = (n: bigint, to: Signer | Uint8Array, more: Partial<Taking> = {}, a: Asking = chest): Plan => ({ takes: [give(a, w.usd, n, to, more)] })
-  s.run('more than it has', pays(10n, bob), 'row:too_little@5')
+  const pays = (n: bigint, to: Signer | Uint8Array, a: Asking = chest): Plan => ({ gives: [give(a, w.usd, n, to)] })
+  s.run('more than it has', pays(10n, bob), 'deal:too_little@5')
   s.run('to somebody the entry does not name', pays(1n, bob), beyond, { edit: b => { b.asks[0]!.pays[0]!.to = carol.principalId } })
   s.run('in something the entry does not name', pays(1n, bob), beyond, { edit: b => { b.asks[0]!.pays[0]!.of = w.gold.resourceId } })
   s.run('more than maxGives allows', pays(2n, bob), 'ask:exceeded_cap@4', { edit: b => { b.asks[0]!.maxGives = [{ of: w.usd.resourceId, max: 1n }] } })
-  const rows = (a: Partial<Word>, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, {}, { input: answer(a), pays: [{ of: w.usd.resourceId, to: bob.principalId }], ...more })] })
-  const own = { owner: CHEST, resourceId: w.usd.resourceId }, gives = (more: object = {}) => ({ row: 0, amount: 1n, to: { kind: 'one' as const, principalId: bob.principalId }, laid: null, owed: false, ...more })
-  s.run('from a row the entry does not name', rows({ gives: [gives({ row: 1 })] }, { rows: [own] }), beyond)
-  s.run('what is Alice\'s', rows({ gives: [gives()] }, { rows: [{ ...own, owner: alice.principalId }] }), 'row:not_allowed@5')
-  s.run('nothing', rows({ gives: [gives({ amount: 0n })] }, { rows: [own] }), none)
-  s.run('two at once, each its own', { takes: [give(chest, w.usd, 4n, bob), give(chest, w.usd, 2n, SHELF)] })
-  s.run('to itself', { takes: [give(chest, w.usd, 1n, CHEST)] })
-  s.run('of two contracts that trade', { takes: [give(tell(SHELF), w.usd, 1n, CHEST), give(chest, w.gold, 1n, SHELF)] })
-  s.run('to a thing that begins here', { takes: [give(alice, w.usd, 1n, tell(null))] })
-  s.run('of one that begins here, which has nothing yet', { ...nothing, asks: [tell(null, {}, { input: answer({ gives: [gives()] }), rows: [{ ...own, owner: alice.principalId }], pays: [{ of: w.usd.resourceId, to: bob.principalId }] })] }, 'row:not_allowed@5')
+  const says = (a: Partial<Word>, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, {}, { input: answer(a), pays: [{ of: w.usd.resourceId, to: bob.principalId }], ...more })] })
+  const own = { owner: CHEST, resourceId: w.usd.resourceId }, gives = (more: Partial<Give> = {}): Give => ({ from: 0, amount: 1n, to: { kind: 'account', owner: bob.principalId }, owed: false, ...more })
+  s.run('from an account the entry does not name', says({ gives: [gives({ from: 1 })] }, { from: [own] }), beyond)
+  s.run('what is Alice\'s', says({ gives: [gives()] }, { from: [{ ...own, owner: alice.principalId }] }), beyond)
+  s.run('nothing', says({ gives: [gives({ amount: 0n })] }, { from: [own] }), none)
+  s.run('two at once, each its own', { gives: [give(chest, w.usd, 4n, bob), give(chest, w.usd, 2n, SHELF)] })
+  s.run('to itself', { gives: [give(chest, w.usd, 1n, CHEST)] })
+  s.run('of two contracts that trade', { gives: [give(tell(SHELF), w.usd, 1n, CHEST), give(chest, w.gold, 1n, SHELF)] })
+  s.run('to a thing that begins here', { gives: [give(alice, w.usd, 1n, tell(null))] })
+  const young = tell(null, {}, { input: answer({ gives: [gives()] }), pays: [{ of: w.usd.resourceId, to: bob.principalId }] })
+  s.run('of one that begins here, which has nothing yet', { ...nothing, asks: [{ ...young, from: [{ ...own, owner: young.at }] }] }, 'deal:too_little@5')
 
-  // Rows it lays, and what it must get
-  const laid = { terms: free(w.gold), form: null }
-  s.run('a row more than it may lay', pays(1n, CHEST, { laid }), beyond, { edit: b => { b.asks[0]!.lays = 0 } })
-  const [, row] = s.run('a row it lays, beside one that Alice does', { takes: [give(alice, w.usd, 1n, alice, { laid }), give(chest, w.usd, 1n, CHEST, { laid })] }).rows
-  if (!s.lying(row!)) throw new Error('not laid')
-  s.run('Bob takes that', { takes: [{ from: { rowId: row!, resourceId: w.usd.resourceId }, amount: 1n, by: bob.principalId, to: bob.principalId }] })
-  const wants = (n: bigint, gets: bigint): Plan => ({ takes: [give(bob, w.gold, gets, CHEST)], wants: [{ by: chest, of: w.gold.resourceId, amount: n }] })
-  s.run('less than it wants', wants(3n, 2n), 'row:underpaid@5')
+  // What is set aside beside what Alice sets aside, and what it must get
+  const set = (name: string, owner: Uint8Array) => aside(name, { owner, of: w.usd.resourceId, amount: 1n }), hers = set('set by alice', alice.principalId), its = set('set by the chest', CHEST)
+  s.run('set aside by a thing, beside what Alice sets aside', { gives: [give(alice, w.usd, 1n, hers), give(chest, w.usd, 1n, its)] })
+  s.run('Bob takes that', terms.takeAside(its, 1n, { to: bob.principalId }))
+  const wants = (n: bigint, gets: bigint): Plan => ({ gives: [give(bob, w.gold, gets, CHEST)], wants: [{ by: chest, of: w.gold.resourceId, amount: n }] })
+  s.run('less than it wants', wants(3n, 2n), 'deal:underpaid@5')
   s.run('what it wants', wants(2n, 2n))
-  s.run('a want of nothing', rows({ wants: [{ to: CHEST, of: w.gold.resourceId, amount: 0n, form: null }] }), none)
+  s.run('a want of nothing', says({ wants: [{ to: CHEST, of: w.gold.resourceId, amount: 0n }] }), none)
 
   // Its supply
-  const point = { supply: w.points.resourceId }, issue = (n: bigint, a: Asking = chest): Plan => ({ takes: [{ from: point, amount: n, by: a, to: bob.principalId }] })
+  const point = { supply: w.points.resourceId }, issue = (n: bigint, a: Asking = chest): Plan => ({ gives: [{ from: { ...point, by: a }, amount: n, to: bob.principalId }] })
   s.run('points made', issue(5n))
   s.run('points of the chest, made by the shelf', issue(5n, tell(SHELF)), 'supply:not_allowed@4')
-  s.run('usd, which Alice issues', { takes: [{ from: { supply: w.usd.resourceId }, amount: 1n, by: chest, to: bob.principalId }] }, 'supply:not_allowed@4')
-  s.run('points Bob destroys', { takes: [destroy(bob, w.points, 2n)] })
-  s.run('usd destroyed, and its supply not named', { takes: [destroy(chest, w.usd, 1n)] }, beyond)
-  s.run('usd destroyed beside some that Alice makes', { takes: [make(w.usd, 1n, alice), destroy(chest, w.usd, 1n)] })
-  s.run('usd destroyed as something else', { takes: [make(w.capped, 0n, alice)], asks: [tell(CHEST, {}, { input: answer({ gives: [gives({ to: { kind: 'supply', resourceId: w.usd.resourceId, unit: null } })] }), rows: [{ owner: CHEST, resourceId: w.gold.resourceId }] })] }, 'supply:wrong_asset@4',
-    { edit: b => { b.rows = [{ kind: 'balance', owner: CHEST, resourceId: w.gold.resourceId }, { kind: 'supply', resourceId: w.usd.resourceId, unit: null }]; b.takes[0]!.row = 1; b.takes[0]!.amount = 1n; b.takes[0]!.by = assetPrincipal(w.usd.resourceId) } })
-  s.run('one row made into a supply', rows({ gives: [gives({ to: { kind: 'supply', resourceId: w.points.resourceId, unit: null } })] }, { rows: [point] }), beyond)
+  s.run('usd, which Alice issues', { gives: [{ from: { supply: w.usd.resourceId, by: chest }, amount: 1n, to: bob.principalId }] }, 'supply:not_allowed@4')
+  s.run('points Bob destroys', { gives: [destroy(bob, w.points, 2n)] })
+  s.run('usd destroyed, and its supply not named', { gives: [destroy(chest, w.usd, 1n)] }, beyond)
+  s.run('usd destroyed beside some that Alice makes', { gives: [make(w.usd, 1n, alice), destroy(chest, w.usd, 1n)] })
+  s.run('usd destroyed as something else', { gives: [make(w.capped, 0n, alice)], asks: [tell(CHEST, {}, { input: answer({ gives: [gives({ to: { kind: 'supply', resourceId: w.usd.resourceId, unit: null } })] }), from: [{ owner: CHEST, resourceId: w.gold.resourceId }] })] }, 'supply:wrong_asset@4',
+    { edit: b => { b.from = [{ kind: 'account', owner: CHEST, resourceId: w.gold.resourceId }, { kind: 'supply', resourceId: w.usd.resourceId, unit: null }]; b.gives[0]!.from = 1; b.gives[0]!.amount = 1n } })
+  s.run('what is there made into a supply', says({ gives: [gives({ to: { kind: 'supply', resourceId: w.points.resourceId, unit: null } })] }, { from: [point] }), beyond)
 
   // Its state, which it writes itself. What it was told of others it has from the book
   const keeps = (keeps: Keeps, yes: Partial<Word> = {}, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, yes, { keeps, ...more })] })
   s.run('a value of 4,097 bytes', keeps([[NAME, new Uint8Array(4097)]]), 'no:2@4')
   s.run('it keeps something, and then says no', { asks: [tell(CHEST, {}, { input: answer({ no: 3 }, [[NAME, NAME]]) })] }, 'no:3@4')
-  s.run('it keeps something, and the deal comes to nothing', keeps([[NAME, NAME]], { wants: [{ to: CHEST, of: w.gold.resourceId, amount: 5n, form: null }] }), 'row:underpaid@5')
+  s.run('it keeps something, and the deal comes to nothing', keeps([[NAME, NAME]], { wants: [{ to: CHEST, of: w.gold.resourceId, amount: 5n }] }), 'deal:underpaid@5')
   if (!equalBytes(s.said(CHEST, NAME)!, encode('chest'))) throw new Error('written by a deal that is none')
   s.run('two rows, one of 4,096 bytes', keeps([[NAME, null], [OTHER, new Uint8Array(4096)]]))
   if (s.said(CHEST, NAME) || s.said(CHEST, OTHER)?.length !== 4096) throw new Error('not written')
@@ -370,20 +372,24 @@ export function words(): Scenario {
   // The chest holds just the 30
   const w = world(), accounts = [...w.genesis.accounts.filter(a => !(equalBytes(a.owner, CHEST) && equalBytes(a.resourceId, w.usd.resourceId))), has(CHEST, w.usd, 30n)]
   const s = new Scenario('words', { ...w.genesis, accounts })
-  const price = free(w.usd, { least: 30n, per: 3n }), chest = tell(CHEST)
-  const [row] = s.run('Bob offers three of gold for 30', { takes: [give(bob, w.gold, 3n, bob, { laid: { terms: price, form: null } })] }).rows
-  const takes = (owed: boolean): Plan => ({ takes: [{ from: { rowId: row!, resourceId: w.gold.resourceId }, amount: 3n, by: carol.principalId, to: carol.principalId }, give(chest, w.usd, 30n, bob, { owed })] })
-  s.run('their own money back is no price', takes(true), 'row:underpaid@5')
-  s.run('nor what somebody adds who says it is theirs already', { takes: [takes(true).takes![0]!, give(alice, w.usd, 30n, bob, { owed: true })] }, 'row:underpaid@5')
-  s.run('what is owed arrives', { takes: [give(chest, w.usd, 1n, bob, { owed: true })] })
-  s.run('money that pays does', { takes: [takes(true).takes![0]!, give(alice, w.usd, 30n, bob)] })
+  const chest = tell(CHEST), offer = terms.aside(program('terms').id, terms.sale({ owner: bob.principalId, sum: { resourceId: w.gold.resourceId, amount: 3n }, price: { resourceId: w.usd.resourceId, amount: 30n }, per: 3n }), sha256(utf8('three of gold')))
+  s.run('Bob offers three of gold for 30', { gives: [give(bob, w.gold, 3n, offer)] })
+  const asked = terms.asksFor(offer, 3n, { taker: carol.principalId, to: carol.principalId, by: { signers: [carol.principalId] } })
+  const takes = (owed: boolean): Plan => ({ asks: [asked], gives: [give(chest, w.usd, 30n, bob, { owed })] })
+  s.run('their own money back is no price', takes(true), 'deal:underpaid@5')
+  s.run('nor what somebody adds who says it is theirs already', { asks: [asked], gives: [give(alice, w.usd, 30n, bob, { owed: true })] }, 'deal:underpaid@5')
+  s.run('what is owed arrives', { gives: [give(chest, w.usd, 1n, bob, { owed: true })] })
+  s.run('money that pays does', { asks: [asked], gives: [give(alice, w.usd, 30n, bob)] })
 
   // What a thing says must be left with it
-  const keeps = (amount: bigint, takes: readonly Taking[] = [give(chest, w.usd, 4n, bob)], of = w.usd): Plan => ({ takes, asks: [tell(CHEST, { keeps: [{ of: of.resourceId, amount }] })] })
+  const keeps = (amount: bigint, gives: (held: Asking) => readonly Giving[] = held => [give(held, w.usd, 4n, bob)]): Plan => {
+    const held = tell(CHEST, { keeps: [{ of: w.usd.resourceId, amount }] })
+    return { gives: gives(held), asks: [held] }
+  }
   s.run('more left than there is', keeps(26n), 'deal:not_kept@5')
   s.run('just what is left', keeps(25n))
-  s.run('with what comes in', keeps(30n, [give(chest, w.usd, 4n, bob), give(alice, w.usd, 9n, CHEST)]))
-  s.run('of an account that the deal does not take from', keeps(1n, [give(alice, w.usd, 1n, bob)]), 'ask:beyond@4')
+  s.run('with what comes in', keeps(30n, held => [give(held, w.usd, 4n, bob), give(alice, w.usd, 9n, CHEST)]))
+  s.run('of an account that the deal does not give from', keeps(1n, () => [give(alice, w.usd, 1n, bob)]), 'ask:beyond@4')
 
   // Whom it rests on is asked before it and agrees
   const relies = (who: Uint8Array, first: Asking = tell(SHELF)): Plan => ({ asks: [first, tell(CHEST, { relies: [who] })] })
@@ -422,7 +428,7 @@ export function counted(): Scenario[] {
   const w = world(), out: Scenario[] = [], over = 'bounds:exceeded@1'
   /** In instructions, of which a unit of fuel is 10,000. */
   const UNIT = 10_000n, BYTE = 1_000n, fuel = (n: bigint) => (n + UNIT - 1n) / UNIT
-  const PRICES = { rows: 420n, takes: 300n, parts: 130n, laid: 160n, definitions: 260n, pays: 300n, signers: 230n } as const
+  const PRICES = { from: 420n, gives: 300n, parts: 130n, reads: 160n, definitions: 260n, pays: 300n, signers: 230n } as const
   /** `of`: how many there are of each. A contract counts what the deal names for it, and being told of the deal. */
   const at = (name: string, plan: Plan, of: Partial<Record<keyof typeof PRICES, bigint>>, { shown = 0n, own = 0n, ...o }: Counts = {}) => {
     const probe = new Scenario(name, w.genesis)
@@ -440,13 +446,13 @@ export function counted(): Scenario[] {
   }
   const chest = tell(CHEST), shelf = tell(SHELF)
   at('no more than its bytes', nothing, { signers: 1n })
-  at('two payments out of one account', pay(w, 60n, 40n), { rows: 1n, takes: 2n, signers: 1n })
-  at('two wants and a definition', { ...nothing, takes: [give(bob, w.gold, 5n, alice)], wants: [1n, 2n].map(amount => ({ by: alice.principalId, of: w.gold.resourceId, amount })), definitions: [coin(alice, 'more').definition] },
-    { rows: 1n, takes: 1n, parts: 2n, definitions: 1n, signers: 2n })
+  at('two payments out of one account', pay(w, 60n, 40n), { from: 1n, gives: 2n, signers: 1n })
+  at('two wants and a definition', { ...nothing, gives: [give(bob, w.gold, 5n, alice)], wants: [1n, 2n].map(amount => ({ by: alice.principalId, of: w.gold.resourceId, amount })), definitions: [coin(alice, 'more').definition] },
+    { from: 1n, gives: 1n, parts: 2n, definitions: 1n, signers: 2n })
   at('a statement of somebody else', { ...nothing, statements: [statement(['yes'], [alice, bob])] }, { parts: 1n, signers: 2n })
-  at('a row laid in four lanes', { takes: [give(alice, w.usd, 10n, alice, { laid: { terms: free(w.gold), form: null, lanes: 4 } })] }, { rows: 1n, takes: 1n, laid: 3n, signers: 1n })
+  at('something set aside in four accounts', { gives: times(4, i => give(alice, w.usd, 10n, aside('one of four ' + i, { owner: alice.principalId, of: w.usd.resourceId, amount: 10n }))) }, { from: 1n, gives: 4n, parts: 4n, signers: 1n })
   const pays = [bob, carol].map(who => ({ of: w.usd.resourceId, to: who.principalId }))
-  at('a thing that may pay two and lay a row, and is told of two', { ...nothing, asks: [tell(CHEST, {}, { reads: [NAME, OTHER].map(key => ({ at: SHELF, key })), pays, lays: 1 })] }, { parts: 1n, pays: 2n, laid: 3n, signers: 1n })
+  at('a thing that may pay two, and is told of two rows', { ...nothing, asks: [tell(CHEST, {}, { reads: [NAME, OTHER].map(key => ({ at: SHELF, key })), pays })] }, { parts: 1n, pays: 2n, reads: 2n, signers: 1n })
   const seen = [shownRows(3, 200), shownRows(0, 0)], size = BigInt(shownSize(seen))
   at('rows of another log that nobody is told', { ...nothing, shown: seen }, { signers: 1n }, { shown: size })
   at('rows of another log for two contracts', { ...nothing, asks: [chest, shelf], shown: seen }, { parts: 2n, signers: 1n }, { shown: size })
@@ -471,47 +477,51 @@ export function freezes(): Scenario[] {
   s.run('a unit of what has none', { ...by(dave), freezes: [f(bob.principalId, { unit: unitId(1) })] }, 'supply:wrong_kind@5')
   s.run('the same one twice', { ...by(dave), freezes: [ofBob, free] }, 'freeze:malformed@1')
   s.run('nine at once', { ...by(dave), freezes: times(9, i => f(fixed(100 + i))) }, 'bounds:exceeded@1')
-  // Before it: one row anybody can buy, one bound for a day, one that Carol alone can take until then
-  const terms = (more: Partial<RowTerms>): RowTerms => ({ by: null, only: null, of: w.usd.resourceId, per: null, least: 0n, from: 0n, until: { kind: 'day', number: 1000n }, bound: false, ...more }), lay = (more: Partial<RowTerms>) => ({ laid: { terms: terms(more), form: null } })
-  const [open, bound] = s.run('rows laid while nobody is frozen', { takes: [give(bob, note, 5n, bob, lay({})), give(bob, note, 6n, bob, lay({ by: { kind: 'one', principalId: carol.principalId }, bound: true, until: { kind: 'day', number: 2n } }))] }).rows as [Uint8Array, Uint8Array]
-  const from = (rowId: Uint8Array, amount: bigint, who: Signer, to: Signer, owner = bob): Taking => ({ from: { rowId, resourceId: note.resourceId, owner: owner.principalId }, amount, to: to.principalId, by: who.principalId })
-  s.run('a row whose holder is not named', { takes: [from(open, 1n, carol, carol)] }, 'freeze:holder_not_named@5', { edit: (_, own) => { own.holders = [] } })
-  s.run('a row that is said to be of another', { takes: [from(open, 1n, carol, carol, dave)] }, 'freeze:holder_not_named@5')
-  s.run('a holder named twice', { takes: [from(open, 1n, carol, carol)] }, 'freeze:malformed@1', { edit: (_, own) => { own.holders.push(own.holders[0]!) } })
-  s.run('a holder of what nobody can freeze', nothing, 'freeze:malformed@1', { edit: (_, own) => { own.holders = [{ owner: bob.principalId, resourceId: w.usd.resourceId }] } })
-  s.run('taken from a row, with its holder named', { takes: [from(open, 1n, carol, carol)] })
-  s.run('frozen in the entry in which they pay', { takes: [give(bob, note, 1n, carol)], freezes: [ofBob], ...by(dave) })
+  // Before it: what anybody may take, and what is Carol's alone to take until the second day. Each is an account of its own
+  const open = aside('lies open', { owner: bob.principalId, of: note.resourceId, amount: 5n })
+  const bound = aside('bound for a day', { owner: bob.principalId, of: note.resourceId, amount: 6n, takers: [carol.principalId], bound: true, until: terms.untilMs(2n * terms.DAY_MS) })
+  s.run('set aside while nobody is frozen', { gives: [give(bob, note, 5n, open), give(bob, note, 6n, bound)] })
+  const take = (a: terms.Aside, amount: bigint, who: Signer, to = who) => terms.takeAside(a, amount, { taker: who.principalId, to: to.principalId, by: { signers: [who.principalId] } })
+  s.run('taken from what lies open', take(open, 1n, carol))
+  s.run('frozen in the entry in which they pay', { gives: [give(bob, note, 1n, carol)], freezes: [ofBob], ...by(dave) })
 
-  s.run('a payment by who is frozen', { takes: [give(bob, note, 1n, carol)] }, frozen)
-  s.run('and in the entry that releases them', { takes: [give(bob, note, 1n, carol)], freezes: [free], ...by(dave) }, frozen)
-  s.run('a row laid by who is frozen', { takes: [give(bob, note, 1n, bob, lay({}))] }, frozen)
-  s.run('destroyed by who is frozen', { takes: [destroy(bob, note, 1n)] }, frozen)
-  s.run('one of two holders is frozen', { takes: [give(carol, note, 1n, alice), give(bob, note, 1n, alice)] }, frozen)
+  s.run('a payment by who is frozen', { gives: [give(bob, note, 1n, carol)] }, frozen)
+  s.run('and in the entry that releases them', { gives: [give(bob, note, 1n, carol)], freezes: [free], ...by(dave) }, frozen)
+  s.run('set aside by who is frozen', { gives: [give(bob, note, 1n, aside('by who is frozen', { owner: bob.principalId, of: note.resourceId, amount: 1n }))] }, frozen)
+  s.run('destroyed by who is frozen', { gives: [destroy(bob, note, 1n)] }, frozen)
+  s.run('one of two who give is frozen', { gives: [give(carol, note, 1n, alice), give(bob, note, 1n, alice)] }, frozen)
   // The book settles all that is its own before the rules hear of it, so its no is the one that is heard
   const few = coin(dave, 'few', { supply: 3n })
-  s.run('and more made of another asset than there may be', { ...by(dave), definitions: [few.definition], takes: [make(few, 4n, dave), give(bob, note, 1n, carol)] }, 'supply:too_large@5')
-  s.run('taken from their open row', { takes: [from(open, 1n, carol, carol)] }, frozen)
-  s.run('their open row, back to them', { takes: [from(open, 1n, bob, bob)] })
-  s.run('from their account to themselves', { takes: [give(bob, note, 2n, bob)] })
-  s.run('what they had bound before', { takes: [from(bound, 2n, carol, carol)] })
-  s.run('what they are paid', { takes: [give(carol, note, 3n, bob)] })
-  s.run('what is made for them', { takes: [make(note, 3n, bob)] })
-  s.run('another asset of theirs', { takes: [give(bob, w.gold, 1n, carol)] })
+  s.run('and more made of another asset than there may be', { ...by(dave), definitions: [few.definition], gives: [make(few, 4n, dave), give(bob, note, 1n, carol)] }, 'supply:too_large@5')
+  // A freeze doesn't follow what was set aside before it (Spec 28 §13.8), until the freezer freezes that account too
+  s.run('what they set aside before goes on', take(open, 1n, carol))
+  s.run('and goes back to them', take(open, 1n, bob))
+  s.run('that account is frozen too', { ...by(dave), freezes: [f(open.at)] })
+  s.run('taken from it then', take(open, 1n, carol), frozen)
+  s.run('not even back to them', take(open, 1n, bob), frozen)
+  s.run('from their account to themselves', { gives: [give(bob, note, 2n, bob)] })
+  s.run('what they had bound before', take(bound, 2n, carol))
+  s.run('what they are paid', { gives: [give(carol, note, 3n, bob)] })
+  s.run('what is made for them', { gives: [make(note, 3n, bob)] })
+  s.run('another asset of theirs', { gives: [give(bob, w.gold, 1n, carol)] })
   s.run('frozen again, for another reason', { ...by(dave), freezes: [{ ...ofBob, reason: fixed(78) }] })
   s.run('released by themselves', { ...by(bob), freezes: [free] }, 'freeze:not_allowed@5')
-  s.branch('two days on').on(3).run('what was bound is theirs again, and frozen', { takes: [from(bound, 1n, bob, carol)] }, frozen)
+  const later = s.branch('two days on').on(3)
+  later.run('what was bound is theirs again, to take where they like', take(bound, 1n, bob, carol))
+  later.run('but what comes into their own account stays there', take(bound, 1n, bob))
+  later.run('since that is frozen', { gives: [give(bob, note, 1n, carol)] }, frozen)
   s.run('released', { ...by(dave), freezes: [free] })
-  s.run('and pays again', { takes: [give(bob, note, 1n, carol)] })
+  s.run('and pays again', { gives: [give(bob, note, 1n, carol)] })
 
   const t = s.branch('by a thing'), chest = (decides: boolean) => ({ asks: [tell(CHEST, decides ? DECIDES : {})] }), one = f(bob.principalId, { resourceId: stamp.resourceId, unit: unitId(1) })
   t.run('a thing that only says yes', { ...nothing, ...chest(false), freezes: [one] }, 'freeze:not_allowed@5')
   t.run('one unit, by a thing that decides about all of it', { ...nothing, ...chest(true), freezes: [one] })
-  t.run('the unit is paid on', { takes: [give(bob, unit(stamp, 1), 1n, carol)] }, frozen)
-  t.run('the unit is destroyed', { takes: [destroyUnit(bob, stamp, 1)] }, frozen)
-  t.run('another unit', { takes: [makeUnit(stamp, 2, bob)] })
-  t.run('which can go', { takes: [give(bob, unit(stamp, 2), 1n, carol)] })
+  t.run('the unit is paid on', { gives: [give(bob, unit(stamp, 1), 1n, carol)] }, frozen)
+  t.run('the unit is destroyed', { gives: [destroyUnit(bob, stamp, 1)] }, frozen)
+  t.run('another unit', { gives: [makeUnit(stamp, 2, bob)] })
+  t.run('which can go', { gives: [give(bob, unit(stamp, 2), 1n, carol)] })
   t.run('a thing is frozen', { ...by(dave), freezes: [f(CHEST)] })
-  t.run('and pays', { ...nothing, takes: [give(tell(CHEST), note, 1n, carol)] }, frozen)
+  t.run('and pays', { ...nothing, gives: [give(tell(CHEST), note, 1n, carol)] }, frozen)
   t.run('defined with its freezer, who freezes at once', { ...by(carol, dave), definitions: [coin(carol, 'late', { freezer: dave.principalId }).definition], freezes: [f(bob.principalId, { resourceId: coin(carol, 'late', { freezer: dave.principalId }).resourceId })] })
   return [s, t]
 }
@@ -553,7 +563,7 @@ function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof 
   }
   const party = (id: Uint8Array) => thing(id) ? ask(id) : { principalId: id }, somebody = () => r.chance(0.25) && standing.length ? r.pick(standing) : r.pick(SIGNERS).principalId
   // Mostly within what an account holds, and one more now and then
-  const takes = (r.chance(0.8) ? r.some(held, 3) : []).flatMap((x): Taking[] => {
+  const gives = (r.chance(0.8) ? r.some(held, 3) : []).flatMap((x): Giving[] => {
     const all = r.chance(0.06) ? x.amount + 1n : 1n + BigInt(r.below(Number(x.amount))), collection = [1, 2, ...times(minted.unit, i => i)].find(n => equalBytes(unit(w.art, n).resourceId, x.resourceId))
     return (all > 1n && r.chance(0.4) ? [all / 2n, all - all / 2n] : [all]).map(amount => {
       const burns = r.chance(0.12) && !thing(x.owner), back = collection === undefined ? { supply: x.resourceId } : { supply: w.art.resourceId, unit: unitId(r.chance(0.95) ? collection : 1) }
@@ -562,31 +572,32 @@ function generatedPlan(r: Random, w: World & { readonly note: ReturnType<typeof 
   })
   if (r.chance(0.35)) {
     const of = r.pick([w.usd, w.usd, w.art, w.capped, w.points, w.gold])
-    if (of === w.points) { if (thing(CHEST)) takes.push({ ...make(of, BigInt(1 + r.below(30)), somebody()), by: ask(CHEST) }) }
-    else takes.push(of === w.art ? makeUnit(of, r.chance(0.9) ? minted.unit++ : 1, somebody()) : make(of, BigInt(1 + r.below(30)), somebody()))
+    if (of === w.points) { if (thing(CHEST)) gives.push(make(of, BigInt(1 + r.below(30)), somebody(), { by: ask(CHEST) })) }
+    else gives.push(of === w.art ? makeUnit(of, r.chance(0.9) ? minted.unit++ : 1, somebody()) : make(of, BigInt(1 + r.below(30)), somebody()))
   }
   const asks = standing.length && r.chance(0.3) ? [ask(r.pick(standing))] : [], definitions = r.chance(0.05) ? [coin(alice, 'made ' + r.below(4)).definition] : []
   if (r.chance(0.12)) {
     const begins = tell(null, {}, { keeps: [[NAME, encode('new')]] })
     asks.push(begins)
     const from = held.find(x => !thing(x.owner))
-    if (from && r.chance(0.7)) takes.push(give({ principalId: from.owner }, from, 1n, begins))
+    if (from && r.chance(0.7)) gives.push(give({ principalId: from.owner }, from, 1n, begins))
   }
   const wants = r.chance(0.15) ? [{ by: r.pick(SIGNERS).principalId, of: r.pick([w.usd, w.gold]).resourceId, amount: BigInt(1 + r.below(20)) }] : []
   const freezes = r.chance(0.12) ? [{ owner: somebody(), resourceId: r.chance(0.95) ? w.note.resourceId : w.gold.resourceId, unit: null, freeze: r.chance(0.6), reason: fixed(77) }] : []
-  return { takes, wants, asks, definitions, freezes,
+  return { gives, wants, asks, definitions, freezes,
     // Somebody signs in any case, so that there is an account to keep the mark
-    signers: [...(definitions.length || freezes.length && r.chance(0.9) || r.chance(0.3) || !takes.length ? [alice.principalId] : []), ...(r.chance(0.1) ? [r.pick(SIGNERS).principalId] : []), r.pick(SIGNERS).principalId], ...(r.chance(0.2) ? { once: onceOf(200 + r.below(20)) } : {}) }
+    signers: [...(definitions.length || freezes.length && r.chance(0.9) || r.chance(0.3) || !gives.length ? [alice.principalId] : []), ...(r.chance(0.1) ? [r.pick(SIGNERS).principalId] : []), r.pick(SIGNERS).principalId], ...(r.chance(0.2) ? { once: onceOf(200 + r.below(20)) } : {}) }
 }
 /** One change to a deal that a wallet would not make. */
 const change = (r: Random) => r.pick<NonNullable<StepOptions['edit']>>([
-  b => { const t = b.takes[0]; if (t) t.amount += 1n },
-  b => { b.takes.pop() },
-  b => { for (const t of b.takes) t.amount = 0n },
-  b => { b.takes.reverse() },
-  b => { b.rows.reverse() },
-  b => { b.rows.push(...b.rows.slice(0, 1)) },
-  b => { for (const t of b.takes) t.by = r.pick(SIGNERS).principalId },
+  b => { const g = b.gives[0]; if (g) g.amount += 1n },
+  b => { b.gives.pop() },
+  b => { for (const g of b.gives) g.amount = 0n },
+  b => { b.gives.reverse() },
+  b => { b.from.reverse() },
+  b => { b.from.push(...b.from.slice(0, 1)) },
+  b => { for (const g of b.gives) g.from = r.below(3) },
+  b => { for (const g of b.gives) g.owed = true },
   b => { for (const a of b.asks) a.first = r.pick([null, { salt: fixed(r.below(2)), input: answer({}) }]) },
   b => { for (const a of b.asks) a.input = null },
   b => { b.asks.pop() },
@@ -595,11 +606,10 @@ const change = (r: Random) => r.pick<NonNullable<StepOptions['edit']>>([
   b => { for (const a of b.asks) a.reads = [] },
   b => { for (const a of b.asks) a.program = fixed(9) },
   b => { for (const a of b.asks) a.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },
-  b => { for (const a of b.asks) a.fuel = r.below(50) },
-  b => { b.wants.push({ to: r.pick(SIGNERS).principalId, of: fixed(9), amount: 1n, form: null }) },
+  b => { for (const a of b.asks) a.fuel += r.below(50) },
+  b => { b.wants.push({ to: r.pick(SIGNERS).principalId, of: fixed(9), amount: 1n }) },
   b => { b.once.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },
   b => { b.definitions = [] },
   (_, own) => { own.freezes.push(...own.freezes) },
-  (_, own) => { own.holders.push({ owner: r.pick(SIGNERS).principalId, resourceId: r.pick([fixed(9), fixed(8)]) }) },
   b => { b.validUntilMs = BigInt(r.below(4000)) },
 ])

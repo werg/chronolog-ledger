@@ -7,7 +7,7 @@ open Ui ChronologLedger Finality
 # Flagship Pool App (`crates/contracts/market`, `packages/kit/src/market.ts`, Spec 19 §4–§5)
 
 Three commands producing the EXACT canonical `Deal` CBOR bytes of `kit/market.ts`:
-- `swap side brings least`: trade `brings` of one pool asset for at least `least` of the other (`MarketWish.swap` + `RowWant`).
+- `swap side brings least`: trade `brings` of one pool asset for at least `least` of the other (`MarketWish.swap` + `Want`).
 - `leave shares`: burn `shares` for a proportional part of every pool reserve (`MarketWish.leave`, the unconditional way out). Where the
   pool lets only so much go in a day (Spec 17 §9), it waits under the entry's own name, and the sheet says for how long at the most.
 - `collect`: what has waited and is through by now (`MarketWish.collect`).
@@ -117,8 +117,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
           program := s.poolProgram,
           input := some input,
           fuel := s.work + input.size,
-          pays := [⟨got, some s.meKey⟩],
-          lays := 0,
+          pays := [⟨got, s.meKey⟩],
           forSigners := some [],
         }
         {
@@ -126,9 +125,9 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
           validUntilMs := (untilMinute once).map (· * 60000),
           once := ⟨s.meKey, once⟩,
           signers := [s.meKey],
-          sources := [.balance (s.meKey, given), .balance (s.poolId, got)],
-          takes := [⟨0, ⟨brings, h.2.1⟩, s.meKey, .one s.poolId, none, false⟩],
-          wants := [⟨s.meKey, got, ⟨least, h.2.2⟩, none⟩],
+          sources := [.account (s.meKey, given), .account (s.poolId, got)],
+          gives := [⟨.account s.poolId, 0, false, ⟨brings, h.2.1⟩⟩],
+          wants := [⟨got, s.meKey, ⟨least, h.2.2⟩⟩],
           asks := [ask],
         }
     else none
@@ -141,8 +140,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
           program := s.poolProgram,
           input := some input,
           fuel := s.work + input.size,
-          pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
-          lays := 0,
+          pays := [⟨s.assetA.asset, s.meKey⟩, ⟨s.assetB.asset, s.meKey⟩],
           forSigners := some [],
         }
         {
@@ -150,8 +148,8 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
           validUntilMs := (untilMinute once).map (· * 60000),
           once := ⟨s.meKey, once⟩,
           signers := [s.meKey],
-          sources := [.balance (s.meKey, s.shareAsset), .balance (s.poolId, s.assetA.asset), .balance (s.poolId, s.assetB.asset)],
-          takes := [⟨0, ⟨shares, h⟩, s.meKey, .supply ⟨s.shareAsset, none⟩, none, false⟩],
+          sources := [.account (s.meKey, s.shareAsset), .account (s.poolId, s.assetA.asset), .account (s.poolId, s.assetB.asset)],
+          gives := [⟨.supply ⟨s.shareAsset, none⟩, 0, false, ⟨shares, h⟩⟩],
           asks := [ask],
         }
     else none
@@ -162,8 +160,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
         program := s.poolProgram,
         input := some input,
         fuel := s.work + input.size,
-        pays := [⟨s.assetA.asset, some s.meKey⟩, ⟨s.assetB.asset, some s.meKey⟩],
-        lays := 0,
+        pays := [⟨s.assetA.asset, s.meKey⟩, ⟨s.assetB.asset, s.meKey⟩],
         forSigners := some [],
       }
       {
@@ -171,7 +168,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
         validUntilMs := (untilMinute once).map (· * 60000),
         once := ⟨s.meKey, once⟩,
         signers := [s.meKey],
-        sources := [.balance (s.poolId, s.assetA.asset), .balance (s.poolId, s.assetB.asset)],
+        sources := [.account (s.poolId, s.assetA.asset), .account (s.poolId, s.assetB.asset)],
         asks := [ask],
       }
 

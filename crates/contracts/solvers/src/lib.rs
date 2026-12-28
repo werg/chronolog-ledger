@@ -1,6 +1,6 @@
 //! Solver auction for arbitrary asset swaps (`offers` has the proved arithmetic).
 //! Once ended, the job drops its state and writes a closed marker (no kernel `over` flag, Spec 04 §6).
-use contract::{choice, decode, prefixed, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
+use contract::{choice, decode, prefixed, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use offers::{lost, place, turns};
 
 pub const MAX_OFFERS: usize = 12;
@@ -114,7 +114,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 let least = (0..job.offers.len()).min_by_key(|i| job.offers[*i].bond.low()).ok_or(FULL)?;
                 if job.offers[least].bond.low() >= bond.low() { return Err(FULL); }
                 let gone = job.offers.remove(least);
-                said.pays_out(q.mine(&mine.me, &job.terms.bond_of)?, gone.bond.low(), Goes::One { id: gone.solver });
+                said.pays_out(q.mine(&mine.me, &job.terms.bond_of)?, gone.bond.low(), To::Account { owner: gone.solver });
             }
             said.want(mine.me, job.terms.bond_of, bond.low());
             job.offers.push(Offered { bond, amount: None, solver, commit_hash });
@@ -146,7 +146,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             for part in &parts {
                 let n = some(&part.amount)?;
                 left = left.checked_sub(n).ok_or(MALFORMED)?;
-                said.spends(lot, n, Goes::One { id: part.to });
+                said.spends(lot, n, To::Account { owner: part.to });
             }
             if left > 0 { return Err(MALFORMED); }
             said.want(mine.me, job.terms.want, all[i].amount);
@@ -177,12 +177,12 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 if back > 0 {
                     let there = left.iter_mut().find(|(of, _)| *of == job.terms.bond_of).ok_or(MALFORMED)?;
                     there.1 = there.1.checked_sub(back).ok_or(MALFORMED)?;
-                    said.pays_out(q.mine(&mine.me, &job.terms.bond_of)?, back, Goes::One { id: o.solver });
+                    said.pays_out(q.mine(&mine.me, &job.terms.bond_of)?, back, To::Account { owner: o.solver });
                 }
             }
             for (of, n) in left {
                 if n > 0 {
-                    said.pays_out(q.mine(&mine.me, &of)?, n, Goes::One { id: job.owner });
+                    said.pays_out(q.mine(&mine.me, &of)?, n, To::Account { owner: job.owner });
                 }
             }
             state.drop(JOB);

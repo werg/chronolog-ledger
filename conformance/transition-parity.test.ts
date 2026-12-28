@@ -6,7 +6,7 @@ import { bookRow } from '@chronolog-ledger/ledger-program/world'
 import { badTransactions } from './bad-transactions.js'
 import { alice, configOf, encode, leanRows, LEDGER, named, oracle, ORACLE_BIN, fixed, Scenario } from './ledger-fixtures.js'
 import { generated, vectors } from './ledger-scenarios.js'
-import { generatedDeals, rowVectors } from './row-scenarios.js'
+import { generatedDeals, giveVectors } from './give-scenarios.js'
 import { rust } from './rust-oracle.js'
 import { turn } from './turn.js'
 
@@ -15,7 +15,7 @@ import { turn } from './turn.js'
  * they have to agree on outcome, code, stage, what it counts, the topics that it uses and the roots after every step. The modules that replicas run, in the runner that runs them there, are
  * compared with the same crates in `rust-parity.test.ts`.
  */
-const VECTORS = [...vectors(), ...rowVectors()]
+const VECTORS = [...vectors(), ...giveVectors()]
 /** Generated scenarios, a few to a test: a worker that computes for a minute without a pause fails its run. */
 const BATCHES = 10, SEEDS = 4, STEPS = 25
 
@@ -78,7 +78,7 @@ describe('a ledger in Lean and in Rust', () => {
     it('accept a good part, and refuse for every reason', () => {
       const seen = (code: string) => codes.filter(c => c.split('@')[0] === code).length
       expect(seen('accepted')).toBeGreaterThan(codes.length / 4)
-      for (const code of ['row:not_signed', 'row:not_allowed', 'row:too_little', 'row:underpaid']) expect(seen(code), code).toBeGreaterThan(20)
+      for (const code of ['intent:no_say', 'no:3', 'deal:too_little', 'deal:underpaid']) expect(seen(code), code).toBeGreaterThan(20)
     })
   })
 

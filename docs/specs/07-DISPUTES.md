@@ -250,7 +250,7 @@ Whether it fits is checked before anything of the state is looked at. It depends
 | Layer | What it does | How often it changes |
 |---|---|---|
 | **The rules,** on top | who may enter what, which programs are let in, freezing | whenever the ledger decides |
-| **The book,** below them | balances, rows that were laid, supplies, definitions, the marks of `once`. That nothing is made or lost, that everybody is paid what their rows say, and that nothing leaves without its owner's word | hardly ever |
+| **The book,** below them | balances, supplies, definitions, the marks of `once`. That nothing is made or lost, that everybody gets what was wanted for them, and that nothing leaves an account without its own word | hardly ever |
 | **Contracts,** below the book | each a topic with its own program and state ([04 §6](04-PROGRAMS.md)) | not at all, unless the rules give somebody that right ([04 §6](04-PROGRAMS.md)) |
 
 An entry goes down and up again once: rules, book, contracts, book, rules. All of it counts or none.
@@ -311,7 +311,7 @@ They are to be theorems about the book, with the rules as an unknown that may an
   | Rules that say anything leave the book as it was or as it comes to by itself | `rules_only_refuse` |
   | Home comes to the book of the state after without anything of the rules | `by_the_book` |
   | 1 | `run_conservation` |
-  | 2 | `untouched_balance`, and for a row that somebody laid `Rows.untouched` |
+  | 2 | `untouched_balance`, `gives_by_leave` |
   | 3 | `Window.never_more_than_shown` |
   | 4 | `carried_out_once`, `once_until` |
   | 5 | `untouched_balance` for a contract that nobody asked, `balance_falls_by_leave` for one that was asked. That another program is in its place only after the notice is Chronolog's runner's, and in its models (`ProgramNotice`) |

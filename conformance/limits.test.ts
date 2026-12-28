@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { BATCH_LIMITS } from '@chronolog/peer-session'
-import { BookInput, codec, Payload, statementType, toCbor, type RowTerms, type SignedStatement } from '@chronolog-ledger/core'
-import { forDays, signStatement } from '@chronolog-ledger/kit'
+import { BookInput, codec, Payload, statementType, toCbor, type SignedStatement } from '@chronolog-ledger/core'
+import { signStatement } from '@chronolog-ledger/kit'
 import { answer, by, coin, fixed, give, has, leanRows, LEDGER, named, obedient, repeated, Scenario, SIGNERS, tell, times, type Keeps, type Plan } from './ledger-fixtures.js'
 import { inRunner } from './runner.js'
 
@@ -14,14 +14,13 @@ const key = (n: number) => Uint8Array.from({ length: 64 }, (_, i) => i ? 7 : n),
 const note = (n: number): SignedStatement => signStatement(LEDGER, statementType('chronolog-ledger/conformance/large/v1'), codec.value, toCbor(repeated(4_000, n)), SIGNERS)
 
 const COINS = times(8, i => coin(SIGNERS[0]!, 'coin ' + i))
-const TERMS: RowTerms = { by: null, only: null, of: COINS[0]!.resourceId, per: 1n, least: 1n, from: 0n, until: forDays(30), bound: false }
-/** Seven contracts begin, which is as many as can be told so much with the fuel that one entry may have in Chronolog. Each reads nine rows of the largest kind, keeps three such rows, and lets go and lays what it is paid. `more`: how much one of them is brought. */
+/** Seven contracts begin, which is as many as can be told so much with the fuel that one entry may have in Chronolog. Each reads nine rows of the largest kind and keeps three such rows, beside as many gives as there may be. `more`: how much one of them is brought. */
 function largest(more: number): Plan {
   const keeps: Keeps = times(3, i => [key(i), value] as const), long = repeated(3_400, 1)
   return {
     ...by(...SIGNERS),
     definitions: times(8, i => coin(SIGNERS[i % 4]!, 'x'.repeat(40) + i).definition),
-    takes: times(32, i => give(SIGNERS[i % 4]!, COINS[i >> 2]!, 1n, SIGNERS[i % 4]!, { laid: { terms: TERMS, form: TERMS } })),
+    gives: times(32, i => give(SIGNERS[i % 4]!, COINS[i >> 2]!, 1n, SIGNERS[i % 4]!)),
     statements: times(16, note),
     asks: times(7, i => tell(null, {}, {
       reads: times(9, j => ({ at: SHELF, key: key(9 * i + j) })), brings: i ? null : repeated(more, 3),
@@ -48,6 +47,6 @@ it('gives every contract all that the largest entry has for it, and says no to a
 
 it('hears the longest answer that a contract can give', () => {
   const chest = fixed(41), s = new Scenario('the longest answer', { ...genesis, standing: [{ at: chest, program: obedient.id }], accounts: COINS.map(of => has(chest, of, 100n)) }, { maxFuel: DEEP, bookMaxFuel: DEEP })
-  s.run('16 rows', { takes: times(16, i => give(tell(chest), COINS[i % 8]!, 1n, chest, { laid: { terms: TERMS, form: TERMS } })) }, 'accepted')
+  s.run('32 gives', { gives: times(32, i => give(tell(chest), COINS[i % 8]!, 1n, fixed(i % 16))) }, 'accepted')
   expect(inRunner(s)[0]!.came.code).toBe('accepted')
 }, 60_000)

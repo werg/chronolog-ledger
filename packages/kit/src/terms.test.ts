@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { aside, asksFor, form, handBack, Kept, paidInto, said, setAside, takeAside, TERMS_KEY, type Aside, type Price, type Terms } from './terms.js'
+import { aside, asksFor, capture, form, handBack, hold, Kept, lot, paidInto, sale, said, setAside, takeAcross, takeAside, TERMS_KEY, untilMs, type Aside, type Lot, type Price, type Terms } from './terms.js'
 import { program, TestLedger, testSigner } from './testing.js'
 
 const [alice, bob, carol] = ['alice', 'bob', 'carol'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
@@ -31,7 +31,7 @@ it('a shelf: anybody has apples for 5 a piece, and the rest stays the seller’s
   expect([w.has(B, apples), w.has(A, usd), w.has(shelf, apples)]).toEqual([3n, 1_015n, 17n])
   // Underpaid, more than there is, and somebody else who says they are the owner
   const short = takeAside(shelf, 3n, { to: B })
-  expect(l.outcome({ ...short, takes: [{ ...short.takes![0]!, amount: 14n }] })).toBe('row:underpaid')
+  expect(l.outcome({ ...short, gives: [{ ...short.gives![0]!, amount: 14n }] })).toBe('deal:underpaid')
   expect(l.outcome(takeAside(shelf, 18n, { to: B }))).toBe(NOT_SO)
   expect(l.outcome(takeAside(shelf, 17n, { taker: A, to: B, by: { signers: [B] } }))).toBe(NOT_YOURS)
   expect(Kept.decode(l.state.said(shelf.at, TERMS_KEY)!)).toMatchObject({ used: { all: 3n } })
@@ -46,7 +46,7 @@ it('two standing offers that name nobody: whoever fits them together keeps what 
   const buys = w.put(said({ owner: B, of: w.usd, amount: 60n, price: price(w.apples, 1n, 6n) }))
   // Bob's offer pays Alice's price and keeps nothing; Carol fits them and has what is over of it
   const match = (over: bigint) => ({ signers: [C], asks: [asksFor(sells, 10n, { to: B }), asksFor(buys, 60n - over, { to: A, also: over ? [{ to: C, amount: over }] : [] })] })
-  expect(l.outcome(match(11n))).toBe('row:underpaid')
+  expect(l.outcome(match(11n))).toBe('deal:underpaid')
   l.apply(match(10n))
   expect([w.has(B, apples), w.has(A, usd), w.has(C, usd)]).toEqual([10n, 1_050n, 1_010n])
 })
@@ -115,7 +115,7 @@ it('a fare is the driver’s already, and may only go back to the rider for thre
   expect(w.has(A, usd)).toBe(970n)
   // Back to the rider it is no price of anything
   const back = takeAside(fare, 10n, signs(C))
-  expect(l.outcome({ ...back, takes: [{ from: { owner: B, resourceId: w.watch }, amount: 1n, to: A, by: B }], wants: [{ by: A, of: w.usd, amount: 10n }] })).toBe('row:underpaid')
+  expect(l.outcome({ ...back, gives: [{ from: { owner: B, resourceId: w.watch }, amount: 1n, to: A }], wants: [{ by: A, of: w.usd, amount: 10n }] })).toBe('deal:underpaid')
   l.apply(back)
   l.now += 3n * DAY
   expect(l.outcome(takeAside(fare, 1n, signs(C)))).toBe(NOT_SO)
@@ -129,8 +129,8 @@ it('an auction: the house pays the painting with a bid, and the other bids are t
   const bid = (amount: bigint, owner: Uint8Array) => w.put(said({ owner, of: w.usd, amount, takers: [C], bound: true, until, price: price(w.apples, 1n) }))
   const won = bid(40n, B), lost = bid(25n, B)
   // Neither is had without the other
-  expect(l.outcome({ signers: [C], asks: [asksFor(painted, 1n, { ...signs(C), to: B })] })).toBe('row:underpaid')
-  expect(l.outcome({ signers: [C], asks: [asksFor(won, 40n, { ...signs(C), to: A })] })).toBe('row:underpaid')
+  expect(l.outcome({ signers: [C], asks: [asksFor(painted, 1n, { ...signs(C), to: B })] })).toBe('deal:underpaid')
+  expect(l.outcome({ signers: [C], asks: [asksFor(won, 40n, { ...signs(C), to: A })] })).toBe('deal:underpaid')
   expect(l.outcome(takeAside(lost, 25n, signs(B)))).toBe(NOT_SO)
   l.apply({ signers: [C], asks: [asksFor(painted, 1n, { ...signs(C), to: B }), asksFor(won, 40n, { ...signs(C), to: A })] })
   expect([w.has(B, painting), w.has(A, usd)]).toEqual([1n, 1_040n])
@@ -149,10 +149,10 @@ it('begins only with words that hold together, and with all that they say set as
   const w = world(), { l } = w
   const begin = (more: Partial<Terms>, paid = 10n) => {
     const a = aside(id, said({ owner: A, of: w.usd, amount: 10n, ...more })), plan = setAside(a, A)
-    return l.outcome({ ...plan, takes: [{ ...plan.takes![0]!, amount: paid }] })
+    return l.outcome({ ...plan, gives: [{ ...plan.gives![0]!, amount: paid }] })
   }
   expect(begin({})).toBe('accepted')
-  expect(begin({}, 9n)).toBe('row:underpaid')
+  expect(begin({}, 9n)).toBe('deal:underpaid')
   for (const bad of [{ amount: 0n }, { bound: true }, { price: price(w.usd, 0n) }, { price: price(w.usd, 1n, 0n) }, { period: { ms: 0n, amount: 1n } },
     { period: { ms: 1n, amount: 0n } }, { takers: Array.from({ length: 17 }, (_, i) => new Uint8Array(32).fill(i)) },
     { price: price(w.usd, 1n, null, form({ payer: true, to: B })) }, { takers: [B, A], bound: true, until: { kind: 'at' as const, ms: 9n } }]) expect(begin(bad, bad.amount === 0n ? 1n : 10n)).toBe(MALFORMED)
@@ -166,5 +166,78 @@ it('every take of an offer with a form begins an account of its own, and none pa
   // The one that is there counts for nothing more: no account begins where one stands
   expect(l.outcome(takeAside(loan, 100n, { ...signs(B), into: pledge }))).toBe('program:begun')
   // Nor does one that the deal doesn't begin
-  expect(l.outcome({ asks: [asksFor(loan, 100n, signs(B))], takes: [{ from: { owner: B, resourceId: w.watch }, amount: 1n, to: pledge.at, by: B }] })).toBe(NOT_SO)
+  expect(l.outcome({ asks: [asksFor(loan, 100n, signs(B))], gives: [{ from: { owner: B, resourceId: w.watch }, amount: 1n, to: pledge.at }] })).toBe(NOT_SO)
+})
+it('captures a part of a hold for the payee and returns the rest to the payer, in one take', () => {
+  const w = world(), { l } = w, { usd } = w.assets
+  const held = w.put(hold({ owner: A, to: C, sum: { resourceId: w.usd, amount: 100n }, until: untilMs(l.now + DAY) }))
+  const there = (): Lot => lot(id, held.at, l.state.said(held.at, TERMS_KEY)!)
+  expect(() => capture(there(), 101n, C)).toThrow('amount')
+  expect(() => capture(there(), -1n, C)).toThrow('amount')
+  expect(l.outcome(capture(there(), 40n, B))).toBe(NOT_SO)
+  const plan = capture(there(), 40n, C)
+  expect([plan.asks!.length, plan.gives]).toEqual([1, undefined])
+  l.apply(plan)
+  expect([w.has(C, usd), w.has(A, usd), w.has(held, usd), l.state.said(held.at, TERMS_KEY)]).toEqual([1_040n, 960n, 0n, null])
+  // Nothing captured is all of it handed back
+  const unused = w.put(hold({ owner: A, to: C, sum: { resourceId: w.usd, amount: 10n }, until: untilMs(l.now + DAY) }))
+  l.apply(capture(lot(id, unused.at, l.state.said(unused.at, TERMS_KEY)!), 0n, C))
+  expect([w.has(C, usd), w.has(A, usd), w.has(unused, usd)]).toEqual([1_040n, 960n, 0n])
+})
+
+/** Alice has apples up in an account for each of `amounts`, at 5 for each begun 3, and Bob has the money for them. */
+function shelf(amounts: readonly bigint[]) {
+  const w = world(), { l } = w, total = amounts.reduce((n, x) => n + x, 0n)
+  l.apply({ gives: [{ from: { supply: w.apples, by: A }, amount: total, to: A }] })
+  const lanes = amounts.map(amount => aside(id, sale({ owner: A, sum: { resourceId: w.apples, amount }, price: { resourceId: w.usd, amount: 5n }, per: 3n })))
+  // As many begin in one entry as may be asked
+  for (let i = 0; i < lanes.length; i += 16) {
+    const plans = lanes.slice(i, i + 16).map(a => setAside(a, A))
+    l.apply({ asks: plans.flatMap(p => p.asks!), gives: plans.flatMap(p => p.gives!) })
+  }
+  const there = (): Lot[] => lanes.flatMap(a => { const kept = l.state.said(a.at, TERMS_KEY); return kept ? [lot(id, a.at, kept)] : [] })
+  return { l, there, apples: () => w.has(B, w.assets.apples), paid: () => w.has(A, w.assets.usd) - 1_000n }
+}
+it('puts an offer in 64 accounts, and sells out of one of them', () => {
+  const s = shelf(Array.from({ length: 64 }, (_, i) => i < 40 ? 16n : 15n)), lanes = s.there()
+  expect(lanes).toHaveLength(64)
+  expect(lanes.reduce((n, x) => n + x.has, 0n)).toBe(1_000n)
+  // The one that the draw says, among those that have enough
+  const asked: number[] = [], plan = takeAcross(lanes, 6n, signs(B), n => { asked.push(n); return 7 })
+  expect(asked).toEqual([64])
+  s.l.apply(plan)
+  expect([s.apples(), s.paid()]).toEqual([6n, 10n])
+  expect(s.there().map(x => x.has).filter((n, i) => n !== lanes[i]!.has)).toEqual([lanes[7]!.has - 6n])
+})
+it('goes through as few accounts as it has to, for the price of one', () => {
+  const s = shelf([9n, 9n, 6n, 6n]), lanes = s.there()
+  const plan = takeAcross(lanes, 20n, signs(B))
+  // Two that are full and what is still wanted, each paid for in whole pieces: together what one account of all would have cost
+  expect(plan.asks!.map(a => (a as Aside).terms.amount)).toEqual([9n, 9n, 6n])
+  expect(plan.gives!.map(g => g.amount)).toEqual([15n, 15n, 5n])
+  s.l.apply(plan)
+  expect([s.apples(), s.paid(), s.there().map(x => x.has)]).toEqual([20n, 35n, [4n, 6n]])
+  // All that is left, and then nothing is
+  s.l.apply(takeAcross(s.there(), 10n, signs(B)))
+  expect([s.apples(), s.there()]).toEqual([30n, []])
+})
+it('has no effect where somebody was quicker in one account, unless each is an entry of its own', () => {
+  const s = shelf([9n, 9n, 6n, 6n]), seen = s.there(), late = takeAcross(seen, 20n, signs(B))
+  s.l.apply(takeAside(seen[0]!.aside, 9n, signs(B)))
+  const before = s.there()
+  expect(() => s.l.apply(late)).toThrow(NOTHING)
+  expect(s.there()).toEqual(before)
+  const one = seen.slice(0, 2).map(x => { try { s.l.apply(takeAside(x.aside, 9n, signs(B))); return true } catch { return false } })
+  expect([one, s.apples()]).toEqual([[false, true], 18n])
+})
+it('has one plan ask one account one thing, so that no take is paid for and dropped', () => {
+  const s = shelf([9n]), [lot] = s.there(), one = takeAside(lot!.aside, 1n, signs(B)), two = takeAside(lot!.aside, 2n, signs(B))
+  expect(() => s.l.apply({ asks: [...one.asks!, ...two.asks!], gives: [...one.gives!, ...two.gives!] })).toThrow('two things')
+})
+it('takes nothing for one offer that is several, and no more than there is', () => {
+  const s = shelf([9n, 9n, 6n, 6n]), lanes = s.there(), other = { ...lanes[1]!, aside: { ...lanes[1]!.aside, terms: { ...lanes[1]!.aside.terms, owner: B } } }
+  expect(() => takeAcross(lanes, 31n, signs(B))).toThrow('there is less')
+  expect(() => takeAcross([lanes[0]!, other], 1n, signs(B))).toThrow('not the accounts of one offer')
+  expect(() => takeAcross([], 1n, signs(B))).toThrow('not the accounts of one offer')
+  for (const n of [0n, -1n]) expect(() => takeAcross(lanes, n, signs(B))).toThrow('terms: amount')
 })

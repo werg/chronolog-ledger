@@ -5,8 +5,7 @@
 import { askedPayment, draw, newOnce, type IntentPlan, type IntentReview, type PaymentRequest } from '@chronolog-ledger/kit'
 import { toHex } from '@chronolog-ledger/core'
 import type { SubmitResult } from '@chronolog-ledger/runtime/page'
-export type { LaidRow } from '@chronolog-ledger/core'
-export type { Asset, ContractFilter, RowFilter } from '@chronolog-ledger/runtime/page'
+export type { Asset, ContractFilter } from '@chronolog-ledger/runtime/page'
 import { TRANSACTION } from './asked.js'
 import type { Approved, AskingMore, LedgerCalls, Proposal } from './worker.js'
 
@@ -33,7 +32,7 @@ export interface LedgerClient extends Omit<LedgerCalls, 'propose'> {
 }
 /** An open approval window (`openApproval` of `@chronolog/peer-session/approval`). */
 export interface ApprovalAsker { request(kind: string, of: unknown): Promise<unknown> }
-const CALLS = ['status', 'setUp', 'assets', 'balances', 'contracts', 'state', 'rows', 'row', 'needs', 'bring', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute', 'rules'] as const satisfies readonly (keyof LedgerCalls)[]
+const CALLS = ['status', 'setUp', 'assets', 'balances', 'contracts', 'state', 'lots', 'needs', 'bring', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute', 'rules'] as const satisfies readonly (keyof LedgerCalls)[]
 
 export function ledgerClient(session: PageSession): LedgerClient {
   const calls = Object.fromEntries(CALLS.map(name => [name, (...args: unknown[]) => session.extensions.call('ledger.' + name, args)])) as unknown as LedgerCalls

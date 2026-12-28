@@ -25,6 +25,8 @@ export interface AccountAbout extends About {
   readonly quoteCurrency: { readonly name: string; readonly asset: Uint8Array }
   /** Payments up to this go out with one press. Above it they stand on a sheet first. */
   readonly everyday: bigint
+  /** The program of accounts for something set aside (`terms.wasm`), by its id, which the ledger has to have. */
+  readonly termsProgram: Uint8Array
 }
 
 /** For the liquidity pool app (`formal/pay/Pool.lean` over `crates/contracts/market`). */
@@ -65,7 +67,7 @@ const hasOurDecimals = async (ledger: LedgerSession, { name, asset }: About['cur
 
 const SENT = 64
 const WORDS: Readonly<Record<string, string>> = {
-  'row:too_little': 'The account does not hold that much',
+  'deal:too_little': 'The account does not hold that much',
 }
 const nat = (n: bigint) => (n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n))
 
@@ -171,7 +173,7 @@ const ledgerTransport = (
         let signature: Uint8Array | null = null
         try {
           if (signs) {
-            const { signature: signed } = await ask(TRANSACTION, await askingFor(app, ledger, what, principalId(purse), { names: await namesFor(app) })) as Approved
+            const { signature: signed } = await ask(TRANSACTION, await askingFor(ledger, what, principalId(purse), { names: await namesFor(app) })) as Approved
             if (!(signed instanceof Uint8Array && verifyMLDSA65Sync(purse, toSign(what), signed))) return 'What came back is no signature of your passkey for this. Nothing was sent'
             signature = signed
           }
@@ -235,21 +237,27 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
 
 /** For an app over `Account.rules`: the same, with what somebody set aside that they can have back whenever they like. */
 export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => async (context, later) => {
-  let of: AccountAbout | null = null, checked: string | null = null
-  const ledger = ledgerOf(context), world = await ofLedger(async app => (of = await about(app)), passkey)(context, later)
+  let of: AccountAbout | null = null, checked: string | null = null, set: LedgerSession | null = null
+  const ledger = ledgerOf(context), work = workOf(ledger), world = await ofLedger(async app => (of = await about(app)), passkey)(context, later)
   return { ...world, async known() {
-    const is = await world.known(), { quoteCurrency: quote, currency, everyday } = of ?? {}
-    if (!is || !quote || !currency || everyday === undefined) return null
+    const is = await world.known(), { quoteCurrency: quote, currency, everyday, termsProgram } = of ?? {}
+    if (!is || !quote || !currency || everyday === undefined || !termsProgram) return null
+    set ??= LedgerSession.on(context.app, { domain: context.domain ?? LEDGER_DOMAIN, termsProgram })
     if (checked !== toHex(quote.asset)) { await hasOurDecimals(ledger, quote); checked = toHex(quote.asset) }
     const state = is.state as { readonly currency: Readonly<Record<string, string>>; readonly others: readonly { readonly key: string; readonly name: string }[] }
-    const asides = [...await ledger.rows({ owner: fromHex(is.me), asset: currency.asset })].flatMap(([id, { amount, laid: { terms: { by, of: priced, least, per, bound, until } } }]) => {
-      const who = by?.kind === 'one' ? toHex(by.principalId) : null, name = state.others.find(p => p.key === who)?.name
-      // `least` buys all that is left if `per` is no less. The ledger writes it out where the kit left it open
-      const use = by === null && (per === null || amount <= per) && equalBytes(priced, quote.asset) ? ['offer', nat(least)] as const : who !== null && least === 0n ? ['allowance', name === undefined ? who.slice(0, 8) : `${name} (directory)`] as const : null
-      const day = until.kind === 'day' ? new Date(Number(until.number) * DAY_MS) : null
-      return use === null || bound ? [] : [{ id, row: id, much: nat(amount), use, until_: day && !Number.isNaN(day.getTime()) ? day.toISOString().slice(0, 10) : 'you take it back' }]
+    const me = fromHex(is.me)
+    const asides = (await set.lots(me)).flatMap(({ aside: { at, terms: t }, has, untilMs }) => {
+      // Only what is theirs, of this money, and theirs to have back whenever they like
+      if (!equalBytes(t.owner, me) || !equalBytes(t.of, currency.asset) || t.bound) return []
+      const [taker, ...more] = t.takers ?? [], who = taker && !more.length ? toHex(taker) : null, name = state.others.find(p => p.key === who)?.name
+      // Something for a price that a taker of `per` or less gets all of is an offer for that price
+      const use = t.takers === null && t.price && (t.price.per === null || has <= t.price.per) && equalBytes(t.price.of, quote.asset) ? ['offer', nat(t.price.least)] as const
+        : who !== null && t.price === null ? ['allowance', name === undefined ? who.slice(0, 8) : `${name} (directory)`] as const : null
+      const day = untilMs === null ? null : new Date(Number(untilMs))
+      return use === null ? [] : [{ id: toHex(at), account: toHex(at), much: nat(has), use, until_: day && !Number.isNaN(day.getTime()) ? day.toISOString().slice(0, 10) : 'you take it back' }]
     })
-    return { me: is.me, state: { ...state, everyday: nat(everyday), quoteCurrency: { ...state.currency, name: quote.name, asset: toHex(quote.asset) }, asides } }
+    return { me: is.me, state: { ...state, everyday: nat(everyday), quoteCurrency: { ...state.currency, name: quote.name, asset: toHex(quote.asset) }, asides,
+      termsProgram: toHex(of!.termsProgram), work: ledger.binding === null ? 0 : await work(of!.termsProgram) } }
   } }
 }
 
@@ -344,8 +352,9 @@ const paymentOf = (terms: LedgerTerms, at: Contract, work: number, resourceId: U
     if (input === null) return null
     const wish = AccountWish.decode(input)
     if (fuel > work + input.length || !equalBytes(Own.encode(own), EMPTY_OWN_BYTES)) return null
-    if (wish.kind !== 'act' || wish.gives.length !== 1 || wish.gives[0]!.to.kind !== 'one') return null
-    const { amount, to: { principalId: to } } = wish.gives[0]! as { amount: bigint; to: { principalId: Uint8Array } }
+    const [give, ...rest] = wish.kind === 'act' ? wish.gives : []
+    if (!give || rest.length || give.to.kind !== 'account') return null
+    const { amount, to: { owner: to } } = { amount: give.amount, to: give.to }
     const same = openPlan(word, drawUp(terms, { ...pay({ from: acting(at, {}, { word }), to, resourceId, amount }), once: { id: deal.once.id } }, () => ({ fuel, uses: [], signers: [] })))
     return same.untilMs === untilMs && equalBytes(Deal.encode(same.what.deal), Deal.encode(deal)) ? { to, amount } : null
   } catch { return null }

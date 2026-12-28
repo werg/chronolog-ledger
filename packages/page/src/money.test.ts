@@ -28,7 +28,7 @@ import { purseOf } from './app.js'
 /** As the package has them: with the names of the programs put in. */
 let moneyWorld: typeof import('./tendriller/money.js').moneyWorld, window: string
 let made: AppMade, lean: AppModule
-const account = loadContract('account'), accounts = { id: account.id, program: async () => account.bytes }, DAY = 86_400_000
+const account = loadContract('account'), under = loadContract('terms'), accounts = { id: account.id, program: async () => account.bytes }, DAY = 86_400_000
 beforeAll(async () => {
   made = makeApp(await readFile(new URL('../../../formal/pay/out/Money.program', import.meta.url), 'utf8'), 'Money')
   const dir = await mkdtemp(join(tmpdir(), 'money-'))
@@ -36,7 +36,7 @@ beforeAll(async () => {
   const { rules, book } = await loadLedgerPrograms()
   const [money, approve] = (await build({
     entryPoints: ['money', 'approve'].map(name => fileURLToPath(new URL(`./tendriller/${name}.ts`, import.meta.url))), outdir: '/', bundle: true, write: false, format: 'esm', platform: 'browser', logLevel: 'silent',
-    define: await programNames(rules, book, account.bytes), external: ['@chronolog/peer-session', '@chronolog/ui'],
+    define: await programNames(rules, book, account.bytes, under.bytes), external: ['@chronolog/peer-session', '@chronolog/ui'],
   })).outputFiles.map(file => file.text)
   window = approve!
   // Chronolog isn't in the bundle, so it has to be found from there
@@ -103,7 +103,7 @@ async function page(called: readonly [string, string] = ['points', 'points']) {
       /** What the approval window does once its person says yes. */
       async approve() {
         await expect.poll(() => asks.length, { timeout: 15_000 }).toBe(1)
-        const ask = asks.shift()!, window = await transactionKind([account.id]).show({ origin: 'https://page.example', of: structuredClone(ask.of) as TransactionAsked, object: () => Promise.reject(new Error('nothing else')) })
+        const ask = asks.shift()!, window = await transactionKind({ accounts: [account.id], terms: [under.id] }).show({ origin: 'https://page.example', of: structuredClone(ask.of) as TransactionAsked, object: () => Promise.reject(new Error('nothing else')) })
         await tab.extensions.call('app.answer', ['tab', ask.id, (await window.yes(testPasskey(n)) as { answer: unknown }).answer, null])
         return window.shown.writes[0]!.title
       } }
@@ -138,7 +138,7 @@ it('goes the whole way: the owner begins, both say where they are paid, and one 
   expect(await Promise.all([a, b].map(async x => (await b.ledger.balances(x.who)).get(asset)))).toEqual([98750n, 1250n])
 }, 90_000)
 
-it('asks at the approval window about the accounts that the ledger has', () => { expect(window).toContain(toHex(account.id)) })
+it('asks at the approval window about the accounts that the ledger has, and about what is set aside', () => { for (const { id } of [account, under]) expect(window).toContain(toHex(id)) })
 
 it('waits, and says nothing is wrong, on a device that has yet to get the page from its log', async () => {
   const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
@@ -166,8 +166,9 @@ it('pays small amounts without the passkey, up to so much a day, and never more'
   await a.sees('Each payment asks for your passkey')
   const asset = currencyOf(a.app, 'points'), sum = (amount: bigint) => ({ resourceId: asset, amount }), [adas, beas] = [a, b].map(x => principalId(x.identity.publicKey)) as [Uint8Array, Uint8Array]
   /** What the key of somebody's device does around the app. */
-  const alone = async (x: typeof a, plan: IntentPlan, commandId: string) => {
-    const at = principalId(x.identity.publicKey), terms = await x.ledger.terms(), entry = signDrawn(terms, await draw(terms, { ...plan, once: { at, id: newOnce() } }, below => x.ledger.needs(below), at), []), name = idOf(entry)
+  const alone = async (x: typeof a, plan: IntentPlan, commandId: string, byNobodyElse = false) => {
+    const at = principalId(x.identity.publicKey), terms = await x.ledger.terms(), drawn = await draw(terms, { ...plan, once: { at, id: newOnce() } }, below => x.ledger.needs(below), at)
+    const entry = signDrawn(terms, byNobodyElse ? { ...drawn, deal: { ...drawn.deal, signers: [at] } } : drawn, []), name = idOf(entry)
     return { name, outcome: (await x.ledger.submit(entry, { commandId, keys: [x.identity.publicKey], approved: name })).outcome }
   }
 
@@ -204,7 +205,7 @@ it('pays small amounts without the passkey, up to so much a day, and never more'
   const purse = { at: hers.at, program: account.id }, [id] = [...(await a.ledger.stateOf(purse.at)).keys()].filter(key => key.startsWith(toHex(utf8('right/')))).map(key => fromHex(key.slice(12)))
   const draws = (amount: bigint) => pay({ from: byRight(purse, { signers: [adas] }, asset, id!), to: b.who, ...sum(amount) })
   expect((await alone(a, draws(501n), 'more')).outcome).toBe('no:5')
-  expect((await alone(a, { takes: [{ from: { owner: a.who, resourceId: asset }, amount: 1n, to: b.who, by: adas }] }, 'theirs')).outcome).toBe('intent:no_say')
+  expect((await alone(a, { gives: [{ from: { owner: a.who, resourceId: asset }, amount: 1n, to: b.who }] }, 'theirs', true)).outcome).toBe('intent:no_say')
   expect((await alone(a, draws(100n), 'fits')).outcome).toBe('accepted')
   await a.sees('4.00 points left today')
 
@@ -331,12 +332,12 @@ it('writes for a daily limit just the bytes that the kit makes', () => {
   const first = purseOf(key(3), program, me), at = { at: first.at, program }, signers = [me], sum = (amount: number) => ({ resourceId: asset, amount: BigInt(amount) })
   const full = { begun: true, has, rights: [another, mine] }, waiting = { begun: false, has, rights: [] }
   const daily = (once: Uint8Array, each: number, days: number) => right(once, asset, device, { period: { ms: BigInt(DAY), amount: BigInt(each) }, untilMs: BigInt((today + days) * DAY) })
-  const into = (amount: number) => [{ from: { owner: me, resourceId: asset }, amount: BigInt(amount), to: at.at, by: me }]
+  const into = (amount: number) => [{ from: { owner: me, resourceId: asset }, amount: BigInt(amount), to: at.at }]
   const cases: readonly (readonly [purse: unknown, command: unknown, plan: (once: Uint8Array) => IntentPlan])[] = [
-    [null, ['allow', 6000, 2000, 30], once => ({ ...decide(first, { signers }, { rights: [daily(once, 2000, 30)] }), takes: into(6000) })],
-    [waiting, ['allow', 100, 3000, 7], once => ({ ...decide(first, { signers }, { rights: [daily(once, 3000, 7)] }), takes: into(100) })],
+    [null, ['allow', 6000, 2000, 30], once => ({ ...decide(first, { signers }, { rights: [daily(once, 2000, 30)] }), gives: into(6000) })],
+    [waiting, ['allow', 100, 3000, 7], once => ({ ...decide(first, { signers }, { rights: [daily(once, 3000, 7)] }), gives: into(100) })],
     [waiting, ['back'], () => pay({ from: acting(first, { signers }), to: me, ...sum(has) })],
-    [full, ['allow', 100, 3000, 7], once => ({ ...decide(at, { signers }, { rights: [daily(once, 3000, 7)], revokes: [old] }), takes: into(100) })],
+    [full, ['allow', 100, 3000, 7], once => ({ ...decide(at, { signers }, { rights: [daily(once, 3000, 7)], revokes: [old] }), gives: into(100) })],
     [{ ...full, rights: [another] }, ['allow', 0, 3000, 7], once => decide(at, { signers }, { rights: [daily(once, 3000, 7)] })],
     [full, ['stop', hex(7)], () => decide(at, { signers }, { revokes: [other] })],
     [full, ['back'], () => pay({ from: acting(at, { signers }, { revokes: [other, old] }), to: me, ...sum(has) })],

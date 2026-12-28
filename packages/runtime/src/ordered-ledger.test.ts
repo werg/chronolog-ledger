@@ -27,7 +27,7 @@ describe.each(KINDS)('a ledger ordered by $name', kind => {
     for (const r of [a, ...m]) net.link(b, r)
     await net.settle()
     const verdicts = says(a, first.factId, second.factId)
-    expect(verdicts.map(v => v[1]).sort()).toEqual(['accepted', 'row:too_little'])
+    expect(verdicts.map(v => v[1]).sort()).toEqual(['accepted', 'deal:too_little'])
     for (const r of [a, b, ...m]) {
       expect(says(r, first.factId, second.factId)).toEqual(verdicts)
       expect(verdicts.map(v => v[0])).toEqual(['final', 'final'])
@@ -50,7 +50,7 @@ describe.each(KINDS)('a ledger ordered by $name', kind => {
     for (const r of [a, ...m]) net.link(b, r)
     await net.settle()
     for (const r of [a, b, ...m]) {
-      expect(says(r, later.factId, early.factId)).toEqual([['final', 'accepted'], ['final', 'row:too_little']])
+      expect(says(r, later.factId, early.factId)).toEqual([['final', 'accepted'], ['final', 'deal:too_little']])
       expect([await balance(r, from), await balance(r, to), await balance(r, carol)]).toEqual([40n, 60n, 0n])
       expect(r.session.finalCommands(LEDGER_DOMAIN).map(c => c.factId)).toEqual([...before.order, early.factId])
     }
@@ -74,7 +74,7 @@ describe.each(KINDS)('a ledger ordered by $name', kind => {
       expect([await balance(r, from), await balance(r, to)]).toEqual([98n, 2n])
     }
     // Whoever wrote it wrote it again: it comes after the others now, and there isn't that much left
-    expect([b.session.revisedWrite(old.factId) !== undefined, b.status(old.factId), b.outcome(old.factId)]).toEqual([true, 'final', 'row:too_little'])
+    expect([b.session.revisedWrite(old.factId) !== undefined, b.status(old.factId), b.outcome(old.factId)]).toEqual([true, 'final', 'deal:too_little'])
   })
 
   it('starts a new replica from a checkpoint and goes on with the same order', async () => {

@@ -187,7 +187,7 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   const vaultAsk = newAccount(accountProg.id, rules(group(2, D1, D2)))
   const [vaultId] = ledger.apply({
     asks: [vaultAsk],
-    takes: [{ from: { owner: D1, resourceId: usd.resourceId }, amount: 20_000n, to: vaultAsk, by: D1 }],
+    gives: [{ from: { owner: D1, resourceId: usd.resourceId }, amount: 20_000n, to: vaultAsk }],
   })
   const humanVault: Contract = { at: vaultId!, program: accountProg.id }
 

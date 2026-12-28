@@ -167,7 +167,7 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 
 **A stolen phone** knows the secrets and has the keys of the purses that are ready. *Purses:* any other device sends them all back at once, also those the thief made. Until then the thief can pay from them no more than the day's limit. *Coins:* whoever removes the phone or switches it off empties the seat, and from the next signed root on it can make nothing ready. The devices that stay write a new commitment with the same lasting secret.
 
-**What a fault in the proof could cost is bounded.** Money gets in and out in the open, and a row counts for each asset how much is inside. **No more can come out than went in.** So somebody who can forge proofs takes at most what others have in the list, and never makes money in the rest of the ledger. The conservation checker sees both ways and that row, and needs no proof.
+**What a fault in the proof could cost is bounded.** Money gets in and out in the open, and a row of its state counts for each asset how much is inside. **No more can come out than went in.** So somebody who can forge proofs takes at most what others have in the list, and never makes money in the rest of the ledger. The conservation checker sees both ways and that row, and needs no proof.
 
 **How long a proof stays:** as long as the ledger's waiting time, 7 days by default. A vote for what rests on it also promises that.
 
@@ -239,7 +239,6 @@ unit       = SHA-256("chronolog-ledger/unit/v1" || resourceId || unit id), with 
 
 ```text
 freezes: [ { owner: Id, resourceId: Id, unit: null | Id, freeze: bool, reason: Id } ]        0 to 8, each account once
-holders: [ { owner: Id, resourceId: Id } ]                                                   whose the laid rows are that it takes from
 ```
 
 - **Who agrees:** the freezer signs the transaction, or is an account with a program that is asked and agrees to the whole deal (`agrees: deal`, as for the mark of what is carried out). One that merely says yes to its own part has not frozen anybody. An `account` treats it like whatever its members decide. There is no right to hand this on.
@@ -247,7 +246,7 @@ holders: [ { owner: Id, resourceId: Id } ]                                      
 - `reason` is the hash of a text. The text says why, on what ground, and where to object. The ledger does not read it, and the freezer owes it to the person. In a private ledger, and wherever a guess at the reason would hurt somebody, the text begins with 32 random bytes.
 - Freezing what is frozen already replaces time and reason. Somebody can be frozen before they have anything.
 - **Each pair of holder and asset has a topic of its own,** `frozen/<H("chronolog-ledger/frozen/v1", owner || asset)>`, with one row that is there while they are frozen: since when, whose, of what and why. Only the asset's freezer ever writes there. *Why not in the holder's topic:* anybody can define an asset with themselves as its freezer, and could then take places there again and again, and hold up the payments of somebody who holds none of it. *Why not in one topic for the asset:* each payment in it would wait for every freeze of anybody else, and for whoever decides about that topic.
-- **Whoever takes something of an asset that can be frozen reads the topics of those it is taken from.** The id says whether this is needed, so a payment in any other asset costs nothing more. For a balance the holder stands in the transaction. For a row that was laid, only the row says whose it is, so the transaction names them under `holders`; a wrong or missing name is refused (`freeze:holder_not_named`), and the kit fills them in. So the topics of a transaction still follow from its bytes alone (Spec 14 §3).
+- **Whoever takes something of an asset that can be frozen reads the topics of those it is taken from.** The id says whether this is needed, so a payment in any other asset costs nothing more. The holder of each account that gives stands in the transaction, so its topics follow from its bytes alone (Spec 14 §3). What somebody had set aside lies in an account of its own, which the freezer freezes by its id if they want it stopped ([17-LAWS.md](17-LAWS.md) §2).
 - **A freeze is a transaction like any other, and its place in the order decides.** No signed state that may be some minutes old stands between: whoever judges the payment has that topic at that place, or is shown it as any other row.
 - Every act is in the log with its reason's hash. In a public ledger everybody can count them.
 

@@ -149,7 +149,7 @@ async function oneOfTwo({ net, send, says, to }: World, here: LedgerSession, the
   await net.settle()
   expect(await net.run(120_000, () => [...before, x.factId, y.factId].every(id => honest.every(r => r.status(id) === 'final')))).toBe(true)
   const verdicts = says(honest[0]!, x.factId, y.factId)
-  expect(verdicts.map(v => v[1]).sort()).toEqual(['accepted', 'row:too_little'])
+  expect(verdicts.map(v => v[1]).sort()).toEqual(['accepted', 'deal:too_little'])
   for (const r of honest) expect([says(r, x.factId, y.factId), head(r), conflicts(r)]).toEqual([verdicts, head(honest[0]!), []])
 }
 
@@ -267,8 +267,8 @@ describe('when members with a third of the weight or more lie', () => {
     // What fell away with Bob's history, his device wrote again: it comes second there and buys nothing
     const again = b.session.revisedWrite(y.factId) ?? y.factId
     expect(await net.run(60_000, () => all.every(r => r.status(again) === 'final'))).toBe(true)
-    for (const r of all) expect([says(r, x.factId, again), head(r), r.dispute()]).toEqual([[['final', 'accepted'], ['final', 'row:too_little']], head(a), null])
-    expect(says(b, y.factId)).toEqual([['final', 'row:too_little']])
+    for (const r of all) expect([says(r, x.factId, again), head(r), r.dispute()]).toEqual([[['final', 'accepted'], ['final', 'deal:too_little']], head(a), null])
+    expect(says(b, y.factId)).toEqual([['final', 'deal:too_little']])
   })
 })
 

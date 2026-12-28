@@ -1,6 +1,6 @@
 //! Sealed bids for one lot, and one price for everybody who wins (`auction` has the proved arithmetic).
 use auction::{ceil_cost, clear_uniform_batch, forfeited, Bid};
-use contract::{choice, decode, prefixed, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
+use contract::{choice, decode, prefixed, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 
 pub const MAX_BIDDERS: usize = 6;
 const BID_TAG: &str = "chronolog-ledger/bid-commit/v1";
@@ -119,7 +119,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 let least = (0..round.bids.len()).min_by_key(|i| round.bids[*i].deposit.low()).ok_or(ROUND_FULL)?;
                 if round.bids[least].deposit.low() >= deposit.low() { return Err(ROUND_FULL); }
                 let gone = round.bids.remove(least);
-                said.pays_out(q.mine(&mine.me, &round.pay_asset)?, gone.deposit.low(), Goes::One { id: gone.bidder });
+                said.pays_out(q.mine(&mine.me, &round.pay_asset)?, gone.deposit.low(), To::Account { owner: gone.bidder });
             }
             said.want(mine.me, round.pay_asset, deposit.low());
             round.bids.push(Sealed { bidder, deposit, quantity: 0, commit_hash, max_price_num: 0 });
@@ -149,9 +149,9 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let mut left = round.supply;
             for share in &shares {
                 left = left.checked_sub(share.filled_qty).ok_or(MALFORMED)?;
-                said.pays_out(lot, share.filled_qty as u128, Goes::One { id: share.bidder_id });
+                said.pays_out(lot, share.filled_qty as u128, To::Account { owner: share.bidder_id });
             }
-            said.pays_out(lot, left as u128, Goes::One { id: round.seller });
+            said.pays_out(lot, left as u128, To::Account { owner: round.seller });
             if !shares.is_empty() {
                 let paid = q.mine(&mine.me, &round.pay_asset)?;
                 let mut proceeds: u128 = 0;
@@ -159,9 +159,9 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                     let bid = round.bids.iter().find(|b| b.bidder == share.bidder_id).ok_or(MALFORMED)?;
                     let lost = forfeited(bid.quantity, share.refund, round.forfeit.low());
                     proceeds = proceeds.checked_add(share.cost).and_then(|n| n.checked_add(lost)).ok_or(MALFORMED)?;
-                    said.pays_out(paid, share.refund - lost, Goes::One { id: share.bidder_id });
+                    said.pays_out(paid, share.refund - lost, To::Account { owner: share.bidder_id });
                 }
-                said.pays_out(paid, proceeds, Goes::One { id: round.seller });
+                said.pays_out(paid, proceeds, To::Account { owner: round.seller });
             }
             round.bids.clear();
             round.cleared = true;

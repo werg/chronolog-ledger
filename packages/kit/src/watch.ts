@@ -56,24 +56,24 @@ export const leastWait = (t: WatchTerms): bigint => t.includeMs + 2n * (t.askMs 
 export const newWatch = (program: Uint8Array, terms: WatchTerms, start: Omit<Tip, 'post'>): Asking =>
   newContract(program, WatchOpening.encode({ terms, start: { ...start, post: new Uint8Array(32) } }))
 const ask = (on: Contract, wish: Of<typeof WatchWish>, more: Partial<Asking> = {}): Asking => ({ ...on, input: WatchWish.encode(wish), ...more })
-const putUp = (on: Contract, w: WatchBook, by: Party, amount: bigint) => amount ? [{ from: { owner: accountOf(by), resourceId: w.terms.asset }, amount, to: on.at, by }] : []
+const putUp = (on: Contract, w: WatchBook, by: Party, amount: bigint) => amount ? [{ from: { owner: by, resourceId: w.terms.asset }, amount, to: on.at }] : []
 /** Where it pays out what was put up: to these, and what is lost to nobody. */
 const settling = (on: Contract, w: WatchBook, who: readonly Uint8Array[]): Partial<Asking> => w.terms.bond + w.terms.fee === 0n ? {}
-  : { rows: [{ owner: on.at, resourceId: w.terms.asset }, { supply: w.terms.asset }], pays: who.map(to => ({ of: w.terms.asset, to })) }
+  : { from: [{ owner: on.at, resourceId: w.terms.asset }, { supply: w.terms.asset }], pays: who.map(to => ({ of: w.terms.asset, to })) }
 
 /** Post a state that its source vouched for via Chronolog `shown`. `claim` comes from the ledger's history (`History.claim`); `after`: the name of a post it goes on from that hasn't stood yet. */
 export function post(on: Contract, w: WatchBook, p: { readonly name: Uint8Array; readonly claim: Claim; readonly by: Party; readonly after?: Uint8Array; readonly shown?: ShownPart }): IntentPlan {
   const { claim, after = null } = p, { bond } = w.terms
   return {
     asks: [ask(on, { kind: 'post', name: p.name, after, claim, poster: accountOf(p.by) })],
-    takes: putUp(on, w, p.by, 2n * bond), signers: p.by instanceof Uint8Array ? [p.by] : [],
+    gives: putUp(on, w, p.by, 2n * bond), signers: p.by instanceof Uint8Array ? [p.by] : [],
     ...(p.shown ? { shown: [p.shown] } : {}),
   }
 }
 /** Ask about a post. `gate`: who speaks for that, where there is one. */
 export function askAbout(on: Contract, w: WatchBook, q: { readonly name: Uint8Array; readonly question: Uint8Array; readonly wants: Asks; readonly by: Party; readonly gate?: Speaking }): IntentPlan {
   return { asks: [ask(on, { kind: 'ask', name: q.name, asker: accountOf(q.by), wants: q.wants, question: q.question }, { signers: q.gate?.signers ?? [], after: q.gate?.accounts ?? [] })],
-    takes: putUp(on, w, q.by, 2n * w.terms.fee), signers: q.by instanceof Uint8Array ? [q.by] : [] }
+    gives: putUp(on, w, q.by, 2n * w.terms.fee), signers: q.by instanceof Uint8Array ? [q.by] : [] }
 }
 interface Of2 { readonly name: Uint8Array; readonly post: Posted; readonly question: Uint8Array; readonly asked: Asked }
 /** Answer with what the history shows (`showStep`, `showData`, `showRefused`), or null where all steps were shown before. Anybody may; the fee is the poster's. */

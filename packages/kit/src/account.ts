@@ -1,6 +1,6 @@
-import { codec, compareBytes, concatBytes, dealPlan, DealPlan, equalBytes, fromHex, Gives, Own, ownHash, planId, RowWant, statementType, toHex, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
+import { codec, compareBytes, concatBytes, dealPlan, DealPlan, equalBytes, fromHex, Give, Own, ownHash, planId, Want, statementType, toHex, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
 import type { Sum } from './accounts.js'
-import { newContract, signStatement, type Asking, type IntentPlan, type LedgerId, type Moves, type Party, type Signable, type Signer, type Taking, type Contract } from './intent.js'
+import { newContract, signStatement, type Asking, type IntentPlan, type LedgerId, type Moves, type Party, type Signable, type Signer, type Giving, type Contract } from './intent.js'
 
 /**
  * An account about which several decide, or one person's with several devices (`crates/contracts/account`). Its members do anything in its name. They give others
@@ -54,8 +54,8 @@ const Note = record({ key: raw, value: nullable(raw) })
 export const AccountOpening = record({ rules: AccountRules, rights: list(NewRight), notes: list(Note) })
 export type AccountOpening = Of<typeof AccountOpening>
 export const AccountWish = choice({
-  act: { gives: list(Gives), wants: list(RowWant), rights: list(NewRight), revokes: list(id), notes: list(Note), word: nullable(id) },
-  take: { asset: id, right: id, uses: amount, gives: list(Gives) },
+  act: { gives: list(Give), wants: list(Want), rights: list(NewRight), revokes: list(id), notes: list(Note), word: nullable(id) },
+  take: { asset: id, right: id, uses: amount, gives: list(Give) },
   pass: { source: id, right: NewRight },
   end: { above: id, right: id },
   join: { members: list(Member) },
@@ -97,7 +97,7 @@ export interface Speaking {
   readonly keys?: readonly (Sum & { readonly holder: Uint8Array })[]
 }
 const speak = (it: Contract, by: Speaking, input: Asking['input']): Asking => ({ ...it, input, signers: by.signers ?? [], after: by.accounts ?? [],
-  shows: (by.keys ?? []).map((k): Taking => ({ from: { owner: k.holder, resourceId: k.resourceId }, amount: 1n, to: k.holder, by: k.holder })) })
+  shows: (by.keys ?? []).map((k): Giving => ({ from: { owner: k.holder, resourceId: k.resourceId }, amount: 1n, to: k.holder })) })
 export interface Decided {
   /** The members agree to the plan one after the other, and what they said lies in the account under this id (`openPlan`). */
   readonly word?: Uint8Array
@@ -189,5 +189,5 @@ export function escrow(program: Uint8Array, from: Party, d: EscrowDeal): IntentP
   const R = ESCROW_RIGHTS, of = d.resourceId, until = { untilMs: d.deadlineMs }, back = { to: d.buyer }, on = { to: d.seller }
   const at = newAccount(program, rules(group(2, d.buyer, d.seller)), { ...d.document && { notes: { document: d.document } }, rights: [right(R.release, of, d.buyer, { ...on, ...until }),
     ...d.arbiter ? [right(R.award, of, d.arbiter, { ...on, ...until })] : [], right(R.refund, of, d.seller, back), right(R.expire, of, null, { ...back, fromMs: d.deadlineMs })] })
-  return { asks: [at], takes: [{ from: { owner: d.buyer, resourceId: of }, amount: d.amount, to: at, by: from }] }
+  return { asks: [at], gives: [{ from: { owner: from, resourceId: of }, amount: d.amount, to: at }] }
 }

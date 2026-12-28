@@ -35,8 +35,8 @@ pub fn prefixed(name: &str, payload: &[u8]) -> Id {
 }
 /// The hash of a rules' part with nothing in it, which no entry writes out (`BookInput::told`).
 pub const NOTHING_TOLD: Id = [
-    0xe4, 0x55, 0xf6, 0x75, 0x87, 0x5a, 0xde, 0x9b, 0x72, 0xad, 0x31, 0x4e, 0x64, 0xb8, 0x19, 0xb6,
-    0x74, 0x1e, 0x92, 0xf0, 0x4e, 0x87, 0x9f, 0x52, 0xe8, 0xb1, 0xcd, 0x97, 0x28, 0xa8, 0x6e, 0x37,
+    0x2a, 0x22, 0x04, 0xa2, 0x30, 0x39, 0xc8, 0xb2, 0xb1, 0x0a, 0xbb, 0x93, 0xc5, 0x1f, 0xe7, 0x67,
+    0x5b, 0xb8, 0x15, 0xac, 0xd8, 0xe3, 0x7b, 0xbb, 0xc7, 0x13, 0x91, 0xca, 0x65, 0xb2, 0x62, 0xee,
 ];
 /// Transaction id (Spec 03 §2.1): `SHA-256("chronolog-ledger/tx/v3" || SHA-256(CBOR(deal)) || own_hash)`.
 pub fn tx_id(deal_cbor: &[u8], own_hash: &Id) -> Id {
@@ -58,15 +58,7 @@ record! {
 pub fn account_id(first: &First) -> Id {
     prefixed("chronolog-ledger/account", &encode(first))
 }
-/// The row that take `index` of a transition lays.
-pub fn row_id(tx: &Id, index: u32) -> Id {
-    Preimage::new("chronolog-ledger/row/v1").raw(tx).index(index).hash()
-}
-/// Lane `lane` of the row that take `index` of a transition lays (`lanes = Some(k)`).
-pub fn lane_row_id(tx: &Id, index: u32, lane: u32) -> Id {
-    Preimage::new("chronolog-ledger/lane-row/v1").raw(tx).index(index).index(lane).hash()
-}
-/// What a unit of a collection is called in rows: an asset of which there is one.
+/// What a unit of a collection is called in accounts: an asset of which there is one.
 pub fn unit_id(collection: &Id, unit: &Id) -> Id {
     marked(prefixed("chronolog-ledger/unit/v1", &[*collection, *unit].concat()), can_freeze(collection))
 }

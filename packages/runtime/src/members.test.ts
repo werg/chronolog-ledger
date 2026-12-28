@@ -75,7 +75,7 @@ describe('a ledger that its members settle', () => {
     await net.exchange()
     expect(await net.run(5_000, () => all.every(r => ids.every(id => r.status(id) === 'accepted') && r.lasts(other)))).toBe(true)
     // 40 more for the payer, dated before both, would let the first one through and leave too little for the second
-    for (const r of all) expect([r.outcome(much), r.outcome(some), r.lasts(much), r.lasts(some)]).toEqual(['row:too_little', 'accepted', false, false])
+    for (const r of all) expect([r.outcome(much), r.outcome(some), r.lasts(much), r.lasts(some)]).toEqual(['deal:too_little', 'accepted', false, false])
     expect(await net.run(70_000, () => all.every(r => r.lasts(some)))).toBe(true)
     expect(await balances(all[0]!)).toEqual([40n, 170n, 90n, 100n, 100n])
   }, 240_000)

@@ -3,7 +3,7 @@ import ChronologLedger.Rules
 /-!
 # Assets: what is known of each, and how much of it there is (`supply.rs`)
 
-What there isn't yet of an asset is a row too: that of the asset itself. A take from it makes some, a take to it destroys
+What there isn't yet of an asset is a lot too: that of the asset itself. A give from it makes some, a give to it destroys
 some, and nothing else changes how much there is. A unit of a collection is an asset by itself, of which there is one, and it
 is made once.
 -/
@@ -39,13 +39,13 @@ def checkSupply (defs : Definitions) (x : SupplyOf) : Result ResourceDescriptor 
   | none => .error "supply:unknown_resource"
   | some d => require (x.unit.isSome = !d.fungible) "supply:wrong_kind" >>= fun _ => .ok d
 
-/-- The row that a take makes something from: all that isn't there yet. Whether there may be as much, `settleSupply` says. -/
-def unmade (l : Ledgered) (x : SupplyOf) : Result Rows.Row := do
+/-- The lot that a give makes something from: all that isn't there yet. Whether there may be as much, `settleSupply` says. -/
+def unmade (l : Ledgered) (x : SupplyOf) : Result Strike.Lot := do
   let _ ← checkSupply l.definitions x
   let n := match x.unit with
     | some u => if l.made x.resourceId u then 0 else 1
     | none => maxCirculating - 1 - (l.current x.resourceId).circulating
-  .ok (Rows.plain (placeOf (assetPrincipal x.resourceId)) (assetOf x.what) n)
+  .ok ⟨placeOf (assetPrincipal x.resourceId), assetOf x.what, n⟩
 /-- More of an asset is its issuer's to make: `by_` is the asset, for whom its issuer speaks. Of a fixed one there is only what the transition that
     defines it makes. -/
 def mayMint (l : Ledgered) (speaks : PrincipalId → Bool) (x : SupplyOf) (by_ : PrincipalId) : Result Unit :=
@@ -55,70 +55,40 @@ def mayMint (l : Ledgered) (speaks : PrincipalId → Bool) (x : SupplyOf) (by_ :
     require (d.mintedBy = .issuer ∨ x.resourceId ∈ l.brought.map (·.resourceId)) "supply:fixed"
     require (by_ = assetPrincipal x.resourceId ∧ speaks d.issuerPrincipalId = true) "supply:not_allowed"
 
-/-! ## Takes with everybody they name -/
+/-! ## What gives make and destroy -/
 
-/-- Where a take goes, once the contracts that begin with the transition have their names. -/
-inductive Dest where
-  | one (p : PrincipalId)
-  | supply (x : SupplyOf)
-  deriving DecidableEq
 /-- Whose it is then. What went back to a supply is nobody's any more. -/
-def Dest.owner : Dest → PrincipalId
-  | .one p => p
+def To.owner : To → PrincipalId
+  | .account p => p
   | .supply x => assetPrincipal x.resourceId
-
-structure Go where
-  row : Nat
-  amount : U256
-  by_ : PrincipalId
-  to_ : Dest
-  laid : Option Laying
-  owed : Bool
-  /-- What it makes some of. -/
-  mints : Option SupplyOf
-  /-- The number of the row that it lays. -/
-  place : Nat
-
-/-- What it makes or destroys some of. It never does both. -/
-def Go.supply (t : Go) : Option SupplyOf := t.mints.or (match t.to_ with | .supply x => some x | .one _ => none)
-
-/-- What a take from this source makes some of. -/
-def mintsOf (sources : List RowSource) (row : Nat) : Option SupplyOf := sources[row]?.bind (·.supply?)
-/-- Take `i` of the signers. -/
-def RowTake.go (sources : List RowSource) (t : RowTake × Nat) : Go where
-  row := t.1.row
-  amount := t.1.amount
-  by_ := t.1.by_
-  to_ := match t.1.to_ with | .one p => .one p | .supply x => .supply x
-  laid := t.1.laid
-  owed := t.1.owed
-  mints := mintsOf sources t.1.row
-  place := t.2
-def Deal.gos (d : Deal) : List Go := d.takes.zipIdx.map (RowTake.go d.sources)
+/-- What a give from this source makes some of. -/
+def mintsOf (sources : List Source) (from_ : Nat) : Option SupplyOf := sources[from_]?.bind (·.supply?)
 
 /-! ## What a deal leaves of each supply -/
 
-/-- How much of an asset takes make, in units if it is a collection, and how much they destroy. -/
-def madeOf (r : ResourceId) (ts : List Go) : Nat :=
-  (ts.map fun t => if t.mints.any (·.resourceId = r) then t.amount.val else 0).sum
-def destroyedOf (r : ResourceId) (ts : List Go) : Nat :=
-  (ts.map fun t => match t.to_ with | .supply x => if x.resourceId = r then t.amount.val else 0 | .one _ => 0).sum
+/-- How much of an asset gives make, in units if it is a collection, and how much they destroy. -/
+def madeOf (r : ResourceId) (sources : List Source) (gs : List Give) : Nat :=
+  (gs.map fun g => if (mintsOf sources g.from_).any (·.resourceId = r) then g.amount.val else 0).sum
+def destroyedOf (r : ResourceId) (gs : List Give) : Nat :=
+  (gs.map fun g => match g.to_ with | .supply x => if x.resourceId = r then g.amount.val else 0 | .account _ => 0).sum
 
 /-- The assets whose supply is new afterwards: those defined here, and all that some is made or destroyed of. -/
-def changedSupplies (l : Ledgered) (ts : List Go) : List ResourceId :=
-  (l.brought.map (·.resourceId) ++ ts.filterMap (·.supply.map (·.resourceId))).eraseDups
+def changedSupplies (l : Ledgered) (sources : List Source) (gs : List Give) : List ResourceId :=
+  (l.brought.map (·.resourceId) ++ gs.filterMap (fun g => ((mintsOf sources g.from_).or g.to_.supply?).map (·.resourceId))).eraseDups
 
-def settleSupply (l : Ledgered) (ts : List Go) (r : ResourceId) : Result SupplyRecord := do
+def settleSupply (l : Ledgered) (sources : List Source) (gs : List Give) (r : ResourceId) : Result SupplyRecord := do
   let s := l.current r
-  let totalMinted := s.totalMinted + madeOf r ts
-  let totalBurned := s.totalBurned + destroyedOf r ts
+  let totalMinted := s.totalMinted + madeOf r sources gs
+  let totalBurned := s.totalBurned + destroyedOf r gs
   let circulating := totalMinted - totalBurned
   require (totalMinted < 2^256 ∧ totalBurned < 2^256 ∧ circulating < maxCirculating ∧ ∀ d ∈ l.definitions r, ∀ m ∈ d.maxSupply, circulating ≤ m.val)
     "supply:too_large"
   .ok { resourceId := r, totalMinted, totalBurned, circulating }
-def settleSupplies (l : Ledgered) (ts : List Go) : Result (List SupplyRecord) := collect (settleSupply l ts) (changedSupplies l ts)
+def settleSupplies (l : Ledgered) (sources : List Source) (gs : List Give) : Result (List SupplyRecord) :=
+  collect (settleSupply l sources gs) (changedSupplies l sources gs)
 
-/-- The units that takes make. -/
-def madeUnits (ts : List Go) : List (ResourceId × Digest32) := ts.filterMap fun t => t.mints.bind fun x => x.unit.map (x.resourceId, ·)
+/-- The units that gives make. -/
+def madeUnits (sources : List Source) (gs : List Give) : List (ResourceId × Digest32) :=
+  gs.filterMap fun g => (mintsOf sources g.from_).bind fun x => x.unit.map (x.resourceId, ·)
 
 end ChronologLedger

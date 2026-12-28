@@ -23,10 +23,10 @@ export const VESTING_KEY = utf8('vesting')
 /** Lock `total` of `from`'s on these terms. */
 export function vest(program: Uint8Array, from: Party, terms: VestingTerms): IntentPlan {
   const at: Asking = newContract(program, VestingOpening.encode({ terms }))
-  return { asks: [at], takes: [{ from: { owner: accountOf(from), resourceId: terms.resourceId }, amount: terms.total, to: at, by: from }] }
+  return { asks: [at], gives: [{ from: { owner: from, resourceId: terms.resourceId }, amount: terms.total, to: at }] }
 }
 const asked = (it: Contract, t: VestingTerms, wish: Of<typeof VestingWish>, to: Uint8Array, by: Speaking): IntentPlan => ({ asks: [{ ...it, input: VestingWish.encode(wish),
-  rows: [{ owner: it.at, resourceId: t.resourceId }], pays: [{ of: t.resourceId, to }], signers: by.signers ?? [], after: by.accounts ?? [] }] })
+  from: [{ owner: it.at, resourceId: t.resourceId }], pays: [{ of: t.resourceId, to }], signers: by.signers ?? [], after: by.accounts ?? [] }] })
 /**
  * Pay out all that has vested. Anybody may ask for it, `who`, and only the beneficiary gets it. `more`: what lies there beside what was locked, which is theirs
  * at once.

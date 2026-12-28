@@ -114,14 +114,14 @@ export const newVault = (program: Uint8Array, t: { readonly peer: Peer; readonly
   newContract(program, VaultOpening.encode(t))
 const vaultAsk = (it: Contract, v: VaultBook, wish: Of<typeof VaultWish>, more: Partial<Asking> = {}): Asking =>
   ({ ...it, input: VaultWish.encode(wish), reads: seeing(v.peer), ...more })
-const paying = (it: Contract, v: VaultBook, to: Uint8Array): Partial<Asking> => ({ rows: [{ owner: it.at, resourceId: v.asset }], pays: [{ of: v.asset, to }] })
+const paying = (it: Contract, v: VaultBook, to: Uint8Array): Partial<Asking> => ({ from: [{ owner: it.at, resourceId: v.asset }], pays: [{ of: v.asset, to }] })
 /** Once, on the word of its founder: the claims it answers for. */
 export const answerFor = (it: Contract, v: VaultBook, claims: Claims, by: Speaking): IntentPlan => ({ asks: [vaultAsk(it, v, { kind: 'answer', claims }, { signers: by.signers ?? [], after: by.accounts ?? [] })] })
 /** Pay into it, for `to` over there. `name`: 32 random bytes not used before (`randomBridgeName`). Should it never arrive, `back` has it again, by default whoever paid. */
 export function deposit(it: Contract, v: VaultBook, d: { readonly name?: Uint8Array; readonly from: Party; readonly to: Uint8Array; readonly amount: bigint; readonly back?: Uint8Array }): IntentPlan {
   const name = d.name ?? randomBridgeName()
-  const ask = vaultAsk(it, v, { kind: 'deposit', name, payee: d.to, amount: d.amount, refund: d.back ?? accountOf(d.from) }, { rows: [{ owner: it.at, resourceId: v.asset }] })
-  return { asks: [ask], takes: [{ from: { owner: accountOf(d.from), resourceId: v.asset }, amount: d.amount, to: it.at, by: d.from }] }
+  const ask = vaultAsk(it, v, { kind: 'deposit', name, payee: d.to, amount: d.amount, refund: d.back ?? accountOf(d.from) }, { from: [{ owner: it.at, resourceId: v.asset }] })
+  return { asks: [ask], gives: [{ from: { owner: d.from, resourceId: v.asset }, amount: d.amount, to: it.at }] }
 }
 /** Pay what somebody left with over there (`exitRowPath`), to whom it names. */
 export const payExit = (it: Contract, v: VaultBook, name: Uint8Array, to: Uint8Array, shown?: ShownPart): IntentPlan =>
@@ -149,16 +149,16 @@ export const claimAsset = (ledger: LedgerId, issuer: Uint8Array, t: { readonly n
 /** Begin with a claim that `by` defines in the same plan and has no more power over. */
 export function beginClaims(program: Uint8Array, claim: Asset, t: { readonly peer: Peer; readonly vault: Uint8Array }, by: Party): IntentPlan {
   const limit = claim.definition.maxSupply!, at: Asking = newContract(program, ClaimsOpening.encode({ ...t, asset: claim.resourceId, limit }))
-  return { asks: [at], definitions: [claim.definition], takes: [{ from: { supply: claim.resourceId }, amount: limit, to: at, by }] }
+  return { asks: [at], definitions: [claim.definition], gives: [{ from: { supply: claim.resourceId, by }, amount: limit, to: at }] }
 }
 const claimsAsk = (it: Contract, b: ClaimsBook, wish: Of<typeof ClaimsWish>, more: Partial<Asking> = {}): Asking => ({ ...it, input: ClaimsWish.encode(wish), reads: seeing(b.peer), ...more })
 /** Let deposit `name` in (`depositRowPath`), for whom it names. */
 export const enterClaims = (it: Contract, b: ClaimsBook, name: Uint8Array, to: Uint8Array, shown?: ShownPart): IntentPlan =>
-  withShown(claimsAsk(it, b, { kind: 'enter', name }, { rows: [{ owner: it.at, resourceId: b.asset }], pays: [{ of: b.asset, to }] }), shown)
+  withShown(claimsAsk(it, b, { kind: 'enter', name }, { from: [{ owner: it.at, resourceId: b.asset }], pays: [{ of: b.asset, to }] }), shown)
 /** Give claims back, for `to` to be paid at home: somebody there, or an account that was opened there for this and can be sold meanwhile. */
 export function leaveClaims(it: Contract, b: ClaimsBook, e: { readonly name?: Uint8Array; readonly from: Party; readonly to: Uint8Array; readonly amount: bigint }): IntentPlan {
   const name = e.name ?? randomBridgeName()
-  return { asks: [claimsAsk(it, b, { kind: 'leave', name, payee: e.to, amount: e.amount })], takes: [{ from: { owner: accountOf(e.from), resourceId: b.asset }, amount: e.amount, to: it.at, by: e.from }] }
+  return { asks: [claimsAsk(it, b, { kind: 'leave', name, payee: e.to, amount: e.amount })], gives: [{ from: { owner: e.from, resourceId: b.asset }, amount: e.amount, to: it.at }] }
 }
 
 /** The vault has paid what somebody left with (`paidRowPath`), so its row goes. Anybody can do that. The mark at home stays, so its name is used up. */

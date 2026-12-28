@@ -223,7 +223,7 @@ describe('agent treasury contract (Spec 22)', () => {
     // Valid verifier statement lets worker claim bounty without verifier co-signing the tx
     const verdict1 = signSubtaskVerdict(l.ref, treasury.at, task1, artifact1, verifier)
     // The worker's pay goes to them on anybody's word, and is no price of anything
-    expect(asAPrice(l, settleSubtask(treasury, usd.resourceId, { number: task1, worker: W, artifactHash: artifact1 }, { verdict: verdict1, submitter: stranger.principalId }), worker, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+    expect(asAPrice(l, settleSubtask(treasury, usd.resourceId, { number: task1, worker: W, artifactHash: artifact1 }, { verdict: verdict1, submitter: stranger.principalId }), worker, usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
     l.apply(settleSubtask(
       treasury,
       usd.resourceId,

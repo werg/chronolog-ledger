@@ -3,10 +3,10 @@ import ChronologLedger.Order
 import ChronologLedger.Topics
 
 /-!
-# Rows and accounts (`rows.rs`, `accounts.rs`; Spec 17 §2)
+# Accounts (`accounts.rs`, `gives.rs`; Spec 03 §2.1)
 
-All value lies in rows. What somebody has free of an asset is one, their account; what was laid under terms is one by itself;
-and what there isn't yet of an asset is one of the asset's own. A transition changes them by takes alone, all of them or none.
+All value lies in accounts: what somebody has of each asset. What there isn't yet of an asset is a lot of the asset's own. A
+transition changes them by gives alone, all of them or none, as `Strike.lean` has it.
 -/
 
 namespace ChronologLedger
@@ -22,138 +22,71 @@ def setBalance (a : Accounts) (k : AccountKey) (n : Nat) : Accounts :=
 
 /-! ## Stage 1: shapes -/
 
-def maxRows : Nat := 32
+def maxFrom : Nat := 32
 def maxWants : Nat := 16
-/-- That a take goes somewhere: what goes back to a supply lies under no terms and does not come from one. -/
-def goesWell (t : RowTake) (from_ : Option SupplyOf) : Prop := match t.to_ with
-  | .one _ => True
-  | .supply _ => t.laid = none ∧ from_ = none ∧ t.owed = false
-def standingShape (st : Rows.Standing) : Prop :=
-  minStandingPeriodMs ≤ st.periodMs ∧ 0 < st.perPeriod ∧ st.perPeriod < 2^128
-instance (st : Rows.Standing) : Decidable (standingShape st) := by unfold standingShape; infer_instance
-def lanesShape (lanes : Option Nat) : Prop := ∀ k ∈ lanes, minLanes ≤ k ∧ k ≤ maxLanes
-instance (lanes : Option Nat) : Decidable (lanesShape lanes) := by unfold lanesShape; infer_instance
-def takeShape (d : Deal) (t : RowTake) : Prop :=
-  0 < t.amount.val ∧ t.amount.val < 2^128 ∧ t.row < d.sources.length ∧ goesWell t (mintsOf d.sources t.row) ∧
-  ∀ l ∈ t.laid, lanesShape l.lanes ∧ (l.lanes = none ∨ l.standing = none) ∧ ∀ st ∈ l.standing, standingShape st
-instance (t from_) : Decidable (goesWell t from_) := by unfold goesWell; split <;> infer_instance
-instance (d : Deal) (t : RowTake) : Decidable (takeShape d t) := by unfold takeShape; infer_instance
-def wantShape (w : RowWant) : Prop := 0 < w.amount.val ∧ w.amount.val < 2^128
-instance (w : RowWant) : Decidable (wantShape w) := by unfold wantShape; infer_instance
-/-- Every source once, and every take and want of something that there can be. -/
-def checkRowShapes (d : Deal) : Result Unit :=
-  require (d.sources.Nodup ∧ (∀ t ∈ d.takes, takeShape d t) ∧ ∀ w ∈ d.wants, wantShape w) "row:malformed"
+/-- Something, and no more than there can be of anything. -/
+def amountShape (n : U256) : Prop := 0 < n.val ∧ n.val < 2^128
+instance (n : U256) : Decidable (amountShape n) := by unfold amountShape; infer_instance
+/-- What goes back to a supply does not come from one, and is nobody's due. -/
+def giveShape (sources : List Source) (g : Give) : Prop :=
+  g.from_ < sources.length ∧ amountShape g.amount ∧ (g.to_.supply?.isSome = true → mintsOf sources g.from_ = none ∧ g.owed = false)
+instance (sources : List Source) (g : Give) : Decidable (giveShape sources g) := by unfold giveShape; infer_instance
+/-- Every source once, and every give and want of something. -/
+def checkDealShapes (d : Deal) : Result Unit :=
+  require (d.sources.Nodup ∧ (∀ g ∈ d.gives, giveShape d.sources g) ∧ ∀ w ∈ d.wants, amountShape w.amount) "deal:malformed"
 
-/-! ## Stage 3: the rows it takes from -/
+/-! ## Stage 3: what lies where the deal gives from -/
 
-abbrev LaidRows := List (Digest32 × Rows.Row)
-def loadRow (l : Ledgered) (a : Accounts) (laid : LaidRows) : RowSource → Result Rows.Row
-  | .balance k => .ok (Rows.plain (placeOf k.1) (assetOf k.2) (balanceOf a k))
-  | .row id => match laid.lookup id with
-    | some r => .ok r
-    | none => .error "row:absent"
+def loadSource (l : Ledgered) (a : Accounts) : Source → Result Strike.Lot
+  | .account k => .ok ⟨placeOf k.1, assetOf k.2, balanceOf a k⟩
   | .supply x => unmade l x
 /-- What goes back to a supply is of that supply. -/
-def checkReturn (defs : Definitions) (rows : Rows.State) (t : Go) : Result Unit := match t.to_ with
-  | .one _ => .ok ()
-  | .supply x => checkSupply defs x >>= fun _ => require (∀ r ∈ rows[t.row]?, r.what = assetOf x.what) "supply:wrong_asset"
-def loadRows (l : Ledgered) (sources : List RowSource) (a : Accounts) (laid : LaidRows) (ts : List Go) : Result Rows.State := do
-  let rows ← collect (loadRow l a laid) sources
-  each (checkReturn l.definitions rows) ts
-  .ok rows
+def checkGone (defs : Definitions) (lots : Strike.State) (g : Give) : Result Unit := match g.to_ with
+  | .account _ => .ok ()
+  | .supply x => checkSupply defs x >>= fun _ => require (∀ q ∈ lots[g.from_]?, q.what = assetOf x.what) "supply:wrong_asset"
+/-- What lies where the deal gives from, with what the signers destroy checked against it. -/
+def loadSources (l : Ledgered) (sources : List Source) (a : Accounts) (gives : List Give) : Result Strike.State := do
+  let lots ← collect (loadSource l a) sources
+  each (checkGone l.definitions lots) gives
+  .ok lots
 
-/-! ## Stage 4: the deal -/
+/-! ## Stage 5: the deal -/
 
-/-- A take as the laws have it. -/
-def Go.law (t : Go) : Rows.Take := {
-  who := placeOf t.by_, row := t.row, n := t.amount.val, to := placeOf t.to_.owner, owed := t.owed
-  as_ := t.laid.map fun l => { l.terms with owner := 0, what := 0, n := 0, form := l.form, standing := l.standing, split := l.lanes.isSome } }
-/-- Whether every standing-order row's non-owner draw in this deal respects `nextMs` and `perPeriod`. -/
-def standingsOk (nowMs : Nat) (rows : Rows.State) (ts : List Rows.Take) : Bool :=
-  let today := nowMs / 86400000
-  rows.zipIdx.all fun (r, i) => Rows.standingOk nowMs r (Rows.all (Rows.used1 today r i) ts)
-/-- The first reason why a deal isn't one, if it is none: a take that its row doesn't allow or that is more than what is left
-    there; else somebody gets too little. -/
-def whyNot (nowMs : Nat) (rows : Rows.State) : List Nat → List Nat → List Rows.Take → String
-  | _, _, [] => "row:underpaid"
-  | left, used, t :: ts =>
-    match rows[t.row]?, left[t.row]?, used[t.row]? with
-    | some r, some n, some u =>
-      let today := nowMs / 86400000
-      if Rows.may today r t = false then "row:not_allowed"
-      else if !Rows.own today r t.who && t.to ≠ r.owner && !Rows.standingOk nowMs r (u + t.n) then "row:not_allowed"
-      else if n < t.n then "row:too_little"
-      else
-        let u' := if !Rows.own today r t.who && t.to ≠ r.owner then u + t.n else u
-        whyNot nowMs rows (left.set t.row (n - t.n)) (used.set t.row u') ts
-    | _, _, _ => "row:malformed"
-/-- All takes are carried out, or none. That everybody in whose name something is taken said so, stage 3 has looked at
-    (`checkTake`) and what the accounts answered (`hearTake`). Gives the rows there were, with what is left in each, and then those that the takes leave. -/
-def deal (effectiveTimeMs : Nat) (rows : Rows.State) (wants : List RowWant) (ts : List Go) : Result Rows.State :=
-  let today := effectiveTimeMs / 86400000
-  let lawTs := ts.map (·.law)
-  let wants := wants.map fun w => (placeOf w.to_, assetOf w.of_, w.form, w.amount.val)
-  if standingsOk effectiveTimeMs rows lawTs then
-    match Rows.okB today rows (ts.map (placeOf ·.by_)) wants lawTs with
-    | some after => .ok after
-    | none => .error (whyNot effectiveTimeMs rows (rows.map (·.n)) (List.replicate rows.length 0) lawTs)
-  else .error (whyNot effectiveTimeMs rows (rows.map (·.n)) (List.replicate rows.length 0) lawTs)
-/-- **What the kernel lets through is what the laws speak of**, on the day of its time and with those in whose names it takes as
-    the ones who speak. -/
-theorem deal_is_ok {ms rows ws ts after} (h : deal ms rows ws ts = .ok after) :
-    ∃ wants, Rows.Ok (ms / 86400000) rows (ts.map (placeOf ·.by_)) wants (ts.map (·.law)) after := by
+/-- A give as the laws have it. -/
+def Give.law (g : Give) : Strike.Give := { from_ := g.from_, to := placeOf g.to_.owner, n := g.amount.val, owed := g.owed }
+def Want.law (w : Want) : Strike.Place × Strike.Asset × Nat := (placeOf w.to_, assetOf w.of_, w.amount.val)
+/-- All gives are carried out, or none, and everybody gets what was wanted for them. Gives the lots there were, with what is left in each, and then those that the
+    gives leave. That whoever gives has said so, stage 3 has looked at (`checkGiver`) and what the accounts answered (`hearGive`): here they are all who have lots. -/
+def deal (lots : Strike.State) (wants : List Want) (gives : List Give) : Result Strike.State :=
+  match Strike.okB lots (lots.map (·.owner)) (wants.map Want.law) (gives.map Give.law) with
+  | some after => .ok after
+  | none => .error (if (Strike.moves lots (gives.map Give.law)).isNone then "deal:too_little" else "deal:underpaid")
+/-- **What the kernel lets through is what the laws speak of.** -/
+theorem deal_is_ok {lots ws gs after} (h : deal lots ws gs = .ok after) :
+    ∃ wants, Strike.Ok lots (lots.map (·.owner)) wants (gs.map Give.law) after := by
   unfold deal at h
-  simp only at h
   split at h
-  · split at h
-    · rename_i s e; cases h; exact Rows.okB_is_ok e
-    · cases h
+  · rename_i s e; cases h; exact Strike.okB_is_ok e
   · cases h
-/-- Expand one take's laid row into either a single row at `rowId` or `k` lane rows at `laneRowId`. -/
-def expandLaid (tx : Digest32) (t : Go) (r : Rows.Row) : LaidRows :=
-  match t.laid with
-  | none => []
-  | some l => match l.lanes with
-    | none => [(rowId tx t.place, r)]
-    | some k =>
-      if k = 0 then [(rowId tx t.place, r)]
-      else (Rows.splitLaneAmounts r.n l.terms.per k).map fun (lane, amt) =>
-        (laneRowId tx t.place lane, { r with n := amt })
-/-- All candidate row IDs a take `t` can produce when laid. -/
-def laidIds (tx : Digest32) (t : Go) : List Digest32 :=
-  match t.laid with
-  | none => []
-  | some l => match l.lanes with
-    | none => [rowId tx t.place]
-    | some k => if k = 0 then [rowId tx t.place] else (List.range k).map (laneRowId tx t.place)
-/-- The rows that lie there afterwards. One with nothing left in it is gone; where others drew at `nowMs`, a standing order has used up its period. -/
-def settleRows (nowMs : Nat) (laid : LaidRows) (sources : List RowSource) (ts : List Go) (tx : Digest32) (after : Rows.State) : LaidRows :=
-  let today := nowMs / 86400000
-  let lawTs := ts.map (·.law)
-  let old := (sources.zip after).zipIdx.filterMap fun ((s, r), i) => match s with
-    | .row id => some (id, Rows.advanceStanding nowMs r (Rows.all (Rows.used1 today r i) lawTs))
-    | _ => none
-  let new := (ts.zip (after.drop sources.length)).flatMap fun (t, r) => expandLaid tx t r
-  (old ++ new).filter (0 < ·.2.n) ++ laid.filter fun x => x.1 ∉ old.map Prod.fst
 
-/-- What a take takes out of an account. -/
-def Go.drawn (sources : List RowSource) (t : Go) : List (AccountKey × Nat) := match sources[t.row]? with
-  | some (.balance k) => [(k, t.amount.val)]
+/-- What a give takes out of an account. -/
+def Give.drawn (sources : List Source) (g : Give) : List (AccountKey × Nat) := match sources[g.from_]? with
+  | some (.account k) => [(k, g.amount.val)]
   | _ => []
-/-- What it pays into one: whatever nothing is attached to. `rows`: those at `sources`. -/
-def Go.credits (rows : Rows.State) (t : Go) : List (AccountKey × Nat) := match rows[t.row]?, t.laid, t.to_ with
-  | some r, none, .one p => [((p, resourceOf r.what), t.amount.val)]
-  | _, _, _ => []
+/-- What it pays into one. `lots`: those at `sources`. -/
+def Give.credits (lots : Strike.State) (g : Give) : List (AccountKey × Nat) := match lots[g.from_]?, g.to_ with
+  | some q, .account p => [((p, resourceOf q.what), g.amount.val)]
+  | _, _ => []
 /-- What a list of payments comes to for an account. -/
 def paidInto (ps : List (AccountKey × Nat)) (k : AccountKey) : Nat := (ps.map fun p => if p.1 = k then p.2 else 0).sum
-def takenOut (sources : List RowSource) (ts : List Go) : AccountKey → Nat := paidInto (ts.flatMap (·.drawn sources))
-def paidIn (rows : Rows.State) (ts : List Go) : AccountKey → Nat := paidInto (ts.flatMap (·.credits rows))
+def takenOut (sources : List Source) (gs : List Give) : AccountKey → Nat := paidInto (gs.flatMap (·.drawn sources))
+def paidIn (lots : Strike.State) (gs : List Give) : AccountKey → Nat := paidInto (gs.flatMap (·.credits lots))
 
-/-- The accounts a transition touches, in the order in which its takes first take from one and give to one. -/
-def touchedAccounts (sources : List RowSource) (rows : Rows.State) (ts : List Go) : List AccountKey :=
-  (ts.flatMap fun t => (t.drawn sources ++ t.credits rows).map Prod.fst).eraseDups
+/-- The accounts a transition touches, in the order in which its gives first take from one and give to one. -/
+def touchedAccounts (sources : List Source) (lots : Strike.State) (gs : List Give) : List AccountKey :=
+  (gs.flatMap fun g => (g.drawn sources ++ g.credits lots).map Prod.fst).eraseDups
 /-- The balances a deal leaves. It takes no more than there was (`deal`). -/
-def settleAccounts (a : Accounts) (sources : List RowSource) (rows : Rows.State) (ts : List Go) : Accounts :=
-  (touchedAccounts sources rows ts).foldl (fun t k => setBalance t k (balanceOf a k - takenOut sources ts k + paidIn rows ts k)) a
+def settleAccounts (a : Accounts) (sources : List Source) (lots : Strike.State) (gs : List Give) : Accounts :=
+  (touchedAccounts sources lots gs).foldl (fun t k => setBalance t k (balanceOf a k - takenOut sources gs k + paidIn lots gs k)) a
 
 end ChronologLedger

@@ -244,7 +244,7 @@ it('tells what a change that waits makes of what is still open here, by trying i
   const decided = async (config: NonNullable<Parameters<LedgerSession['change']>[0]['config']>) => { const id = await decide(m, net, [await rebound(a, config)]); clock.t += 10; return b.rulesStand.waiting.find(c => c.id === id)! }
   const closed = await decided({ maxFuel: 700_000n }), tight = await decided({ maxFuel: 5n }), named = rulesHash(b.rules)
   const all = [await open(), await open({ validUntilMs: BigInt(clock.t) + 60_000n }), await open({ rules: named }), await open({}, 101n)]
-  const [plain, short, bound, much] = [{ kind: 'same' }, { kind: 'over' }, { kind: 'refused', code: 'intent:other_rules' }, { kind: 'untried', code: 'row:too_little' }]
+  const [plain, short, bound, much] = [{ kind: 'same' }, { kind: 'over' }, { kind: 'refused', code: 'intent:other_rules' }, { kind: 'untried', code: 'deal:too_little' }]
   // Room for less work, but enough: nothing changes for a payment, unless it named the rules it is good under
   expect(await b.foretell(closed, all, [from.publicKey])).toEqual([plain, short, bound, much])
   // No room for the work of any transaction

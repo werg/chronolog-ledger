@@ -61,7 +61,7 @@ it('lets a tenth go each day, in the order in which people said that they leave'
   l.now += DAY
   expect(l.outcome(fetches(second))).toBe(NOT_YET)
   // What waited is theirs: whoever carries it there can't make it the price of something
-  expect(asAPrice(l, fetches(first), bob, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+  expect(asAPrice(l, fetches(first), bob, usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
   l.apply(fetches(first))
   expect([has(B), waits(first)]).toEqual([[before[0]! + 300n, before[1]! + 600n], null])
   // Whoever comes later, and with whatever, takes nothing from her turn: 900 are through on the ninth day

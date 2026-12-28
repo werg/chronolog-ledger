@@ -150,11 +150,10 @@ export function openAuctionRound(it: Contract, params: OpenRoundParams): IntentP
       revealEndMs: params.revealEndMs,
       reservePrice: params.reservePrice,
     })],
-    takes: [{
-      from: { owner: seller, resourceId: params.sellAsset },
+    gives: [{
+      from: { owner: params.seller, resourceId: params.sellAsset },
       amount: params.supply,
       to: it.at,
-      by: params.seller,
     }],
   }
 }
@@ -189,13 +188,12 @@ export function commitAuctionBid(it: Contract, params: CommitBidParams): IntentP
       roundId: params.roundId,
       commitHash: computeBidCommitment(params.roundId, bidder, maxPriceNum, quantity, salt),
     }, {
-      ...(gives ? { rows: [{ owner: it.at, resourceId: round.payAsset }], pays: [{ of: round.payAsset, to: gives.bidder }] } : {}),
+      ...(gives ? { from: [{ owner: it.at, resourceId: round.payAsset }], pays: [{ of: round.payAsset, to: gives.bidder }] } : {}),
     })],
-    takes: [{
-      from: { owner: bidder, resourceId: round.payAsset },
+    gives: [{
+      from: { owner: params.bidder, resourceId: round.payAsset },
       amount: params.deposit,
       to: it.at,
-      by: params.bidder,
     }],
   }
 }
@@ -234,7 +232,7 @@ export function clearAuctionRound(
   round: AuctionRound,
   caller: Uint8Array,
 ): IntentPlan {
-  const rows = round.bids.length > 0
+  const from = round.bids.length > 0
     ? [{ owner: it.at, resourceId: round.sellAsset }, { owner: it.at, resourceId: round.payAsset }]
     : [{ owner: it.at, resourceId: round.sellAsset }]
   const pays = [
@@ -244,7 +242,7 @@ export function clearAuctionRound(
   ]
   return {
     asks: [askedAuction(it, { kind: 'clearRound', roundId }, {
-      rows,
+      from,
       pays,
       signers: [caller],
     })],

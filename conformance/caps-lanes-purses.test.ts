@@ -1,17 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { laneRowId, sha256, utf8, type RowTerms } from '@chronolog-ledger/core'
-import { forDays, idOf, reviewIntent, standingPurse } from '@chronolog-ledger/kit'
-import { TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { decodeBalance, sha256, utf8 } from '@chronolog-ledger/core'
+import { reviewIntent, terms } from '@chronolog-ledger/kit'
+import { balanceKey } from '@chronolog-ledger/ledger-program/world'
+import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import {
-  alice, answer, bob, carol, coin, fixed, give, has, leanRows, named, obedient,
-  Scenario, tell, times, type Plan,
+  alice, bob, carol, coin, fixed, give, has, leanRows, named, obedient,
+  Scenario, tell, times,
 } from './ledger-fixtures.js'
 import { inRunner } from './runner.js'
 
-const days = (n: number): RowTerms['until'] => ({ kind: 'days', number: BigInt(n) })
-const openTerms = (of: Uint8Array, more: Partial<RowTerms> = {}): RowTerms => ({
-  by: null, of, least: 0n, per: 1n, only: null, from: 0n, until: days(30), bound: false, ...more,
-})
+const A = alice.principalId, B = bob.principalId, C = carol.principalId
+const signs = (who: Uint8Array) => ({ taker: who, by: { signers: [who] } })
+/** Set aside by Alice in a step of its own, in an account whose id is the same in every run. */
+function set(s: Scenario, name: string, said: terms.Terms): terms.Aside {
+  const a = terms.aside(program('terms').id, said, sha256(utf8(name)))
+  s.run(name, terms.setAside(a, A))
+  return a
+}
+const kept = (s: Scenario, a: terms.Aside) => s.said(a.at, terms.TERMS_KEY)
+const lot = (s: Scenario, a: terms.Aside) => terms.lot(a.program, a.at, kept(s, a)!)
+/** What is left in it. */
+const left = (s: Scenario, a: terms.Aside) => kept(s, a) ? lot(s, a).has : 0n
 
 function checkParity(scenarios: readonly Scenario[]) {
   const lean = leanRows(scenarios)
@@ -21,7 +30,7 @@ function checkParity(scenarios: readonly Scenario[]) {
   }
 }
 
-describe('caps on what a contract gives, rows in lanes and standing purses (in the runner of a replica, on plain rows and in Lean)', () => {
+describe('caps on what a contract gives, one offer in several accounts and purses by the period (in the runner of a replica, natively and in Lean)', () => {
   it('enforces Ask.maxGives spend ceilings and surfaces them in canonical review', () => {
     const usd = coin(alice, 'usd'), gold = coin(alice, 'gold')
     const CHEST = fixed(77)
@@ -36,25 +45,25 @@ describe('caps on what a contract gives, rows in lanes and standing purses (in t
 
     // 1. Under cap accepted
     s.run('under cap accepted', {
-      takes: [give(capped([{ of: usd.resourceId, max: 50n }]), usd, 30n, bob)],
+      gives: [give(capped([{ of: usd.resourceId, max: 50n }]), usd, 30n, bob)],
     })
 
-    // 2. Exact cap across multiple takes accepted
-    s.run('exact cap across two takes accepted', {
-      takes: [
+    // 2. Exact cap across multiple gives accepted
+    s.run('exact cap across two gives accepted', {
+      gives: [
         give(capped([{ of: usd.resourceId, max: 50n }]), usd, 20n, bob),
         give(capped([{ of: usd.resourceId, max: 50n }]), usd, 30n, carol),
       ],
     })
 
-    // 3. Over cap in single take refused (`ask:exceeded_cap@4`)
+    // 3. Over cap in single give refused (`ask:exceeded_cap@4`)
     s.run('over cap refused', {
-      takes: [give(capped([{ of: usd.resourceId, max: 25n }]), usd, 26n, bob)],
+      gives: [give(capped([{ of: usd.resourceId, max: 25n }]), usd, 26n, bob)],
     }, 'ask:exceeded_cap@4')
 
-    // 4. Over cap summed across two takes refused (`ask:exceeded_cap@4`)
-    s.run('summed takes over cap refused', {
-      takes: [
+    // 4. Over cap summed across two gives refused (`ask:exceeded_cap@4`)
+    s.run('summed gives over cap refused', {
+      gives: [
         give(capped([{ of: usd.resourceId, max: 25n }]), usd, 15n, bob),
         give(capped([{ of: usd.resourceId, max: 25n }]), usd, 11n, carol),
       ],
@@ -62,15 +71,15 @@ describe('caps on what a contract gives, rows in lanes and standing purses (in t
 
     // 5. Unlisted asset refused (`ask:exceeded_cap@4`)
     s.run('unlisted asset refused', {
-      takes: [give(capped([{ of: usd.resourceId, max: 100n }]), gold, 1n, bob)],
+      gives: [give(capped([{ of: usd.resourceId, max: 100n }]), gold, 1n, bob)],
     }, 'ask:exceeded_cap@4')
 
-    // 6. Empty cap list permits zero takes, refuses any positive take
+    // 6. Empty cap list permits no gives, refuses any positive one
     s.run('empty maxGives allows zero gives', {
       asks: [tell(CHEST, {}, { maxGives: [] })],
     })
     s.run('empty maxGives refuses positive give', {
-      takes: [give(capped([]), usd, 1n, bob)],
+      gives: [give(capped([]), usd, 1n, bob)],
     }, 'ask:exceeded_cap@4')
 
     // 7. Stage 1 shape checks on malformed maxGives
@@ -118,192 +127,82 @@ describe('caps on what a contract gives, rows in lanes and standing purses (in t
     const l = new TestLedger([pAlice, pBob], { assets: [usd], accounts: [has(pAlice, usd, 100n)] })
     const cap = [{ of: usd.resourceId, max: 42n }]
     const entry = l.sign({ asks: [tell(null, {}, { maxGives: cap })], signers: [pAlice.principalId] })
-    const kitRev = reviewIntent(entry, pAlice.principalId, { row: () => null, isAccount: () => false })
+    const kitRev = reviewIntent(entry, pAlice.principalId, { isAccount: () => false, isTerms: () => false })
     expect(kitRev.asks[0]!.maxGives).toEqual(cap)
   }, 120_000)
 
-  it('splits multi-lane laid rows with exact conservation in all of them', () => {
-    const usd = coin(alice, 'usd')
-    const s = new Scenario('multi-lane rows', {
-      assets: [usd],
-      accounts: [has(alice, usd, 100n)],
-    })
+  it('takes from several accounts under the same terms, apart and together, with exact conservation in all of them', () => {
+    const usd = coin(alice, 'usd'), gold = coin(alice, 'gold')
+    const s = new Scenario('one offer in several accounts', { assets: [usd, gold], accounts: [has(alice, usd, 100n), has(bob, gold, 100n)] })
+    const open = (amount: bigint, more: Partial<terms.Terms> = {}) => terms.said({ owner: A, of: usd.resourceId, amount, ...more })
+    const balance = (who: Uint8Array, of: { resourceId: Uint8Array }) => { const row = s.row(balanceKey(who, of.resourceId)); return row ? decodeBalance(row) : 0n }
 
-    // 1. Invalid lane counts refused at Stage 1
-    s.run('lanes = 1 refused', {
-      takes: [give(alice, usd, 10n, alice, { laid: { terms: openTerms(usd.resourceId), form: null, lanes: 1 } })],
-    }, 'row:malformed@1')
-    s.run('lanes = 65 refused', {
-      takes: [give(alice, usd, 10n, alice, { laid: { terms: openTerms(usd.resourceId), form: null, lanes: 65 } })],
-    }, 'row:malformed@1')
-    s.run('contract Gives with lanes refused', {
-      asks: [tell(null, {}, {
-        input: answer({
-          gives: [{
-            owed: false,
-            row: 0,
-            amount: 10n,
-            to: { kind: 'one', principalId: bob.principalId },
-            laid: { terms: openTerms(usd.resourceId), form: null, lanes: 2, standing: null },
-          }],
-        }),
-        rows: [{ owner: alice.principalId, resourceId: usd.resourceId }],
-        lays: 1,
-      })],
-    }, 'ask:no_answer@4')
+    // 1. 10 in four accounts, 3, 3, 2 and 2, which anybody takes from
+    const four = [3n, 3n, 2n, 2n].map((amount, i) => set(s, 'share ' + i, open(amount)))
+    expect(four.map(a => left(s, a))).toEqual([3n, 3n, 2n, 2n])
 
-    // 2. Lay 10 across 4 lanes -> [3, 3, 2, 2]
-    const plan4: Plan = {
-      takes: [give(alice, usd, 10n, alice, { laid: { terms: openTerms(usd.resourceId), form: null, lanes: 4 } })],
-    }
-    const tx4 = idOf(s.signed(plan4))
-    s.run('lay 10 across 4 lanes', plan4)
-    for (const [lane, amount] of [3n, 3n, 2n, 2n].entries()) {
-      const id = laneRowId(tx4, 0, lane)
-      const row = s.lying(id)
-      expect(row).not.toBeNull()
-      expect(row!.amount).toBe(amount)
-      expect(row!.laid.lanes).toBeNull()
-    }
+    // 2. Each is taken from apart from the others
+    s.run('bob takes all of the first, carol one of the fourth', { asks: [terms.asksFor(four[0]!, 3n, signs(B)), terms.asksFor(four[3]!, 1n, signs(C))] })
+    expect(kept(s, four[0]!)).toBeNull()
+    expect(left(s, four[3]!)).toBe(1n)
 
-    // 3. Take independently from lane 0 and lane 3
-    s.run('bob takes from lane 0, carol takes from lane 3', {
-      takes: [
-        { from: { rowId: laneRowId(tx4, 0, 0), resourceId: usd.resourceId }, amount: 3n, by: bob.principalId, to: bob.principalId },
-        { from: { rowId: laneRowId(tx4, 0, 3), resourceId: usd.resourceId }, amount: 1n, by: carol.principalId, to: carol.principalId },
-      ],
-    })
-    expect(s.lying(laneRowId(tx4, 0, 0))).toBeNull()
-    expect(s.lying(laneRowId(tx4, 0, 3))!.amount).toBe(1n)
+    // 3. More than any of them has goes through the fewest that have it, the fullest first
+    s.run('bob takes five across what is left', terms.takeAcross(four.slice(1).map(a => lot(s, a)), 5n, signs(B)))
+    expect(four.map(a => left(s, a))).toEqual([0n, 0n, 0n, 1n])
+    expect([balance(B, usd), balance(C, usd), balance(A, usd)]).toEqual([8n, 1n, 90n])
 
-    // 4. Lay 3 across 5 lanes -> only lanes 0, 1, 2 created (1 each); lanes 3, 4 skipped
-    const plan5: Plan = {
-      takes: [give(alice, usd, 3n, alice, { laid: { terms: openTerms(usd.resourceId), form: null, lanes: 5 } })],
-    }
-    const tx5 = idOf(s.signed(plan5))
-    s.run('lay 3 across 5 lanes skips zero lanes', plan5)
-    for (let lane = 0; lane < 3; lane++) {
-      expect(s.lying(laneRowId(tx5, 0, lane))!.amount).toBe(1n)
-    }
-    expect(s.lying(laneRowId(tx5, 0, 3))).toBeNull()
-    expect(s.lying(laneRowId(tx5, 0, 4))).toBeNull()
-
-    // 5. Lanes have whole pieces, so they cost what the row would have cost: 11 in pieces of 3 are 4 pieces
-    const lots: Plan = {
-      takes: [give(alice, usd, 11n, alice, { laid: { terms: openTerms(usd.resourceId, { per: 3n, least: 5n }), form: null, lanes: 3 } })],
-    }
-    const txLots = idOf(s.signed(lots))
-    s.run('lay 11 in pieces of 3 across 3 lanes', lots)
-    expect([0, 1, 2].map(lane => s.lying(laneRowId(txLots, 0, lane))!.amount)).toEqual([6n, 3n, 2n])
-
-    // 6. A price for the whole row makes it one piece: one lane has it, at that price, and no lane asks for it again
-    const whole: Plan = {
-      takes: [give(alice, usd, 12n, alice, { laid: { terms: openTerms(usd.resourceId, { per: null, least: 50n }), form: null, lanes: 4 } })],
-    }
-    const txWhole = idOf(s.signed(whole))
-    s.run('a whole-row price is not asked once for each lane', whole)
-    expect([0, 1, 2, 3].map(lane => s.lying(laneRowId(txWhole, 0, lane))?.amount ?? null)).toEqual([12n, null, null, null])
-    expect(s.lying(laneRowId(txWhole, 0, 0))!.laid.terms).toMatchObject({ per: 12n, least: 50n })
-
-    // 7. Each lane would have the whole limit
-    s.run('lanes with a standing order refused', {
-      takes: [give(alice, usd, 10n, alice, {
-        laid: { terms: openTerms(usd.resourceId), form: null, lanes: 2, standing: { periodMs: 60_000n, perPeriod: 1n, nextMs: 0n } },
-      })],
-    }, 'row:malformed@1')
+    // 4. Whole pieces in each cost what one account of all would have cost: 11 in pieces of 3 are 4 pieces
+    const price = { of: gold.resourceId, least: 5n, per: 3n, as: null }
+    const lots = [6n, 3n, 2n].map((amount, i) => set(s, 'lot ' + i, open(amount, { price })))
+    const across = terms.takeAcross(lots.map(a => lot(s, a)), 11n, signs(B))
+    s.run('a piece short is refused', { ...across, gives: across.gives!.map((g, i) => i ? g : { ...g, amount: g.amount - 1n }) }, 'deal:underpaid@5')
+    s.run('bob buys all eleven', across)
+    expect(lots.map(a => left(s, a))).toEqual([0n, 0n, 0n])
+    expect([balance(A, gold), balance(B, gold), balance(B, usd)]).toEqual([20n, 80n, 19n])
 
     checkParity([s])
   }, 120_000)
 
-  it('enforces standing-order periodic agent purses and unconditional owner reclaim across Rust and Lean', () => {
+  it('lets an agent draw so much in each period and no more, and its owner take back all at once', () => {
     const usd = coin(alice, 'usd')
-    const s = new Scenario('standing order rows', {
-      assets: [usd],
-      accounts: [has(alice, usd, 200n)],
-    })
+    const s = new Scenario('purses by the period', { assets: [usd], accounts: [has(alice, usd, 200n)] })
     s.now = 50_000n
+    const sum = { resourceId: usd.resourceId, amount: 100n }, MINUTE = 60_000n
+    const purse = (period: terms.Period) => terms.purse({ owner: A, to: B, sum, period, fromMs: 2n * MINUTE, until: terms.forDays(30) })
 
-    // 1. Malformed standing specs refused at Stage 1
-    s.run('periodMs < 60_000 refused', {
-      takes: [give(alice, usd, 50n, alice, {
-        laid: { terms: openTerms(usd.resourceId, { by: { kind: 'one', principalId: bob.principalId } }), form: null, standing: { periodMs: 59_999n, perPeriod: 10n, nextMs: 100_000n } },
-      })],
-    }, 'row:malformed@1')
-    s.run('perPeriod = 0 refused', {
-      takes: [give(alice, usd, 50n, alice, {
-        laid: { terms: openTerms(usd.resourceId, { by: { kind: 'one', principalId: bob.principalId } }), form: null, standing: { periodMs: 60_000n, perPeriod: 0n, nextMs: 100_000n } },
-      })],
-    }, 'row:malformed@1')
-    s.run('perPeriod >= 2^128 refused', {
-      takes: [give(alice, usd, 50n, alice, {
-        laid: { terms: openTerms(usd.resourceId, { by: { kind: 'one', principalId: bob.principalId } }), form: null, standing: { periodMs: 60_000n, perPeriod: 1n << 128n, nextMs: 100_000n } },
-      })],
-    }, 'row:malformed@1')
+    // 1. A period that lets nothing through is none
+    const unfit = (name: string, period: terms.Period) => s.run(name, terms.setAside(terms.aside(program('terms').id, purse(period), sha256(utf8(name))), A), 'no:2@4')
+    unfit('a period of no length', { ms: 0n, amount: 10n })
+    unfit('nothing in a period', { ms: MINUTE, amount: 0n })
+    unfit('more in a period than there can be', { ms: MINUTE, amount: 1n << 128n })
 
-    // 2. Alice sets up a standing-order purse for agent Bob: 100 total, max 25 per 60s, starting at t = 100_000ms
-    const [purseId] = s.run('alice lays standing purse for agent bob', standingPurse({
-      from: alice.principalId,
-      to: bob.principalId,
-      sum: { resourceId: usd.resourceId, amount: 100n },
-      periodMs: 60_000n,
-      perPeriod: 25n,
-      nextMs: 100_000n,
-      until: forDays(30),
-    })).rows as [Uint8Array]
+    // 2. A purse for agent Bob: 100 in all, at most 25 in a minute, from the second minute on
+    const first = set(s, 'alice sets up a purse for agent bob', purse({ ms: MINUTE, amount: 25n }))
+    const draw = (a: terms.Aside, amount: bigint) => terms.takeAside(a, amount, signs(B))
+    const used = (a: terms.Aside) => terms.Kept.decode(kept(s, a)!).used
 
-    const draw = (amount: bigint, by = bob, to = by): Plan => ({
-      takes: [{ from: { rowId: purseId, resourceId: usd.resourceId }, amount, by: by.principalId, to: to.principalId }],
-    })
+    s.run('draw before it begins refused', draw(first, 10n), 'no:3@4', { time: 119_999n })
+    s.run('draw above the period refused', draw(first, 26n), 'no:3@4', { time: 120_000n })
+    s.run('two parts that together are above the period refused', { asks: [terms.asksFor(first, 15n, { ...signs(B), also: [{ to: B, amount: 11n }] })] }, 'no:3@4', { time: 120_000n })
+    s.run('a draw in the first period', draw(first, 20n), 'accepted', { time: 120_000n })
+    expect(used(first)).toEqual({ all: 20n, latest: 20n, period: 2n })
+    s.run('more than is left of the period refused', draw(first, 6n), 'no:3@4', { time: 179_999n })
+    s.run('what is left of the period', draw(first, 5n), 'accepted', { time: 179_999n })
+    s.run('the next period', draw(first, 25n), 'accepted', { time: 180_000n })
+    expect(used(first)).toEqual({ all: 50n, latest: 25n, period: 3n })
 
-    // 3. Draw before nextMs refused
-    s.run('draw before nextMs refused', draw(10n), 'row:not_allowed@5', { time: 99_999n })
+    // 3. The owner takes back all that is left, within the period and above what it gives
+    s.run('owner takes back all that is left', terms.takeAside(first, 50n, signs(A)), 'accepted', { time: 180_005n })
+    expect(kept(s, first)).toBeNull()
 
-    // 4. Draw exceeding perPeriod refused
-    s.run('draw above perPeriod refused', draw(26n), 'row:not_allowed@5', { time: 100_000n })
-
-    // 5. Split draw across two takes in one tx summing above perPeriod refused
-    s.run('two takes summing above perPeriod refused', {
-      takes: [
-        { from: { rowId: purseId, resourceId: usd.resourceId }, amount: 15n, by: bob.principalId, to: bob.principalId },
-        { from: { rowId: purseId, resourceId: usd.resourceId }, amount: 11n, by: bob.principalId, to: bob.principalId },
-      ],
-    }, 'row:not_allowed@5', { time: 100_000n })
-
-    // 6. Valid draw at nextMs accepted, advances nextMs to 160_000ms
-    s.run('valid period-1 draw accepted', draw(20n), 'accepted', { time: 100_000n })
-    const afterDraw1 = s.lying(purseId)!
-    expect(afterDraw1.amount).toBe(80n)
-    expect(afterDraw1.laid.standing).toEqual({ periodMs: 60_000n, perPeriod: 25n, nextMs: 160_000n })
-
-    // 7. Second draw in same period refused
-    s.run('second draw before advanced nextMs refused', draw(5n), 'row:not_allowed@5', { time: 159_999n })
-
-    // 8. Next period draw accepted, advances nextMs to 220_000ms
-    s.run('valid period-2 draw accepted', draw(25n), 'accepted', { time: 160_000n })
-    const afterDraw2 = s.lying(purseId)!
-    expect(afterDraw2.amount).toBe(55n)
-    expect(afterDraw2.laid.standing!.nextMs).toBe(220_000n)
-
-    // 9. Owner unconditionally cancels & reclaims entire remaining 55 BEFORE nextMs (220_000) and ABOVE perPeriod (25)!
-    s.run('owner reclaims entire remaining balance unconditionally', draw(55n, alice, alice), 'accepted', { time: 160_005n })
-    expect(s.lying(purseId)).toBeNull()
-
-    // 10. Periods in which nobody drew are gone: after ten of them there is one draw, not ten
-    const [idle] = s.run('a second purse, not drawn from for ten periods', standingPurse({
-      from: alice.principalId,
-      to: bob.principalId,
-      sum: { resourceId: usd.resourceId, amount: 100n },
-      periodMs: 60_000n,
-      perPeriod: 25n,
-      nextMs: 160_000n,
-      until: forDays(30),
-    }), 'accepted', { time: 160_010n }).rows as [Uint8Array]
-    const drawIdle: Plan = { takes: [{ from: { rowId: idle, resourceId: usd.resourceId }, amount: 25n, by: bob.principalId, to: bob.principalId }] }
-    s.run('one draw after ten idle periods', drawIdle, 'accepted', { time: 770_000n })
-    expect(s.lying(idle)!.laid.standing!.nextMs).toBe(820_000n)
-    s.run('no second draw at once', drawIdle, 'row:not_allowed@5', { time: 770_001n })
-    s.run('nor just before the next period', drawIdle, 'row:not_allowed@5', { time: 819_999n })
-    s.run('the next period opens on its own beat', drawIdle, 'accepted', { time: 820_000n })
+    // 4. Periods in which nobody drew are gone: after ten of them there is what one gives, not ten times that
+    const idle = set(s, 'a second purse, not drawn from for ten periods', purse({ ms: MINUTE, amount: 25n }))
+    s.run('no more than one period gives after ten idle ones', draw(idle, 26n), 'no:3@4', { time: 780_000n })
+    s.run('one draw after ten idle periods', draw(idle, 25n), 'accepted', { time: 780_000n })
+    expect(used(idle).period).toBe(13n)
+    s.run('no second draw at once', draw(idle, 1n), 'no:3@4', { time: 780_001n })
+    s.run('nor just before the next period', draw(idle, 1n), 'no:3@4', { time: 839_999n })
+    s.run('the next period opens on its own beat', draw(idle, 25n), 'accepted', { time: 840_000n })
 
     checkParity([s])
   }, 120_000)

@@ -9,7 +9,7 @@ import { connectLogApplication, createLog, LogApplicationSession, LogService, ty
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { Deal, EMPTY_OWN, equalBytes, fromHex, mldsa65PublicKeyFromSeedSync, principalId, sha256, signMLDSA65Sync, Told, toHex, topic } from '@chronolog-ledger/core'
-import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, drawnFrom, drawUp, forDays, fundAgent, goesIn, group, handBack, idOf, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, PoolBook, PoolTicket, purse, rules as accountRules, say, sell, setAgentFrozen, ticketKey, toSign, trade, unsay, USUAL_LIMIT, type IntentPlan, type LedgerId, type Signable } from '@chronolog-ledger/kit'
+import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, drawnFrom, drawUp, fundAgent, goesIn, group, idOf, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, PoolBook, PoolTicket, rules as accountRules, say, setAgentFrozen, terms, ticketKey, toSign, trade, unsay, USUAL_LIMIT, type IntentPlan, type LedgerId, type Signable } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerPrograms, type Foretold } from '@chronolog-ledger/runtime'
 import { enter, genesisOf, signed } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
@@ -199,7 +199,7 @@ describe('on a ledger', () => {
   it('pays out of what a passkey owns, with the signature of the approval window and nothing less', async () => {
     const { a, who, has } = await devices(false, true), CONFIRMED = async (n = 1, other = 0) => {
       await expect.poll(() => a.asks.length, { timeout: 20_000 }).toBeGreaterThan(0)
-      const it = a.asks.shift()!, of = structuredClone(it.of) as TransactionAsked, window = await transactionKind([]).show({ origin: 'https://page.example', of, object: () => Promise.reject(new Error('nothing else')) })
+      const it = a.asks.shift()!, of = structuredClone(it.of) as TransactionAsked, window = await transactionKind({ accounts: [], terms: [] }).show({ origin: 'https://page.example', of, object: () => Promise.reject(new Error('nothing else')) })
       const { answer } = await window.yes(testPasskey(n)) as { answer: { publicKey: Uint8Array; signature: Uint8Array } }
       if (other) answer.signature[0]! ^= other
       return { it, answer, shown: window.shown.writes[0]! }
@@ -258,20 +258,20 @@ describe('on a ledger', () => {
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())
     await app.sync()
-    const ledger = LedgerSession.on(app)
-    await ledger.bind(await loadLedgerPrograms(), genesisOf({ assets: [usd, gold], accounts: [{ owner: who[0], resourceId: usd.resourceId, amount: 5000n }] }))
+    const under = loadContract('terms'), ledger = LedgerSession.on(app, { termsProgram: under.id })
+    await ledger.bind({ ...await loadLedgerPrograms(), contracts: [under.bytes] }, genesisOf({ assets: [usd, gold], accounts: [{ owner: who[0], resourceId: usd.resourceId, amount: 5000n }] }))
     await app.sync()
-    const world = await ofAccount(async () => ({ currency: { name: 'USD', asset: usd.resourceId }, quoteCurrency: { name: 'gold', asset: gold.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n }))({ app, identity: ada }, async () => {})
+    const world = await ofAccount(async () => ({ currency: { name: 'USD', asset: usd.resourceId }, quoteCurrency: { name: 'gold', asset: gold.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n, termsProgram: under.id }))({ app, identity: ada }, async () => {})
     // As `provedApp` does: whatever changes on the log, it looks again
     closing.push(() => world.close(), app.onChange(() => { world.known().catch(() => {}) }))
     const it = await Trial.of(accountLean, (await world.known())!)
     closing.push(() => it.close())
-    const terms = { logId: ref.logId, domainId: ref.domainId, author: who[0] }, free = async () => (await ledger.balances(who[0])).get(toHex(usd.resourceId))
+    const drawnFor = { logId: ref.logId, domainId: ref.domainId, author: who[0] }, free = async () => (await ledger.balances(who[0])).get(toHex(usd.resourceId))
     /** What a press gave to sign has to be what the kit makes of `plan`. Then the ledger does it, and the app hears of it. */
     const goes = async (step: GuardStepResult, plan: IntentPlan | ((once: Uint8Array) => IntentPlan)): Promise<void> => {
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
       const once = newOnce(2)
-      expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, typeof plan === 'function' ? plan(once) : plan, once))
+      expect(toHex(step.sign(once)!)).toBe(bytesOf(drawnFor, typeof plan === 'function' ? plan(once) : plan, once, workIn((await world.known())!)))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('This device has the key itself') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)
@@ -292,31 +292,33 @@ describe('on a ledger', () => {
     expect(await free()).toBe(1749n)
 
     await it.did('Tabs', 'onChange', ['picks', 'aside']); await it.type('Amount in USD', '5'); await it.type('Price in gold', '1')
-    await goes(await onSheetFirst(await it.click('Set aside'), 'Offer money'), sell({ from: who[0], sum: sum(500n), price: { resourceId: gold.resourceId, amount: 100n }, until: forDays(7) }))
+    /** What begins is named by what was signed. */
+    const setAside = (t: terms.Terms) => (once: Uint8Array) => terms.setAside(terms.aside(under.id, t, once), who[0])
+    await goes(await onSheetFirst(await it.click('Set aside'), 'Offer money'), setAside(terms.sale({ owner: who[0], sum: sum(500n), price: { resourceId: gold.resourceId, amount: 100n }, until: terms.forDays(7) })))
     await it.did('ToggleButtonGroup', 'onChange', ['picks', 'allowance']); await pick('Who'); await it.type('Amount in USD', '3')
-    await goes(await onSheetFirst(await it.click('Set aside'), 'Let somebody take money'), purse({ from: who[0], to: who[1], sum: sum(300n), until: forDays(7) }))
+    await goes(await onSheetFirst(await it.click('Set aside'), 'Let somebody take money'), setAside(terms.purse({ owner: who[0], to: who[1], sum: sum(300n), until: terms.forDays(7) })))
     expect(await free()).toBe(949n)
 
     for (const [words, amount] of [['5.00 USD, offered for 1.00 gold', 500n], ['3.00 USD, for Bea (directory)', 300n]] as const) {
-      const [id, row] = [...await ledger.rows({ owner: who[0], asset: usd.resourceId })].find(([, r]) => r.amount === amount)!, button = offered(it.places).find(t => t.startsWith(`Take back ${words}, until `))!
-      await goes(await it.click(button), handBack({ rowId: fromHex(id), row }, who[0]))
+      const lot = (await ledger.lots(who[0])).find(l => l.has === amount)!, button = offered(it.places).find(t => t.startsWith(`Take back ${words}, until `))!
+      await goes(await it.click(button), terms.takeAside(lot.aside, amount, { taker: who[0], by: terms.speaking(who[0]) }))
     }
-    expect([await free(), (await ledger.rows({ owner: who[0] })).size, offered(it.places)]).toEqual([1749n, 0, []])
+    expect([await free(), await ledger.lots(who[0]), offered(it.places)]).toEqual([1749n, [], []])
   }, 30_000)
 
   it('pays on each of several ledgers under its own name, signed for that one alone, and one that is in trouble holds up no other', async () => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], order = committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })
-    const begin = async (amount: bigint) => {
+    const terms = loadContract('terms'), begin = async (amount: bigint) => {
       const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() }), genesis = await createLog(host, { creator: ada, finality: order, initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(order) })
       const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, points = asset(ref, who[0], { name: 'points', decimals: 2, supply: 'fixed' })
       const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
       closing.push(() => app.close())
       await app.sync()
       const ledger = LedgerSession.on(app), currency = { name: 'points', asset: points.resourceId }
-      await ledger.bind(await loadLedgerPrograms(), genesisOf({ assets: [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount }] }))
+      await ledger.bind({ ...await loadLedgerPrograms(), contracts: [terms.bytes] }, genesisOf({ assets: [points], accounts: [{ owner: who[0], resourceId: points.resourceId, amount }] }))
       await app.sync()
       const has = async () => (await ledger.balances(who[0])).get(toHex(points.resourceId)) ?? 0n
-      return { ref, points, has, context: { app, identity: ada }, world: ofAccount(async () => ({ currency, quoteCurrency: currency, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n })) }
+      return { ref, points, has, context: { app, identity: ada }, world: ofAccount(async () => ({ currency, quoteCurrency: currency, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n, termsProgram: terms.id })) }
     }
     const club = await begin(5000n), shop = await begin(900n), changes: number[] = []
     let those = [{ name: 'Club', ...club }, { name: 'Shop', ...shop }]
@@ -425,7 +427,7 @@ describe('on a ledger', () => {
       }
       if (step?.kind !== 'send') throw new Error(`It was not sent: ${JSON.stringify(step)}`)
       const once = newOnce(2)
-      expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, plan.takes ? plan : { ...plan, once: { id: once, at: at.at } }, once, work))
+      expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, plan.gives ? plan : { ...plan, once: { id: once, at: at.at } }, once, work))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
       await it.told((await world.known())!)

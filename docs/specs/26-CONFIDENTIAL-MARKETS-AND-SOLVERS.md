@@ -123,7 +123,7 @@ A `ConfidentialTransferEnvelope` is valid only if ALL of the following hold:
 In accordance with Principle 6 (`04-PROGRAMS.md` & `17-LAWS.md`), clearing logic is split cleanly into:
 
 1. **Pure `#![no_std]` Rust base (`crates/contracts/auction`):** Zero external dependencies, Aeneas-friendly pure loops, integer-only fixed-point arithmetic (`PRICE_SCALE = 1_000_000`). Hashing is the contract library's.
-2. **Zero-import Wasm contract (`crates/contracts/solver_auction`):** Manages round lifecycle, escrows seller supply and bidder deposits via kernel `wants` / `takes`, verifies bid commitments during reveal, delegates clearing to `auction::clear_uniform_batch`, and enforces conservation on settlement.
+2. **Zero-import Wasm contract (`crates/contracts/solver_auction`):** Manages round lifecycle, escrows seller supply and bidder deposits via the book's `wants` / `gives`, verifies bid commitments during reveal, delegates clearing to `auction::clear_uniform_batch`, and enforces conservation on settlement.
 
 ### 3.2 Two-Phase Commit-Reveal Protocol
 
@@ -180,7 +180,7 @@ Those of `crates/contracts/solver_auction/src/lib.rs`; `packages/kit/src/auction
 
 Programs answer side by side in one transaction and don't hear each other (`04-PROGRAMS.md`), so none can ask two pools for their price and take the cheaper one. Somebody outside the log can: they look at every pool, shelf and stock there is, work out a way, and offer what they would pay. What is left for the log to decide is who of several does it, and that they keep their word.
 
-A person who only wants to sell at a price they know needs none of this: they lay a row that says what it wants for itself (Spec 03), and whoever brings that takes it. The job here is for getting the most out of it.
+A person who only wants to sell at a price they know needs none of this: they set it aside under `terms` with a price ([17-LAWS.md](17-LAWS.md) §2), and whoever brings that takes it. The job here is for getting the most out of it.
 
 ### 4.2 How a job goes
 

@@ -45,11 +45,11 @@ button.onclick = async () => {
 }
 ```
 
-The window shows the transaction from its own bytes: amounts by the asset's definition, whose hash is its id, and rows by the word of the ledger's signers. What the page calls something stands there as the page's words. It asks nobody about what it can't explain. Whoever serves the window adds it with one line:
+The window shows the transaction from its own bytes, and amounts by the asset's definition, whose hash is its id. It reads nothing from the ledger. What the page calls something stands there as the page's words. It asks nobody about what it can't explain. Whoever serves the window adds it with one line:
 
 ```js
 import { transactionKind } from '@chronolog/ledger/approval'
-serveApprovals({ root, passkey, kinds: [transactionKind([accountProgram])] })   // the id of `account.wasm`
+serveApprovals({ root, passkey, kinds: [transactionKind({ accounts: [account], terms: [terms] })] })   // the ids of `account.wasm` and `terms.wasm`
 ```
 
 What none of this covers: money that people pay to the page's own key is the page's to spend. A new device of the page can spend only what somebody passes on to it. And the window says who gets something by their id: compare it with the one they gave you.
@@ -68,7 +68,7 @@ A verified page runs an app that its log took with its proof ([`@chronolog/ui`](
 
 **Serving them.** Each is a module to bundle into your own script; no file of this package is loaded by its address. The page's Worker is your script that imports `worker`, and the window is your document with your script that imports `approve`. Bundle for the browser with `module` and `binaryen` left external. The Worker starts the app in a `data:` Worker and loads it from `blob:` modules of its own, which its content security policy has to allow. The `.wasm` files that Chronolog itself loads are served as for any use of `@chronolog/peer-session`.
 
-**Publishing.** `tell` takes bytes, which whoever publishes reads from the installed packages: `rules.wasm`, `book.wasm` and `contracts/account.wasm` of this one, and the two proof checkers by `checkers()` of `@chronolog/ui/lean`. `moneyWorld` and the window know these three programs by their hashes, so publisher, Worker and window have to be of one version of this package.
+**Publishing.** `tell` takes bytes, which whoever publishes reads from the installed packages: `rules.wasm`, `book.wasm` and `contracts/account.wasm` of this one, and the two proof checkers by `checkers()` of `@chronolog/ui/lean`. `moneyWorld` and the window know their programs by their hashes, the window also `contracts/terms.wasm`, so publisher, Worker and window have to be of one version of this package.
 
 ## In a test
 

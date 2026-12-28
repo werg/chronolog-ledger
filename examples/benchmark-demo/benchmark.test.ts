@@ -165,7 +165,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
           subId: idOf('sub-unpaid'), benchId, author: RA, candidateRef: idOf('cand-0'), keyCommitment: null,
         }),
       ),
-    ).toBe('row:underpaid')
+    ).toBe('deal:underpaid')
 
     // Researcher A burns query 1 and query 2, paying 25n each directly to sponsor
     ledger.apply(submitEval(hub, config, b, { subId: idOf('sub-a1'), benchId, author: RA, candidateRef: idOf('cand-a1'), keyCommitment: null }))
@@ -312,7 +312,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     // Valid key reveal atomically publishes secretKey on-log and transfers lockedBounty (833n) to RA
     ledger.now += REVEAL_WINDOW_MS - 1n
     // The prize is the winner's, and no price of anything they sell
-    expect(asAPrice(ledger, revealBenchmarkKey(hub, config, { benchId, secretKey, winner: RA, caller: RA }), researcherA, usdc.resourceId)).toEqual(['accepted', 'row:underpaid'])
+    expect(asAPrice(ledger, revealBenchmarkKey(hub, config, { benchId, secretKey, winner: RA, caller: RA }), researcherA, usdc.resourceId)).toEqual(['accepted', 'deal:underpaid'])
     ledger.apply(revealBenchmarkKey(hub, config, { benchId, secretKey, winner: RA, caller: RA }))
 
     const revealed = readBench(benchId)
@@ -341,7 +341,7 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     // Sponsor can also be a multi-party account (`account` contract)
     const [daoId] = ledger.apply({ asks: [newAccount(accountProgram.id, rules(group(1, S)))], signers: [S] })
     const dao: Contract = { at: daoId!, program: accountProgram.id }
-    ledger.apply({ takes: [{ from: { owner: S, resourceId: usdc.resourceId }, amount: 1_000n, to: dao.at, by: S }] })
+    ledger.apply({ gives: [{ from: { owner: S, resourceId: usdc.resourceId }, amount: 1_000n, to: dao.at }] })
 
     ledger.apply(
       createBenchmark(hub, config, {

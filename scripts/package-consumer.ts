@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { checkers } from '@chronolog/ui/lean'
 import { contentRef, encodeBalance, fromHex, LEDGER_DOMAIN, LedgerSession, rulesConfig, toHex } from '@chronolog/ledger'
-import { ESCROW_RIGHTS, rightKey, byRight, escrow, pay, setAside } from '@chronolog/ledger/kit'
+import { ESCROW_RIGHTS, rightKey, byRight, escrow, pay, terms } from '@chronolog/ledger/kit'
 import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerPrograms, openLedger, members, ResultChecker } from '@chronolog/ledger/node'
 import {
-  balanceKey, boundOf, firstFalseStep, History, isSo, LedgerState, markKey, rowKey, rulesOf, stateKey, stepLeaf, topic,
+  balanceKey, boundOf, firstFalseStep, History, isSo, LedgerState, markKey, rulesOf, stateKey, stepLeaf, topic,
   type Entered, type HeldStep, type Outcome, type Row, type RowKey,
 } from '@chronolog/ledger/program'
 import { ledgerClient } from '@chronolog/ledger/page'
@@ -23,7 +23,7 @@ const need = (ok: unknown, what: string) => { if (!ok) throw new Error('consumer
 const [alice, bob] = [testSigner('alice'), testSigner('bob')], { id: account } = loadContract('account')
 const usd = new TestLedger([alice, bob]).asset(alice, 'usd'), ledger = new TestLedger([alice, bob], { assets: [usd], accounts: [{ owner: alice.principalId, resourceId: usd.resourceId, amount: 10n }] }, TEST_LEDGER), send = (amount: bigint) => pay({ from: alice.principalId, to: bob.principalId, resourceId: usd.resourceId, amount })
 ledger.apply(send(3n))
-need(ledger.outcome(send(8n)) === 'row:too_little', 'an account pays what it does not have')
+need(ledger.outcome(send(8n)) === 'deal:too_little', 'an account pays what it does not have')
 need(ledger.balance(bob, usd) === 3n, 'a payment changed nothing')
 // A contract
 const price = { resourceId: usd.resourceId, amount: 5n }, [locked] = ledger.apply(escrow(account, alice.principalId, { buyer: alice.principalId, seller: bob.principalId, ...price, deadlineMs: 1_000_000n, document: fromHex('ab'.repeat(32)) })) as [Uint8Array]
@@ -55,9 +55,9 @@ need(await replica.refusal() === 'LEDGER_UNBOUND', 'a log has a ledger that nobo
 await replica.bind(programs)
 need(await replica.refusal() === null && toHex((await replica.terms()).logId) === genesis.logId, 'the shipped programs do not answer')
 need([
-  LedgerSession, ledgerClient, ledgerExtension, setAside, LEDGER_DOMAIN,
+  LedgerSession, ledgerClient, ledgerExtension, terms.setAside, LEDGER_DOMAIN,
   checkProcessResult, ResultChecker,
-  rowKey, markKey, stateKey, topic, isSo, History, firstFalseStep, stepLeaf,
+  markKey, stateKey, topic, isSo, History, firstFalseStep, stepLeaf,
 ].every(Boolean), 'an entry is empty')
 // A verified page: what its publisher puts on the log, of the files that are shipped, is what its Worker asks for
 const role: Role = 'writer', verified: Verified = { module: 'Money', topic: 'money', releases: 'app', currency: 'points' }

@@ -6,7 +6,7 @@
 //! **Its law.** A fund can name a law that each strategy has to keep, and who checks that. Then one trades only once more of them say so than may lie, and as many stop it
 //! for good. Nobody needs a strategy to get the money out.
 use contract::{
-    choice, decode, record, sha256, statement_type, yes, AdmitParts, Cbor, ChildAsk, Goes, Id, Look, Mine, NeedsWithParts, No, PartAnswer, Question, State, Word, WordExt, MALFORMED,
+    choice, decode, record, sha256, statement_type, yes, AdmitParts, Cbor, ChildAsk, To, Id, Look, Mine, NeedsWithParts, No, PartAnswer, Question, State, Word, WordExt, MALFORMED,
 };
 
 record! {
@@ -140,7 +140,7 @@ fn settle(input: &[u8], q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer
                 if get > holds[side] { return Err(NOT_THERE); }
                 holds[side] -= get;
                 if get > 0 {
-                    said.spends(q.mine(&mine.me, &fund.of[side])?, get.into(), Goes::One { id: payee });
+                    said.spends(q.mine(&mine.me, &fund.of[side])?, get.into(), To::Account { owner: payee });
                 }
             }
             holds[i] = holds[i].checked_add(brings).ok_or(MALFORMED)?;
@@ -152,7 +152,7 @@ fn settle(input: &[u8], q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer
             if amount == 0 || amount > holds[i] { return Err(NOT_THERE); }
             holds[i] -= amount;
             state.set(HAS, &holds.to_vec())?;
-            said.spends(q.mine(&mine.me, &fund.of[i])?, amount.into(), Goes::One { id: payee });
+            said.spends(q.mine(&mine.me, &fund.of[i])?, amount.into(), To::Account { owner: payee });
         }
         Wish::Trades { program, .. } => {
             owners(&fund, &mut said)?;

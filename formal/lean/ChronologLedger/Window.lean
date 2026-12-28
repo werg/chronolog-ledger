@@ -17,11 +17,10 @@ structure Yes where
   id : Digest32
   deal : Deal
   own : Digest32
-  look : Look
   lines : List Line
 
-/-- The window works: it names just this deal, and the lines are those of its signers' takes. -/
-def Yes.Right (v : Yes) : Prop := txId v.deal v.own = .ok v.id ∧ Review.lines v.look v.deal.sources v.deal.gos = some v.lines
+/-- The window works: it names just this deal, and the lines are those of its signers' gives. -/
+def Yes.Right (v : Yes) : Prop := txId v.deal v.own = .ok v.id ∧ Review.lines v.deal.sources v.deal.gives = some v.lines
 
 /-- Whether somebody's key was used for a step: for the deal itself, or for the entry that it stands in. -/
 def Used (who : PrincipalId) (x : Step) : Prop :=
@@ -67,37 +66,29 @@ theorem once_ {c : BatchContext} {s t : LedgerState} {tx : BookTx} {a : Accepted
   | some n => exact once_until u run (timely_next h timely later) forward (.inl done_)
   | none => intro x hx e; exact (carried_out_once run).2 x hx (e ▸ u) (e ▸ done_)
 
-/-- One step, where nobody has to know what lies in rows: no more leaves than the lines say. -/
+/-- One step: no more leaves than the lines say. -/
 theorem step_leaves {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a) (good : Good s) {who : PrincipalId}
     (key : who ∉ a.loaded.contracts.map (·.id)) (r : ResourceId) :
-    balanceOf s.accounts (who, r) ≤ balanceOf a.next.accounts (who, r) + takenOut tx.deal.sources (tx.deal.gos) (who, r) := by
+    balanceOf s.accounts (who, r) ≤ balanceOf a.next.accounts (who, r) + takenOut tx.deal.sources tx.deal.gives (who, r) := by
   have exact_ := (accounts_exact h good (who, r)).1
   have both : ∀ gs hs k, takenOut tx.deal.sources (gs ++ hs) k = takenOut tx.deal.sources gs k + takenOut tx.deal.sources hs k := by
     intro gs hs k; simp only [takenOut, List.flatMap_append, paidInto_append]
-  rw [takes_split h, both, nothing_by_things h key r] at exact_
+  rw [h.gives, both, nothing_by_things h key r] at exact_
   omega
 
 /-- Without the key's word nothing leaves. -/
 theorem unsigned_leaves {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a) {who : PrincipalId}
-    (no : who ∉ tx.deal.signers) (r : ResourceId) : takenOut tx.deal.sources (tx.deal.gos) (who, r) = 0 := by
-  refine Rows.sum_zero fun p hp => ite_eq_right fun e => ?_
+    (no : who ∉ tx.deal.signers) (r : ResourceId) : takenOut tx.deal.sources tx.deal.gives (who, r) = 0 := by
+  refine sum_zero fun p hp => ite_eq_right fun e => ?_
   obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
-  unfold Go.drawn at hp
+  unfold Give.drawn at hp
   split at hp
   · rename_i j is
     rw [List.mem_singleton] at hp; subst hp
     simp only at e; subst e
-    have reads := h.reads
-    have mem : g ∈ a.settled.takes := by rw [takes_split h]; exact List.mem_append_left _ hg
-    have mine := (account_by_owner h mem is).1
-    have may := reads.leave g (reads.takes ▸ hg)
-    have none_ : g.mints = none := by
-      obtain ⟨t, _, rfl⟩ := List.mem_map.mp hg
-      show mintsOf tx.deal.sources _ = none
-      unfold mintsOf
-      rw [show tx.deal.sources[t.1.row]? = some (.balance (who, r)) from is]; rfl
-    simp only [checkTake, none_, require_ok] at may
-    rw [mine] at may; exact no may
+    have may := h.reads.leave g hg
+    simp only [checkGiver, is, require_ok] at may
+    exact no may
   · cases hp
 
 /-- **Never more than was shown.** Over any history, whoever wrote its transitions and whatever programs answered, a key's balance falls by at most the sum of what the
@@ -146,7 +137,7 @@ theorem never_more_than_shown {who : PrincipalId} (r : ResourceId) : ∀ {txs : 
     whatever its Wasm program returned. -/
 theorem ask_gives_bounded_run {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) :
     ∀ st ∈ txs, ∀ x ∈ st.did.heard, ∀ caps, x.contract.ask.maxGives = some caps →
-      ∀ asset : Rows.Asset, askMoved st.did.loaded.rows x.takes asset ≤ capOf caps asset := by
+      ∀ asset : Strike.Asset, askMoved st.did.loaded.lots x.said.gives asset ≤ capOf caps asset := by
   induction run with
   | nil => intro _ h; cases h
   | step accepted _ _ ih =>

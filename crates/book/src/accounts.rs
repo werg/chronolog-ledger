@@ -1,6 +1,6 @@
-//! Accounts: what somebody has free of an asset is a row that nothing is attached to, kept with all others of theirs.
+//! Accounts: what somebody has of each asset, kept with all else of theirs.
 use crate::ids::{Amount, Id};
-use crate::rows::{Go, Row, To};
+use crate::gives::{Give, Held, Source, To};
 use crate::state::{Fault, Rule, State, Stop, Topic};
 use crate::topics::{How, Uses};
 use alloc::vec::Vec;
@@ -15,8 +15,8 @@ pub struct Touched {
     pub paid_in: Amount,
 }
 
-/// Every account the transition touches, in the order in which its takes first take from one and give to one.
-pub fn touched(state: &State, uses: &Uses, rows: &[Row], takes: &[Go]) -> Rule<Vec<Touched>> {
+/// Every account the transition touches, in the order in which its gives first take from one and give to one.
+pub fn touched(state: &State, uses: &Uses, from: &[Source], held: &[Held], gives: &[Give]) -> Rule<Vec<Touched>> {
     let mut all: Vec<Touched> = Vec::new();
     let mut touch = |owner: &Id, resource: &Id, taken_out: u128, paid_in: u128| -> Rule<()> {
         let (taken_out, paid_in) = (Amount::from_u128(taken_out), Amount::from_u128(paid_in));
@@ -30,12 +30,13 @@ pub fn touched(state: &State, uses: &Uses, rows: &[Row], takes: &[Go]) -> Rule<V
         all.push(Touched { owner: *owner, resource_id: *resource, balance, taken_out, paid_in });
         Ok(())
     };
-    for (t, r) in takes.iter().filter_map(|t| Some((t, rows.get(t.row)?))) {
-        if r.laid.is_none() && t.mints.is_none() {
-            touch(&r.owner, &r.what, t.n, 0)?;
+    for g in gives {
+        let (Some(source), Some(lot)) = (from.get(g.from as usize), held.get(g.from as usize)) else { continue };
+        if source.supply().is_none() {
+            touch(&lot.owner, &lot.what, g.amount.low(), 0)?;
         }
-        if let (To::One(to), None) = (&t.to, &t.laid) {
-            touch(to, &r.what, 0, t.n)?;
+        if let To::Account { owner } = &g.to {
+            touch(owner, &lot.what, 0, g.amount.low())?;
         }
     }
     Ok(all)

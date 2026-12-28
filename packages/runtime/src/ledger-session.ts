@@ -23,10 +23,10 @@ import { showsOf } from './shows.js'
 import {
   BOOK_QUESTIONS, BOOK_ROWS, bookOfDigest, bookTopicsAsked, CHECKABLE_FUEL, BookConfig, decodeBookAnswers, decodeRulesAnswers, encodeBookQuestions, encodeGenesis, encodeRulesQuestions, equalBytes, fromHex,
   MAX_PART_BYTES, principalId, RULES_QUESTIONS, rulesConfig, RulesConfig, rulesTopicsAsked, toHex, topicIn,
-  type BookAnswer, type BookLimits, type BookOf, type BookQuestion, type Definition, type Frozen, type GenesisForm, type LaidRow, type LedgerRules, type RulesAnswer, type RulesLimits, type RulesQuestion, type SupplyRecord, topicUse,
+  type BookAnswer, type BookLimits, type BookOf, type BookQuestion, type Definition, type Frozen, type GenesisForm, type LedgerRules, type RulesAnswer, type RulesLimits, type RulesQuestion, type SupplyRecord, topicUse,
 } from '@chronolog-ledger/core'
-import { bookAsked, contentOf, entryPayload, idOf, type AskBelow, type LedgerTerms, type Needs, type SignedEntry } from '@chronolog-ledger/kit'
-import { LedgerTables, type ContractFilter, type RowFilter } from './tables.js'
+import { bookAsked, contentOf, entryPayload, idOf, terms, type AskBelow, type LedgerTerms, type Needs, type SignedEntry } from '@chronolog-ledger/kit'
+import { LedgerTables, type ContractFilter } from './tables.js'
 import { bookOf, LEDGER_DOMAIN, ledgerTopics } from './topics.js'
 import { foretell, TRANSITION, type Foretold } from './foretell.js'
 import { rulesStand, type RulesStand, type WaitingChange } from './notice.js'
@@ -35,7 +35,7 @@ import { handToVoters } from './voters.js'
 /** How long a proposal waits for the voters unless it says otherwise. */
 const PROPOSAL_MS = 7 * 24 * 60 * 60 * 1000
 
-export type { ContractFilter, RowFilter } from './tables.js'
+export type { ContractFilter } from './tables.js'
 export { TRANSITION, type Foretold } from './foretell.js'
 export { NoticeWatch, type RulesStand, type ShortNotice, type WaitingChange } from './notice.js'
 export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerSettings, ledgerTopics } from './topics.js'
@@ -106,7 +106,7 @@ export type SourceOfLedger = Omit<Partial<SourceRule>, 'of'> & { readonly logId:
 
 /** A resource this ledger defines, and how much of it there is. */
 export interface Asset { readonly definition: Definition; readonly supply: SupplyRecord }
-export interface LedgerOptions { readonly domain?: string; readonly accountProgram?: Uint8Array }
+export interface LedgerOptions { readonly domain?: string; readonly accountProgram?: Uint8Array; readonly termsProgram?: Uint8Array }
 
 export class LedgerSession {
   readonly session: LogSession
@@ -121,7 +121,9 @@ export class LedgerSession {
   readonly #book: string
   private constructor(private readonly host: LedgerHost, readonly domain: string,
     /** The program of accounts about which several decide, as this app uses it (`Wallet`). Null: none, and a review can't read what such an account is asked. */
-    readonly accountProgram: Uint8Array | null) {
+    readonly accountProgram: Uint8Array | null,
+    /** The program of accounts for something set aside, as this app uses it (`lots`, `Wallet`). Null: none. */
+    readonly termsProgram: Uint8Array | null) {
     const { session } = host
     this.me = principalId(session.identity.publicKey)
     this.#any = ledgerTopics(domain)[0]!
@@ -139,7 +141,7 @@ export class LedgerSession {
   /** The ledger of an app's page, at the topic `options.domain`. The page's log has settings for it (`ledgerSettings`); an owner then binds the ledger once (`bind`). */
   static on(app: LogApplicationSession, options: LedgerOptions = {}): LedgerSession { return LedgerSession.over(onPage(app), options) }
   /** The ledger of any replica; `openLedger` makes the ones this process holds itself. */
-  static over(host: LedgerHost, options: LedgerOptions = {}): LedgerSession { return new LedgerSession(host, options.domain ?? LEDGER_DOMAIN, options.accountProgram ?? null) }
+  static over(host: LedgerHost, options: LedgerOptions = {}): LedgerSession { return new LedgerSession(host, options.domain ?? LEDGER_DOMAIN, options.accountProgram ?? null, options.termsProgram ?? null) }
 
   /** The binding in force, or null while nobody has made a ledger here (an authority act, which this replica may not hold yet). */
   get binding(): BindRegister | null {
@@ -417,12 +419,20 @@ export class LedgerSession {
     void this.inForce
     return new Map((await this.tables.find('state', { at })).map(({ key, row }) => [toHex(key[1]!), row]))
   }
-  /** A row that was laid, by id (hex), as long as something is left in it. */
-  async row(id: string): Promise<LaidRow | null> { return (await this.read({ kind: 'row', rowId: fromHex(id) }))[0] }
-  /** The rows that somebody laid, or that their terms name them in, by id (hex). */
-  async rows({ owner, named, asset }: RowFilter = {}): Promise<Map<string, LaidRow>> {
-    void this.inForce
-    return new Map((await this.tables.find('rows', { owner, named, asset })).map(({ key, row }) => [toHex(key[0]!), row]))
+  /**
+   * What is set aside in accounts under terms (`terms.ts`) and names `named`: as its owner, as one who may take it, or as where it goes. By default all of it.
+   * Empty where this ledger's apps use no such program.
+   */
+  async lots(named?: Uint8Array): Promise<terms.Lot[]> {
+    const program = this.termsProgram
+    if (!program) return []
+    const found = await this.contracts({ program, ...named && { named } })
+    const all = await Promise.all([...found.keys()].map(async id => {
+      const at = fromHex(id), kept = (await this.stateOf(at)).get(toHex(terms.TERMS_KEY))
+      // Nothing is kept once nothing is left
+      return kept ? [terms.lot(program, at, kept)] : []
+    }))
+    return all.flat()
   }
 
   /** Every resource defined here, and how much of it there is (provisional). */

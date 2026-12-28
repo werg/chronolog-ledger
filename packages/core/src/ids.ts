@@ -31,13 +31,6 @@ export function prefixedHash(prefix: string, ...parts: Uint8Array[]): Uint8Array
 /** `['ml-dsa-65', key]` as canonical CBOR, up to the key. */
 const SCHEME = concatBytes(Uint8Array.of(0x82, 0x69), utf8('ml-dsa-65'), Uint8Array.of(0x59, 0x07, 0xa0))
 export const principalId = (key: Uint8Array) => prefixedHash('chronolog/principal/v2', SCHEME, fixedBytes(key, 1952))
-/** The row that take `index` of a transition lays. Those that programs lay are counted after all takes (`laidPlace`). */
-export const rowId = (tx: Uint8Array, index: number) => prefixedHash('chronolog-ledger/row/v1', fixedBytes(tx), uint32be(index))
-/** Lane `lane` of the row that take `index` of a transition lays (`lanes` in `2..=64`). */
-export const laneRowId = (tx: Uint8Array, index: number, lane: number) =>
-  prefixedHash('chronolog-ledger/lane-row/v1', fixedBytes(tx), uint32be(index), uint32be(lane))
-/** The place of the `j`th row that ask `i` lays, among all that the transition lays. */
-export const laidPlace = (i: number, j: number) => 32 + 16 * i + j
 export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
   prefixedHash('chronolog-ledger/tx-sig/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx))
 /** Chronolog's name for this content, by which a log finds it: how a program is named. */

@@ -2,7 +2,7 @@
 mod judge;
 
 use bridge::{row_of, shown, Shown, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
-use contract::{can_freeze, choice, decode, record, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, ShownFrom, State, MALFORMED};
+use contract::{can_freeze, choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, ShownFrom, State, MALFORMED};
 use dispute::{answer as answered, ask, passed, shares, stands, End, Post as Course, Times};
 pub use judge::{carried_hash, is_step, step_input_hash, step_keys_hash, steps_root, Above, Before, BookOf, Claim, Evidence, ShownStep, StepInput, StepLeaf, TopicRoot};
 use std::rc::Rc;
@@ -76,9 +76,9 @@ impl Terms {
     fn pay(&self, q: &Question, me: &Id, said: &mut Word, end: End, poster: &Id, asker: &Id) -> Result<(), No> {
         let s = shares(end, self.bond.low(), self.fee.low());
         for (n, to) in [
-            (s.poster, Goes::One { id: *poster }),
-            (s.asker, Goes::One { id: *asker }),
-            (s.gone, Goes::Supply { unit: None, resource_id: self.asset }),
+            (s.poster, To::Account { owner: *poster }),
+            (s.asker, To::Account { owner: *asker }),
+            (s.gone, To::Supply { unit: None, resource_id: self.asset }),
         ] {
             if n > 0 {
                 said.pays_out(q.mine(me, &self.asset)?, n, to);

@@ -70,7 +70,7 @@ fn admit_inner(
         let here = rules_hash(ctx.log_id, ctx.domain_id, ctx.module, ctx.config_bytes);
         require(only == here, "intent:other_rules")?;
     }
-    let own_fuel = work::rules_fuel(payload_bytes.len(), entry.book_input.deal.shows, entry.own.rows());
+    let own_fuel = work::rules_fuel(payload_bytes.len(), entry.book_input.deal.shows, entry.own.looked_up());
     let total_fuel = own_fuel.saturating_add(u64::from(entry.payload.book.fuel));
     require(total_fuel <= ctx.config.max_fuel, "bounds:exceeded")?;
 
@@ -114,5 +114,5 @@ fn settle_inner(
 ) -> Rule<Vec<(Id, Option<Frozen>)>> {
     let entry = open_entry(payload_bytes).or_refuse("codec:invalid_cbor")?;
     let up: BookToRules = decode(book_up).or_refuse("intent:malformed_inputs")?;
-    freezing::settle(state, &entry.own, &entry.book_input, &up, at_ms)
+    freezing::settle(state, &entry.own, &up, at_ms)
 }

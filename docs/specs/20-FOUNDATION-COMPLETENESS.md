@@ -94,8 +94,8 @@ Row 3, 4 (cross-ledger shown certificates), Row 7 (log-authority role revocation
 
 | Feature | Design rule ([Spec 17 §2](17-LAWS.md)) | P0 closure deliverables | Proved invariants |
 | :-- | :-- | :-- | :-- |
-| **Multi-lane laid rows** | A laid row may split into `1..=64` independent lane topics (`row/<id>`, one for each lane), each holding its share and identical `RowTerms`; the mark of the transaction that laid it tells a lane that is used up from one that is still to come | **Built:** `lanes: 2..=64` in the kernel, a take over several is all or nothing, and the kit picks a lane at random (`takeAcross`). "Up to so much" is one entry for each lane (Spec 17 §2) | `lanes_are_rows` (taking across lanes never pays less than taking from one row), `price_covers`, `always_leave` without contention |
-| **Standing orders** | `{ lays, everyMs, fromMs, untilMs, device, instead }` in owner's account topic; callable by anyone once per period; `instead = true` reclaims unspent remainder of prior row atomically (agent purse top-up); missed periods do not accumulate unless opted in | **Built in two other forms** (Spec 17 §2): a laid row with `standing`, and a right with a `period` in the account program | `once_each` (never fires twice in one period), `only_owner_binds`, no retroactive drain after offline gap |
+| **Crowds at one offer** | An offer that many want lies in several accounts under the same terms, each with topics of its own, so buyers don't wait for each other | **Built:** `terms` and the kit's `takeAcross`, up to 16 accounts in an entry. "Up to so much" is one entry for each (Spec 17 §2) | `conditions` and `rights` bases over the Rust; `fromLane` |
+| **What comes again and again** | So much in each period out of money set aside, or out of an account | **Built:** the `period` of `terms`, and a right with a `period` in the account program | `rights` base over the Rust; missed periods don't accumulate |
 
 ### 5.5 Spec 07, 12, 13, 15, 19 & `CORE.md` Remaining Closure Items
 

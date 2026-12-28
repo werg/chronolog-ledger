@@ -158,7 +158,7 @@ it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refu
   const valid1 = signZkComputeReceipt(l.ref, receipt1, arbitrator)
   // Neither what the provider earns nor what goes back to the buyer is a price of anything
   for (const who of [provider, buyer]) {
-    expect(asAPrice(l, settleTier1Job(market, cfg, opened1, { jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P }), who, usd.resourceId)).toEqual(['accepted', 'row:underpaid'])
+    expect(asAPrice(l, settleTier1Job(market, cfg, opened1, { jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P }), who, usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
   }
   l.apply(settleTier1Job(market, cfg, opened1, {
     jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P,

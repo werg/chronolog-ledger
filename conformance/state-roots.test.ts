@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { rustRows } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
-import { rowVectors } from './row-scenarios.js'
+import { giveVectors } from './give-scenarios.js'
 
 /**
  * The root of the ledger's state after each step of every vector, as recorded. Others hold such roots signed, and rely on what they show. So one that changes
@@ -11,7 +11,7 @@ import { rowVectors } from './row-scenarios.js'
 const file = new URL('./vectors/ledger-roots-v1.json', import.meta.url)
 
 it('comes to the recorded root after every step', () => {
-  const scenarios = [...vectors(), ...rowVectors()], rows = rustRows(scenarios)
+  const scenarios = [...vectors(), ...giveVectors()], rows = rustRows(scenarios)
   const roots: Record<string, string[]> = {}
   for (const [i, { name }] of scenarios.entries()) {
     expect(roots, 'two scenarios of one name').not.toHaveProperty([name])

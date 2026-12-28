@@ -10,6 +10,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
   admitAs, agreed, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerPrograms, openLedger, type LedgerProfile, type LedgerSession, type Orderer, type RulesForm,
 } from './index.js'
+import { loadContract } from './content.js'
 import { historyOf, takeHistory } from './history.js'
 import { enter, genesisOf, give, LedgerNetwork, ManualClock, signed, type Start } from './testing.js'
 
@@ -59,7 +60,7 @@ export async function openLog(kind: Kind, more = 0, startMs = 1_000_000) {
   const disks = new Map<Identity, Disk>()
   const diskOf = (who: Identity) => { if (!disks.has(who)) disks.set(who, disk()); return disks.get(who)! }
   /** A replica of `who`, on their disk or another; a member's has the journal of the key they order with, new if there is none yet. */
-  const open = async (who: Identity | Member, { on = diskOf(who), now = clock.now }: { readonly on?: Disk; readonly now?: () => number } = {}) => openLedger({ genesis, identity: who, now, after: clock.after, store: on.replica, gatherMs: 0,
+  const open = async (who: Identity | Member, { on = diskOf(who), now = clock.now }: { readonly on?: Disk; readonly now?: () => number } = {}) => openLedger({ genesis, identity: who, now, after: clock.after, store: on.replica, gatherMs: 0, termsProgram: loadContract('terms').id,
     ...('orders' in who ? { orderingKey: { publicKeyHex: who.orders.publicKeyHex, signingSeed: who.orders.signingSeed }, signing: await ProtocolStepJournal.open({ store: on.signed, logId: genesis.logId,
       signer: who.orders.publicKeyHex, owner: 'test', ...(await on.signed.keys('')).length ? {} : { create: true as const } }) } : {}) })
   const a = await open(alice), b = await open(bob), others: LedgerSession[] = []

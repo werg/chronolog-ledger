@@ -43,9 +43,8 @@ private theorem startResource_ok {s t : LedgerState} {d : ResourceDescriptor} (h
       rw [unburned, three, ← one]
       simp [LedgerState.supplyRecord, supplyOf]
     · simp [LedgerState.supplyRecord, supplyOf, h]
-  refine ⟨⟨good.accounts, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun r => ?_⟩, fun r => (same r).1.trans (unburned r)⟩
-  · obtain ⟨y, hy, e⟩ := good.lies.1 x hx; exact ⟨y, grows y hy, e⟩
-  · obtain ⟨y, hy, e⟩ := good.lies.2 x hx; exact ⟨y, grows y hy, e⟩
+  refine ⟨⟨good.accounts, fun x hx => ?_, fun y hy hu => ?_, fun r => ?_⟩, fun r => (same r).1.trans (unburned r)⟩
+  · obtain ⟨y, hy, e⟩ := good.lies x hx; exact ⟨y, grows y hy, e⟩
   · show s.held _ ≤ 1
     by_cases k : s.known y
     · exact good.units y k hu
@@ -141,15 +140,15 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
     | some u =>
       refine balance_absent fun h => ?_
       obtain ⟨x, hx, e⟩ := List.mem_map.mp h
-      obtain ⟨y, hy, e'⟩ := good.lies.1 x hx
+      obtain ⟨y, hy, e'⟩ := good.lies x hx
       exact unknown u hu (apart y _ (grows y hy) mine (e'.trans (by rw [e]; rfl)) ▸ hy)
   have is : t.accounts = setBalance s.accounts w.key w.amount.val := by
     rw [setBalance, ite_eq_right (Nat.ne_of_gt positive)]
-  have more : ∀ P : Rows.Asset → Bool, t.held P = s.held P + if P (assetOf w.supply.what) then w.amount.val else 0 := by
+  have more : ∀ P : Strike.Asset → Bool, t.held P = s.held P + if P (assetOf w.supply.what) then w.amount.val else 0 := by
     intro P
     have := setBalance_sum good.accounts w.key w.amount.val P
     rw [nobody, ite_self] at this
-    show inAccounts t.accounts P + inRows s.laid P = _
+    show inAccounts t.accounts P = _
     rw [is, show assetOf w.supply.what = assetOf w.key.2 from rfl]
     simp only [LedgerState.held]; omega
   have record : ∀ q, t.supplyRecord q = if r = q then { resourceId := r, totalMinted := n, circulating := n } else s.supplyRecord q := by
@@ -157,11 +156,10 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
     simp only [LedgerState.supplyRecord]
     rw [show t.supply = _ from rfl, supplyOf_put s.supply { resourceId := r, totalMinted := n, circulating := n }]
     split <;> rfl
-  refine ⟨⟨is ▸ setBalance_tidy good.accounts _ _, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun q => ?_⟩, fun q => ?_⟩
+  refine ⟨⟨is ▸ setBalance_tidy good.accounts _ _, fun x hx => ?_, fun y hy hu => ?_, fun q => ?_⟩, fun q => ?_⟩
   · rcases List.mem_cons.mp hx with rfl | hx
     · exact ⟨_, mine, rfl⟩
-    · obtain ⟨y, hy, e⟩ := good.lies.1 x (List.mem_filter.mp hx).1; exact ⟨y, grows y hy, e⟩
-  · obtain ⟨y, hy, e⟩ := good.lies.2 x hx; exact ⟨y, grows y hy, e⟩
+    · obtain ⟨y, hy, e⟩ := good.lies x (List.mem_filter.mp hx).1; exact ⟨y, grows y hy, e⟩
   · rw [more]
     rcases others y hy with rfl | old
     · obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hu
@@ -204,7 +202,7 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
     · exact unburned q
 
 theorem empty_good (logId : Digest32) (domainId : String) : Good { logId, domainId } :=
-  ⟨⟨by simp, by simp⟩, ⟨by simp, by simp⟩, ⟨by simp, by simp⟩, fun _ ⟨⟨_, h, _⟩, _⟩ => (by cases h), fun _ => ⟨rfl, show 0 < maxCirculating by decide, by simp [LedgerState.held, inAccounts, inRows, LedgerState.supplyRecord, supplyOf]⟩⟩
+  ⟨⟨by simp, by simp⟩, by simp, fun _ ⟨⟨_, h, _⟩, _⟩ => (by cases h), fun _ => ⟨rfl, show 0 < maxCirculating by decide, by simp [LedgerState.held, inAccounts, LedgerState.supplyRecord, supplyOf]⟩⟩
 
 /-- What each step keeps, given that the end has it, all of them keep. -/
 private theorem steps_starts {α : Type} {f : LedgerState → α → Result LedgerState}

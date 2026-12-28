@@ -1,7 +1,7 @@
 //! Curator-operated ZK-verified auto-research and private-task benchmark market (Spec 25).
 mod scoring;
 
-use contract::{choice, decode, record, sha256, statement_type, yes, Amount, Goes, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
+use contract::{choice, decode, record, sha256, statement_type, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 use scoring::{consume_query_budget, milestone_payout, qualifies_for_bounty, MAX_SCORE_PPM};
 use std::rc::Rc;
 
@@ -161,7 +161,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                         b.best_winner = Some(sub.author);
                         if payout > 0 {
                             b.bounty_remaining = Amount::from_u128(remaining - payout);
-                            said.pays_out(q.mine(&mine.me, &hub.asset)?, payout, Goes::One { id: sub.author });
+                            said.pays_out(q.mine(&mine.me, &hub.asset)?, payout, To::Account { owner: sub.author });
                         }
                         state.set(&bk, &b)?;
                     }
@@ -196,7 +196,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             b.pending_key_commitment = None;
             b.pending_score_ppm = 0;
             b.pending_reveal_deadline_ms = 0;
-            said.pays_out(q.mine(&mine.me, &hub.asset)?, payout, Goes::One { id: winner });
+            said.pays_out(q.mine(&mine.me, &hub.asset)?, payout, To::Account { owner: winner });
             state.set(&bk, &b)?;
         }
         (Wish::ForfeitUnrevealed { bench_id }, Some(_)) => {
@@ -221,7 +221,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let remaining = b.bounty_remaining.low();
             if remaining == 0 { return Err(NOTHING_TO_RECLAIM); }
             b.bounty_remaining = Amount::ZERO;
-            said.pays_out(q.mine(&mine.me, &hub.asset)?, remaining, Goes::One { id: b.sponsor });
+            said.pays_out(q.mine(&mine.me, &hub.asset)?, remaining, To::Account { owner: b.sponsor });
             state.set(&bk, &b)?;
         }
         _ => return Err(MALFORMED),

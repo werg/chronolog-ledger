@@ -29,14 +29,14 @@ def bookOpens (c : BatchContext) (s : LedgerState) (tx : BookTx) : Result Prepar
   checkOnce d c.effectiveTimeMs
   require d.fits "bounds:exceeded"
   require (wellFormed d tx.signatures) "intent:malformed_inputs"
-  checkRowShapes d
+  checkDealShapes d
   checkAskShapes d
   require (onlySayers d) "intent:no_say"
   let brings ← resolveBrings d.asks tx.brings
   require (¬s.done d.once) "once:done"
-  .ok ⟨id, plan, tx.own, brings, bookTopicsOf d id⟩
+  .ok ⟨id, plan, tx.own, brings, bookTopicsOf d⟩
 
-/-- What it takes from, whose word it has for that, and which contracts it asks. -/
+/-- What it gives from, whose word it has for that, and which contracts it asks. -/
 def bookReads (s : LedgerState) (d : Deal) (p : Prepared) : Result Loaded :=
   readStage s d p
 
@@ -46,11 +46,11 @@ def bookAsks (c : BatchContext) (s : LedgerState) (d : Deal) (p : Prepared) (sta
 
 /-- One deal, in which everybody gets what is due to them. -/
 def bookDeals (c : BatchContext) (s : LedgerState) (d : Deal) (a : Loaded) (heard : List Heard) : Result Settled := do
-  let takes := a.takes ++ heard.flatMap (·.takes)
-  let after ← deal c.effectiveTimeMs a.rows (d.wants ++ heard.flatMap (·.wants)) takes
-  checkKeeps d.sources (keptBy heard) a.rows after takes
-  let supply ← settleSupplies (s.ledgered d) takes
-  .ok ⟨c.effectiveTimeMs, takes, after, supply, []⟩
+  let gives := d.gives ++ heard.flatMap (·.said.gives)
+  let after ← deal a.lots (d.wants ++ heard.flatMap (·.wants)) gives
+  checkKeeps d.sources (keptBy heard) a.lots after gives
+  let supply ← settleSupplies (s.ledgered d) d.sources gives
+  .ok ⟨c.effectiveTimeMs, gives, after, supply, []⟩
 
 /-- **All that the book does with a `BookTx`**, and all that home runs. -/
 def strike (c : BatchContext) (s : LedgerState) (tx : BookTx) : Result Accepted := do
@@ -78,7 +78,7 @@ def runWithRules {α : Type} (r : ArbitraryRules α) (c : BatchContext) (rs : α
     | .ok ownDigest => match strike c bs (e.toBookTx ownDigest) with
       | .error _ => (rs, bs)
       | .ok a =>
-        let left := leftHolders e.deal a.loaded.rows a.settled.takes (c.effectiveTimeMs / 86400000)
+        let left := leftHolders e.deal.sources a.settled.gives
         match r.settle rs e left with
         | .error _ => (rs, bs)
         | .ok rs' => (rs', a.next)

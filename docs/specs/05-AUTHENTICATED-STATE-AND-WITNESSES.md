@@ -17,7 +17,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | Layer | Its topics |
 |---|---|
 | the rules | `frozen/<id>` |
-| the money book | `book`, and below it `book/account/<id>`, `book/asset/<id>`, `book/row/<id>`, `book/supply/<id>` |
+| the money book | `book`, and below it `book/account/<id>`, `book/asset/<id>`, `book/supply/<id>` |
 | each contract | `book/state/<id>`, and what it begins below that |
 
 `<id>` is 64 lowercase hex digits. A program is told the names below its own topic, so the book says `account/<id>`. In a topic with a program of its own, Chronolog keeps beside its rows which one that is.
@@ -33,7 +33,6 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `marks` | account, supply | the mark, below | `Marked { txId }` |
 | `marks/even` | account | the same, and under the empty key the number of the period | the same |
 | `marks/odd` | account | the same | the same |
-| `rows` | row | none | `LaidRow`, with the names and the day filled in ([Spec 17 §2](17-LAWS.md)). No row when nothing is left |
 | none | state | what the contract chose, 1 to 64 bytes | what the contract wrote, 1 to 4,096 bytes |
 | `supply` | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
 | `frozen` | frozen | none | `{ atMs, owner, reason, resourceId }`: since when this holder is frozen in this asset, and why ([Spec 13 §6](13-people.md)). No row while they aren't |
@@ -52,7 +51,6 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `definitions` | Never | By whoever knows the asset |
 | `marks` | Never, once there | Of an intention, no, if its id is random. Of a unit, **yes**, if an issuer numbers them |
 | `frozen` | Yes: by the asset's freezer | By whoever knows the holder and the asset |
-| `rows` | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
 | of a contract | Yes, by whatever lets its program change it | Often: whoever knows the account and its program knows what its rows are called. So names in it are random where they are nobody else's business |
 | `supply` | Yes: by whoever may make or destroy some | By whoever knows the asset |
 
@@ -148,7 +146,6 @@ None says anything about the log this ledger is in, its members or their roles, 
 | `kind` | Asked by | Answer |
 |---|---|---|
 | `balance` | `owner`, `resourceId` | an amount, 0 without a row. A unit is asked for as the asset it is (Spec 03 §1.2) |
-| `row` | `rowId` | the row, as long as something is left in it |
 | `state` | `account`, `rowKey` | a row of a contract, as bytes |
 | `resource` | `resourceId` | `{ definition, supply }` |
 | `mark` | `topic`, `mark` | `{ mark, known }`: the mark, or null. `known` is false when marks of its time have made place for later ones: then nobody can tell from the state whether it was carried out |
@@ -164,12 +161,11 @@ An unknown `kind` is the fault `interface`.
 
 | Label | Which rows | Value |
 |---|---|---|
-| `owner` | balances, laid rows, freezes | who has it |
-| `asset` | balances, laid rows, definitions, supplies, marks of units, freezes | the assets it is of |
-| `price` | laid rows | what the owner is paid in |
-| `named` | contracts' rows, laid rows | every 32-byte string in the value; whom the terms name |
+| `owner` | balances, freezes | who has it |
+| `asset` | balances, definitions, supplies, marks of units, freezes | the assets it is of |
+| `named` | contracts' rows | every 32-byte string in the value; whom they name |
 
-`named` finds what concerns a person or a contract, for any program, also one that nobody here knows. It may find too much, and whoever reads the terms sees that.
+`named` finds what concerns a person or a contract, for any program, also one that nobody here knows: what somebody has set aside lies in accounts whose state names them (`LedgerSession.lots`). It may find too much, and whoever reads the terms sees that.
 
 ## 6. Showing a row, and showing a step
 

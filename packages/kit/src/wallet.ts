@@ -1,4 +1,4 @@
-import { equalBytes, toHex, type LaidRow } from '@chronolog-ledger/core'
+import { equalBytes, toHex } from '@chronolog-ledger/core'
 import { newOnce } from './accounts.js'
 import { bookAsked, draw, entryPayload, idOf, signDrawn, toSign, unsigned, type AskBelow, type Drawn, type IntentPlan, type LedgerTerms, type Needs, type Principal, type Signable, type SignedEntry, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
@@ -9,8 +9,8 @@ export interface WalletLedger<Result> {
   terms(): Promise<LedgerTerms>
   /** The program of accounts about which several decide, as this ledger's apps use it. Null: none. */
   readonly accountProgram: Uint8Array | null
-  /** A row that was laid, by id (hex), as long as something is left in it. */
-  row(id: string): Promise<LaidRow | null>
+  /** The program of accounts for something set aside, as this ledger's apps use it. Null: none. */
+  readonly termsProgram: Uint8Array | null
   /** What a program needs that is asked this, as it says itself. */
   needs(below: AskBelow): Promise<Needs>
   /** The most an entry can count, which its bytes tell. One that counts more than the ledger allows nobody is asked to sign. */
@@ -26,8 +26,8 @@ export type Approve = (review: IntentReview, what: Signable) => boolean | Promis
 
 /**
  * One person's key on one ledger. Nothing is signed that `approve` has not seen: it gets the review
- * of the very deal the key then signs (`reviewIntent`), made from the rows this device holds,
- * not from what the caller says they are. An app's page has no signing prompt of its own; this is it.
+ * of the very deal the key then signs (`reviewIntent`), made from the deal itself,
+ * not from what the caller says it does. An app's page has no signing prompt of its own; this is it.
  */
 export class Wallet<Result> {
   constructor(readonly ledger: WalletLedger<Result>, private readonly signer: Signer, private readonly approve: Approve,
@@ -36,12 +36,12 @@ export class Wallet<Result> {
 
   get principalId(): Uint8Array { return this.signer.principalId }
 
-  async review(what: Signable): Promise<IntentReview> {
-    const lying = new Map(await Promise.all(what.deal.rows.flatMap(r => r.kind === 'row' ? [toHex(r.rowId)] : []).map(async id => [id, await this.ledger.row(id)] as const)))
-    return reviewIntent(what, [this.principalId, ...this.accounts], { row: id => lying.get(toHex(id)), isAccount: program => !!this.ledger.accountProgram && equalBytes(program, this.ledger.accountProgram) })
+  review(what: Signable): IntentReview {
+    const is = (known: Uint8Array | null) => (program: Uint8Array) => !!known && equalBytes(program, known)
+    return reviewIntent(what, [this.principalId, ...this.accounts], { isAccount: is(this.ledger.accountProgram), isTerms: is(this.ledger.termsProgram) })
   }
 
-  private async agree(what: Signable): Promise<boolean> { return await this.approve(await this.review(what), what) }
+  private async agree(what: Signable): Promise<boolean> { return await this.approve(this.review(what), what) }
 
   /** This person's signature on a deal, such as one that others drew up and sign too; null when they decline. */
   async sign({ deal, own }: Signable): Promise<Uint8Array | null> {

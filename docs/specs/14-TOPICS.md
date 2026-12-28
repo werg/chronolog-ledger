@@ -22,7 +22,6 @@ Chronolog runs entries side by side when they touch different topics. When the l
 | `book/state/<id>` | one contract: which program it has, and its state. Contracts may begin topics below their own |
 | `book/asset/<id>` | the definition of a currency or a kind of thing. Its id fixes it |
 | `book/supply/<id>` | how much of it circulates, and for unique things a row for each one there ever was, so that no seat 14 is issued twice |
-| `book/row/<id>` | one row that was laid: what lies in it, whose it is, and its terms ([Spec 03 §2.4](03-RESOURCES-AND-AUTHORITY.md)) |
 
 - **Persons and contracts share one kind of name.** A payment holds 32 bytes that do not say which of the two it pays. Money paid to a contract's id under another kind of name would be lost.
 - *A contract's topic* bears its id, and money is paid to that same id. Its money lies in the book's topic of that id, where its program can't write.

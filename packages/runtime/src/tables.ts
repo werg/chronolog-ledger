@@ -1,6 +1,6 @@
 import type { BatchChanges, TakeChanges } from '@chronolog/peer-session'
 import {
-  asRecord, codec, decodeLedgerCbor, Definition, expectTag, fromHex, LaidRow, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
+  asRecord, codec, decodeLedgerCbor, Definition, expectTag, fromHex, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
 } from '@chronolog-ledger/core'
 
 /** Which contracts to find, which are accounts with a program. One must match all that is given; nothing given is all of them. */
@@ -11,20 +11,12 @@ export interface ContractFilter {
   /** With this person, account or asset somewhere in its state, as far as that is written in canonical CBOR. */
   readonly named?: Bytes32
 }
-/** Which of the rows that were laid to find. */
-export interface RowFilter {
-  readonly owner?: Bytes32
-  /** Somebody its terms name: who may take from it, or to whom alone it may go. */
-  readonly named?: Bytes32
-  readonly asset?: Bytes32
-}
-
 /** What a device has at hand by more than its place. Whoever knows the place asks the program (`LedgerSession.read`). `contracts`: the program of each. */
-interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord; rows: LaidRow; state: Uint8Array; contracts: Uint8Array }
+interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord; state: Uint8Array; contracts: Uint8Array }
 type Table = keyof Kept
 /** The money book's own tables, whose rows say themselves whose they are. */
 const READ: { readonly [T in Exclude<Table, 'state' | 'contracts'>]: (row: CborVal) => Kept[T] } = {
-  balances: v => codec.amount.read(v), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v), rows: v => LaidRow.read(v) }
+  balances: v => codec.amount.read(v), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v) }
 const isKept = (table: string): table is keyof typeof READ => Object.hasOwn(READ, table)
 /** `key`: the parts of the row's key, as a program of this interface gives them. */
 export interface Filed<T extends Table> { readonly key: readonly Uint8Array[]; readonly row: Kept[T] }

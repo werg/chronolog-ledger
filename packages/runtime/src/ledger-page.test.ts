@@ -46,7 +46,7 @@ describe('the ledger of an app\'s page', () => {
     // The other device enters what the buyer signed
     const released = await enter(b.ledger, await sign(b.ledger, p.release(escrow)), { commandId: 'release-1', keys: [p.buyer.publicKey] })
     expect(released.outcome).toBe('accepted')
-    expect((await enter(b.ledger, await sign(b.ledger, p.release(escrow)), { commandId: 'release-2', keys: [p.buyer.publicKey] })).outcome).toBe('row:too_little')
+    expect((await enter(b.ledger, await sign(b.ledger, p.release(escrow)), { commandId: 'release-2', keys: [p.buyer.publicKey] })).outcome).toBe('deal:too_little')
     await sync()
     expect(await a.ledger.balances(p.seller.principalId)).toEqual(await b.ledger.balances(p.seller.principalId))
     const paid = { kind: 'state', account: escrow.at, rowKey: rightKey(ESCROW_RIGHTS.release) } as const

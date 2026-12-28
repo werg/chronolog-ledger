@@ -1,7 +1,7 @@
 //! An account about which several decide: a joint account, a board, an office, or one person with several devices.
 //! Who has decided, and how much a right still allows, is counted by `rights`, about which the laws are proved.
 use contract::account::{From, Group, Note, OpenBody, OpenWord, Opening, Pending, Right, Rules, Taken, Terms, Wish};
-use contract::{asset_principal, decode, record, statement_type, yes, Agrees, Amount, Gives, Goes, Id, Mine, Needs, No, Question, State, Word, MALFORMED};
+use contract::{decode, record, statement_type, yes, Agrees, Amount, Give, Id, Mine, Needs, No, Question, Source, State, To, Word, MALFORMED};
 use rights::{decided, take, Limit, Used};
 use std::cell::RefCell;
 
@@ -48,7 +48,7 @@ impl<'a> Voices<'a> {
         self.mine.signers.contains(who)
             || q.statements.iter().any(|s| s.core.type_id == self.approval && s.core.signers.contains(who) && approves(&s.core.payload))
             || self.word.iter().any(|(_, w)| w.said.contains(who))
-            || q.takes.iter().any(|t| q.rows.get(t.row as usize).is_some_and(|r| r.resource_id == *who && r.owner == t.by && r.laid.is_none()))
+            || q.gives.iter().any(|g| matches!(q.from.get(g.from as usize), Some(Source::Account { resource_id, .. }) if resource_id == who))
             || q.asked_before(&self.mine.me, who) && {
                 let mut relied = self.relied.borrow_mut();
                 if let Err(at) = relied.binary_search(who) {
@@ -139,18 +139,20 @@ impl Account<'_> {
         }
         Ok(line)
     }
-    fn take(&mut self, of: &Id, id: &Id, uses: Amount, gives: Vec<Gives>) -> Result<(), No> {
+    fn take(&mut self, of: &Id, id: &Id, uses: Amount, gives: Vec<Give>) -> Result<(), No> {
         let line = self.line(id)?;
         self.need(line[0].2.terms.holder.is_none_or(|who| self.said.by(&who)))?;
         let n = gives.iter().try_fold(uses, |sum, g| sum.plus(g.amount)).filter(Amount::is_u128).ok_or(TOO_MUCH)?.low();
         for (key, _, mut right) in line {
             let t = &right.terms;
-            let fits = |g: &Gives| {
-                let row = self.q.rows.get(g.row as usize);
-                let is_it = row.is_some_and(|r| if t.mints { r.owner == asset_principal(of) } else { r.resource_id == *of && r.owner != asset_principal(of) });
+            let fits = |g: &Give| {
+                let is_it = self.q.from.get(g.from as usize).is_some_and(|s| match s {
+                    Source::Supply { resource_id, .. } => t.mints && resource_id == of,
+                    Source::Account { resource_id, .. } => !t.mints && resource_id == of,
+                });
                 // Without `buys`, what is taken pays for nothing
-                let counts = t.buys || g.owed || matches!(g.to, Goes::Supply { .. });
-                is_it && counts && g.laid.is_none() && t.to.is_none_or(|to| g.to == Goes::One { id: to })
+                let counts = t.buys || g.owed || matches!(g.to, To::Supply { .. });
+                is_it && counts && t.to.is_none_or(|to| g.to == To::Account { owner: to })
             };
             if t.of != *of || !gives.iter().all(fits) {
                 return Err(NO_RIGHT);

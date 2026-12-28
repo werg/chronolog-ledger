@@ -9,7 +9,7 @@ A vault's home runs `strike` and nothing of the ledger's rules. Here is that thi
 that any rules can only refuse (`rules_only_refuse`), and what nobody can do who makes new rules:
 
 1. Conservation: `run_conservation`.
-2. Whoever signed nothing and gave no contract a say keeps what they had: `untouched_balance` (and `Rows.untouched`).
+2. Whoever signed nothing and gave no contract a say keeps what they had: `untouched_balance` (and `Strike.only_by_its_word`).
 3. Whoever signed loses at most what they were shown: `never_more_than_shown`.
 4. What was signed takes effect at most once: `carried_out_once`, `once_until`.
 5. What lies in a contract leaves its balance only by its program's own word: `untouched_balance`.
@@ -33,54 +33,53 @@ def Accepted.booked (a : Accepted) (c : BatchContext) (tx : BookTx) : Accepted :
   { a with
     next := a.next.book
     fuel := c.bookCount tx.deal
-    prepared := { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id }
+    prepared := { a.prepared with uses := bookTopicsOf tx.deal }
     settled := { a.settled with frozen := [] } }
 
-private theorem hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Contract} {i : Nat} {x : Gives × Nat} {g : Go}
-    (h : hearTake ⟨l, u1, srcs, rows, ag⟩ t i x = .ok g)
+private theorem hearGive_book {l : Ledgered} {u1 u2 : Uses} {srcs : List Source} {lots : Strike.State} {ag : List (PrincipalId × Agrees)} {t : Contract} {g : Give}
+    (h : hearGive ⟨l, u1, srcs, lots, ag⟩ t g = .ok ())
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
-    hearTake ⟨l, u2, srcs, rows, ag⟩ t i x = .ok g := by
-  unfold hearTake at h ⊢
-  cases hr : rows[x.1.row]? with
-  | none => rw [hr] at h; cases h
-  | some row =>
-    rw [hr] at h
+    hearGive ⟨l, u2, srcs, lots, ag⟩ t g = .ok () := by
+  unfold hearGive at h ⊢
+  dsimp only at h ⊢
+  split at h
+  · rename_i x q hx hq
     simp only [bind_ok] at h ⊢
-    obtain ⟨by_, hby, to_, hto, rest⟩ := h
-    refine ⟨by_, hby, to_, ?_, rest⟩
-    unfold heardTo at hto ⊢
-    cases hg : x.1.to_ with
-    | one id => rw [hg] at hto; exact hto
+    obtain ⟨u, from_, to_⟩ := h
+    refine ⟨u, from_, ?_⟩
+    unfold heardTo at to_ ⊢
+    cases hg : g.to_ with
+    | account p => rw [hg] at to_; exact to_
     | supply y =>
-      rw [hg] at hto
-      simp only [bind_ok, require_ok] at hto ⊢
-      obtain ⟨_, ⟨hw, hm⟩, rest2⟩ := hto
-      exact ⟨(), ⟨hsup y.resourceId hw, hm⟩, rest2⟩
+      rw [hg] at to_
+      simp only [bind_ok, require_ok] at to_ ⊢
+      obtain ⟨_, ⟨hw, hm⟩, rest⟩ := to_
+      exact ⟨(), ⟨hsup y.resourceId hw, hm⟩, rest⟩
+  · cases h
 
-private theorem collect_hearTake_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)} {t : Contract} {i : Nat}
+private theorem hearGives_book {l : Ledgered} {u1 u2 : Uses} {srcs : List Source} {lots : Strike.State} {ag : List (PrincipalId × Agrees)} {t : Contract}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
-    ∀ {xs : List (Gives × Nat)} {gs : List Go}, collect (hearTake ⟨l, u1, srcs, rows, ag⟩ t i) xs = .ok gs →
-      collect (hearTake ⟨l, u2, srcs, rows, ag⟩ t i) xs = .ok gs
+    ∀ {gs before : List Give}, hearGives ⟨l, u1, srcs, lots, ag⟩ t before gs = .ok () → hearGives ⟨l, u2, srcs, lots, ag⟩ t before gs = .ok ()
   | [], _, h => h
-  | x :: xs, _, h => by
-    simp only [collect, bind_ok] at h ⊢
-    obtain ⟨g, hg, gs, hgs, e⟩ := h
-    exact ⟨g, hearTake_book hg hsup, gs, collect_hearTake_book hsup hgs, e⟩
+  | g :: gs, _, h => by
+    simp only [hearGives, bind_ok] at h ⊢
+    obtain ⟨u, one, u', cap, rest⟩ := h
+    exact ⟨u, hearGive_book one hsup, u', cap, hearGives_book hsup rest⟩
 
-private theorem hearContract_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
+private theorem hearContract_book {l : Ledgered} {u1 u2 : Uses} {srcs : List Source} {lots : Strike.State} {ag : List (PrincipalId × Agrees)}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write)
-    (x : (Contract × Word) × Nat) (h : Heard) (ok : hearContract ⟨l, u1, srcs, rows, ag⟩ x = .ok h) :
-    hearContract ⟨l, u2, srcs, rows, ag⟩ x = .ok h := by
+    (x : (Contract × Word) × Nat) (h : Heard) (ok : hearContract ⟨l, u1, srcs, lots, ag⟩ x = .ok h) :
+    hearContract ⟨l, u2, srcs, lots, ag⟩ x = .ok h := by
   unfold hearContract at ok ⊢
   simp only [bind_ok] at ok ⊢
-  obtain ⟨u, formed, gs, hgs, rest⟩ := ok
-  exact ⟨u, formed, gs, collect_hearTake_book hsup hgs, rest⟩
+  obtain ⟨u, formed, u', gives, rest⟩ := ok
+  exact ⟨u, formed, u', hearGives_book hsup gives, rest⟩
 
-private theorem collect_hearContract_book {l : Ledgered} {u1 u2 : Uses} {srcs : List RowSource} {rows : Rows.State} {ag : List (PrincipalId × Agrees)}
+private theorem collect_hearContract_book {l : Ledgered} {u1 u2 : Uses} {srcs : List Source} {lots : Strike.State} {ag : List (PrincipalId × Agrees)}
     (hsup : ∀ r, u1.how (.supply r) = some .write → u2.how (.supply r) = some .write) :
     ∀ {xs : List ((Contract × Word) × Nat)} {hs : List Heard},
-      collect (hearContract ⟨l, u1, srcs, rows, ag⟩) xs = .ok hs →
-      collect (hearContract ⟨l, u2, srcs, rows, ag⟩) xs = .ok hs
+      collect (hearContract ⟨l, u1, srcs, lots, ag⟩) xs = .ok hs →
+      collect (hearContract ⟨l, u2, srcs, lots, ag⟩) xs = .ok hs
   | [], _, h => h
   | x :: xs, _, h => by
     simp only [collect, bind_ok] at h ⊢
@@ -121,12 +120,12 @@ private theorem foldl_use_other (t : Topic) : ∀ (xs : Uses) (acc : Uses), (∀
     rw [List.foldl_cons, foldl_use_other t xs _ (fun y hy => hall y (List.mem_cons_of_mem _ hy))]
     exact uses_use_other (hall x List.mem_cons_self)
 
-/-- `topicsOf d o id` agrees with `bookTopicsOf d id` on `.supply r`. -/
-private theorem topicsOf_supply (d : Deal) (o : Own) (id : Digest32) (r : ResourceId) :
-    (topicsOf d o id).how (.supply r) = (bookTopicsOf d id).how (.supply r) := by
+/-- `topicsOf d o` agrees with `bookTopicsOf d` on `.supply r`. -/
+private theorem topicsOf_supply (d : Deal) (o : Own) (r : ResourceId) :
+    (topicsOf d o).how (.supply r) = (bookTopicsOf d).how (.supply r) := by
   unfold topicsOf
   rw [List.foldl_append]
-  have h1 : ∀ x ∈ (looksFrozen d o).map (frozenTopic ·, How.read) ++
+  have h1 : ∀ x ∈ (looksFrozen d).map (frozenTopic ·, How.read) ++
       o.freezes.flatMap (fun f => [(frozenTopic f.key, How.write), (.asset f.of_.resourceId, How.read)]),
       x.1 ≠ Topic.supply r := by
     intro x hx
@@ -186,7 +185,7 @@ private theorem topicsOf_supply (d : Deal) (o : Own) (id : Digest32) (r : Resour
       | some a => simp
       | none =>
         by_cases e : x.1 = t <;> simp [e]
-  have := refold (bookTopicsOf d id) [] (nodup _ [] List.nodup_nil) (by simp) (.supply r)
+  have := refold (bookTopicsOf d) [] (nodup _ [] List.nodup_nil) (by simp) (.supply r)
   simpa [Uses.how] using this
 
 /-- The book lets through what `transition` accepted, without needing the rules' `frozen` table. -/
@@ -194,18 +193,18 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
     strike c s.book (e.toBookTx a.prepared.ownDigest) = .ok (a.booked c (e.toBookTx a.prepared.ownDigest)) := by
   have hc := carried h
   have hf := syntax_ok (accepted_stages h).syntaxOk
-  obtain ⟨o, auth, reads, ⟨answers, asked, heard⟩, once, defines, takes, dealt, kept, supplies, atMs, nextIs⟩ := hc
+  obtain ⟨o, auth, reads, ⟨answers, asked, heard⟩, once, defines, gives, dealt, kept, supplies, atMs, nextIs⟩ := hc
   let tx := e.toBookTx a.prepared.ownDigest
-  have opens : bookOpens c s.book tx = .ok { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } := by
+  have opens : bookOpens c s.book tx = .ok { a.prepared with uses := bookTopicsOf tx.deal } := by
     simp only [bookOpens, bind_ok, require_ok, recode_ok, Except.ok.injEq]
     refine ⟨(), o.reads, _, o.named, _, o.planned, (), o.home, (), o.window.1, (), o.window.2, (), o.tried, (), o.fits, (), o.formed, (), o.shapes, (), o.asks, (), o.says, _, o.brings, (), o.first, ?_⟩
     cases hp : a.prepared
     simp [tx, Entry.toBookTx, hp]
-  have readsOk : bookReads s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } = .ok a.loaded := by
+  have readsOk : bookReads s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal } = .ok a.loaded := by
     simp only [bookReads, readStage, bind_ok, each_ok, Except.ok.injEq]
-    exact ⟨_, reads.contracts, (), reads.defined, _, reads.takes ▸ reads.rows, (), reads.takes ▸ reads.leave, by rw [← reads.takes]⟩
-  have asksOk : bookAsks c s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } a.statements a.loaded = .ok a.heard := by
-    simp only [bookAsks, askStage, bind_ok, each_ok, require_ok, Except.ok.injEq]
+    exact ⟨_, reads.contracts, (), reads.defined, _, reads.lots, (), reads.leave, rfl⟩
+  have asksOk : bookAsks c s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal } a.statements a.loaded = .ok a.heard := by
+    simp only [bookAsks, askStage, bind_ok, putAll_ok, each_ok, require_ok, Except.ok.injEq]
     refine ⟨answers, asked, a.heard, ?_, (), once, (), defines, rfl⟩
     rw [← heard_agrees heard]
     refine collect_hearContract_book (fun r hr => ?_) heard
@@ -213,7 +212,8 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
     exact hr
   have dealsOk : bookDeals c s.book tx.deal a.loaded a.heard = .ok { a.settled with frozen := [] } := by
     simp only [bookDeals, bind_ok, Except.ok.injEq]
-    exact ⟨_, takes ▸ dealt, (), takes ▸ kept, _, takes ▸ supplies, by rw [← takes, ← atMs]⟩
+    rw [← gives]
+    exact ⟨_, dealt, (), kept, _, supplies, by rw [← atMs]⟩
   simp only [strike, bind_ok, Except.ok.injEq]
   refine ⟨_, opens, _, auth, _, readsOk, _, asksOk, _, dealsOk, ?_⟩
   simp only [Accepted.booked, Accepted.mk.injEq, and_true]
@@ -227,7 +227,7 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
 
 /-- **Home follows a ledger without its rules**: from the book of the state before, `strike` comes to the book of the state after, with the same deal. -/
 theorem by_the_book {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} (h : transition c s e = .accepted a) :
-    ∃ b, strike c s.book (e.toBookTx a.prepared.ownDigest) = .ok b ∧ b.next = a.next.book ∧ b.settled.takes = a.settled.takes :=
+    ∃ b, strike c s.book (e.toBookTx a.prepared.ownDigest) = .ok b ∧ b.next = a.next.book ∧ b.settled.gives = a.settled.gives :=
   ⟨_, strikes h, rfl, rfl⟩
 
 /-- **Rules can only refuse (Spec 03 §6):** whatever arbitrary rules `r` say (even hostile ones),
@@ -267,7 +267,7 @@ theorem untouched_balance {s t : LedgerState} {txs : List Step} (run : BookRun s
   | @step c s t tx a rest accepted apart _ ih =>
     refine Nat.le_trans (Nat.le_of_not_lt fun less => ?_) (ih (good_next good accepted apart) fun x hx => no x (List.mem_cons_of_mem _ hx))
     obtain ⟨noSign, noAsk⟩ := no _ List.mem_cons_self
-    obtain ⟨_, _, _, _, leave⟩ := balance_falls_by_leave accepted good less
+    obtain ⟨_, _, _, leave⟩ := balance_falls_by_leave accepted good less
     rcases leave with ⟨agreed, _⟩ | ⟨x, hx, is, _⟩
     · refine noSign ?_
       unfold Agreed at agreed

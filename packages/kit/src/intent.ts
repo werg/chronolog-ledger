@@ -1,6 +1,6 @@
 import {
-  accountId, assetPrincipal, BookConfig, BookInput, canFreeze, codec, compareBytes, equalBytes, onceUntil, Own, ownHash, ownPart, Payload, principalId, sha256, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, Told, toHex, txId,
-  type Ask, type Begins, type Below, type BookOf, type NeedsBelow, type Deal, type Definition, type Freeze, type Gives, type GivesCap, type Goes, type Laying, type Once, type Pays, type RowSource, type RowTerms, type RowWant, type ShownPart, type SignedStatement, type StandingSpec, type StateKey, type StatementCore, type SupplyOf,
+  accountId, BookConfig, BookInput, codec, compareBytes, equalBytes, onceUntil, Own, ownHash, ownPart, Payload, principalId, sha256, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, Told, toHex, txId,
+  type Ask, type Begins, type Below, type BookOf, type NeedsBelow, type Deal, type Definition, type Freeze, type Give, type GivesCap, type Once, type Pays, type ShownPart, type SignedStatement, type Source, type StateKey, type StatementCore, type SupplyOf, type To, type Want,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
@@ -26,7 +26,7 @@ export function newContract(program: Uint8Array, input: Uint8Array, salt: Uint8A
   return { at: accountId({ program, salt, input }), program, first: { salt, input }, input: null }
 }
 /** What a contract lets go and must get, as the plan it stands in has it. */
-export interface Moves { readonly gives: readonly Gives[]; readonly wants: readonly RowWant[] }
+export interface Moves { readonly gives: readonly Give[]; readonly wants: readonly Want[] }
 /** A contract that is asked in a plan. Every place that names the same one means one question. */
 export interface Asking extends Contract {
   /** It begins here (`newContract`). */
@@ -35,7 +35,7 @@ export interface Asking extends Contract {
   readonly input: Uint8Array | null | ((moves: Moves) => Uint8Array)
   /** Bytes that it alone is shown. The deal has just their hash. */
   readonly brings?: Uint8Array | null
-  /** Rows of other accounts that it is shown. Its own it reads itself. */
+  /** Rows of other accounts' states that it is shown. Its own it reads itself. */
   readonly reads?: readonly StateKey[]
   /** Who signs for this (added to `Deal.signers`). */
   readonly signers?: readonly Uint8Array[]
@@ -50,11 +50,10 @@ export interface Asking extends Contract {
   /** What it gives pays for nothing that is asked for whoever gets it (`Taking.owed`). */
   readonly owes?: boolean
   /** What has to move so that it says yes, such as the unit of a key. */
-  readonly shows?: readonly Taking[]
-  /** Where the program decides what it lets go: the rows that may come from, whom it may pay in what (null: itself), and how many rows it may lay. */
-  readonly rows?: readonly RowFrom[]
+  readonly shows?: readonly Giving[]
+  /** Where the program decides what it lets go: where that may come from, and whom it may pay in what. */
+  readonly from?: readonly From[]
   readonly pays?: readonly Pays[]
-  readonly lays?: number
   /** Programs that it asks in turn, such as those of its parts, or that judge what it is shown. Whoever enters it declares them. */
   readonly content?: readonly Uint8Array[]
 }
@@ -64,26 +63,26 @@ const isKey = (p: Party): p is Uint8Array => p instanceof Uint8Array
 
 /** What there is of an asset, or of one unit of a collection. */
 export interface Supplied { readonly supply: Uint8Array; readonly unit?: Uint8Array }
-/** What somebody has free of an asset, a row that was laid, or what there isn't yet of an asset. */
-export type RowFrom = { readonly owner: Uint8Array; readonly resourceId: Uint8Array } | { readonly rowId: Uint8Array; /** What lies in it. */ readonly resourceId: Uint8Array; /** Whose it is. Needed where what lies in it can be frozen. */ readonly owner?: Uint8Array } | Supplied
+/** What a deal gives from: an account in one asset, or what there isn't yet of an asset. */
+export type From = { readonly owner: Uint8Array; readonly resourceId: Uint8Array } | Supplied
 /** To somebody, to a contract that the plan asks, or back to the supply. */
-export type RowTo = Uint8Array | Asking | Supplied
-/** Laying terms for a take; `lanes` and `standing` default to `null` when omitted. */
-export type LayingInput = Pick<Laying, 'terms' | 'form'> & { readonly lanes?: number | null; readonly standing?: StandingSpec | null }
-/** So much goes there on the word of `by`. What is made of an asset, on that of its issuer. */
-export interface Taking {
-  readonly from: RowFrom; readonly amount: bigint; readonly to: RowTo; readonly by: Party; readonly laid?: LayingInput | null
+export type Target = Uint8Array | Asking | Supplied
+/** So much goes out of an account, on the word of whose it is, or is made, on that of the asset's issuer. */
+export interface Giving {
+  readonly from: { readonly owner: Party; readonly resourceId: Uint8Array } | (Supplied & { readonly by: Party })
+  readonly amount: bigint
+  readonly to: Target
   /** It is theirs already, such as what comes back to them: it arrives like any other money and pays for nothing that is asked for them. */
   readonly owed?: boolean
 }
-/** What `by` must get from others in all, beside what their rows say. */
-export interface Wanting { readonly by: Party; readonly of: Uint8Array; readonly amount: bigint; readonly form?: RowTerms | null }
+/** What `by` must get from others in all. */
+export interface Wanting { readonly by: Party; readonly of: Uint8Array; readonly amount: bigint }
 
 export interface IntentPlan {
   /** All carried out or none. */
-  readonly takes?: readonly Taking[]
+  readonly gives?: readonly Giving[]
   readonly wants?: readonly Wanting[]
-  /** Contracts that are asked for something else than what `takes` and `wants` say. */
+  /** Contracts that are asked for something else than what `gives` and `wants` say. */
   readonly asks?: readonly Asking[]
   /** Who signs beside those on whose word something is. */
   readonly signers?: readonly Uint8Array[]
@@ -115,15 +114,41 @@ export type NeedsOf = (below: AskBelow) => Needs
 const asksNobody: NeedsOf = () => { throw new TypeError('intent: nothing says what the programs need that it asks') }
 
 const supplyOf = ({ supply, unit }: Supplied): { kind: 'supply' } & SupplyOf => ({ kind: 'supply', resourceId: supply, unit: unit ?? null })
-const sourceOf = (from: RowFrom): RowSource => 'supply' in from ? supplyOf(from) : 'rowId' in from ? { kind: 'row', rowId: from.rowId } : { kind: 'balance', owner: from.owner, resourceId: from.resourceId }
-const nameOf = (from: RowFrom) => 'supply' in from ? 'supply' + toHex(from.supply) + toHex(from.unit ?? new Uint8Array()) : 'rowId' in from ? toHex(from.rowId) : toHex(from.owner) + toHex(from.resourceId)
-const holderOf = ({ owner, resourceId }: { readonly owner?: Uint8Array; readonly resourceId: Uint8Array }) => {
-  if (!owner) throw new TypeError('intent: say whose the row is, since what lies in it can be frozen')
-  return { owner, resourceId }
-}
+const sourceOf = (from: From): Source => 'supply' in from ? supplyOf(from) : { kind: 'account', owner: from.owner, resourceId: from.resourceId }
+const nameOf = (from: From) => 'supply' in from ? 'supply' + toHex(from.supply) + toHex(from.unit ?? new Uint8Array()) : toHex(from.owner) + toHex(from.resourceId)
+/** Whose word a give needs, and what it comes out of. */
+const wordOf = ({ from }: Giving): Party => 'supply' in from ? from.by : from.owner
+const fromOf = ({ from }: Giving): From => 'supply' in from ? from : { owner: isKey(from.owner) ? from.owner : from.owner.at, resourceId: from.resourceId }
+const assetOf = (from: From): Uint8Array => 'supply' in from ? suppliedAsset(supplyOf(from)) : from.resourceId
 const unique = <T>(all: readonly T[], name: (x: T) => string): T[] => [...new Map(all.map(x => [name(x), x])).values()]
-/** The same question, however often a plan names it. */
+/** A plan asks an account once, however often it names it. */
 const same = (a: Asking, b: Asking) => equalBytes(a.at, b.at)
+const twoQuestions = () => new TypeError('intent: a plan asks one account two things')
+/**
+ * One ask for all that names one account. A name that says no more than where it begins, or whose word is needed, goes with the one that says what is wanted. Two that want
+ * something have to want the same: what is made of what moves is compared once that is known (`inputOf`), and bytes are one question only as the very same object.
+ */
+const merged = (all: readonly Asking[]): Asking => {
+  const said = all.filter(a => a.input !== null), first = said[0] ?? all[0]!
+  if (all.length === 1) return first
+  if (said.some(a => a !== first && (typeof a.input !== 'function' || typeof first.input !== 'function'))) throw twoQuestions()
+  return {
+    ...first,
+    first: all.find(a => a.first)?.first ?? null,
+    decides: all.some(a => a.decides),
+    signers: all.flatMap(a => a.signers ?? []),
+    shows: unique(all.flatMap(a => a.shows ?? []), g => nameOf(fromOf(g))),
+    reads: all.flatMap(a => a.reads ?? []),
+    from: all.flatMap(a => a.from ?? []),
+    pays: all.flatMap(a => a.pays ?? []),
+    content: all.flatMap(a => a.content ?? [])
+  }
+}
+const inputOf = (all: readonly Asking[], moves: Moves): Uint8Array | null => {
+  const each = all.flatMap(a => typeof a.input === 'function' ? [a.input(moves)] : a.input ? [a.input] : [])
+  if (each.some(x => !equalBytes(x, each[0]!))) throw twoQuestions()
+  return each[0] ?? null
+}
 
 /** What people sign: the deal, and what the ledger's rules add to it, such as whom it freezes. The money book is told just the hash of the second. */
 export interface Signable { readonly deal: Deal; readonly own: Own }
@@ -170,37 +195,49 @@ export async function drawnFrom({ deal, own }: Signable, needs: (below: AskBelow
 
 /** All of it but what the contracts need. */
 function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null | undefined): Omit<Drawn, 'needs'> {
-  const asked: Asking[] = []
+  // All that names each account, the accounts in the order in which they are first named
+  const named = new Map<string, Asking[]>()
   const ask = (a: Asking): void => {
-    const i = asked.findIndex(b => same(a, b))
-    // Whichever of those who name it says what it begins with
-    if (i >= 0) { if (a.first && !asked[i]!.first) asked[i] = a; return }
+    const all = named.get(toHex(a.at))
+    if (all?.includes(a)) return
     for (const before of a.after ?? []) ask(before)
-    asked.push(a)
+    if (all) all.push(a)
+    else named.set(toHex(a.at), [a])
   }
-  const parties = [...plan.takes ?? [], ...plan.wants ?? []].map(x => x.by)
-  for (const p of [...plan.asks ?? [], ...parties, ...(plan.takes ?? []).map(t => t.to)]) if (!(p instanceof Uint8Array) && !('supply' in p)) ask(p)
-  const all = [...plan.takes ?? [], ...asked.flatMap(a => a.shows ?? [])], wants = plan.wants ?? []
-  const signers = unique([...parties.filter(isKey), ...asked.flatMap(a => a.signers ?? []), ...all.map(t => t.by).filter(isKey), ...plan.signers ?? []], toHex)
+  const gives = plan.gives ?? [], wants = plan.wants ?? []
+  const parties = [...gives.map(wordOf), ...wants.map(w => w.by)]
+  for (const p of [...plan.asks ?? [], ...parties, ...gives.map(g => g.to)]) if (!(p instanceof Uint8Array) && !('supply' in p)) ask(p)
+  // Whose word an account goes by is asked before it, also where only a later name of it says so
+  const groups: Asking[][] = [], placed = new Set<string>()
+  const place = (at: string): void => {
+    if (placed.has(at)) return
+    placed.add(at)
+    const its = named.get(at)!
+    for (const a of its) for (const before of a.after ?? []) place(toHex(before.at))
+    groups.push(its)
+  }
+  for (const at of named.keys()) place(at)
+  const asked = groups.map(merged)
+  const all = [...gives, ...asked.flatMap(a => a.shows ?? [])]
+  const signers = unique([...parties.filter(isKey), ...asked.flatMap(a => a.signers ?? []), ...all.map(wordOf).filter(isKey), ...plan.signers ?? []], toHex)
 
-  const from = [...all.map(t => t.from), ...asked.flatMap(a => a.rows ?? [])], names = [...new Set(from.map(nameOf))], place = (f: RowFrom) => names.indexOf(nameOf(f))
-  const goesTo = (to: RowTo): Goes => to instanceof Uint8Array ? { kind: 'one', principalId: to } : 'supply' in to ? supplyOf(to) : { kind: 'one', principalId: to.at }
-  const normalizeLaid = (l: LayingInput | null | undefined): Laying | null =>
-    l == null ? null : { terms: l.terms, form: l.form, lanes: l.lanes ?? null, standing: l.standing ?? null }
-
+  const from = unique([...all.map(fromOf), ...asked.flatMap(a => a.from ?? [])], nameOf), names = from.map(nameOf)
+  const goesTo = (to: Target): To => to instanceof Uint8Array ? { kind: 'account', owner: to } : 'supply' in to ? supplyOf(to) : { kind: 'account', owner: to.at }
   /** What goes back to a supply pays nobody, so there is nothing to say about it. */
-  const owedBy = (t: Taking, owes = false) => !(!(t.to instanceof Uint8Array) && 'supply' in t.to) && (t.owed ?? owes)
+  const give = (g: Giving, owes = false): Give => {
+    const to = goesTo(g.to)
+    return { to, from: names.indexOf(nameOf(fromOf(g))), owed: to.kind !== 'supply' && (g.owed ?? owes), amount: g.amount }
+  }
 
   const brings: Uint8Array[] = []
-  const asks = asked.map((a): Ask => {
-    const mine = all.filter(t => !isKey(t.by) && same(t.by, a)), laid = mine.filter(t => t.laid)
-    const gives = mine.map(t => ({ row: place(t.from), amount: t.amount, to: goesTo(t.to), laid: normalizeLaid(t.laid), owed: owedBy(t, a.owes) }))
-    const gets = wants.filter(w => !isKey(w.by) && same(w.by, a)).map(w => ({ to: a.at, of: w.of, amount: w.amount, form: w.form ?? null }))
+  const asks = asked.map((a, i): Ask => {
+    const mine = all.filter(g => { const p = wordOf(g); return !isKey(p) && same(p, a) })
+    const given = mine.map(g => give(g, a.owes))
+    const gets = wants.filter(w => !isKey(w.by) && same(w.by, a)).map(w => ({ of: w.of, to: a.at, amount: w.amount }))
     if (typeof a.input !== 'function' && mine.length + gets.length) throw new TypeError('intent: its program decides itself what it lets go')
-    const pays = mine.flatMap((t): Pays[] => {
-      if (t.laid || !(t.to instanceof Uint8Array)) return []
-      const of = 'supply' in t.from ? suppliedAsset(supplyOf(t.from)) : t.from.resourceId
-      return [{ of, to: equalBytes(t.to, a.at) ? null : t.to }]
+    const pays = mine.flatMap((g): Pays[] => {
+      const to = goesTo(g.to)
+      return to.kind === 'account' ? [{ of: assetOf(fromOf(g)), to: to.owner }] : []
     })
     const maxGives = a.maxGives == null ? null : [...a.maxGives].sort((x, y) => compareBytes(x.of, y.of))
     const forSigners = a.forSigners == null ? null : unique(a.forSigners, toHex).sort(compareBytes)
@@ -213,11 +250,10 @@ function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null 
       at: a.at,
       program: a.program,
       first: a.first ?? null,
-      input: typeof a.input === 'function' ? a.input({ gives, wants: gets }) : a.input,
+      input: inputOf(groups[i]!, { gives: given, wants: gets }),
       brings: bringsHash,
       reads: [...a.reads ?? []],
-      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')),
-      lays: laid.length + (a.lays ?? 0),
+      pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + toHex(p.to)),
       fuel: 0,
       maxGives,
       forSigners,
@@ -237,9 +273,9 @@ function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null 
     validFromMs: plan.validFromMs ?? null,
     validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n),
     signers: signers.sort(compareBytes),
-    rows: unique(from, nameOf).map(sourceOf),
-    takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: normalizeLaid(t.laid), owed: owedBy(t) }] : []),
-    wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
+    from: from.map(sourceOf),
+    gives: all.flatMap(g => isKey(wordOf(g)) ? [give(g)] : []),
+    wants: wants.flatMap(w => isKey(w.by) ? [{ of: w.of, to: w.by, amount: w.amount }] : []),
     shows: plan.shows ?? shownSize(plan.shown ?? []),
     statements: statements.map(s => statementDigest(s.core)),
     definitions: [...plan.definitions ?? []],
@@ -248,7 +284,6 @@ function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null 
     book: plan.book ?? false,
     rules: plan.rules ?? null,
     freezes: [...plan.freezes ?? []],
-    holders: unique(from.flatMap(f => 'rowId' in f && canFreeze(f.resourceId) ? [holderOf(f)] : []), h => toHex(h.owner) + toHex(h.resourceId)),
   }
   return { deal, own, brings, statements, content: unique(asked.flatMap(a => [a.program, ...a.content ?? []]), toHex) }
 }

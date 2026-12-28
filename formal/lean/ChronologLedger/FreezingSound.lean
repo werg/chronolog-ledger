@@ -4,17 +4,11 @@ import ChronologLedger.SupplyHistory
 /-!
 # What freezing does, and what it can't do (Spec 13 §6, Spec 03 §2.2 and §6)
 
-What somebody frozen has of an asset doesn't get less (`frozen_keeps`) and stays free of terms (`frozen_stays`), so the freezer can't take it either.
+What somebody frozen has of an asset doesn't get less (`frozen_keeps`): nothing of it goes to anybody else (`frozen_stays`), so the freezer can't take it either.
 Only the asset's freezer freezes and releases (`frozen_by_freezer`), and an asset whose id says that there is none is never frozen for anybody (`frozen_is_marked`).
 -/
 
 namespace ChronologLedger
-
-/-- A name for somebody is read back as it was. -/
-theorem principalOf_placeOf {p : PrincipalId} (size : p.size = 32) : principalOf (placeOf p) = p := by
-  refine placeOf_inj (bigEndian_size _ _) size ?_
-  have := fromBigEndian_lt size
-  simp only [placeOf, principalOf, Nat.add_sub_cancel, fromBigEndian_bigEndian, Nat.mod_eq_of_lt this]
 
 private theorem written {xs : List (AccountKey × Option Frozen)} : ∀ {old : FrozenRows} {k : AccountKey}, look (xs.foldl writeFrozen old) k ≠ look old k → ∃ x ∈ xs, x.1 = k := by
   induction xs with
@@ -35,7 +29,7 @@ section
 variable {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} (h : transition c s e = .accepted a)
 include h
 
-private theorem freeze_settled : checkFrozen s.frozen e.deal e.own a.loaded.rows a.settled.takes (c.effectiveTimeMs / 86400000) = .ok () ∧
+private theorem freeze_settled : checkFrozen s.frozen e.deal.sources a.settled.gives = .ok () ∧
     collect (settleFreeze s.frozen (s.ledgered e.deal).definitions (decides e.deal a.heard) c.effectiveTimeMs) e.own.freezes = .ok a.settled.frozen := by
   have settled := (accepted_stages h).settleOk
   simp only [settleStage, bind_ok, Except.ok.injEq] at settled
@@ -58,19 +52,19 @@ private theorem accepted_sized_own : SizedOwn e.own := by
     · cases back
   · cases back
 
-/-- **Whatever is taken from a frozen holder stays with them, free of terms**, but for what they had already given out of their hands. -/
-theorem frozen_stays {t : Go} (ht : t ∈ a.settled.takes) {x : RowSource} {r : Rows.Row} (from_ : e.deal.sources[t.row]? = some x) (there : x.supply? = none)
-    (row : a.loaded.rows[t.row]? = some r) (can : canFreeze (holderOf r).2 = true) (is : (look s.frozen (holderOf r)).isSome = true)
-    (loose : ¬isBound (c.effectiveTimeMs / 86400000) r) : staysWith (holderOf r) t := by
-  have each_ := each_ok.mp (freeze_settled h).1 ((x, r), t.row)
-    (List.mk_mem_zipIdx_iff_getElem?.mpr (by simp [List.getElem?_zip_eq_some, from_, row]))
-  simp only [checkFrozenRow, there, can, Option.isSome_none, Bool.false_eq_true, false_or, Bool.true_eq_false] at each_
-  split at each_
-  · rename_i free
-    exact free.elim (absurd · loose) (· t ht rfl)
-  · simp only [bind_ok, require_ok] at each_
-    obtain ⟨_, _, none⟩ := each_
-    rw [Option.isNone_iff_eq_none] at none; rw [none] at is; cases is
+/-- **Whatever is given out of a frozen account stays with its owner.** -/
+theorem frozen_stays {g : Give} (hg : g ∈ a.settled.gives) {k : AccountKey} (from_ : e.deal.sources[g.from_]? = some (.account k))
+    (can : canFreeze k.2 = true) (is : (look s.frozen k).isSome = true) : g.to_ = .account k.1 := by
+  refine Classical.byContradiction fun away => ?_
+  have left : k ∈ leftHolders e.deal.sources a.settled.gives := by
+    unfold leftHolders
+    rw [List.mem_eraseDups, List.mem_filterMap]
+    refine ⟨(.account k, g.from_), List.mk_mem_zipIdx_iff_getElem?.mpr from_, ?_⟩
+    simp only
+    exact ite_eq_left ⟨can, g, hg, rfl, away⟩
+  have none := each_ok.mp (freeze_settled h).1 k left
+  rw [require_ok, Option.isNone_iff_eq_none] at none
+  rw [none] at is; cases is
 
 /-- **What a frozen account has doesn't get less.** -/
 theorem frozen_keeps (good : Good s) {k : AccountKey} (can : canFreeze k.2 = true) (is : (look s.frozen k).isSome = true) :
@@ -78,35 +72,30 @@ theorem frozen_keeps (good : Good s) {k : AccountKey} (can : canFreeze k.2 = tru
   have moved := (accounts_exact (carried h) good k).1
   dsimp only [Entry.toBookTx] at moved
   have d := carried_deals (carried h)
-  suffices back : takenOut e.deal.sources a.settled.takes k ≤ paidIn a.loaded.rows a.settled.takes k by omega
-  have one : ∀ t ∈ a.settled.takes, paidInto (t.drawn e.deal.sources) k ≤ paidInto (t.credits a.loaded.rows) k := by
-    intro t ht
-    unfold Go.drawn
+  suffices back : takenOut e.deal.sources a.settled.gives k ≤ paidIn a.loaded.lots a.settled.gives k by omega
+  have one : ∀ g ∈ a.settled.gives, paidInto (g.drawn e.deal.sources) k ≤ paidInto (g.credits a.loaded.lots) k := by
+    intro g hg
+    unfold Give.drawn
     split
     · rename_i j from_
       by_cases eq : j = k
       · subst eq
         have sized := (accepted_sized (carried h)).sources _ (List.mem_of_getElem? from_)
-        obtain ⟨r, row, load⟩ := d.rests.row from_
-        simp only [loadRow, Except.ok.injEq] at load
-        have holder : holderOf r = j := by
-          rw [← load]
-          exact Prod.ext (principalOf_placeOf sized.1) (Review.resourceOf_assetOf sized.2)
-        have free : ¬isBound (c.effectiveTimeMs / 86400000) r := by rw [← load]; simp [isBound, Rows.plain]
-        obtain ⟨to_, laid⟩ := frozen_stays h ht from_ rfl row (holder ▸ can) (holder ▸ is) free
-        rw [holder] at to_
-        have what : resourceOf r.what = j.2 := congrArg Prod.snd holder
-        simp [Go.credits, row, laid, to_, what, paidInto]
+        obtain ⟨q, lot, load⟩ := d.rests.lot from_
+        simp only [loadSource, Except.ok.injEq] at load
+        have what : resourceOf q.what = j.2 := by rw [← load]; exact Review.resourceOf_assetOf sized.2
+        have to_ := frozen_stays h hg from_ can is
+        simp [Give.credits, lot, to_, what, paidInto]
       · simp [paidInto, eq]
     · exact Nat.zero_le _
-  have all_ : ∀ ts : List Go, (∀ t ∈ ts, paidInto (t.drawn e.deal.sources) k ≤ paidInto (t.credits a.loaded.rows) k) →
-      takenOut e.deal.sources ts k ≤ paidIn a.loaded.rows ts k := by
-    intro ts
-    induction ts with
+  have all_ : ∀ gs : List Give, (∀ g ∈ gs, paidInto (g.drawn e.deal.sources) k ≤ paidInto (g.credits a.loaded.lots) k) →
+      takenOut e.deal.sources gs k ≤ paidIn a.loaded.lots gs k := by
+    intro gs
+    induction gs with
     | nil => intro _; exact Nat.le_refl _
-    | cons t ts ih =>
+    | cons g gs ih =>
       intro each_
-      have := each_ t List.mem_cons_self
+      have := each_ g List.mem_cons_self
       have := ih fun u hu => each_ u (List.mem_cons_of_mem _ hu)
       simp only [takenOut, paidIn, List.flatMap_cons, Review.paidInto_append] at *
       omega

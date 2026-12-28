@@ -17,12 +17,12 @@ def inFuel (instructions : Nat) : Nat := (instructions + (unitWork - 1)) / unitW
 def entryWork : Nat := 450 * unitWork
 /-- Reading and hashing a byte. -/
 def byteWork : Nat := 1000
-/-- A row that something is taken from, with the definition and the supply of what lies there. -/
-def rowWork : Nat := 420 * unitWork
-/-- A take: the balance it goes to, or the row it is laid in. -/
-def takeWork : Nat := 300 * unitWork
-/-- One more row that a contract or a take lays, and one of another contract that is read. -/
-def laidWork : Nat := 160 * unitWork
+/-- Somewhere that the deal gives from, with the definition and the supply of what lies there. -/
+def sourceWork : Nat := 420 * unitWork
+/-- A give: the balance it goes to. -/
+def giveWork : Nat := 300 * unitWork
+/-- A row of another program's state that is read. -/
+def readWork : Nat := 160 * unitWork
 /-- A want, a statement, a contract that is asked. -/
 def partWork : Nat := 130 * unitWork
 /-- An asset that is new. -/
@@ -43,12 +43,8 @@ def evidencePerFuel : Nat := 80
 /-- Maximum step evidence size for checkable vaults (512 KiB). -/
 def maxStepBytes : Nat := 512 * 1024
 
-/-- How many rows a take lays beside the first (`lanes`). -/
-def RowTake.moreLanes (t : RowTake) : Nat := match t.laid.bind (·.lanes) with
-  | some k => min k maxLanes - 1
-  | none => 0
 /-- What it takes the book to ask a contract, beside telling it the deal. -/
-def Ask.work (a : Ask) : Nat := partWork + laidWork * (a.lays + a.reads.length) + payWork * a.pays.length
+def Ask.work (a : Ask) : Nat := partWork + readWork * a.reads.length + payWork * a.pays.length
 
 /-- What the bytes of an entry say beside its deal, for what it counts: how large the book's part is, who signed statements, and whom the contracts want to see among the signers. -/
 structure Brings where
@@ -64,12 +60,12 @@ def maxLookedAt : Nat := 64
 
 /-- Instructions of the book itself, beside what those it asks take. -/
 def Deal.bookInstructions (d : Deal) (b : Brings) : Nat :=
-  entryWork + byteWork * (b.bytes + d.shows) + rowWork * d.sources.length + takeWork * d.takes.length +
-  laidWork * (d.takes.map (·.moreLanes)).sum + partWork * (d.wants.length + b.statements.length) +
+  entryWork + byteWork * (b.bytes + d.shows) + sourceWork * d.sources.length + giveWork * d.gives.length +
+  partWork * (d.wants.length + b.statements.length) +
   definitionWork * d.definitions.length + (d.asks.map (·.work)).sum + signerWork * (d.lookedAt b).length
 def Deal.bookFuel (d : Deal) (b : Brings) : Nat := inFuel (d.bookInstructions b)
 
-/-- The most that the book tells the contracts, with room for the rows, takes and ids of the largest deal: Chronolog's runner hands down 1 MiB for all of them. -/
+/-- The most that the book tells the contracts, with room for the gives and ids of the largest deal: Chronolog's runner hands down 1 MiB for all of them. -/
 def maxToldBytes : Nat := 960 * 1024
 /-- A row of another contract that is read, at its largest. -/
 def readBytes : Nat := 4300

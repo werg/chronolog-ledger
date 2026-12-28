@@ -148,7 +148,7 @@ Whoever decides can never forge a payment, since they have no payer's key.
 
 1. check its signature, on another thread;
 2. look at the settled state: does the account exist, was this payment not made yet, has it not run out;
-3. set the amount aside: settled balance, less what is already set aside, covers it. For a row that was laid, or a contract's state: it is as it was, and nobody else set it aside.
+3. set the amount aside: settled balance, less what is already set aside, covers it. For a contract's state: it is as it was, and nobody else set it aside.
 
 That takes microseconds beside the signature, and changes no state. A contract's program can run here against the settled state, as a forecast.
 

@@ -1,8 +1,8 @@
-import { equalBytes, rowId } from '@chronolog-ledger/core'
+import { equalBytes } from '@chronolog-ledger/core'
 import { defineAsset } from './assets.js'
-import { idOf, type IntentPlan } from './intent.js'
-import { FOR_GOOD, sell } from './rows.js'
-import { testSigner, type TestLedger } from './testing.js'
+import type { IntentPlan } from './intent.js'
+import { aside, asksFor, sale, setAside } from './terms.js'
+import { program, testSigner, type TestLedger } from './testing.js'
 
 let offered = 0
 
@@ -16,8 +16,8 @@ export function asAPrice(l: TestLedger, payout: IntentPlan, to: ReturnType<typeo
   if (!l.signers.some(s => equalBytes(s.principalId, eve.principalId))) l.signers.push(eve)
   const item = l.asset(to, `for sale ${++offered}`)
   l.apply(defineAsset(item, to.principalId, [{ to: to.principalId, amount: 1n }]))
-  const offer = l.sign(sell({ from: to.principalId, sum: { resourceId: item.resourceId, amount: 1n }, price: { resourceId, amount: 1n }, until: FOR_GOOD }))
-  l.submit(offer)
-  const taking = { from: { rowId: rowId(idOf(offer), 0), resourceId: item.resourceId, owner: to.principalId }, amount: 1n, to: eve.principalId, by: eve.principalId }
-  return [l.outcome(payout), l.outcome({ ...payout, takes: [...payout.takes ?? [], taking] })]
+  const offer = aside(program('terms').id, sale({ owner: to.principalId, sum: { resourceId: item.resourceId, amount: 1n }, price: { resourceId, amount: 1n } }))
+  l.apply(setAside(offer, to.principalId))
+  const taking = asksFor(offer, 1n, { taker: eve.principalId, to: eve.principalId, by: { signers: [eve.principalId] } })
+  return [l.outcome(payout), l.outcome({ ...payout, asks: [...payout.asks ?? [], taking] })]
 }

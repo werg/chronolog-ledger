@@ -68,14 +68,14 @@ describe('escrow on a hostless page log', () => {
     await world.sync()
     const gone = async (r: LedgerSession) => (await r.read(payout(escrow, 'Release'), payout(escrow, 'Refund'))).map(row => paidTo(row!).amount)
     for (const r of [alice, bob]) {
-      expect([r.outcome(release.factId), r.outcome(refund.factId)]).toEqual(['accepted', 'row:too_little'])
+      expect([r.outcome(release.factId), r.outcome(refund.factId)]).toEqual(['accepted', 'deal:too_little'])
       expect(await gone(r)).toEqual([100n, 0n])
     }
     expect(ledgerRoot(bob)).toEqual(ledgerRoot(alice))
     // A third spend on one replica is refused at once
-    expect(await settleEscrowed(world, escrow, 'Refund', 600)).toMatchObject({ outcome: 'row:too_little' })
+    expect(await settleEscrowed(world, escrow, 'Refund', 600)).toMatchObject({ outcome: 'deal:too_little' })
     await world.settle()
-    for (const r of [alice, bob]) expect([r.status(refund.factId), r.outcome(refund.factId), await gone(r)]).toEqual(['final', 'row:too_little', [100n, 0n]])
+    for (const r of [alice, bob]) expect([r.status(refund.factId), r.outcome(refund.factId), await gone(r)]).toEqual(['final', 'deal:too_little', [100n, 0n]])
   })
 
   it('runs the same purchase under a notary policy, where the notary is one signer and the owners\' votes decide nothing', async () => {

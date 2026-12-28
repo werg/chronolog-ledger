@@ -1,11 +1,11 @@
 //! What the tests here share: a ledger with its rules, its money book and contracts.
 #![allow(dead_code, unused_imports)]
-pub use book::ask::{Agrees, Ask, Begins, Gives, Keep, Pays, StateKey, Word};
+pub use book::ask::{Agrees, Ask, Begins, Keep, Pays, StateKey, Word};
 pub use book::cbor::{decode, encode, write_text, Canonical, Cbor};
 pub use book::genesis;
-pub use book::ids::{account_id, row_id, sha256, signed_payload, statement_type, Amount, First, DomainId, Id, Signature, NOTHING_TOLD};
+pub use book::ids::{account_id, sha256, signed_payload, statement_type, Amount, First, DomainId, Id, Signature, NOTHING_TOLD};
 pub use book::maps::Map;
-pub use book::rows::{Goes, Laid, Source, Take, Terms, Until, Want};
+pub use book::gives::{Give, Source, To, Want};
 pub use book::state::{Balance, Rows, State, Table, Topic};
 pub use book::types::{
     BookConfig, BookConfigFormat, BookInput, Deal, Definition, Mark, MintedBy, Once, ResourceKind, SignedStatement,
@@ -105,21 +105,24 @@ pub fn start() -> StateRows {
 }
 
 pub fn free(owner: Id, asset: Id) -> Source {
-    Source::Balance { owner, resource_id: asset }
+    Source::Account { owner, resource_id: asset }
 }
-pub fn take(by: Id, row: u32, n: u64, to: Goes) -> Take {
-    Take { by, to, row, laid: None, owed: false, n: Amount::of(n) }
+pub fn to(owner: Id) -> To {
+    To::Account { owner }
+}
+/// So much goes out of the place `from` among those that the deal gives from.
+pub fn give(from: u32, n: u64, to: To) -> Give {
+    Give { to, from, owed: false, amount: Amount::of(n) }
 }
 /// The account that begins here with `first`, asked nothing else.
-pub fn begins(program: &Bytes, salt: u8, first: impl Into<Bytes>, pays: &[(Id, Option<Id>)]) -> Ask {
+pub fn begins(program: &Bytes, salt: u8, first: impl Into<Bytes>, pays: &[(Id, Id)]) -> Ask {
     let (salt, input, program_id) = ([salt; 32], first.into(), sha256(program));
     let at = account_id(&First { salt, input: input.clone(), program: program_id });
     Ask { first: Some(Begins { salt, input }), input: None, ..ask(at, program, &0u64, pays) }
 }
-pub fn ask(at: Id, program: &Bytes, input: &impl Cbor, pays: &[(Id, Option<Id>)]) -> Ask {
+pub fn ask(at: Id, program: &Bytes, input: &impl Cbor, pays: &[(Id, Id)]) -> Ask {
     let pays = pays.iter().map(|(of, to)| Pays { of: *of, to: *to }).collect();
     Ask {
-        lays: 0,
         pays,
         at,
         first: None,
@@ -142,8 +145,8 @@ pub fn deal(by: u8, once: u8) -> Deal {
         once: Once { at: who(by), id: [&[0xff; 4][..], &[once; 28]].concat().try_into().unwrap() },
         shows: 0,
         definitions: vec![],
-        rows: vec![],
-        takes: vec![],
+        from: vec![],
+        gives: vec![],
         wants: vec![],
         statements: vec![],
         valid_from_ms: None,

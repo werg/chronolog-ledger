@@ -4,8 +4,8 @@ import ChronologLedger.Accounting
 /-!
 # What every accepted transition keeps, and what a history of them keeps
 
-For any programs, whatever they answer, and any signature verifier. `Good` is the ledger's invariant: one row for each account and
-each laid row, nothing in them but of assets that are defined and units that were made, no unit twice, and supply records that say
+For any programs, whatever they answer, and any signature verifier. `Good` is the ledger's invariant: one balance for each account and
+asset, nothing in them but of assets that are defined and units that were made, no unit twice, and supply records that say
 what lies there. Every accepted transition keeps it (`good_next`), so it holds after any run of them.
 
 The one hypothesis is `NoCollision`: that SHA-256 gives different ids to the different things that one transition makes and the
@@ -13,8 +13,6 @@ ledger has.
 -/
 
 namespace ChronologLedger
-
-open Rows (takenFrom sum_zero)
 
 /-! ## The stages of an accepted transition -/
 
@@ -56,19 +54,19 @@ structure Formed (c : BatchContext) (s : LedgerState) (e : Entry) (p : Prepared)
   /-- A new money book is announced only where the rules name one. -/
   stays : e.own.book = true → c.bookFrom.isSome = true
   ownFits : e.own.fits
-  bounds : withinBounds c e p.id
+  bounds : withinBounds c e
   shows : c.shownSize ≤ e.deal.shows
   formed : wellFormed e.deal e.signatures
-  shapes : checkRowShapes e.deal = .ok ()
+  shapes : checkDealShapes e.deal = .ok ()
   freezes : checkFreezeShapes e.own = .ok ()
   asks : checkAskShapes e.deal = .ok ()
   ownNamed : ownHash e.own = .ok p.ownDigest
   named : txId e.deal p.ownDigest = .ok p.id
   planned : planId e.deal p.ownDigest = .ok p.plan
   brings : resolveBrings e.deal.asks e.brings = .ok p.brings
-  uses : p.uses = c.uses e.deal e.own p.id
+  uses : p.uses = c.uses e.deal e.own
   reads : readsBack e.deal = true ∧ readsBackOwn e.own = true
-  shown : canBeShown c e p.id
+  shown : canBeShown c e
   first : ¬s.done e.deal.once
   says : onlySayers e.deal
   window : (∀ t ∈ e.deal.validFromMs, t ≤ c.effectiveTimeMs) ∧ ∀ t ∈ e.deal.validUntilMs, c.effectiveTimeMs ≤ t
@@ -91,7 +89,7 @@ structure Opened (c : BatchContext) (s : LedgerState) (tx : BookTx) (p : Prepare
   home : tx.deal.logId = s.logId ∧ tx.deal.domainId = s.domainId
   fits : tx.deal.fits
   formed : wellFormed tx.deal tx.signatures
-  shapes : checkRowShapes tx.deal = .ok ()
+  shapes : checkDealShapes tx.deal = .ok ()
   asks : checkAskShapes tx.deal = .ok ()
   ownIs : p.ownDigest = tx.own
   named : txId tx.deal tx.own = .ok p.id
@@ -117,9 +115,8 @@ def Speaks (d : Deal) (a : Loaded) (who : PrincipalId) : Prop := who ∈ d.signe
 structure Reads (s : LedgerState) (d : Deal) (p : Prepared) (a : Loaded) : Prop where
   contracts : collect (readContract s.states) (d.asks.zip p.brings) = .ok a.contracts
   defined : ∀ def_ ∈ d.definitions.zipIdx, checkDefinition s d (fun who => who ∈ d.signers ∨ who ∈ a.contracts.map (·.id)) def_ = .ok ()
-  takes : a.takes = d.gos
-  rows : loadRows (s.ledgered d) d.sources s.accounts s.laid a.takes = .ok a.rows
-  leave : ∀ t ∈ a.takes, checkTake (s.ledgered d) d.signers t = .ok ()
+  lots : loadSources (s.ledgered d) d.sources s.accounts d.gives = .ok a.lots
+  leave : ∀ g ∈ d.gives, checkGiver (s.ledgered d) d.signers d.sources g = .ok ()
 theorem Reads.defines {s : LedgerState} {d : Deal} {p : Prepared} {a : Loaded} (r : Reads s d p a) :
     ∀ def_ ∈ d.definitions, checkDescriptor def_ = .ok () ∧ Speaks d a def_.issuerPrincipalId ∧ ∀ x ∈ s.definitions, x.resourceId ≠ def_.resourceId := fun def_ hd => by
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hd
@@ -129,7 +126,7 @@ theorem Reads.defines {s : LedgerState} {d : Deal} {p : Prepared} {a : Loaded} (
   exact ⟨checked, signed, new⟩
 
 /-- What the answers are held against in a transition. -/
-def Accepted.allowed (a : Accepted) (s : LedgerState) (d : Deal) : Allowed := ⟨s.ledgered d, a.prepared.uses, d.sources, a.loaded.rows, a.heard.map (·.agrees)⟩
+def Accepted.allowed (a : Accepted) (s : LedgerState) (d : Deal) : Allowed := ⟨s.ledgered d, a.prepared.uses, d.sources, a.loaded.lots, a.heard.map (·.agrees)⟩
 /-- What was heard agrees just as far as was answered. -/
 theorem heard_agrees {a : Allowed} : ∀ {contracts : List Contract} {answers : List Word} {n : Nat} {hs : List Heard},
     collect (hearContract a) ((contracts.zip answers).zipIdx n) = .ok hs → hs.map (·.agrees) = (contracts.zip answers).map fun x => (x.1.id, x.2.agrees) := by
@@ -154,10 +151,10 @@ structure Carried (c : BatchContext) (s : LedgerState) (tx : BookTx) (a : Accept
     collect (hearContract (a.allowed s tx.deal)) (a.loaded.contracts.zip answers).zipIdx = .ok a.heard
   once : tx.deal.once.at_ ∈ tx.deal.signers ∨ ∃ h ∈ a.heard, h.contract.id = tx.deal.once.at_ ∧ h.said.agrees = .deal
   defines : ∀ x ∈ tx.deal.definitions, decides tx.deal a.heard x.issuerPrincipalId = true
-  takes : a.settled.takes = a.loaded.takes ++ a.heard.flatMap (·.takes)
-  dealt : deal c.effectiveTimeMs a.loaded.rows (tx.deal.wants ++ a.heard.flatMap (·.wants)) a.settled.takes = .ok a.settled.after
-  kept : checkKeeps tx.deal.sources (keptBy a.heard) a.loaded.rows a.settled.after a.settled.takes = .ok ()
-  supplies : settleSupplies (s.ledgered tx.deal) a.settled.takes = .ok a.settled.supply
+  gives : a.settled.gives = tx.deal.gives ++ a.heard.flatMap (·.said.gives)
+  dealt : deal a.loaded.lots (tx.deal.wants ++ a.heard.flatMap (·.wants)) a.settled.gives = .ok a.settled.after
+  kept : checkKeeps tx.deal.sources (keptBy a.heard) a.loaded.lots a.settled.after a.settled.gives = .ok ()
+  supplies : settleSupplies (s.ledgered tx.deal) tx.deal.sources a.settled.gives = .ok a.settled.supply
   atMs : a.settled.atMs = c.effectiveTimeMs
   nextIs : a.next = commit s tx.deal a.prepared a.loaded a.settled
 
@@ -168,21 +165,21 @@ theorem struck {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted}
   simp only [bookOpens, bind_ok, require_ok, recode_ok, Except.ok.injEq] at opens
   obtain ⟨_, back, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, fits, _, formed, _, shapes, _, askShapes, _, says, brings, hbrings, _, first, rfl⟩ := opens
   simp only [bookReads, readStage, bind_ok, each_ok, Except.ok.injEq] at reads
-  obtain ⟨contracts, hcontracts, _, defs, rows, hrows, _, leave, rfl⟩ := reads
-  simp only [bookAsks, askStage, bind_ok, each_ok, require_ok, Except.ok.injEq] at asks
+  obtain ⟨contracts, hcontracts, _, defs, lots, hlots, _, leave, rfl⟩ := reads
+  simp only [bookAsks, askStage, bind_ok, putAll_ok, each_ok, require_ok, Except.ok.injEq] at asks
   obtain ⟨answers, asked, _, ok, _, once, _, defines, rfl⟩ := asks
   simp only [bookDeals, bind_ok, Except.ok.injEq] at deals
   obtain ⟨after, dealt, _, kept, supply, supplies, rfl⟩ := deals
   have agreed := heard_agrees ok
   rw [← agreed] at ok
-  exact ⟨⟨home, fits, formed, shapes, askShapes, rfl, named, planned, hbrings, back, first, says, ⟨begun, window⟩, tried⟩, auth, ⟨hcontracts, defs, rfl, hrows, leave⟩,
+  exact ⟨⟨home, fits, formed, shapes, askShapes, rfl, named, planned, hbrings, back, first, says, ⟨begun, window⟩, tried⟩, auth, ⟨hcontracts, defs, hlots, leave⟩,
     ⟨answers, asked, ok⟩, once, defines, rfl, dealt, kept, supplies, rfl, rfl⟩
 
 theorem read_ok {s : LedgerState} {d : Deal} {p : Prepared} {a : Loaded}
     (h : readStage s d p = .ok a) : Reads s d p a := by
   simp only [readStage, bind_ok, each_ok, Except.ok.injEq] at h
-  obtain ⟨contracts, hcontracts, _, defs, rows, hrows, _, leave, rfl⟩ := h
-  exact ⟨hcontracts, defs, rfl, hrows, leave⟩
+  obtain ⟨contracts, hcontracts, _, defs, lots, hlots, _, leave, rfl⟩ := h
+  exact ⟨hcontracts, defs, hlots, leave⟩
 
 /-- **Whatever is accepted, the book let through.** -/
 theorem carried {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} (h : transition c s e = .accepted a) :
@@ -190,7 +187,7 @@ theorem carried {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
   have st := accepted_stages h
   have f := syntax_ok st.syntaxOk
   have asks := st.askOk
-  simp only [askStage, bind_ok, each_ok, require_ok, Except.ok.injEq] at asks
+  simp only [askStage, bind_ok, putAll_ok, each_ok, require_ok, Except.ok.injEq] at asks
   obtain ⟨answers, asked, _, heard, _, once, _, defines, rfl⟩ := asks
   have settled := st.settleOk
   simp only [settleStage, bind_ok, Except.ok.injEq] at settled
@@ -198,7 +195,7 @@ theorem carried {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
   have agreed := heard_agrees heard
   rw [← agreed] at heard
   exact ⟨⟨f.home, f.bounds.1, f.formed, f.shapes, f.asks, rfl, f.named, f.planned, f.brings, f.reads.1, f.first, f.says, f.window, f.tried⟩, st.authenticOk, read_ok st.readOk,
-    ⟨answers, asked, heard⟩, once, defines, by rw [← heq], by rw [← heq]; exact dealt, by rw [← heq]; exact kept, by rw [← heq]; exact supplies, by rw [← heq], st.nextIs⟩
+    ⟨answers, asked, heard⟩, once, defines, (congrArg Settled.gives heq).symm, by rw [← heq]; exact dealt, by rw [← heq]; exact kept, by rw [← heq]; exact supplies, by rw [← heq], st.nextIs⟩
 
 /-- **An asset is defined in a name only by who decides**: its issuer signed, or it is a thing that decides about all of the transition. Being asked is not enough. -/
 theorem issuer_decides_its_definition {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} (h : transition c s e = .accepted a) :
@@ -207,73 +204,52 @@ theorem issuer_decides_its_definition {c : BatchContext} {s : LedgerState} {e : 
   have this : decides e.deal a.heard x.issuerPrincipalId = true := (carried h).defines x hx
   simpa [decides] using this
 
-/-- **What a thing says must be left with it is there**, once the takes are through. -/
+/-- **What a thing says must be left with it is there**, once all is through. -/
 theorem kept_is_there {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} (h : transition c s e = .accepted a) :
-    ∀ x ∈ keptBy a.heard, keptThere e.deal.sources a.loaded.rows a.settled.after a.settled.takes x := fun x hx => by
-  have all : checkKeeps e.deal.sources (keptBy a.heard) a.loaded.rows a.settled.after a.settled.takes = .ok () := (carried h).kept
+    ∀ x ∈ keptBy a.heard, keptThere e.deal.sources a.loaded.lots a.settled.after a.settled.gives x := fun x hx => by
+  have all : checkKeeps e.deal.sources (keptBy a.heard) a.loaded.lots a.settled.after a.settled.gives = .ok () := (carried h).kept
   exact require_ok.mp ((each_ok.mp all) x hx)
 
 /-! ## What the accounts answered -/
 
-/-- That a take is just what an answer says. -/
-def Gives.gives (x : Gives) (g : Go) : Prop := g.row = x.row ∧ g.amount = x.amount ∧ g.laid = x.laid ∧ x.to_ = g.to_.goes
-/-- One take that a thing's answer asks for, once it was heard. -/
-structure Allows (a : Allowed) (t : Contract) (i : Nat) (x : Gives × Nat) (g : Go) : Prop where
-  gives : x.1.gives g
-  row : g.row < a.rows.length
-  mints : g.mints = mintsOf a.sources g.row
-  /-- It is in the thing's name, or in that of an asset it issues. -/
-  by_ : match g.mints with
-    | none => g.by_ = t.id
-    | some y => mayMint a.ledger (· == t.id) y g.by_ = .ok ()
-  back : ∀ y, g.to_ = .supply y → g.mints = none ∧ (∀ r ∈ a.rows[g.row]?, r.what = assetOf y.what) ∧ a.uses.how (.supply y.resourceId) = some .write
-  place : g.place = laidPlace i x.2 ∧ (g.laid.isSome → x.2 < t.ask.lays)
-  /-- Whom it pays, unless it lays a row, the entry named. -/
-  pays : ∀ p, g.to_ = .one p → g.laid.isSome ∨ ∃ q ∈ t.ask.pays, (∀ r ∈ a.rows[g.row]?, assetOf q.of_ = r.what) ∧ q.to_.getD t.id = p
-theorem hearTake_ok {a : Allowed} {t : Contract} {i : Nat} {x : Gives × Nat} {g : Go} (h : hearTake a t i x = .ok g) : Allows a t i x g := by
-  unfold hearTake at h
+/-- What one give of a thing's answer had to meet to be heard. -/
+structure Allows (a : Allowed) (t : Contract) (g : Give) : Prop where
+  from_ : g.from_ < a.lots.length
+  /-- Out of its own account, or of what there isn't yet of an asset that it issues. -/
+  own : ∃ x, a.sources[g.from_]? = some x ∧ heardFrom a t x = .ok ()
+  back : ∀ y, g.to_ = .supply y → mintsOf a.sources g.from_ = none ∧ (∀ q ∈ a.lots[g.from_]?, q.what = assetOf y.what) ∧ a.uses.how (.supply y.resourceId) = some .write
+  /-- Whom it pays, the entry named. -/
+  pays : ∀ p, g.to_ = .account p → ∃ x ∈ t.ask.pays, (∀ q ∈ a.lots[g.from_]?, assetOf x.of_ = q.what) ∧ x.to_ = p
+theorem hearGive_ok {a : Allowed} {t : Contract} {g : Give} (h : hearGive a t g = .ok ()) : Allows a t g := by
+  unfold hearGive at h
   split at h
+  · rename_i x q hx hq
+    simp only [bind_ok] at h
+    obtain ⟨_, from_, to_⟩ := h
+    have small := (List.getElem?_eq_some_iff.mp hq).1
+    refine ⟨small, ⟨x, hx, from_⟩, fun y e => ?_, fun p e => ?_⟩
+    · simp only [e, heardTo, bind_ok, require_ok] at to_
+      obtain ⟨_, ⟨how, no⟩, what⟩ := to_
+      refine ⟨by rw [mintsOf, hx]; exact no, fun r h => ?_, how⟩
+      cases hq.symm.trans h; exact what
+    · simp only [e, heardTo, require_ok] at to_
+      obtain ⟨z, hz, of_, is⟩ := to_
+      exact ⟨z, hz, fun r h => by cases hq.symm.trans h; exact of_, is⟩
   · cases h
-  rename_i row hr
-  have small := (List.getElem?_eq_some_iff.mp hr).1
-  simp only [bind_ok, require_ok, Except.ok.injEq] at h
-  obtain ⟨who, hwho, to_, hto, _, lays, rfl⟩ := h
-  have by_ : match mintsOf a.sources x.1.row with
-      | none => who = t.id
-      | some y => mayMint a.ledger (· == t.id) y who = .ok () := by
-    cases hm : mintsOf a.sources x.1.row <;> rw [hm] at hwho <;> simp only [heardBy] at hwho ⊢
-    · cases hwho; rfl
-    · simp only [bind_ok, Except.ok.injEq] at hwho; obtain ⟨_, may, rfl⟩ := hwho; exact may
-  unfold heardTo at hto
-  split at hto
-  · rename_i id hg
-    simp only [bind_ok, require_ok, Except.ok.injEq] at hto
-    obtain ⟨_, named, rfl⟩ := hto
-    refine ⟨⟨rfl, rfl, rfl, hg⟩, small, rfl, by_, fun _ e => (by cases e), ⟨rfl, lays⟩, fun p e => ?_⟩
-    cases e
-    rcases named with l | ⟨q, hq, of_, to_⟩
-    · exact .inl l
-    · exact .inr ⟨q, hq, fun r h => by cases hr.symm.trans h; exact of_, to_⟩
-  · rename_i y hg
-    simp only [bind_ok, require_ok, Except.ok.injEq] at hto
-    obtain ⟨_, ⟨how, no⟩, _, what, rfl⟩ := hto
-    refine ⟨⟨rfl, rfl, rfl, hg⟩, small, rfl, by_, fun z e => ?_, ⟨rfl, lays⟩, fun _ e => (by cases e)⟩
-    cases e; exact ⟨no, fun r h => by cases hr.symm.trans h; exact what, how⟩
 
 /-- A thing's whole answer, once it was heard. -/
 structure Hears (a : Allowed) (t : Contract) (answer : Word) (i : Nat) (h : Heard) : Prop where
   contract : h.contract = t
   said : answer = h.said
   formed : h.said.formed
-  takes : collect (hearTake a t i) (withLaid 0 h.said.gives) = .ok h.takes
-  maxGives : checkMaxGives a.rows t.ask.maxGives h.takes = .ok ()
+  gives : hearGives a t [] h.said.gives = .ok ()
   rests : ∀ who ∈ h.said.relies, ∃ j < i, ∃ g, a.agreed[j]? = some (who, g) ∧ g.covers t.id = true
 theorem hearContract_ok {a : Allowed} {x : (Contract × Word) × Nat} {h : Heard} (ok : hearContract a x = .ok h) : Hears a x.1.1 x.1.2 x.2 h := by
   have rests := relies_on_earlier (show hearContract a ((x.1.1, x.1.2), x.2) = .ok h from ok)
   simp only [hearContract, bind_ok, require_ok] at ok
-  obtain ⟨_, formed, ts, takes, _, mg, _, _, _, _, heq⟩ := ok
+  obtain ⟨_, formed, _, gives, _, _, _, _, heq⟩ := ok
   cases heq
-  exact ⟨rfl, rfl, formed, takes, mg, rests⟩
+  exact ⟨rfl, rfl, formed, gives, rests⟩
 
 /-- Every thing that is asked answered its question and was heard. -/
 theorem ask_ok {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (st : Carried c s tx a) :
@@ -306,295 +282,13 @@ theorem no_circle {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted
   simp only [Heard.agrees, Prod.mk.injEq] at is
   exact ⟨j, lt, y, hy, is.1, by rw [is.2, hears.contract]; exact covers⟩
 
-/-- Whatever a thing takes, its answer said so. -/
-theorem heard_take {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (st : Carried c s tx a) {g : Go} (hg : g ∈ a.heard.flatMap (·.takes)) :
-    ∃ (i : Nat) (h : Heard) (x : Gives × Nat), a.heard[i]? = some h ∧ a.loaded.contracts[i]? = some h.contract ∧ x.1 ∈ h.said.gives ∧ h.said.formed ∧ Allows (a.allowed s tx.deal) h.contract i x g := by
+/-- Whatever a thing gives, its answer said so, and was heard. -/
+theorem heard_give {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (st : Carried c s tx a) {g : Give} (hg : g ∈ a.heard.flatMap (·.said.gives)) :
+    ∃ (i : Nat) (h : Heard), a.heard[i]? = some h ∧ a.loaded.contracts[i]? = some h.contract ∧ g ∈ h.said.gives ∧ h.said.formed ∧ Allows (a.allowed s tx.deal) h.contract g := by
   obtain ⟨h, hh, hg⟩ := List.mem_flatMap.mp hg
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hh
   obtain ⟨t, answer, ht, _, hears⟩ := (ask_ok st).2 i h hi
-  obtain ⟨x, hx, ok⟩ := collect_mem hears.takes hg
-  have inside : ∀ {ts : List Gives} {n : Nat}, x ∈ withLaid n ts → x.1 ∈ ts := by
-    intro ts
-    induction ts with
-    | nil => intro n h; cases h
-    | cons u ts ih =>
-      intro n h
-      rcases List.mem_cons.mp h with rfl | h
-      · exact List.mem_cons_self
-      · exact List.mem_cons_of_mem _ (ih h)
-  exact ⟨i, h, x, hi, hears.contract ▸ ht, inside hx, hears.formed, hears.contract ▸ hearTake_ok ok⟩
-
-/-! ### Every row that is laid has a number of its own -/
-
-/-- The most single-lane rows that one transition may lay. -/
-def maxLaid : Nat := maxTakes + maxOfAsk * maxAsks
-/-- Total candidate row ID slots (single-lane + multi-lane signer rows). -/
-def maxAllLaid : Nat := maxLaid + maxTakes * maxLanes
-/-- Unified candidate row ID map covering both `rowId` and `laneRowId`. -/
-def candidateRowId (tx : Digest32) (idx : Nat) : Digest32 :=
-  if idx < maxLaid then rowId tx idx
-  else laneRowId tx ((idx - maxLaid) / maxLanes) ((idx - maxLaid) % maxLanes)
-/-- Candidate slot indices `< maxAllLaid` for every row a take `t` can lay. -/
-def laidPlaces (t : Go) : List Nat :=
-  match t.laid with
-  | none => []
-  | some l => match l.lanes with
-    | none => [t.place]
-    | some k => if k = 0 then [t.place] else (List.range k).map fun lane => maxLaid + t.place * maxLanes + lane
-
-private theorem laidPlaces_ids {tx : Digest32} {t : Go} (hplace : t.laid.isSome → t.place < maxLaid)
-    (hlanes : ∀ l ∈ t.laid, ∀ k ∈ l.lanes, t.place < maxTakes ∧ k ≤ maxLanes) :
-    (laidPlaces t).map (candidateRowId tx) = laidIds tx t := by
-  unfold laidPlaces laidIds
-  cases hl : t.laid with
-  | none => rfl
-  | some l =>
-    cases hk : l.lanes with
-    | none => simp [hk, candidateRowId, hplace (by simp [hl])]
-    | some k =>
-      by_cases hz : k = 0
-      · simp [hk, hz, candidateRowId, hplace (by simp [hl])]
-      · simp only [hk, hz, ↓reduceIte, List.map_map]
-        refine List.map_congr_left fun lane hlane => ?_
-        have hlt : lane < k := List.mem_range.mp hlane
-        have hkl := (hlanes l hl k hk).2
-        have hln : lane < maxLanes := Nat.lt_of_lt_of_le hlt hkl
-        simp only [Function.comp_def, candidateRowId]
-        have hge : ¬ (maxLaid + t.place * maxLanes + lane < maxLaid) := by omega
-        rw [ite_eq_right hge]
-        have hdiv : (maxLaid + t.place * maxLanes + lane - maxLaid) / maxLanes = t.place := by unfold maxLanes at *; omega
-        have hmod : (maxLaid + t.place * maxLanes + lane - maxLaid) % maxLanes = lane := by unfold maxLanes at *; omega
-        rw [hdiv, hmod]
-
-theorem places_of {a : Allowed} {t : Contract} {i : Nat} (lays : t.ask.lays ≤ maxOfAsk) : ∀ {gives : List Gives} {n : Nat} {gs : List Go}, collect (hearTake a t i) (withLaid n gives) = .ok gs →
-    ((gs.filter (·.laid.isSome)).map (·.place)).Pairwise (· < ·) ∧ ∀ g ∈ gs, g.laid.isSome → laidPlace i n ≤ g.place ∧ g.place < laidPlace (i + 1) 0
-  | [], n, gs, h => by simp only [withLaid, collect, Except.ok.injEq] at h; subst h; simp
-  | x :: gives, n, gs, h => by
-    simp only [withLaid, collect, bind_ok, Except.ok.injEq] at h
-    obtain ⟨g, hg, rest, hrest, rfl⟩ := h
-    have one := hearTake_ok hg
-    obtain ⟨sorted, bounds⟩ := places_of lays hrest
-    have laid := one.gives.2.2.1
-    simp only at laid
-    cases hl : x.laid with
-    | none =>
-      rw [hl] at laid
-      simp only [hl, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at bounds
-      rw [List.filter_cons_of_neg (by simp [laid])]
-      refine ⟨sorted, fun g' hg' l => ?_⟩
-      rcases List.mem_cons.mp hg' with rfl | h
-      · simp [laid] at l
-      · exact bounds g' h l
-    | some l =>
-      rw [hl] at laid
-      have small := one.place.2 (by simp [laid])
-      have at_ := one.place.1
-      simp only [hl, Option.isSome_some, ↓reduceIte] at bounds
-      simp only [laidPlace] at at_ bounds ⊢
-      simp only at small at_
-      have small : n < maxOfAsk := Nat.lt_of_lt_of_le small lays
-      rw [List.filter_cons_of_pos (by simp [laid]), List.map_cons, List.pairwise_cons]
-      refine ⟨⟨fun p hp => ?_, sorted⟩, fun g' hg' l => ?_⟩
-      · obtain ⟨g', hg', rfl⟩ := List.mem_map.mp hp
-        obtain ⟨mem, l⟩ := List.mem_filter.mp hg'
-        have := bounds g' mem l; omega
-      · rcases List.mem_cons.mp hg' with rfl | h
-        · rw [Nat.mul_add]; omega
-        · have := bounds g' h l; omega
-
-theorem laid_apart {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (st : Carried c s tx a) :
-    let ts := a.loaded.takes ++ a.heard.flatMap (·.takes)
-    (ts.flatMap laidPlaces).Nodup ∧ (∀ p ∈ ts.flatMap laidPlaces, p < maxAllLaid) ∧
-    ∀ g ∈ ts, (laidPlaces g).map (candidateRowId a.prepared.id) = laidIds a.prepared.id g := by
-  have formed := st.opened
-  have reads := st.reads
-  have few : tx.deal.takes.length ≤ maxTakes := formed.fits.2.2.2.2.1
-  have rshapes := formed.shapes
-  simp only [checkRowShapes, require_ok] at rshapes
-  have tshapes := rshapes.2.1
-  have shapes := formed.asks
-  simp only [checkAskShapes, require_ok] at shapes
-  obtain ⟨shape, _⟩ := shapes
-  have asks : tx.deal.asks.length ≤ maxAsks := formed.fits.2.2.2.2.2.2
-  have brings_len : ∀ {as_ : List Ask} {bs : List ByteArray} {rs : List (Option ByteArray)}, resolveBrings as_ bs = .ok rs → rs.length = as_.length := by
-    intro as_
-    induction as_ with
-    | nil => intro bs rs h; cases bs <;> simp [resolveBrings] at h; subst h; rfl
-    | cons a as_ ih =>
-      intro bs rs h
-      unfold resolveBrings at h
-      split at h
-      · simp only [Except.map] at h
-        cases h' : resolveBrings as_ bs with
-        | error e => rw [h'] at h; cases h
-        | ok rest => rw [h'] at h; cases h; simp [ih h']
-      · cases bs with
-        | nil => cases h
-        | cons b rest =>
-          simp only [bind_ok, require_ok] at h
-          obtain ⟨_, _, h⟩ := h
-          cases h' : resolveBrings as_ rest with
-          | error e => simp [h', Except.map] at h
-          | ok out => simp [h', Except.map] at h; subst h; simp [ih h']
-  have contracts := collect_length reads.contracts
-  rw [List.length_zip, brings_len formed.brings, Nat.min_self] at contracts
-  have first : ∀ g ∈ a.loaded.takes, g.place < maxTakes ∧ ∀ l ∈ g.laid, ∀ k ∈ l.lanes, minLanes ≤ k ∧ k ≤ maxLanes := by
-    intro g hg
-    rw [reads.takes] at hg
-    obtain ⟨⟨t, i⟩, hi, rfl⟩ := List.mem_map.mp hg
-    have hget := List.mk_mem_zipIdx_iff_getElem?.mp hi
-    have hlt := (List.getElem?_eq_some_iff.mp hget).1
-    refine ⟨Nat.lt_of_lt_of_le hlt few, fun l hl k hk => ?_⟩
-    have hts := (tshapes t (List.mem_of_getElem? hget)).2.2.2.2 l hl
-    exact hts.1 k hk
-  have sorted0 : (a.loaded.takes.map (·.place)).Pairwise (· < ·) := by
-    have : a.loaded.takes.map (·.place) = List.range tx.deal.takes.length := by
-      rw [reads.takes, Deal.gos, List.map_map, List.range_eq_range', ← List.zipIdx_map_snd 0 tx.deal.takes]; rfl
-    rw [this]; exact List.pairwise_lt_range
-  have signer_bounds : ∀ g ∈ a.loaded.takes, ∀ p ∈ laidPlaces g,
-      (p = g.place ∧ p < maxTakes) ∨ (maxLaid + g.place * maxLanes ≤ p ∧ p < maxLaid + (g.place + 1) * maxLanes ∧ p < maxAllLaid) := by
-    intro g hg p hp
-    have ⟨hgp, hgl⟩ := first g hg
-    unfold laidPlaces at hp
-    cases hl : g.laid with
-    | none => simp [hl] at hp
-    | some l =>
-      simp only [hl] at hp
-      cases hk : l.lanes with
-      | none => simp only [hk, List.mem_singleton] at hp; exact .inl ⟨hp, hp ▸ hgp⟩
-      | some k =>
-        simp only [hk] at hp
-        have ⟨hlo, hhi⟩ := hgl l hl k hk
-        have hnz : k ≠ 0 := by unfold minLanes at hlo; omega
-        simp only [hnz, ↓reduceIte, List.mem_map] at hp
-        obtain ⟨lane, hlane, rfl⟩ := hp
-        have hlt : lane < k := List.mem_range.mp hlane
-        have hmul : (g.place + 1) * maxLanes ≤ maxTakes * maxLanes := Nat.mul_le_mul_right maxLanes (Nat.succ_le_of_lt hgp)
-        refine .inr ⟨by omega, ?_, ?_⟩
-        · rw [Nat.add_mul, Nat.one_mul]; omega
-        · unfold maxAllLaid; rw [Nat.add_mul, Nat.one_mul] at hmul; omega
-  have signer_nodup_each : ∀ g ∈ a.loaded.takes, (laidPlaces g).Nodup := by
-    intro g _
-    unfold laidPlaces
-    cases hl : g.laid with
-    | none => simp
-    | some l =>
-      cases hk : l.lanes with
-      | none => simp [hk]
-      | some k =>
-        by_cases hz : k = 0
-        · simp [hk, hz]
-        · simp only [hk, hz, ↓reduceIte]
-          rw [List.Nodup, List.pairwise_map]
-          exact List.pairwise_lt_range.imp fun h => by omega
-  have signer_nodup_aux : ∀ (xs : List Go), (xs.map (·.place)).Pairwise (· < ·) →
-      (∀ g ∈ xs, (laidPlaces g).Nodup) →
-      (∀ g ∈ xs, ∀ p ∈ laidPlaces g, (p = g.place ∧ p < maxTakes) ∨ (maxLaid + g.place * maxLanes ≤ p ∧ p < maxLaid + (g.place + 1) * maxLanes ∧ p < maxAllLaid)) →
-      (xs.flatMap laidPlaces).Nodup := by
-    intro xs
-    induction xs with
-    | nil => intro _ _ _; simp
-    | cons g gs ih =>
-      intro hpw hnd hbd
-      rw [List.map_cons, List.pairwise_cons] at hpw
-      rw [List.flatMap_cons]
-      refine List.nodup_append.mpr ⟨hnd g List.mem_cons_self,
-        ih hpw.2 (fun u hu => hnd u (List.mem_cons_of_mem _ hu)) (fun u hu => hbd u (List.mem_cons_of_mem _ hu)),
-        fun x hx y hy e => ?_⟩
-      subst e
-      obtain ⟨g', hg', hy'⟩ := List.mem_flatMap.mp hy
-      have hlt : g.place < g'.place := hpw.1 g'.place (List.mem_map_of_mem hg')
-      have h1 := hbd g List.mem_cons_self x hx
-      have h2 := hbd g' (List.mem_cons_of_mem _ hg') x hy'
-      rcases h1 with ⟨rfl, _⟩ | ⟨_, _, _⟩ <;> rcases h2 with ⟨e2, _⟩ | ⟨_, _, _⟩ <;> unfold maxLaid maxTakes maxOfAsk maxAsks maxLanes at * <;> omega
-  have signer_nodup : (a.loaded.takes.flatMap laidPlaces).Nodup := signer_nodup_aux a.loaded.takes sorted0 signer_nodup_each signer_bounds
-  -- The answers in their order, each with a stretch of its own; contract takes never split into lanes (`givesShape`).
-  have all : ∀ (hs : List Heard) (k : Nat), (∀ i h, hs[i]? = some h → ∃ t, t.ask.lays ≤ maxOfAsk ∧ collect (hearTake (a.allowed s tx.deal) t (k + i)) (withLaid 0 h.said.gives) = .ok h.takes) →
-      (((hs.flatMap (·.takes)).filter (·.laid.isSome)).map (·.place)).Pairwise (· < ·) ∧
-      ∀ g ∈ hs.flatMap (·.takes), g.laid.isSome → laidPlace k 0 ≤ g.place ∧ g.place < laidPlace (k + hs.length) 0 := by
-    intro hs
-    induction hs with
-    | nil => intro k _; simp
-    | cons h hs ih =>
-      intro k each_
-      obtain ⟨t, lays, ok⟩ := each_ 0 h rfl
-      obtain ⟨s1, b1⟩ := places_of lays ok
-      obtain ⟨s2, b2⟩ := ih (k + 1) fun i h' hi => by
-        have := each_ (i + 1) h' (by simpa using hi)
-        rwa [show k + (i + 1) = k + 1 + i by omega] at this
-      simp only [laidPlace, Nat.add_zero, Nat.mul_add] at b1 b2 ⊢
-      rw [List.flatMap_cons, List.filter_append, List.map_append]
-      refine ⟨List.pairwise_append.mpr ⟨s1, s2, fun x hx y hy => ?_⟩, fun g hg l => ?_⟩
-      · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp hx
-        obtain ⟨g', hg', rfl⟩ := List.mem_map.mp hy
-        obtain ⟨m, l⟩ := List.mem_filter.mp hg
-        obtain ⟨m', l'⟩ := List.mem_filter.mp hg'
-        have := b1 g m l; have := b2 g' m' l'; omega
-      · simp only [List.length_cons, Nat.mul_add]
-        rcases List.mem_append.mp hg with m | m
-        · have := b1 g m l; have : 0 ≤ maxOfAsk * hs.length := Nat.zero_le _; omega
-        · have := b2 g m l; omega
-  obtain ⟨len, each_⟩ := ask_ok st
-  obtain ⟨sorted, bounds⟩ := all a.heard 0 fun i h hi => by
-    obtain ⟨t, _, ht, _, hears⟩ := each_ i h hi
-    refine ⟨t, ?_, by rw [Nat.zero_add]; exact hears.takes⟩
-    obtain ⟨x, hx, ok⟩ := collect_mem reads.contracts (List.mem_of_getElem? ht)
-    simp only [readContract, Except.ok.injEq] at ok
-    subst ok
-    exact (shape _ (List.of_mem_zip hx).1).2.2.2.1
-  simp only [laidPlace, Nat.add_zero, Nat.zero_add, Nat.mul_zero] at bounds
-  rw [len, contracts] at bounds
-  have most : maxOfAsk * tx.deal.asks.length ≤ maxOfAsk * maxAsks := Nat.mul_le_mul_left _ asks
-  have heard_no_lanes : ∀ g ∈ a.heard.flatMap (·.takes), ∀ l ∈ g.laid, l.lanes = none := by
-    intro g hg l hl
-    obtain ⟨_, _, x, _, _, hx, ok, al⟩ := heard_take st hg
-    have hgs := ok.2.1 x.1 hx
-    rw [al.gives.2.2.1] at hl
-    exact (hgs.2.2.2 l hl).1
-  have heard_flatMap : ∀ (gs : List Go), (∀ g ∈ gs, ∀ l ∈ g.laid, l.lanes = none) →
-      gs.flatMap laidPlaces = (gs.filter (·.laid.isSome)).map (·.place) := by
-    intro gs
-    induction gs with
-    | nil => intro _; simp
-    | cons g gs ih =>
-      intro hnl
-      have ih' := ih fun u hu => hnl u (List.mem_cons_of_mem _ hu)
-      rw [List.flatMap_cons, List.filter_cons, ih']
-      cases hl : g.laid with
-      | none => simp [laidPlaces, hl]
-      | some l =>
-        have hln := hnl g List.mem_cons_self l hl
-        simp [laidPlaces, hl, hln]
-  have hflat := heard_flatMap (a.heard.flatMap (·.takes)) heard_no_lanes
-  refine ⟨?_, ?_, ?_⟩
-  · rw [List.flatMap_append, hflat]
-    refine List.nodup_append.mpr ⟨signer_nodup, sorted.imp Nat.ne_of_lt, ?_⟩
-    intro x hx y hy e
-    subst e
-    obtain ⟨g, hg, hx'⟩ := List.mem_flatMap.mp hx
-    obtain ⟨g', hg', rfl⟩ := List.mem_map.mp hy
-    obtain ⟨m', l'⟩ := List.mem_filter.mp hg'
-    have hb1 := signer_bounds g hg g'.place hx'
-    have hb2 := bounds g' m' l'
-    rcases hb1 with ⟨_, _⟩ | ⟨_, _, _⟩ <;> unfold maxLaid at * <;> omega
-  · intro p hp
-    rw [List.flatMap_append, hflat] at hp
-    rcases List.mem_append.mp hp with m | m
-    · obtain ⟨g, hg, hp'⟩ := List.mem_flatMap.mp m
-      rcases signer_bounds g hg p hp' with ⟨_, hlt⟩ | ⟨_, _, hlt⟩
-      · unfold maxAllLaid maxLaid; omega
-      · exact hlt
-    · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp m
-      obtain ⟨mg, lg⟩ := List.mem_filter.mp hg
-      have := (bounds g mg lg).2
-      unfold maxAllLaid maxLaid; omega
-  · intro g hg
-    rcases List.mem_append.mp hg with m | m
-    · have ⟨hgp, hgl⟩ := first g m
-      refine laidPlaces_ids (fun _ => by unfold maxLaid; omega) (fun l hl k hk => ⟨hgp, (hgl l hl k hk).2⟩)
-    · refine laidPlaces_ids (fun hl => by have := (bounds g m hl).2; unfold maxLaid; omega) (fun l hl k hk => ?_)
-      have := heard_no_lanes g m l hl
-      rw [this] at hk; cases hk
+  exact ⟨i, h, hi, hears.contract ▸ ht, hg, hears.formed, hears.contract ▸ hearGive_ok (hearGives_each hears.gives g hg)⟩
 
 /-! ## Marks -/
 
@@ -654,121 +348,99 @@ theorem what_wide {ds : List ResourceDescriptor} {y : SupplyOf} (h : ∃ d ∈ d
     cases encodeLedgerCbor d.encode <;> simp [Except.map, markedId_size, prefixedHash, sha256_size]
   · exact small _ (Nat.le_of_eq ((markedId_size _ _).trans (sha256_size _)))
 
-/-- What lies there of some assets, in accounts and in rows. -/
-def LedgerState.held (s : LedgerState) (P : Rows.Asset → Bool) : Nat := inAccounts s.accounts P + inRows s.laid P
+/-- What lies there of some assets. -/
+def LedgerState.held (s : LedgerState) (P : Strike.Asset → Bool) : Nat := inAccounts s.accounts P
 
 /-- An asset's supply record; one never written says nothing was ever made. -/
 def LedgerState.supplyRecord (s : LedgerState) (r : ResourceId) : SupplyRecord := (supplyOf s.supply r).getD { resourceId := r }
 
 open Classical in
 /-- What counts for an asset: itself, or every unit of it. -/
-noncomputable def LedgerState.partOf (s : LedgerState) (r : ResourceId) : Rows.Asset → Bool := fun x => decide (∃ y, s.known y ∧ y.resourceId = r ∧ assetOf y.what = x)
+noncomputable def LedgerState.partOf (s : LedgerState) (r : ResourceId) : Strike.Asset → Bool := fun x => decide (∃ y, s.known y ∧ y.resourceId = r ∧ assetOf y.what = x)
 theorem partOf_is {s : LedgerState} {r x} : s.partOf r x = true ↔ ∃ y, s.known y ∧ y.resourceId = r ∧ assetOf y.what = x := by simp [LedgerState.partOf]
-def only (x : Rows.Asset) : Rows.Asset → Bool := fun y => y = x
+def only (x : Strike.Asset) : Strike.Asset → Bool := fun y => y = x
 
 /-- **The ledger's invariant.** -/
 structure Good (s : LedgerState) : Prop where
   /-- One row for each account that holds something, and no other. -/
   accounts : Tidy s.accounts
-  laid : (s.laid.map Prod.fst).Nodup ∧ ∀ x ∈ s.laid, 0 < x.2.n
   /-- Nothing lies there but of what there can be. -/
-  lies : (∀ x ∈ s.accounts, ∃ y, s.known y ∧ assetOf y.what = assetOf x.1.2) ∧ ∀ x ∈ s.laid, ∃ y, s.known y ∧ assetOf y.what = x.2.what
+  lies : ∀ x ∈ s.accounts, ∃ y, s.known y ∧ assetOf y.what = assetOf x.1.2
   /-- Of a unit there is never more than one. -/
   units : ∀ y, s.known y → y.unit.isSome → s.held (only (assetOf y.what)) ≤ 1
-  /-- What circulates is what was made and not destroyed, and is what lies in accounts and rows. -/
+  /-- What circulates is what was made and not destroyed, and is what lies in accounts. -/
   supply : ∀ r, (s.supplyRecord r).totalBurned + (s.supplyRecord r).circulating = (s.supplyRecord r).totalMinted ∧
     (s.supplyRecord r).circulating < maxCirculating ∧ (s.supplyRecord r).circulating = s.held (s.partOf r)
 
-theorem held_congr {s : LedgerState} (lies : (∀ x ∈ s.accounts, ∃ y, s.known y ∧ assetOf y.what = assetOf x.1.2) ∧ ∀ x ∈ s.laid, ∃ y, s.known y ∧ assetOf y.what = x.2.what)
-    {P Q : Rows.Asset → Bool} (same : ∀ y, s.known y → P (assetOf y.what) = Q (assetOf y.what)) : s.held P = s.held Q := by
-  unfold LedgerState.held inAccounts inRows
-  congr 1
-  · refine sum_congr fun x hx => ?_
-    obtain ⟨y, hy, e⟩ := lies.1 x hx
-    rw [← e, same y hy]
-  · refine sum_congr fun x hx => ?_
-    obtain ⟨y, hy, e⟩ := lies.2 x hx
-    rw [← e, same y hy]
-theorem held_none {s : LedgerState} (lies : (∀ x ∈ s.accounts, ∃ y, s.known y ∧ assetOf y.what = assetOf x.1.2) ∧ ∀ x ∈ s.laid, ∃ y, s.known y ∧ assetOf y.what = x.2.what)
-    {P : Rows.Asset → Bool} (no : ∀ y, s.known y → P (assetOf y.what) = false) : s.held P = 0 := by
+theorem held_congr {s : LedgerState} (lies : ∀ x ∈ s.accounts, ∃ y, s.known y ∧ assetOf y.what = assetOf x.1.2)
+    {P Q : Strike.Asset → Bool} (same : ∀ y, s.known y → P (assetOf y.what) = Q (assetOf y.what)) : s.held P = s.held Q := by
+  unfold LedgerState.held inAccounts
+  refine sum_congr fun x hx => ?_
+  obtain ⟨y, hy, e⟩ := lies x hx
+  rw [← e, same y hy]
+theorem held_none {s : LedgerState} (lies : ∀ x ∈ s.accounts, ∃ y, s.known y ∧ assetOf y.what = assetOf x.1.2)
+    {P : Strike.Asset → Bool} (no : ∀ y, s.known y → P (assetOf y.what) = false) : s.held P = 0 := by
   rw [held_congr lies (Q := fun _ => false) no]
-  simp only [LedgerState.held, inAccounts, inRows]
-  rw [sum_zero fun _ _ => by simp, sum_zero fun _ _ => by simp]
+  simp only [LedgerState.held, inAccounts]
+  exact sum_zero fun _ _ => by simp
 
 /-! ## What one transition does -/
 
 /-- That different things have different names. Each is a hash of what makes the thing the one it is, so two with one name are a
     collision of SHA-256. -/
 structure NoCollision (s : LedgerState) (tx : BookTx) (a : Accepted) : Prop where
-  /-- The rows it can lay (single-lane and multi-lane), among themselves and beside those there are. -/
-  rows : (∀ i j, i < maxAllLaid → j < maxAllLaid → candidateRowId a.prepared.id i = candidateRowId a.prepared.id j → i = j) ∧
-    ∀ i < maxAllLaid, candidateRowId a.prepared.id i ∉ s.laid.map Prod.fst
   /-- Assets and units: all that there can be here, and what the transition destroys. -/
-  assets : ∀ x y, (a.next.known x ∨ ∃ t ∈ a.settled.takes, t.to_ = .supply x) → (a.next.known y ∨ ∃ t ∈ a.settled.takes, t.to_ = .supply y) → assetOf x.what = assetOf y.what → x = y
+  assets : ∀ x y, (a.next.known x ∨ ∃ g ∈ a.settled.gives, g.to_ = .supply x) → (a.next.known y ∨ ∃ g ∈ a.settled.gives, g.to_ = .supply y) → assetOf x.what = assetOf y.what → x = y
 
-/-- What the stages let through, as far as it is about rows: of the signers and of the accounts alike. -/
-structure Deals (s : LedgerState) (tx : BookTx) (a : Accepted) (l : Ledgered) (ts : List Go) (ms : Nat) : Prop where
-  takes : ts = a.settled.takes
+/-- What the stages let through, as far as it is about what moves: of the signers and of the accounts alike. -/
+structure Deals (s : LedgerState) (tx : BookTx) (a : Accepted) (l : Ledgered) (gs : List Give) : Prop where
+  gives : gs = a.settled.gives
   ledgered : l = s.ledgered tx.deal
-  rests : Rests l s.accounts s.laid tx.deal.sources a.loaded.rows ts
-  dealt : ∃ wants, deal ms a.loaded.rows wants ts = .ok a.settled.after
-  supplies : settleSupplies l ts = .ok a.settled.supply
-  accounts : a.next.accounts = settleAccounts s.accounts tx.deal.sources a.loaded.rows ts
-  laid : a.next.laid = settleRows ms s.laid tx.deal.sources ts a.prepared.id a.settled.after
+  rests : Rests l s.accounts tx.deal.sources a.loaded.lots gs
+  dealt : ∃ wants, deal a.loaded.lots wants gs = .ok a.settled.after
+  supplies : settleSupplies l tx.deal.sources gs = .ok a.settled.supply
+  accounts : a.next.accounts = settleAccounts s.accounts tx.deal.sources a.loaded.lots gs
   definitions : a.next.definitions = tx.deal.definitions ++ s.definitions
   written : a.next.supply = a.settled.supply ++ s.supply.filter fun r => r.resourceId ∉ a.settled.supply.map (·.resourceId)
   marks : ∀ t m, m.half = none → ((a.next.marked t m).isSome = true ↔ (∃ y, (t, m, y) ∈ marksOf tx.deal a.prepared.id a.settled) ∨ (s.marked t m).isSome = true)
-  places : (ts.flatMap laidPlaces).Nodup ∧ (∀ p ∈ ts.flatMap laidPlaces, p < maxAllLaid) ∧
-    ∀ g ∈ ts, (laidPlaces g).map (candidateRowId a.prepared.id) = laidIds a.prepared.id g
 
 theorem carried_deals {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a) :
-    Deals s tx a (s.ledgered tx.deal) a.settled.takes c.effectiveTimeMs := by
+    Deals s tx a (s.ledgered tx.deal) a.settled.gives := by
   have st := h
   have formed := st.opened
   have reads := st.reads
-  have e0 := st.takes
-  have e3 := st.atMs
   have shapes := formed.shapes
-  simp only [checkRowShapes, require_ok] at shapes
+  simp only [checkDealShapes, require_ok] at shapes
   obtain ⟨once, shape, _⟩ := shapes
-  obtain ⟨length, row, back⟩ := loadRows_ok reads.rows
-  have each_ : ∀ g ∈ a.settled.takes, g.row < a.loaded.rows.length ∧ 0 < g.amount.val ∧ g.mints = mintsOf tx.deal.sources g.row ∧
-      ∀ y, g.to_ = .supply y → g.laid = none ∧ g.mints = none ∧ ∀ r ∈ a.loaded.rows[g.row]?, r.what = assetOf y.what := by
+  obtain ⟨length, lot, back⟩ := loadSources_ok reads.lots
+  have each_ : ∀ g ∈ a.settled.gives, g.from_ < a.loaded.lots.length ∧ 0 < g.amount.val ∧
+      ∀ y, g.to_ = .supply y → mintsOf tx.deal.sources g.from_ = none ∧ ∀ q ∈ a.loaded.lots[g.from_]?, q.what = assetOf y.what := by
     intro g hg
-    rw [e0] at hg
+    rw [st.gives] at hg
     rcases List.mem_append.mp hg with hg | hg
-    · have returned := back g hg
-      rw [reads.takes] at hg
-      obtain ⟨⟨t, i⟩, hi, rfl⟩ := List.mem_map.mp hg
-      obtain ⟨pos, _, small, to_, _⟩ := shape t (List.mem_of_getElem? (List.mk_mem_zipIdx_iff_getElem?.mp hi))
-      refine ⟨length ▸ small, pos, rfl, fun y e => ?_⟩
-      cases h : t.to_ with
-      | supply z =>
-        simp only [goesWell, h] at to_
-        simp only [checkReturn, e, bind_ok, require_ok] at returned
-        exact ⟨by simp [RowTake.go, to_.1], to_.2.1, returned.choose_spec.2⟩
-      | _ => simp [RowTake.go, h] at e
-    · obtain ⟨i, h, x, hi, _, hx, ok, al⟩ := heard_take st hg
-      obtain ⟨pos, _, back, _⟩ := ok.2.1 x.1 hx
-      refine ⟨al.row, al.gives.2.1 ▸ pos, al.mints, fun y e => ?_⟩
-      rw [al.gives.2.2.2, e] at back
+    · obtain ⟨small, amount, to_⟩ := shape g hg
+      refine ⟨length ▸ small, amount.1, fun y e => ?_⟩
+      have returned := back g hg
+      simp only [checkGone, e, bind_ok, require_ok] at returned
+      exact ⟨(to_ (by rw [e]; rfl)).1, returned.choose_spec.2⟩
+    · obtain ⟨i, h, hi, _, hx, ok, al⟩ := heard_give st hg
+      refine ⟨al.from_, (ok.2.1 g hx).1.1, fun y e => ?_⟩
       obtain ⟨no, what, _⟩ := al.back y e
-      exact ⟨al.gives.2.2.1.trans back.1, no, what⟩
-  refine ⟨rfl, rfl, ⟨once, length, row, fun g hg => (each_ g hg).1, fun g hg => (each_ g hg).2.1, fun g hg => (each_ g hg).2.2.1, fun g hg => (each_ g hg).2.2.2⟩,
-    ⟨_, st.dealt⟩, st.supplies, ?_, ?_, ?_, ?_, fun t m kept => ?_, e0 ▸ laid_apart st⟩
+      exact ⟨no, what⟩
+  refine ⟨rfl, rfl, ⟨once, length, lot, fun g hg => (each_ g hg).1, fun g hg => (each_ g hg).2.1, fun g hg => (each_ g hg).2.2⟩,
+    ⟨_, st.dealt⟩, st.supplies, ?_, ?_, ?_, fun t m kept => ?_⟩
   · rw [st.nextIs]; rfl
-  · rw [st.nextIs, ← e3]; rfl
   · rw [st.nextIs]; rfl
   · rw [st.nextIs]; rfl
   · rw [st.nextIs]; exact marked_next t kept
 
 /-- What was known stays known. -/
-theorem known_next {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} (d : Deals s tx a l ts ms) {y : SupplyOf} (h : s.known y) : a.next.known y := by
+theorem known_next {s : LedgerState} {tx : BookTx} {a : Accepted} {l gs} (d : Deals s tx a l gs) {y : SupplyOf} (h : s.known y) : a.next.known y := by
   obtain ⟨⟨x, hx, e⟩, marked⟩ := h
   exact ⟨⟨x, by rw [d.definitions]; exact List.mem_append_right _ hx, e⟩, fun u hu => (d.marks _ _ rfl).mpr (.inr (marked u hu))⟩
 
-/-- A supply that a take goes to or comes from is of an asset defined here, and of the right kind. -/
-theorem supply_defined {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} (d : Deals s tx a l ts ms) {y : SupplyOf} {r : ResourceDescriptor}
+/-- A supply that a give goes to or comes from is of an asset defined here, and of the right kind. -/
+theorem supply_defined {s : LedgerState} {tx : BookTx} {a : Accepted} {l gs} (d : Deals s tx a l gs) {y : SupplyOf} {r : ResourceDescriptor}
     (h : checkSupply l.definitions y = .ok r) : ∃ x ∈ a.next.definitions, x.resourceId = y.resourceId ∧ x.fungible = y.unit.isNone := by
   rw [d.ledgered] at h
   unfold checkSupply at h
@@ -783,70 +455,59 @@ theorem supply_defined {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} 
     refine ⟨x, List.mem_of_find?_eq_some this, by simpa using List.find?_some this, ?_⟩
     cases hu : y.unit <;> cases hf : x.fungible <;> simp [hu, hf] at kind ⊢
 
-/-- **Whatever is taken is of something there can be**: it lay there, or is made now. -/
-theorem taken_known {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} (good : Good s) (d : Deals s tx a l ts ms) {t : Go} (ht : t ∈ ts) :
-    ∃ r, a.loaded.rows[t.row]? = some r ∧ ∃ y, a.next.known y ∧ assetOf y.what = r.what ∧ ∀ z ∈ t.mints, z = y := by
+/-- **Whatever is given is of something there can be**: it lay there, or is made now. -/
+theorem taken_known {s : LedgerState} {tx : BookTx} {a : Accepted} {l gs} (good : Good s) (d : Deals s tx a l gs) {g : Give} (hg : g ∈ gs) :
+    ∃ q, a.loaded.lots[g.from_]? = some q ∧ ∃ y, a.next.known y ∧ assetOf y.what = q.what ∧ ∀ z ∈ mintsOf tx.deal.sources g.from_, z = y := by
   obtain ⟨_, dealt⟩ := d.dealt
-  have here := d.rests.small t ht
-  have pos := d.rests.pos t ht
-  have most := (dealt_is d.rests.small dealt).2
-  have at_ : t.row < tx.deal.sources.length := d.rests.length ▸ here
-  obtain ⟨r, hr, load⟩ := d.rests.row (List.getElem?_eq_getElem at_)
-  have full : 0 < r.n := Nat.lt_of_lt_of_le pos (Nat.le_trans (taken_le t ht) (most _ r hr))
-  have mints := d.rests.mints t ht
-  rw [mintsOf, List.getElem?_eq_getElem at_] at mints
-  refine ⟨r, hr, ?_⟩
-  cases hs : tx.deal.sources[t.row] with
-  | balance k =>
+  have here := d.rests.small g hg
+  have pos := d.rests.pos g hg
+  have most := dealt_most d.rests.small dealt
+  have at_ : g.from_ < tx.deal.sources.length := d.rests.length ▸ here
+  obtain ⟨q, hq, load⟩ := d.rests.lot (List.getElem?_eq_getElem at_)
+  have full : 0 < q.n := Nat.lt_of_lt_of_le pos (Nat.le_trans (taken_le g hg) (most _ q hq))
+  have mints : mintsOf tx.deal.sources g.from_ = (tx.deal.sources[g.from_]).supply? := by rw [mintsOf, List.getElem?_eq_getElem at_]; rfl
+  refine ⟨q, hq, ?_⟩
+  cases hs : tx.deal.sources[g.from_] with
+  | account k =>
     rw [hs] at load mints
-    simp only [loadRow, Except.ok.injEq] at load
+    simp only [loadSource, Except.ok.injEq] at load
     subst load
     have : ∃ x ∈ s.accounts, x.1 = k := by
       refine Classical.byContradiction fun no => ?_
       rw [balance_absent fun h => no (by obtain ⟨x, hx, e⟩ := List.mem_map.mp h; exact ⟨x, hx, e⟩)] at full
       exact absurd full (Nat.lt_irrefl 0)
     obtain ⟨x, hx, rfl⟩ := this
-    obtain ⟨y, hy, e⟩ := good.lies.1 x hx
-    exact ⟨y, known_next d hy, e, by simp [mints, RowSource.supply?]⟩
-  | row id =>
-    rw [hs] at load mints
-    simp only [loadRow] at load
-    split at load
-    · rename_i q e
-      simp only [Except.ok.injEq] at load
-      subst load
-      obtain ⟨y, hy, e⟩ := good.lies.2 _ (lookup_mem e)
-      exact ⟨y, known_next d hy, e, by simp [mints, RowSource.supply?]⟩
-    · cases load
+    obtain ⟨y, hy, e⟩ := good.lies x hx
+    exact ⟨y, known_next d hy, e, by simp [mints, Source.supply?]⟩
   | supply y =>
     rw [hs] at load mints
-    simp only [Option.bind_some, RowSource.supply?] at mints
+    simp only [Source.supply?] at mints
     refine ⟨y, ⟨?_, fun u hu => ?_⟩, ?_, by simp [mints]⟩
-    · simp only [loadRow, unmade, bind_ok] at load
+    · simp only [loadSource, unmade, bind_ok] at load
       obtain ⟨x, hx, _⟩ := load
       exact supply_defined d hx
     · refine (d.marks _ _ rfl).mpr (.inl ⟨{ txId := a.prepared.id }, ?_⟩)
       simp only [marksOf, List.mem_append]
       refine .inl (List.mem_map.mpr ⟨(y.resourceId, u), ?_, rfl⟩)
-      rw [← d.takes]
-      refine List.mem_filterMap.mpr ⟨t, ht, ?_⟩
+      rw [← d.gives]
+      refine List.mem_filterMap.mpr ⟨g, hg, ?_⟩
       rw [mints]; simp [show y.unit = some u from hu]
     · obtain ⟨n, rfl⟩ := unmade_ok load; rfl
 
-theorem taken_wide {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} (good : Good s) (d : Deals s tx a l ts ms) :
-    ∀ t ∈ ts, ∀ r ∈ a.loaded.rows[t.row]?, r.what < 2 ^ 256 := by
-  intro t ht r hr
-  obtain ⟨r', hr', y, hy, e, _⟩ := taken_known good d ht
-  cases hr.symm.trans hr'
+theorem taken_wide {s : LedgerState} {tx : BookTx} {a : Accepted} {l gs} (good : Good s) (d : Deals s tx a l gs) :
+    ∀ g ∈ gs, ∀ q ∈ a.loaded.lots[g.from_]?, q.what < 2 ^ 256 := by
+  intro g hg q hq
+  obtain ⟨q', hq', y, hy, e, _⟩ := taken_known good d hg
+  cases hq.symm.trans hq'
   rw [← e]; exact what_wide hy.1
 
 /-- **Conservation of the state.** Of any assets, what lies there after an accepted transition, with what it destroyed, is what lay
     there before with what it made. -/
-theorem state_conservation {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} (good : Good s) (d : Deals s tx a l ts ms) (P : Rows.Asset → Bool) :
-    a.next.held P + burnedOf P ts = s.held P + mintedOf P ts := by
+theorem state_conservation {s : LedgerState} {tx : BookTx} {a : Accepted} {l gs} (good : Good s) (d : Deals s tx a l gs) (P : Strike.Asset → Bool) :
+    a.next.held P + burnedOf P gs = s.held P + mintedOf P tx.deal.sources gs := by
   obtain ⟨_, dealt⟩ := d.dealt
-  have := deal_books (tx := a.prepared.id) good.accounts good.laid.1 (taken_wide good d) d.rests dealt P
-  rw [LedgerState.held, d.accounts, d.laid]
+  have := deal_books good.accounts (taken_wide good d) d.rests dealt P
+  rw [LedgerState.held, d.accounts]
   exact this
 
 /-! ### Supplies -/
@@ -870,8 +531,8 @@ theorem supplyOf_replaced (new old : List SupplyRecord) (r : ResourceId) :
     · simp [hx]
 
 /-- What a transition writes of a supply: what there was, with what it makes and without what it destroys. -/
-theorem settled_supply {l : Ledgered} {ts : List Go} {r : ResourceId} : ∀ {rs : List ResourceId} {xs : List SupplyRecord}, collect (settleSupply l ts) rs = .ok xs →
-    (r ∉ rs → supplyOf xs r = none) ∧ (r ∈ rs → ∃ x, supplyOf xs r = some x ∧ settleSupply l ts r = .ok x)
+theorem settled_supply {l : Ledgered} {sources : List Source} {gs : List Give} {r : ResourceId} : ∀ {rs : List ResourceId} {xs : List SupplyRecord},
+    collect (settleSupply l sources gs) rs = .ok xs → (r ∉ rs → supplyOf xs r = none) ∧ (r ∈ rs → ∃ x, supplyOf xs r = some x ∧ settleSupply l sources gs r = .ok x)
   | [], xs, h => by simp only [collect, Except.ok.injEq] at h; subst h; simp [supplyOf]
   | q :: rs, xs, h => by
     simp only [collect, bind_ok, Except.ok.injEq] at h
@@ -886,9 +547,9 @@ theorem settled_supply {l : Ledgered} {ts : List Go} {r : ResourceId} : ∀ {rs 
       rw [this]
       exact ⟨fun h => ih.1 fun k => h (List.mem_cons_of_mem _ k), fun h => ih.2 ((List.mem_cons.mp h).resolve_left (Ne.symm e))⟩
 
-theorem supply_next {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} (d : Deals s tx a l ts ms) (r : ResourceId) :
-    (r ∉ changedSupplies l ts → a.next.supplyRecord r = s.supplyRecord r) ∧
-    (r ∈ changedSupplies l ts → settleSupply l ts r = .ok (a.next.supplyRecord r)) := by
+theorem supply_next {s : LedgerState} {tx : BookTx} {a : Accepted} {l gs} (d : Deals s tx a l gs) (r : ResourceId) :
+    (r ∉ changedSupplies l tx.deal.sources gs → a.next.supplyRecord r = s.supplyRecord r) ∧
+    (r ∈ changedSupplies l tx.deal.sources gs → settleSupply l tx.deal.sources gs r = .ok (a.next.supplyRecord r)) := by
   have := settled_supply (r := r) d.supplies
   constructor
   · intro h; rw [LedgerState.supplyRecord, d.written, supplyOf_replaced, this.1 h]; rfl
@@ -897,22 +558,23 @@ theorem supply_next {s : LedgerState} {tx : BookTx} {a : Accepted} {l ts ms} (d 
     rw [hx, LedgerState.supplyRecord, d.written, supplyOf_replaced, e]; rfl
 
 /-- What is neither made nor destroyed keeps its supply. -/
-theorem unchanged_supply {l : Ledgered} {ts : List Go} {r : ResourceId} (back : ∀ t ∈ ts, ∀ y, t.to_ = .supply y → t.mints = none)
-    (h : r ∉ changedSupplies l ts) : madeOf r ts = 0 ∧ destroyedOf r ts = 0 := by
-  have no : ∀ t ∈ ts, ∀ x, t.supply = some x → x.resourceId ≠ r := by
-    intro t ht x hx e
+theorem unchanged_supply {l : Ledgered} {sources : List Source} {gs : List Give} {r : ResourceId}
+    (back : ∀ g ∈ gs, ∀ y, g.to_ = .supply y → mintsOf sources g.from_ = none)
+    (h : r ∉ changedSupplies l sources gs) : madeOf r sources gs = 0 ∧ destroyedOf r gs = 0 := by
+  have no : ∀ g ∈ gs, ∀ x, (mintsOf sources g.from_).or g.to_.supply? = some x → x.resourceId ≠ r := by
+    intro g hg x hx e
     refine h ?_
     rw [changedSupplies, List.mem_eraseDups, List.mem_append]
-    exact .inr (List.mem_filterMap.mpr ⟨t, ht, by simp [hx, e]⟩)
+    exact .inr (List.mem_filterMap.mpr ⟨g, hg, by simp [hx, e]⟩)
   constructor
-  · refine sum_zero fun t ht => ?_
-    cases hm : t.mints with
+  · refine sum_zero fun g hg => ?_
+    cases hm : mintsOf sources g.from_ with
     | none => simp
-    | some x => simp [no t ht x (by simp [Go.supply, hm])]
-  · refine sum_zero fun t ht => ?_
-    cases hd : t.to_ with
-    | one p => rfl
-    | supply x => simp [no t ht x (by simp [Go.supply, back t ht x hd, hd])]
+    | some x => simp [no g hg x (by simp [hm])]
+  · refine sum_zero fun g hg => ?_
+    cases hd : g.to_ with
+    | account p => rfl
+    | supply x => simp [no g hg x (by simp [back g hg x hd, hd, To.supply?])]
 
 /-! ### The step -/
 
@@ -933,89 +595,59 @@ theorem mem_balance {a : Accounts} (tidy : Tidy a) {x : AccountKey × Nat} (h : 
     · rw [ite_eq_right fun e : y.1 = x.1 => nodup.1 (e ▸ List.mem_map_of_mem h), ih h nodup.2]
 
 section step
-variable {s : LedgerState} {tx : BookTx} {a : Accepted} {l : Ledgered} {ts : List Go} {ms : Nat}
+variable {s : LedgerState} {tx : BookTx} {a : Accepted} {l : Ledgered} {gs : List Give}
 
 /-- Every account moves by exactly what is taken out of it and paid into it, and what is taken out was there before. -/
-theorem accounts_step (good : Good s) (d : Deals s tx a l ts ms) :
-    Tidy a.next.accounts ∧ (∀ k, balanceOf a.next.accounts k + takenOut tx.deal.sources ts k = balanceOf s.accounts k + paidIn a.loaded.rows ts k) ∧
-    ∀ k, takenOut tx.deal.sources ts k ≤ balanceOf s.accounts k := by
+theorem accounts_step (good : Good s) (d : Deals s tx a l gs) :
+    Tidy a.next.accounts ∧ (∀ k, balanceOf a.next.accounts k + takenOut tx.deal.sources gs k = balanceOf s.accounts k + paidIn a.loaded.lots gs k) ∧
+    ∀ k, takenOut tx.deal.sources gs k ≤ balanceOf s.accounts k := by
   obtain ⟨_, dealt⟩ := d.dealt
   have wide := taken_wide good d
-  have most := (dealt_is d.rests.small dealt).2
+  have most := dealt_most d.rests.small dealt
   obtain ⟨tidy, each_, _⟩ := accounts_books good.accounts d.rests wide most (fun _ => false)
   rw [← d.accounts] at tidy each_
   exact ⟨tidy, each_, takenOut_le d.rests most⟩
 
-/-- What lies there afterwards lay there before, of the same asset and no more of it, or was laid just now under an id that none had. -/
-theorem laid_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) :
-    (a.next.laid.map Prod.fst).Nodup ∧ ∀ x ∈ a.next.laid, 0 < x.2.n ∧ ((∃ q ∈ s.laid, x.1 = q.1 ∧ x.2.what = q.2.what ∧ x.2.n ≤ q.2.n) ∨
-      ∃ t ∈ ts, ∃ r, t.laid.isSome ∧ a.loaded.rows[t.row]? = some r ∧ x.2.what = r.what ∧ x.1 ∉ s.laid.map Prod.fst) := by
-  obtain ⟨_, dealt⟩ := d.dealt
-  have mapFlat : (ts.flatMap laidPlaces).map (candidateRowId a.prepared.id) = ts.flatMap (laidIds a.prepared.id) := by
-    rw [List.map_flatMap]
-    exact flatMap_congr_mem d.places.2.2
-  have newNodup : (ts.flatMap (laidIds a.prepared.id)).Nodup := by
-    rw [← mapFlat]
-    have hnd := d.places.1
-    rw [List.Nodup] at hnd
-    rw [List.Nodup, List.pairwise_map]
-    exact hnd.imp_of_mem fun hx hy ne e => ne (apart.rows.1 _ _ (d.places.2.1 _ hx) (d.places.2.1 _ hy) e)
-  have newApart : ∀ t ∈ ts, ∀ id ∈ laidIds a.prepared.id t, id ∉ s.laid.map Prod.fst := by
-    intro t ht id hid
-    rw [← d.places.2.2 t ht] at hid
-    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hid
-    exact apart.rows.2 p (d.places.2.1 p (List.mem_flatMap.mpr ⟨t, ht, hp⟩))
-  rw [d.laid]
-  exact rows_next good.laid.1 good.laid.2 d.rests dealt newNodup newApart
-
 /-- Nothing lies there afterwards but of what there can be. -/
-theorem lies_next (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) :
-    Tidy a.next.accounts ∧ ((a.next.laid.map Prod.fst).Nodup ∧ ∀ x ∈ a.next.laid, 0 < x.2.n) ∧
-    (∀ x ∈ a.next.accounts, ∃ y, a.next.known y ∧ assetOf y.what = assetOf x.1.2) ∧ ∀ x ∈ a.next.laid, ∃ y, a.next.known y ∧ assetOf y.what = x.2.what := by
-  obtain ⟨_, dealt⟩ := d.dealt
+theorem lies_next (good : Good s) (d : Deals s tx a l gs) :
+    Tidy a.next.accounts ∧ ∀ x ∈ a.next.accounts, ∃ y, a.next.known y ∧ assetOf y.what = assetOf x.1.2 := by
   have wide := taken_wide good d
   obtain ⟨tidy, each_, _⟩ := accounts_step good d
-  obtain ⟨nodup, lie⟩ := laid_next good d apart
-  refine ⟨tidy, ⟨nodup, fun x hx => (lie x hx).1⟩, fun x hx => ?_, fun x hx => ?_⟩
-  · have pos := tidy.2 x hx
-    rw [← mem_balance tidy hx] at pos
-    have := each_ x.1
-    by_cases old : balanceOf s.accounts x.1 = 0
-    · have : 0 < paidIn a.loaded.rows ts x.1 := by omega
-      have : ∃ p ∈ ts.flatMap (·.credits a.loaded.rows), p.1 = x.1 := by
-        refine Classical.byContradiction fun no => absurd this (Nat.not_lt.mpr (Nat.le_of_eq (sum_zero fun p hp => ite_eq_right fun e => no ⟨p, hp, e⟩)))
-      obtain ⟨p, hp, e⟩ := this
-      obtain ⟨t, ht, hp⟩ := List.mem_flatMap.mp hp
-      obtain ⟨r, hr, y, hy, ey, _⟩ := taken_known good d ht
-      refine ⟨y, hy, ?_⟩
-      unfold Go.credits at hp
-      rw [hr] at hp
-      split at hp
-      · rename_i h _ _
-        cases h
-        simp only [List.mem_singleton] at hp
-        subst hp
-        rw [← e, ey, assetOf, resourceOf, fromBigEndian_bigEndian]
-        exact (Nat.mod_eq_of_lt (wide t ht _ hr)).symm
-      · cases hp
-    · have : ∃ q ∈ s.accounts, q.1 = x.1 := Classical.byContradiction fun no => old (balance_absent fun h => no (by obtain ⟨q, hq, e⟩ := List.mem_map.mp h; exact ⟨q, hq, e⟩))
-      obtain ⟨q, hq, e⟩ := this
-      obtain ⟨y, hy, ey⟩ := good.lies.1 q hq
-      exact ⟨y, known_next d hy, by rw [ey, e]⟩
-  · rcases (lie x hx).2 with ⟨q, hq, _, hw, _⟩ | ⟨t, ht, r, _, hr, hw, _⟩
-    · obtain ⟨y, hy, ey⟩ := good.lies.2 q hq
-      exact ⟨y, known_next d hy, by rw [ey, hw]⟩
-    · obtain ⟨r', hr', y, hy, ey, _⟩ := taken_known good d ht
-      cases hr.symm.trans hr'
-      exact ⟨y, hy, by rw [ey, hw]⟩
+  refine ⟨tidy, fun x hx => ?_⟩
+  have pos := tidy.2 x hx
+  rw [← mem_balance tidy hx] at pos
+  have := each_ x.1
+  by_cases old : balanceOf s.accounts x.1 = 0
+  · have : 0 < paidIn a.loaded.lots gs x.1 := by omega
+    have : ∃ p ∈ gs.flatMap (·.credits a.loaded.lots), p.1 = x.1 := by
+      refine Classical.byContradiction fun no => absurd this (Nat.not_lt.mpr (Nat.le_of_eq (sum_zero fun p hp => ite_eq_right fun e => no ⟨p, hp, e⟩)))
+    obtain ⟨p, hp, e⟩ := this
+    obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
+    obtain ⟨q, hq, y, hy, ey, _⟩ := taken_known good d hg
+    refine ⟨y, hy, ?_⟩
+    unfold Give.credits at hp
+    rw [hq] at hp
+    split at hp
+    · rename_i h _
+      cases h
+      simp only [List.mem_singleton] at hp
+      subst hp
+      rw [← e, ey, assetOf, resourceOf, fromBigEndian_bigEndian]
+      exact (Nat.mod_eq_of_lt (wide g hg _ hq)).symm
+    · cases hp
+  · have : ∃ q ∈ s.accounts, q.1 = x.1 := Classical.byContradiction fun no => old (balance_absent fun h => no (by obtain ⟨q, hq, e⟩ := List.mem_map.mp h; exact ⟨q, hq, e⟩))
+    obtain ⟨q, hq, e⟩ := this
+    obtain ⟨y, hy, ey⟩ := good.lies q hq
+    exact ⟨y, known_next d hy, by rw [ey, e]⟩
 
-/-- What takes make of an asset, counted by what its rows are called or by what it is. -/
-theorem minted_is (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) (r : ResourceId) : mintedOf (a.next.partOf r) ts = madeOf r ts := by
-  refine sum_congr fun t ht => ?_
-  cases hm : t.mints with
+/-- What gives make of an asset, counted by what its lots are called or by what it is. -/
+theorem minted_is (good : Good s) (d : Deals s tx a l gs) (apart : NoCollision s tx a) (r : ResourceId) :
+    mintedOf (a.next.partOf r) tx.deal.sources gs = madeOf r tx.deal.sources gs := by
+  refine sum_congr fun g hg => ?_
+  cases hm : mintsOf tx.deal.sources g.from_ with
   | none => simp
   | some x =>
-    obtain ⟨_, _, y, hy, _, same⟩ := taken_known good d ht
+    obtain ⟨_, _, y, hy, _, same⟩ := taken_known good d hg
     cases same x hm
     have : a.next.partOf r (assetOf x.what) = decide (x.resourceId = r) := by
       by_cases e : x.resourceId = r
@@ -1027,15 +659,15 @@ theorem minted_is (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollisio
     simp [this]
 
 /-- The same for what they destroy: it is there, so it is of something known. -/
-theorem burned_known (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) {t : Go} (ht : t ∈ ts) {x : SupplyOf} (h : t.to_ = .supply x) : a.next.known x := by
-  obtain ⟨r, hr, y, hy, e, _⟩ := taken_known good d ht
-  exact apart.assets y x (.inl hy) (.inr ⟨t, d.takes ▸ ht, h⟩) (e.trans ((d.rests.back t ht x h).2.2 r hr)) ▸ hy
-theorem burned_is (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) (r : ResourceId) : burnedOf (a.next.partOf r) ts = destroyedOf r ts := by
-  refine sum_congr fun t ht => ?_
-  cases hm : t.to_ with
-  | one p => rfl
+theorem burned_known (good : Good s) (d : Deals s tx a l gs) (apart : NoCollision s tx a) {g : Give} (hg : g ∈ gs) {x : SupplyOf} (h : g.to_ = .supply x) : a.next.known x := by
+  obtain ⟨q, hq, y, hy, e, _⟩ := taken_known good d hg
+  exact apart.assets y x (.inl hy) (.inr ⟨g, d.gives ▸ hg, h⟩) (e.trans ((d.rests.back g hg x h).2 q hq)) ▸ hy
+theorem burned_is (good : Good s) (d : Deals s tx a l gs) (apart : NoCollision s tx a) (r : ResourceId) : burnedOf (a.next.partOf r) gs = destroyedOf r gs := by
+  refine sum_congr fun g hg => ?_
+  cases hm : g.to_ with
+  | account p => rfl
   | supply x =>
-    have hy := burned_known good d apart ht hm
+    have hy := burned_known good d apart hg hm
     have : a.next.partOf r (assetOf x.what) = decide (x.resourceId = r) := by
       by_cases e : x.resourceId = r
       · rw [partOf_is.mpr ⟨x, hy, e, rfl⟩]; simp [e]
@@ -1046,28 +678,26 @@ theorem burned_is (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollisio
     simp [this]
 
 /-- Of a unit no more is made than one, and none if it was made before. -/
-theorem unit_made (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollision s tx a) {y : SupplyOf} (hy : a.next.known y) {u : Digest32} (hu : y.unit = some u) :
-    mintedOf (only (assetOf y.what)) ts ≤ if (s.marked (.supply y.resourceId) (.unit u)).isSome then 0 else 1 := by
+theorem unit_made (good : Good s) (d : Deals s tx a l gs) (apart : NoCollision s tx a) {y : SupplyOf} (hy : a.next.known y) {u : Digest32} (hu : y.unit = some u) :
+    mintedOf (only (assetOf y.what)) tx.deal.sources gs ≤ if (s.marked (.supply y.resourceId) (.unit u)).isSome then 0 else 1 := by
   obtain ⟨_, dealt⟩ := d.dealt
-  have most := (dealt_is d.rests.small dealt).2
-  have is : ∀ t ∈ ts, ∀ x ∈ t.mints, only (assetOf y.what) (assetOf x.what) = true → tx.deal.sources[t.row]? = some (.supply y) := by
-    intro t ht x hx e
-    obtain ⟨_, _, z, hz, _, same⟩ := taken_known good d ht
+  have most := dealt_most d.rests.small dealt
+  have is : ∀ g ∈ gs, ∀ x ∈ mintsOf tx.deal.sources g.from_, only (assetOf y.what) (assetOf x.what) = true → tx.deal.sources[g.from_]? = some (.supply y) := by
+    intro g hg x hx e
+    obtain ⟨_, _, z, hz, _, same⟩ := taken_known good d hg
     cases same x hx
     have e := apart.assets x y (.inl hz) (.inl hy) (by simpa [only] using e)
     subst e
-    have m := d.rests.mints t ht
-    rw [show t.mints = some x from hx, mintsOf] at m
-    obtain ⟨src, hs, k⟩ := Option.bind_eq_some_iff.mp m.symm
-    cases src <;> simp only [RowSource.supply?, Option.some.injEq, reduceCtorEq] at k
+    obtain ⟨src, hs, k⟩ := Option.bind_eq_some_iff.mp (show (tx.deal.sources[g.from_]?).bind (·.supply?) = some x from hx)
+    cases src <;> simp only [Source.supply?, Option.some.injEq, reduceCtorEq] at k
     subst k; exact hs
-  by_cases some_ : ∃ t ∈ ts, ∃ x ∈ t.mints, only (assetOf y.what) (assetOf x.what) = true
-  · obtain ⟨t, ht, x, hx, e⟩ := some_
-    have at_ := is t ht x hx e
-    obtain ⟨r, hr, load⟩ := d.rests.row at_
-    have : mintedOf (only (assetOf y.what)) ts ≤ takenFrom t.row (ts.map (·.law)) := by
-      rw [takenFrom_law]
-      have : ∀ us : List Go, (∀ v ∈ us, v ∈ ts) → mintedOf (only (assetOf y.what)) us ≤ (us.map fun v => if v.row = t.row then v.amount.val else 0).sum := by
+  by_cases some_ : ∃ g ∈ gs, ∃ x ∈ mintsOf tx.deal.sources g.from_, only (assetOf y.what) (assetOf x.what) = true
+  · obtain ⟨g, hg, x, hx, e⟩ := some_
+    have at_ := is g hg x hx e
+    obtain ⟨q, hq, load⟩ := d.rests.lot at_
+    have : mintedOf (only (assetOf y.what)) tx.deal.sources gs ≤ takenFrom g.from_ gs := by
+      rw [takenFrom_sum]
+      have : ∀ us : List Give, (∀ v ∈ us, v ∈ gs) → mintedOf (only (assetOf y.what)) tx.deal.sources us ≤ (us.map fun v => if v.from_ = g.from_ then v.amount.val else 0).sum := by
         intro us
         induction us with
         | nil => intro _; exact Nat.le_refl _
@@ -1083,20 +713,20 @@ theorem unit_made (good : Good s) (d : Deals s tx a l ts ms) (apart : NoCollisio
             have := (d.rests.once.getElem?_inj (List.getElem?_eq_some_iff.mp this).1).mp (this.trans at_.symm)
             simp [this]
           · exact Nat.zero_le _
-      exact this ts fun _ h => h
-    refine Nat.le_trans (Nat.le_trans this (most _ r hr)) ?_
-    simp only [loadRow, unmade, bind_ok, Except.ok.injEq, hu] at load
+      exact this gs fun _ h => h
+    refine Nat.le_trans (Nat.le_trans this (most _ q hq)) ?_
+    simp only [loadSource, unmade, bind_ok, Except.ok.injEq, hu] at load
     obtain ⟨_, _, rfl⟩ := load
-    simp [Rows.plain, d.ledgered, LedgerState.ledgered]
-  · rw [show mintedOf (only (assetOf y.what)) ts = 0 from sum_zero fun t ht => ite_eq_right fun h => some_ (by
-      exact ⟨t, ht, any_mem h⟩)]
+    simp [d.ledgered, LedgerState.ledgered]
+  · rw [show mintedOf (only (assetOf y.what)) tx.deal.sources gs = 0 from sum_zero fun g hg => ite_eq_right fun h => some_ (by
+      exact ⟨g, hg, any_mem h⟩)]
     exact Nat.zero_le _
 
 /-- **Every accepted transition keeps the invariant**, whatever its programs are. -/
 theorem good_next {c : BatchContext} (good : Good s) (h : Carried c s tx a) (apart : NoCollision s tx a) : Good a.next := by
   have d := carried_deals h
-  obtain ⟨tidy, laid, lies⟩ := lies_next good d apart
-  refine ⟨tidy, laid, lies, fun y hy hu => ?_, fun r => ?_⟩
+  obtain ⟨tidy, lies⟩ := lies_next good d
+  refine ⟨tidy, lies, fun y hy hu => ?_, fun r => ?_⟩
   · obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hu
     have made := unit_made good d apart hy hu
     have books := state_conservation good d (only (assetOf y.what))
@@ -1127,14 +757,14 @@ theorem good_next {c : BatchContext} (good : Good s) (h : Carried c s tx a) (apa
     rw [same] at books
     obtain ⟨one, two, three⟩ := good.supply r
     obtain ⟨keeps, moves⟩ := supply_next d r
-    by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) a.settled.takes
+    by_cases ch : r ∈ changedSupplies (s.ledgered tx.deal) tx.deal.sources a.settled.gives
     · have := moves ch
       simp only [settleSupply, bind_ok, require_ok, Except.ok.injEq] at this
       obtain ⟨_, ⟨_, _, small, _⟩, e⟩ := this
       rw [← e]
       simp only [Ledgered.current, LedgerState.ledgered, LedgerState.supplyRecord] at small one two three books ⊢
       refine ⟨?_, small, ?_⟩ <;> omega
-    · obtain ⟨m0, b0⟩ := unchanged_supply (fun t ht y e => (d.rests.back t ht y e).2.1) ch
+    · obtain ⟨m0, b0⟩ := unchanged_supply (fun g hg y e => (d.rests.back g hg y e).1) ch
       rw [keeps ch]
       refine ⟨one, two, ?_⟩; omega
 
@@ -1172,12 +802,12 @@ theorem good_run {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) (
   | step accepted apart _ ih => exact ih (good_next good accepted apart)
 
 /-- What a step makes and destroys of some assets. -/
-def Step.minted (x : Step) (P : Rows.Asset → Bool) : Nat := mintedOf P x.did.settled.takes
-def Step.burned (x : Step) (P : Rows.Asset → Bool) : Nat := burnedOf P x.did.settled.takes
+def Step.minted (x : Step) (P : Strike.Asset → Bool) : Nat := mintedOf P x.tx.deal.sources x.did.settled.gives
+def Step.burned (x : Step) (P : Strike.Asset → Bool) : Nat := burnedOf P x.did.settled.gives
 
-/-- **Conservation over a history.** Of any assets, what lies in accounts and rows after a run, with everything it destroyed, is what
+/-- **Conservation over a history.** Of any assets, what lies in accounts after a run, with everything it destroyed, is what
     lay there before with everything it made. -/
-theorem run_conservation {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) (good : Good s) (P : Rows.Asset → Bool) :
+theorem run_conservation {s t : LedgerState} {txs : List Step} (run : BookRun s txs t) (good : Good s) (P : Strike.Asset → Bool) :
     t.held P + (txs.map (·.burned P)).sum = s.held P + (txs.map (·.minted P)).sum := by
   induction run with
   | nil => simp
@@ -1266,7 +896,7 @@ theorem timed_next {s : LedgerState} {d : Deal} {p : Prepared} {a : Loaded} {x :
       rw [List.foldl_cons, ih _ fun y hy => h y (List.mem_cons_of_mem _ hy)]
       obtain ⟨t, m, y⟩ := x
       simp only [LedgerState.mark, show m.half = none from h _ List.mem_cons_self]
-  let before := (madeUnits x.takes).map (fun (r, u) => (Topic.supply r, Mark.unit u, (⟨p.id⟩ : Marked)))
+  let before := (madeUnits d.sources x.gives).map (fun (r, u) => (Topic.supply r, Mark.unit u, (⟨p.id⟩ : Marked)))
   refine ⟨before.foldl LedgerState.mark s, keep _ _ ?_, ?_⟩
   · intro x hx
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx; rfl

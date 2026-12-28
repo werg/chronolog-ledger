@@ -5,8 +5,8 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage'
 import { mountDevices, type DevicesViewHandle } from '@tendriller/kit/helpers/devices-view'
 import { adoptDesign, badge, el, emptyState, mountAppShell, mountFieldEditor, mountSheet, shortHash, toast } from '@tendriller/kit/ui/design'
 import {
-  asset, assetOf, capture, DAY_MS, defineAsset, formatAmount, fromHex, handBack, hold, ledgerClient, parseAmount, pay, principalId, toHex, untilDay,
-  type IntentPlan, type IntentReview, type LaidPart, type LedgerClient, type LedgerStatus, type LyingRow,
+  asset, assetOf, defineAsset, formatAmount, fromHex, ledgerClient, parseAmount, pay, principalId, terms, toHex,
+  type IntentPlan, type IntentReview, type LedgerClient, type LedgerStatus,
 } from './ledger.mjs'
 
 interface MoneyConfig {
@@ -19,7 +19,8 @@ interface NamesState {
   readonly money: MoneyConfig | null
 }
 
-interface HoldEntry extends LyingRow {
+interface HoldEntry {
+  readonly lot: terms.Lot
   readonly payer: string
   readonly payee: string
   readonly endsMs: number
@@ -88,21 +89,24 @@ async function load(): Promise<ViewState> {
   if (!money) return { status, me, people, admin, money: null }
   const everyone = [...new Set([me, ...people.keys()])]
   const moneyAsset = fromHex(money.resourceId)
-  const [balances, mine, forMe] = await Promise.all([
+  const [balances, lots] = await Promise.all([
     Promise.all(everyone.map(who => activeLedger.balances(fromHex(who)))),
-    activeLedger.rows({ owner: fromHex(me), asset: moneyAsset }),
-    activeLedger.rows({ named: fromHex(me), asset: moneyAsset }),
+    activeLedger.lots(fromHex(me)),
   ])
-  const holds: HoldEntry[] = [...new Map([...mine, ...forMe])].flatMap(([id, row]) => {
-    const { by, until } = row.laid.terms
-    return by?.kind === 'one' && until.kind === 'day'
-      ? [{ rowId: fromHex(id), row, payer: toHex(row.owner), payee: toHex(by.principalId), endsMs: Number(until.number * DAY_MS) }]
-      : []
+  const holds: HoldEntry[] = lots.flatMap(lot => {
+    const t = lot.aside.terms, payee = payeeOf(t)
+    return payee && lot.untilMs !== null && toHex(t.of) === money.resourceId ? [{ lot, payer: toHex(t.owner), payee, endsMs: Number(lot.untilMs) }] : []
   })
   return {
     status, me, people, admin, money, holds,
     balances: new Map(everyone.map((who, i): [string, bigint] => [who, balances[i]?.get(money.resourceId) ?? 0n])),
   }
+}
+
+/** Whom money under these terms is set aside for, if they are a hold's: only that one has it, all or part, and its owner waits until the time is up. */
+function payeeOf({ takers, to, price, period, fromMs, bound }: terms.Terms): string | null {
+  const [taker, ...more] = takers ?? []
+  return bound && taker && !more.length && to && toHex(to) === toHex(taker) && !price && !period && fromMs === 0n ? toHex(taker) : null
 }
 
 /** An error in words for the person, which a form shows as it is. */
@@ -125,30 +129,33 @@ const formatDay = (ms: number): string => new Date(ms).toLocaleDateString(undefi
 const amountOf = (n: bigint): string => `${formatAmount(n, DECIMALS)} ${view?.money?.name ?? ''}`.trim()
 
 // ── nothing is signed before its person has seen this
+const strangers = (review: IntentReview): number => review.asks.filter(a => !a.terms && !a.takes).length
 function describe(review: IntentReview, currency: string): string[] {
   const lines: string[] = []
   const amount = (r: { readonly amount: bigint }): string => `${formatAmount(r.amount, DECIMALS)} ${currency}`
-  const until = ({ kind, number }: { readonly kind: 'days' | 'day'; readonly number: bigint }): string =>
-    (kind === 'days' ? `for ${number} days` : `until ${formatDay(Number(number * DAY_MS))}`)
-  const laid = (part: LaidPart): string =>
-    (part.laid.terms.by?.kind === 'one'
-      ? `${amount(part)} for ${nameOf(toHex(part.laid.terms.by.principalId))} ${until(part.laid.terms.until)}`
-      : `${amount(part)} under terms this page does not know`)
+  const until = ({ kind, ms }: terms.Until): string => (kind === 'for' ? `for ${ms / terms.DAY_MS} days` : `until ${formatDay(Number(ms))}`)
+  const aside = (t: terms.Terms): string => {
+    const payee = payeeOf(t)
+    return payee && t.until ? `${amount(t)} for ${nameOf(payee)} ${until(t.until)}` : `${amount(t)} under terms this page does not know`
+  }
+  // What goes into an account that begins here is said by its terms
+  const begins = new Set(review.asks.flatMap(a => a.terms ? [toHex(a.at)] : []))
   for (const r of review.gives) lines.push(`Your account goes down by ${amount(r)}.`)
-  for (const p of review.pays) lines.push(`${nameOf(toHex(p.to))} gets ${amount(p)}.`)
+  for (const p of review.pays) if (!begins.has(toHex(p.to))) lines.push(`${nameOf(toHex(p.to))} gets ${amount(p)}.`)
   for (const r of review.receives) lines.push(`Your account goes up by ${amount(r)}.`)
-  for (const p of review.lays) lines.push(`Sets aside: ${laid(p)}.`)
+  for (const { terms: t } of review.asks) if (t) lines.push(`Sets aside: ${aside(t)}.`)
   for (const r of review.makes) lines.push(`Issues ${amount(r)}.`)
   for (const r of review.destroys) lines.push(`Takes ${amount(r)} out of circulation.`)
-  // This page asks no contract for anything, so a plan that does is none of its own
-  if (review.asks.length) lines.push(`Asks ${review.asks.length} contract(s) that this page does not know.`)
+  // This page asks no contract for anything but what is set aside, so a plan that does is none of its own
+  const strange = strangers(review)
+  if (strange) lines.push(`Asks ${strange} contract(s) that this page does not know.`)
   if (review.concerns.length) lines.push(`Not understood: ${review.concerns.map(c => c.kind).join(', ')}.`)
   return lines
 }
 
 function ask(what: string, currency: string): (review: IntentReview) => Promise<boolean> {
   return review => new Promise(resolve => {
-    const unknown = review.concerns.length > 0 || review.asks.length > 0
+    const unknown = review.concerns.length > 0 || strangers(review) > 0
     const button = (kind: string, yes: boolean, label: string): HTMLElement =>
       el(`button.ds-btn${kind}`, { type: 'button', disabled: yes && unknown, onclick: () => dialog.close(yes ? 'sign' : '') }, label)
     const dialog = el('dialog.ask', { 'aria-label': 'Check before you sign' }, el('h2', 'Check before you sign'),
@@ -160,7 +167,7 @@ function ask(what: string, currency: string): (review: IntentReview) => Promise<
   })
 }
 
-const REASONS: Readonly<Record<string, string>> = { 'row:too_little': 'The account does not hold that much.' }
+const REASONS: Readonly<Record<string, string>> = { 'deal:too_little': 'The account does not hold that much.' }
 
 async function send(plan: IntentPlan, what: string, currency = view?.money?.name ?? ''): Promise<boolean> {
   if (!ledger) throw says('This page is not ready yet.')
@@ -185,6 +192,12 @@ const typedAmount = (value: unknown): bigint => {
 const others = (): Array<{ readonly value: string; readonly label: string }> =>
   view ? [...view.people].filter(([who]) => who !== view?.me).map(([value, label]) => ({ value, label })) : []
 
+const termsProgram = (): Uint8Array => {
+  const program = view?.status.termsProgram
+  if (!program) throw says('This page can\'t set money aside.')
+  return program
+}
+
 const paySheet = mountSheet({
   path: '/pay', title: 'Pay', render(_id, body) {
     if (!view?.money) return
@@ -200,7 +213,7 @@ const paySheet = mountSheet({
         const until = values.until ? Date.parse(values.until) : null
         if (until !== null && !(until > Date.now())) throw says('Choose a day that is still to come.')
         const from = fromHex(view.me), to = fromHex(values.to), sum = { resourceId: fromHex(view.money.resourceId), amount }
-        const done = await send(until === null ? pay({ from, to, ...sum }) : hold({ from, to, sum, until: untilDay(BigInt(until)) }),
+        const done = await send(until === null ? pay({ from, to, ...sum }) : terms.setAside(terms.aside(termsProgram(), terms.hold({ owner: from, to, sum, until: terms.untilMs(BigInt(until)) })), from),
           until === null ? `Pay ${nameOf(values.to)} ${amountOf(amount)}.` : `Set ${amountOf(amount)} aside for ${nameOf(values.to)}.`)
         if (done) { paySheet.close(); toast(until === null ? 'Paid' : 'Set aside') }
       },
@@ -228,7 +241,7 @@ function nameForm(): HTMLElement {
 }
 
 /** A program of the ledger, which its log names from then on. Only whoever sets it up loads them from here. */
-const program = async (name: 'rules' | 'book'): Promise<Uint8Array> => {
+const program = async (name: 'rules' | 'book' | 'terms'): Promise<Uint8Array> => {
   const file = await fetch(new URL(`./${name}.wasm`, import.meta.url))
   if (!file.ok) throw says('The ledger\'s program could not be loaded. Try again.')
   return new Uint8Array(await file.arrayBuffer())
@@ -244,7 +257,7 @@ function setUpForm(): HTMLElement {
     ], async onSubmit(values) {
       if (!ledger || !view) throw says('This page is not ready yet.')
       const amount = typedAmount(values.amount), name = String(values.name).trim()
-      const status = view.status.ref ? view.status : await ledger.setUp({ rules: await program('rules'), book: await program('book') })
+      const status = view.status.ref ? view.status : await ledger.setUp({ rules: await program('rules'), book: await program('book'), contracts: [await program('terms')] })
       if (!status.ref) throw says('The ledger could not be set up.')
       const me = status.me.principalId
       const money = asset(status.ref, me, { name, decimals: DECIMALS, ...(values.more ? {} : { supply: 'fixed' as const }) })
@@ -258,16 +271,16 @@ function setUpForm(): HTMLElement {
   return box
 }
 
-function holdRow({ payer, payee, endsMs, ...held }: HoldEntry): HTMLElement {
+function holdRow({ lot, payer, payee, endsMs }: HoldEntry): HTMLElement {
   const currentMe = view?.me ?? ''
-  const { amount } = held.row, mine = payer === currentMe, me = fromHex(currentMe), ended = endsMs <= Date.now()
+  const { has, aside } = lot, mine = payer === currentMe, me = fromHex(currentMe), ended = endsMs <= Date.now(), by = terms.speaking(me)
   const act = (label: string, plan: () => IntentPlan, what: string): HTMLElement =>
     el('button.ds-btn.secondary.sm', { type: 'button', onclick: attempt(async () => { if (await send(plan(), what)) toast('Done') }) }, label)
   return el('li', el('span', mine ? `For ${nameOf(payee)}` : `From ${nameOf(payer)}`, el('br'), el('small.ds-muted', `until ${formatDay(endsMs)}`)),
-    el('b', amountOf(amount)), ended ? badge('Ended', 'warn') : null,
-    mine ? (ended ? act('Take it back', () => handBack(held, me), `Take ${amountOf(amount)} back into your account.`) : null)
-      : ended ? null : el('span.actions', act('Keep it', () => capture(held, me, amount), `Keep the ${amountOf(amount)} set aside for you.`),
-        act('Give it back', () => handBack(held, me), `Give back the ${amountOf(amount)} set aside for you.`)))
+    el('b', amountOf(has)), ended ? badge('Ended', 'warn') : null,
+    mine ? (ended ? act('Take it back', () => terms.takeAside(aside, has, { taker: me, by }), `Take ${amountOf(has)} back into your account.`) : null)
+      : ended ? null : el('span.actions', act('Keep it', () => terms.capture(lot, has, me), `Keep the ${amountOf(has)} set aside for you.`),
+        act('Give it back', () => terms.handBack(aside, has, me, by), `Give back the ${amountOf(has)} set aside for you.`)))
 }
 
 let drawing: Promise<void> | null = null
