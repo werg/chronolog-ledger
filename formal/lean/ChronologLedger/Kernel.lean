@@ -293,12 +293,18 @@ def readStage (s : LedgerState) (d : Deal) (p : Prepared) : Result Loaded := do
 def told (c : BatchContext) (d : Deal) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) : Told :=
   ⟨p.id, p.plan, c.effectiveTimeMs, d, a.things, a.rows, a.takes, statements⟩
 
+/-- Whose word a freeze or a new asset needs: that of somebody who signs, or of a thing that decides about all that is carried out here. -/
+def decides (d : Deal) (heard : List Heard) (who : PrincipalId) : Bool :=
+  who ∈ d.signers ∨ ∃ h ∈ heard, h.thing.id = who ∧ h.said.once = true
+
 def askStage (c : BatchContext) (s : LedgerState) (d : Deal) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) :
     Result (List Heard) := do
   let answers ← collect (putQuestion c.answers (told c d p statements a)) a.things
   let heard ← collect (hearThing ⟨s.ledgered d, p.uses, d.sources, a.rows⟩) (a.things.zip answers).zipIdx
   -- Nobody can use up what somebody else may want to carry out
   require (d.once.at_ ∈ d.signers ∨ ∃ h ∈ heard, h.thing.id = d.once.at_ ∧ h.said.once = true) "once:not_by_its_account"
+  -- To be asked is not to agree: a thing is the issuer of a new asset only where it decides
+  each (fun x => require (decides d heard x.issuerPrincipalId = true) "resource:issuer_unsigned") d.definitions
   .ok heard
 
 /-! ## Stage 5: the deal & rules settle -/
@@ -310,10 +316,6 @@ structure Settled where
   after : Rows.State
   supply : List SupplyRecord
   frozen : List (AccountKey × Option Frozen)
-
-/-- Whose word a freeze needs: that of somebody who signs, or of a thing that decides about all that is carried out here. -/
-def decides (d : Deal) (heard : List Heard) (who : PrincipalId) : Bool :=
-  who ∈ d.signers ∨ ∃ h ∈ heard, h.thing.id = who ∧ h.said.once = true
 
 def settleStage (c : BatchContext) (s : LedgerState) (e : Entry) (a : Loaded) (heard : List Heard) :
     Result Settled := do

@@ -197,7 +197,8 @@ export function definitions(): Scenario[] {
   s.run('a fixed one with all there will be', { ...by(dave), definitions: [rare.definition], takes: [make(rare, 5n, dave)] })
   s.run('one more', { takes: [make(rare, 1n, dave)] }, 'supply:fixed@3')
   s.run('of a thing that is not asked', { ...nothing, definitions: [coin(CHEST, 'shares').definition] }, 'resource:issuer_unsigned@3')
-  s.run('of a thing that is asked', { ...nothing, asks: [tell(CHEST)], definitions: [coin(CHEST, 'shares').definition] })
+  s.run('of a thing that is asked, and does not decide', { ...nothing, asks: [tell(CHEST)], definitions: [coin(CHEST, 'shares').definition] }, 'resource:issuer_unsigned@4')
+  s.run('of a thing that decides', { ...nothing, asks: [tell(CHEST, { once: true })], definitions: [coin(CHEST, 'shares').definition] })
   return [s]
 }
 

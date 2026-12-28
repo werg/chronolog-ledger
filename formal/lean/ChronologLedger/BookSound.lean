@@ -195,7 +195,7 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
     strike c s.book (e.toBookTx a.prepared.ownDigest) = .ok (a.booked c (e.toBookTx a.prepared.ownDigest)) := by
   have hc := carried h
   have hf := syntax_ok (accepted_stages h).syntaxOk
-  obtain ⟨o, auth, reads, ⟨answers, asked, heard⟩, once, takes, dealt, supplies, atMs, nextIs⟩ := hc
+  obtain ⟨o, auth, reads, ⟨answers, asked, heard⟩, once, defines, takes, dealt, supplies, atMs, nextIs⟩ := hc
   let tx := e.toBookTx a.prepared.ownDigest
   have opens : bookOpens c s.book tx = .ok { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } := by
     simp only [bookOpens, bind_ok, require_ok, recode_ok, Except.ok.injEq]
@@ -206,8 +206,8 @@ theorem strikes {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
     simp only [bookReads, readStage, bind_ok, each_ok, Except.ok.injEq]
     exact ⟨_, reads.things, (), reads.defined, _, reads.takes ▸ reads.rows, (), reads.takes ▸ reads.leave, by rw [← reads.takes]⟩
   have asksOk : bookAsks c s.book tx.deal { a.prepared with uses := bookTopicsOf tx.deal a.prepared.id } a.statements a.loaded = .ok a.heard := by
-    simp only [bookAsks, askStage, bind_ok, require_ok, Except.ok.injEq]
-    refine ⟨answers, asked, _, ?_, (), once, rfl⟩
+    simp only [bookAsks, askStage, bind_ok, each_ok, require_ok, Except.ok.injEq]
+    refine ⟨answers, asked, _, ?_, (), once, (), defines, rfl⟩
     refine collect_hearThing_book (fun r hr => ?_) heard
     rw [hf.uses, BatchContext.uses, topicsOf_supply] at hr
     exact hr

@@ -76,7 +76,7 @@ What the entry is shown of other logs, Chronolog gives to every program itself (
 interface Said {
   takes: { row: U32; amount: U256; to: { kind: 'one'; principalId } | { kind: 'supply' } & SupplyOf; laid: Laying | null }[]   // at most 32
   wants: { of: Bytes32; amount: U256; form: RowTerms | null }[]      // what it must get from others in all. At most 16
-  once: boolean                                                      // the mark of what the entry carries out may lie with it (Spec 03 §2.1)
+  once: boolean                                                      // it decides: the mark of what the entry carries out may lie with it, assets may be defined in its name, and it freezes (Spec 03 §2.1, §1.2)
 }
 ```
 

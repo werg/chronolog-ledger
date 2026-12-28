@@ -55,7 +55,7 @@ resourceId = SHA-256("chronolog-ledger/asset/v1" || CBOR(ResourceDescriptor))   
 unitAsset  = SHA-256("chronolog-ledger/unit/v1" || resourceId || unit)             // its last bit: that of the collection
 ```
 
-**An asset is called by all that is said of it**, so nobody can put another definition under its id. It is defined by the genesis or by a transition in which its issuer has a say, as a signer or as a thing that is asked (`resource:issuer_unsigned`), once (`resource:already_defined`), and for this ledger.
+**An asset is called by all that is said of it**, so nobody can put another definition under its id. It is defined by the genesis or by a transition in which its issuer agrees, as a signer or as a thing whose program decides about all of it, as for a freeze (`resource:issuer_unsigned`; being asked is not enough, or whoever holds a right in an account could define in its name), once (`resource:already_defined`), and for this ledger.
 
 * **Some of it is made** by a take from its supply (§2.3), by its issuer's word: a signer's, or a thing's whose program answers with that very take (`supply:not_allowed`). So who may make how much, and on what conditions, is up to the issuer's program, and an `account` gives others rights to. Of an asset that is `mintedBy` nobody, only the transition that defines it makes some (`supply:fixed`).
 * **Some of it is destroyed** by a take that goes back to the supply. Whoever has something may destroy it, and needs no other right.
@@ -267,6 +267,7 @@ Book, going up
   What the contracts said
     each answered, and keeps to what its ask named                    ask:no_answer | ask:beyond | ask:exceeded_cap | supply:*
     a thing with which `once` lies takes it, by its answer            once:not_by_its_account
+    and so does a thing in whose name an asset is defined             resource:issuer_unsigned
   The deal: what the signers said and the things answered (§2.3)
     each take in order: its sayer owns the row and is not bound, or
     its terms allow it; enough is left                                row:not_allowed | row:too_little

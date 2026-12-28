@@ -1,6 +1,6 @@
 {
   "name": "@chronolog/ledger",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "A resource ledger as a program on a Chronolog log: money, contracts and vaults that every member checks.",
   "type": "module",
   "exports": {
@@ -11,6 +11,11 @@
     "./page": "./src/page.ts",
     "./worker": "./src/worker.ts",
     "./approval": "./src/approval.ts",
+    "./tendriller/tab": "./src/tendriller/tab.ts",
+    "./tendriller/worker": "./src/tendriller/worker.ts",
+    "./tendriller/money": "./src/tendriller/money.ts",
+    "./tendriller/owner": "./src/tendriller/owner.ts",
+    "./tendriller/approve": "./src/tendriller/approve.ts",
     "./testing": "./src/testing.ts"
   },
   "dependencies": {

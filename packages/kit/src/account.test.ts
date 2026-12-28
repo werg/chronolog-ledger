@@ -113,6 +113,10 @@ it('lets only those who decide use up an id in its name', () => {
   const pays: IntentPlan = { ...pay({ from: acting(at, { signers: [A] }), to: C, ...dollars(20n) }), once: { id: bill.id } }
   l.apply(pays)
   expect(l.outcome(pays)).toBe('once:done')
+  // Nor is anything defined in its name on the word of who holds a right: being asked is not agreeing
+  const forged = l.asset(at.thing, 'its coin').definition, small = pay({ from: byRight(at, { signers: [D] }, usd.resourceId, anybodys), to: D, ...dollars(1n) })
+  expect(l.outcome({ ...small, definitions: [forged] })).toBe('resource:issuer_unsigned')
+  expect(l.outcome({ ...pay({ from: acting(at, { signers: [A] }), to: C, ...dollars(1n) }), definitions: [forged] })).toBe('accepted')
 })
 
 it('has accounts and keys for members', () => {

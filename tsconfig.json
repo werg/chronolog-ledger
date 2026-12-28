@@ -20,7 +20,8 @@
       "@chronolog-ledger/page/*": ["./packages/page/src/*.ts"],
       "@chronolog-ledger/page": ["./packages/page/src/client.ts"],
       "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"],
-      "@chronolog/peer-session/browser": ["./packages/page/node_modules/@chronolog/peer-session/browser.d.ts"]
+      "@chronolog/peer-session/browser": ["./packages/page/node_modules/@chronolog/peer-session/browser.d.ts"],
+      "@chronolog/ui/lean": ["./packages/page/node_modules/@chronolog/ui/dist/lean.d.ts"]
     }
   },
   "include": [

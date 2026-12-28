@@ -346,6 +346,7 @@ applies supply_moved by fun (h : Goes bringsIn (at_ 3) brings) (w : Whole_) (p :
   supply_moved (carried (ran_ok h)) (goodAt w p) m
 applies definition_stays by fun (h : Goes makesIn (at_ 1) makes) (d : (at_ 1).definition? coin.resourceId = some coin) => definition_stays (carried (ran_ok h)) d
 applies once_by_leave by fun h : Goes drawsIn (at_ 2) draws => And.intro trivial (once_by_leave (carried (ran_ok h)))
+applies issuer_decides_its_definition by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.deal.definitions) => issuer_decides_its_definition (ran_ok h) pebble d
 applies defined_by_leave by fun (h : Goes bringsIn (at_ 3) brings) (d : pebble ∈ brings.deal.definitions) => defined_by_leave (carried (ran_ok h)) d
 
 def nobodyHeard : Heard := ⟨⟨.empty, { thing := none, program := .empty, input := .empty, fuel := 0 }, [], none⟩, ⟨false, [], []⟩, []⟩

@@ -139,6 +139,7 @@ structure Carried (c : BatchContext) (s : LedgerState) (tx : BookTx) (a : Accept
   heard : ∃ answers, collect (putQuestion c.answers (told c tx.deal a.prepared a.statements a.loaded)) a.loaded.things = .ok answers ∧
     collect (hearThing (a.allowed s tx.deal)) (a.loaded.things.zip answers).zipIdx = .ok a.heard
   once : tx.deal.once.at_ ∈ tx.deal.signers ∨ ∃ h ∈ a.heard, h.thing.id = tx.deal.once.at_ ∧ h.said.once = true
+  defines : ∀ x ∈ tx.deal.definitions, decides tx.deal a.heard x.issuerPrincipalId = true
   takes : a.settled.takes = a.loaded.takes ++ a.heard.flatMap (·.takes)
   dealt : deal c.effectiveTimeMs a.loaded.rows (tx.deal.wants ++ a.heard.flatMap (·.wants)) a.settled.takes = .ok a.settled.after
   supplies : settleSupplies (s.ledgered tx.deal) a.settled.takes = .ok a.settled.supply
@@ -153,12 +154,12 @@ theorem struck {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted}
   obtain ⟨_, back, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, fits, _, formed, _, shapes, _, askShapes, _, says, brings, hbrings, _, first, rfl⟩ := opens
   simp only [bookReads, readStage, bind_ok, each_ok, Except.ok.injEq] at reads
   obtain ⟨things, hthings, _, defs, rows, hrows, _, leave, rfl⟩ := reads
-  simp only [bookAsks, askStage, bind_ok, require_ok, Except.ok.injEq] at asks
-  obtain ⟨answers, asked, _, ok, _, once, rfl⟩ := asks
+  simp only [bookAsks, askStage, bind_ok, each_ok, require_ok, Except.ok.injEq] at asks
+  obtain ⟨answers, asked, _, ok, _, once, _, defines, rfl⟩ := asks
   simp only [bookDeals, bind_ok, Except.ok.injEq] at deals
   obtain ⟨after, dealt, supply, supplies, rfl⟩ := deals
   exact ⟨⟨home, fits, formed, shapes, askShapes, rfl, named, planned, hbrings, back, first, says, ⟨begun, window⟩, tried⟩, auth, ⟨hthings, defs, rfl, hrows, leave⟩,
-    ⟨answers, asked, ok⟩, once, rfl, dealt, supplies, rfl, rfl⟩
+    ⟨answers, asked, ok⟩, once, defines, rfl, dealt, supplies, rfl, rfl⟩
 
 theorem read_ok {s : LedgerState} {d : Deal} {p : Prepared} {a : Loaded}
     (h : readStage s d p = .ok a) : Reads s d p a := by
@@ -172,13 +173,20 @@ theorem carried {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} 
   have st := accepted_stages h
   have f := syntax_ok st.syntaxOk
   have asks := st.askOk
-  simp only [askStage, bind_ok, require_ok, Except.ok.injEq] at asks
-  obtain ⟨answers, asked, _, heard, _, once, rfl⟩ := asks
+  simp only [askStage, bind_ok, each_ok, require_ok, Except.ok.injEq] at asks
+  obtain ⟨answers, asked, _, heard, _, once, _, defines, rfl⟩ := asks
   have settled := st.settleOk
   simp only [settleStage, bind_ok, Except.ok.injEq] at settled
   obtain ⟨after, dealt, supply, supplies, _, _, _, _, heq⟩ := settled
   exact ⟨⟨f.home, f.bounds.1, f.formed, f.shapes, f.asks, rfl, f.named, f.planned, f.brings, f.reads.1, f.first, f.says, f.window, f.tried⟩, st.authenticOk, read_ok st.readOk,
-    ⟨answers, asked, heard⟩, once, by rw [← heq], by rw [← heq]; exact dealt, by rw [← heq]; exact supplies, by rw [← heq], st.nextIs⟩
+    ⟨answers, asked, heard⟩, once, defines, by rw [← heq], by rw [← heq]; exact dealt, by rw [← heq]; exact supplies, by rw [← heq], st.nextIs⟩
+
+/-- **An asset is defined in a name only by who decides**: its issuer signed, or it is a thing that decides about all of the transition. Being asked is not enough. -/
+theorem issuer_decides_its_definition {c : BatchContext} {s : LedgerState} {e : Entry} {a : Accepted} (h : transition c s e = .accepted a) :
+    ∀ x ∈ e.deal.definitions, x.issuerPrincipalId ∈ e.deal.signers ∨ ∃ t ∈ a.heard, t.thing.id = x.issuerPrincipalId ∧ t.said.once = true := by
+  intro x hx
+  have this : decides e.deal a.heard x.issuerPrincipalId = true := (carried h).defines x hx
+  simpa [decides] using this
 
 /-! ## What the things answered -/
 

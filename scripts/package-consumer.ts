@@ -1,4 +1,7 @@
 /** What `scripts/package.ts` runs against the packed archive alone: a payment, a contract, the programs a log takes and every entry. */
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { checkers } from '@chronolog/ui/lean'
 import { contentRef, encodeBalance, fromHex, LEDGER_DOMAIN, LedgerSession, rulesConfig, toHex } from '@chronolog/ledger'
 import { ESCROW_RIGHTS, rightKey, byRight, escrow, pay, setAside } from '@chronolog/ledger/kit'
 import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerPrograms, openLedger, members, ResultChecker } from '@chronolog/ledger/node'
@@ -9,6 +12,12 @@ import {
 import { ledgerClient } from '@chronolog/ledger/page'
 import { ledgerExtension } from '@chronolog/ledger/worker'
 import { TEST_LEDGER, TestLedger, testSigner } from '@chronolog/ledger/testing'
+import { showVerified, type Session, type UiTheme } from '@chronolog/ledger/tendriller/tab'
+import { ownedWorld, verifiedApp, type Members, type Role, type Verified } from '@chronolog/ledger/tendriller/worker'
+import { moneyWorld } from '@chronolog/ledger/tendriller/money'
+import { moneySettings, tell, type UiTheme as Theme } from '@chronolog/ledger/tendriller/owner'
+// It runs in the document that loads it, so here it is only looked at
+import type {} from '@chronolog/ledger/tendriller/approve'
 
 const need = (ok: unknown, what: string) => { if (!ok) throw new Error('consumer: ' + what) }
 const [alice, bob] = [testSigner('alice'), testSigner('bob')], { id: account } = loadContract('account')
@@ -50,4 +59,20 @@ need([
   checkProcessResult, ResultChecker,
   rowKey, markKey, stateKey, topic, isSo, History, firstFalseStep, stepLeaf,
 ].every(Boolean), 'an entry is empty')
+// A verified page: what its publisher puts on the log, of the files that are shipped, is what its Worker asks for
+const role: Role = 'writer', verified: Verified = { module: 'Money', topic: 'money', releases: 'app', currency: 'points' }
+const nobody: Members = { people: () => [{ who: 'bea', name: 'Bea', role }], remove: async () => undefined, setRole: async () => undefined, invitations: () => [], invite: async () => ({ id: '1', link: '' }), withdraw: async () => undefined }
+const fileOf = (specifier: string) => new Uint8Array(readFileSync(fileURLToPath(import.meta.resolve(specifier))))
+const told = await tell(verified, {
+  rules: 'export default {}', spec: new Uint8Array([1]), release: new Uint8Array([2]), ...await checkers(),
+  ledger: { rules: fileOf('@chronolog/ledger/rules.wasm'), book: fileOf('@chronolog/ledger/book.wasm'), accounts: fileOf('@chronolog/ledger/contracts/account.wasm') },
+})
+const asked = new TextDecoder().decode(fileOf('@chronolog/ledger/tendriller/money'))
+for (const specifier of ['verified/ledger', 'verified/book', 'verified/accounts']) need(asked.includes(told.bind.packages.find(p => p.specifier === specifier)!.ref), `moneyWorld does not ask for ${specifier} as tell puts it on the log`)
+need(moneySettings(members({ one: owner.publicKeyHex }).finality)[LEDGER_DOMAIN], 'a log with money sets nothing for its ledger')
+need([showVerified, ownedWorld(verified, nobody), verifiedApp, moneyWorld({ ...verified, currency: 'points' }, nobody)].every(Boolean), 'an entry for a page is empty')
+type _CheckPageTypes = [Session, UiTheme, Theme]
+const _checkPageTypes: _CheckPageTypes | null = null
+void _checkPageTypes
+
 console.log('consumer: a payment, a refused one, an escrow, /program exports and a ledger on a log ran from the archive')

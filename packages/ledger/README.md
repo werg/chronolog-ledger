@@ -15,6 +15,7 @@ A resource ledger that runs as programs on a [Chronolog](https://www.npmjs.com/p
 | `@chronolog/ledger/program` | in-memory `LedgerState`, step `History`/`firstFalseStep` and `boundOf`/`rulesOf` |
 | `@chronolog/ledger/rules.wasm`, `book.wasm` | the ledger's rules, as the log binds them, and its money book, which the rules ask |
 | `@chronolog/ledger/contracts/*.wasm` | the contracts that the kit has words for. |
+| `@chronolog/ledger/tendriller/*` | the browser's part of a verified page on Tendriller (below) |
 | `@chronolog/ledger/testing` | ledgers in memory, for tests |
 
 `/node`, `/program` and `/testing` need Node. The others run in a browser too.
@@ -52,6 +53,22 @@ serveApprovals({ root, passkey, kinds: [transactionKind([accountProgram])] })   
 ```
 
 What none of this covers: money that people pay to the page's own key is the page's to spend. A new device of the page can spend only what somebody passes on to it. And the window says who gets something by their id: compare it with the one they gave you.
+
+## On a verified page
+
+A verified page runs an app that its log took with its proof ([`@chronolog/ui`](https://www.npmjs.com/package/@chronolog/ui)), with money if it has a `currency`. These entries are what Tendriller builds its scripts for such a page from. They import `@chronolog/ui`, an optional peer dependency: install it beside this package, in the version that `package.json` names.
+
+| Import | Runs in | Gives |
+|---|---|---|
+| `@chronolog/ledger/tendriller/tab` | the page | `showVerified`; `Session`, `UiTheme` |
+| `@chronolog/ledger/tendriller/worker` | the page's Worker | `ownedWorld`, `verifiedApp`; `Verified`, `Members`, `Role` |
+| `@chronolog/ledger/tendriller/money` | the page's Worker, for a page with a `currency` | `moneyWorld` |
+| `@chronolog/ledger/tendriller/owner` | whoever publishes the page | `tell`, `moneySettings`; `UiTheme`, `Told` |
+| `@chronolog/ledger/tendriller/approve` | the approval window | nothing: importing it runs the window in the document's `<main>` |
+
+**Serving them.** Each is a module to bundle into your own script; no file of this package is loaded by its address. The page's Worker is your script that imports `worker`, and the window is your document with your script that imports `approve`. Bundle for the browser with `module` and `binaryen` left external. The Worker starts the app in a `data:` Worker and loads it from `blob:` modules of its own, which its content security policy has to allow. The `.wasm` files that Chronolog itself loads are served as for any use of `@chronolog/peer-session`.
+
+**Publishing.** `tell` takes bytes, which whoever publishes reads from the installed packages: `rules.wasm`, `book.wasm` and `contracts/account.wasm` of this one, and the two proof checkers by `checkers()` of `@chronolog/ui/lean`. `moneyWorld` and the window know these three programs by their hashes, so publisher, Worker and window have to be of one version of this package.
 
 ## In a test
 

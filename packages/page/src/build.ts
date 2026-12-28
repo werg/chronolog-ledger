@@ -5,8 +5,9 @@
  */
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { toHex } from '@chronolog-ledger/core'
+import { contentRef, toHex } from '@chronolog-ledger/core'
 import { loadContract, loadLedgerPrograms } from '@chronolog-ledger/runtime'
+import { casRef, ContentAddressedStore, MemoryBytesStore, putBlobDag } from '@chronolog/peer-session/kernel'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 async function bundle(entry: { stdin: string } | { file: string }): Promise<string> {
@@ -36,4 +37,15 @@ export async function buildPageFiles(): Promise<PageFiles> {
   const [worker, client, { rules, book }] = await Promise.all([
     bundle({ stdin: `import { fromHex } from '@chronolog-ledger/core'\nimport { ledgerExtension } from './worker.js'\nexport default ledgerExtension({ accountProgram: fromHex('${toHex(account.id)}') })\n` }), bundle({ file: './client.ts' }), loadLedgerPrograms()])
   return { 'worker-extensions.mjs': worker, 'ledger.mjs': client, 'rules.wasm': rules, 'book.wasm': book, 'account.wasm': account.bytes }
+}
+
+/**
+ * What stands for the names in `tendriller/money.ts` and `tendriller/approve.ts`, for esbuild's `define`: where a log has the ledger's programs, which `tell` puts there from the
+ * files that it is given, and what a ledger knows the program for accounts by.
+ */
+export async function programNames(rules: Uint8Array, book: Uint8Array, account: Uint8Array): Promise<Record<string, string>> {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
+  // Where it is stored is a hash over its blocks, and a ledger knows it by the hash of its bytes
+  const ref = async (bytes: Uint8Array): Promise<string> => JSON.stringify(casRef((await putBlobDag(cas, bytes, 'public')).hash))
+  return { RULES_PROGRAM: await ref(rules), BOOK_PROGRAM: await ref(book), ACCOUNT_PROGRAM: await ref(account), ACCOUNT_ID: JSON.stringify(toHex(contentRef(account))) }
 }

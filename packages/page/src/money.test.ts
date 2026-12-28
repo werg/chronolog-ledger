@@ -13,18 +13,18 @@ import { acting, byRight, decide, draw, drawUp, group, idOf, newAccount, newOnce
 import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerPrograms } from '@chronolog-ledger/runtime'
 import { makeApp, type AppMade, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
 import { bindRules } from '@chronolog/ui/bind'
-import { buildBehindTab } from '@chronolog/ui/build'
-import { beside } from '../scripts/apps.js'
 import { bundled, provedApp, type Asked, type Known, type Shown } from '@chronolog/ui/device'
 import { CommandGuard } from '@chronolog/ui/guard'
+import { build } from 'esbuild'
 import { serveApp } from '@chronolog/ui/serve'
 import { find, labelled, readOf, textsOf, type Which } from '@chronolog/ui/testing'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
+import { programNames } from './build.js'
 import { currencyOf, ofMoney, type Members } from './money.js'
 
-/** As Tendriller has it, out of the bundle. */
+/** As the package has them: with the names of the programs put in. */
 let moneyWorld: typeof import('./tendriller/money.js').moneyWorld, window: string
 let made: AppMade, lean: AppModule
 const account = loadContract('account'), accounts = { id: account.id, program: async () => account.bytes }, DAY = 86_400_000
@@ -32,10 +32,15 @@ beforeAll(async () => {
   made = makeApp(await readFile(new URL('../../../formal/pay/out/Money.program', import.meta.url), 'utf8'), 'Money')
   const dir = await mkdtemp(join(tmpdir(), 'money-'))
   try { await writeFile(join(dir, 'money.mjs'), made.device); lean = await import(/* @vite-ignore */ join(dir, 'money.mjs')) as AppModule } finally { await rm(dir, { recursive: true }) }
+  const { rules, book } = await loadLedgerPrograms()
+  const [money, approve] = (await build({
+    entryPoints: ['money', 'approve'].map(name => fileURLToPath(new URL(`./tendriller/${name}.ts`, import.meta.url))), outdir: '/', bundle: true, write: false, format: 'esm', platform: 'browser', logLevel: 'silent',
+    define: await programNames(rules, book, account.bytes), external: ['@chronolog/peer-session', '@chronolog/ui'],
+  })).outputFiles.map(file => file.text)
+  window = approve!
   // Chronolog isn't in the bundle, so it has to be found from there
-  const files = await buildBehindTab(await beside()), folder = await mkdtemp(fileURLToPath(new URL('../node_modules/.behind-tab-', import.meta.url)))
-  window = files['approve.js']!
-  try { await writeFile(join(folder, 'money.mjs'), files['money.js']!); ({ moneyWorld } = await import(/* @vite-ignore */ join(folder, 'money.mjs')) as typeof import('./tendriller/money.js')) } finally { await rm(folder, { recursive: true }) }
+  const folder = await mkdtemp(fileURLToPath(new URL('../node_modules/.money-', import.meta.url)))
+  try { await writeFile(join(folder, 'money.mjs'), money!); ({ moneyWorld } = await import(/* @vite-ignore */ join(folder, 'money.mjs')) as typeof import('./tendriller/money.js')) } finally { await rm(folder, { recursive: true }) }
 }, 60_000)
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })

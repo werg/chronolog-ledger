@@ -287,6 +287,10 @@ fn settle_inner(
                 .any(|((i, a), once)| *once && ask::thing_of(a, &tx_id, i) == *id)
     };
     require(decides(&deal.once.at), "once:not_by_its_account")?;
+    // To be asked is not to agree: a thing is the issuer of a new asset only where it decides
+    for (_, d) in definitions.brought() {
+        require(decides(&d.issuer), "resource:issuer_unsigned")?;
+    }
 
     *stage = 5;
     let all_takes: Vec<Go> = takes.into_iter().chain(heard.takes).collect();

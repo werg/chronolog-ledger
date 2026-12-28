@@ -108,8 +108,9 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
     let mut b = match (&wish, book) {
         (Wish::Begin {}, None) => return Ok(said),
         (Wish::Open { payee, of, share, limit, puts }, None) => {
-            let is_mine = q.defined.iter().any(|d| d.id == *share && d.definition.issuer == mine.me);
-            if !is_mine || of.len() != 2 || puts.len() != 2 || of[0] == of[1] || puts[1] == 0 || of.contains(share) {
+            // Its shares are the one asset that is defined in its name, and it says that it decides, or the book takes no such definition
+            let mut named = q.defined.iter().filter(|d| d.definition.issuer == mine.me).map(|d| d.id);
+            if named.next() != Some(*share) || named.next().is_some() || of.len() != 2 || puts.len() != 2 || of[0] == of[1] || puts[1] == 0 || of.contains(share) {
                 return Err(MALFORMED);
             }
             let limit = limit.clone().map(|l| Limited::new(l, puts, day).ok_or(MALFORMED)).transpose()?;
@@ -118,6 +119,7 @@ fn run(q: &Question, mine: &Mine, state: &mut State) -> Result<Said, No> {
             let pool = open(puts.clone()).ok_or(MALFORMED)?;
             said.give(q.unmade(share)?, pool.shares.into(), Goes::One { id: *payee });
             state.set(b"book", &Book { of: of.clone(), has: pool.has, limit, share: *share, shares: pool.shares })?;
+            said.once = true;
             return Ok(said);
         }
         (Wish::Begin {} | Wish::Open { .. }, _) | (_, None) => return Err(MALFORMED),

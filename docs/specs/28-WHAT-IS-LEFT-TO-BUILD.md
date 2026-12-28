@@ -391,7 +391,14 @@ The book never asks which program it is. A wallet offers the ledger's `account`,
 
 An ask may begin a program at the id of one of the deal's signers, under `book/thing/<that id>`. Only the key can: without its signature it is `intent:no_say`. A key's id and a `thingId` are hashes over different strings, so neither can be taken for the other. `Ask.thing` then says one of three things: a new thing, the thing that is there, or "begin one here".
 
-Whether the key keeps its word is said by the program in its answer, as it says `once` today, and the book keeps it in the account's topic. A program begins with the key keeping it.
+**The key's word.** The book keeps one row for an account that got its program this way: whether the key's signature still counts. It begins as yes. A contract's answer may set it (`key: bool | null`, null to leave it), and only for such an account; in any other answer it is `ask:beyond`.
+
+In `account` it is a field of the rules, `AccountRules.key`. So it changes as the rules do, and needs no action of its own: at the beginning by the key itself, later by `change`, or by `propose` and `finish` after the rules' wait, with the helpers as today. Rules that give up the key's word must be rules that somebody can still satisfy, as all rules must. Taking the word back is the same change the other way.
+
+**What a person approves.** A program at your own id can do with your account whatever you can. So the review (`reviewIntent`, and a wallet's screen) shows it first and by itself, before anything else in the entry:
+
+- *The ledger's `account`,* by its hash: "lets others spend within limits" with the rights, or "your key no longer counts" with who counts instead.
+- *Any other program:* a concern that a wallet refuses on. Nobody is shown a hash and asked to agree.
 
 A program is not replaced, as for any thing ([04 §6](04-PROGRAMS.md)). Its rules change within it.
 
@@ -402,13 +409,11 @@ A program is not replaced, as for any thing ([04 §6](04-PROGRAMS.md)). Its rule
 - **What was set aside stays set aside.** A row's conditions bind whoever controls the account. "The owner can always leave" is then said of the account: whoever controls it can.
 - **A vault** already judges the book and the contracts alone ([§3](#3-a-vault-checks-the-money-book-alone)), and a controller is a contract.
 
-**To be closed first, and on its own.** `resource:issuer_unsigned` lets an asset be defined in a thing's name when *any* ask of that thing said yes. A freeze needs a yes that *decides* (`out.once`). So whoever holds any right in an account, and anybody where the right is for anybody, can define an asset in its name. *Read in `crates/book/src/deal.rs`, not yet tried.* It takes the same test as the freeze.
-
 ### 13.5 What a right has to be able to do
 
 A right in `account` gives money away but cannot set it aside: a take under a right that lays a row is refused. So an agent with an allowance can pay for a booking and not reserve one.
 
-A right may also allow **a hold**: the money lies for one payee alone, bound until a day no further off than the right says, and then is the owner's again. It counts against the limits like a payment, also when it comes back.
+A right's terms get `holds: U64 | null`, the most days that a hold under it may last; null allows none. A take under such a right may lay one row: `by` and `only` the payee, `bound`, `until` at most `holds` days from today, no price, form, lanes or limit per period. The right's `to`, total, per payment and per period apply to it as to a payment, when it is laid. What comes back does not give the limit back. The payee takes all or part of it, or hands it back, by their own word; after `until` the owner takes it.
 
 ### 13.6 What goes from set-aside
 
@@ -437,16 +442,33 @@ In Lean about the book, beside the crate:
 
 ### 13.9 The order, and what it changes for apps
 
-1. The gap of §13.4.
-2. The controller: book, rules where they name signers, Lean, kit, wallet.
-3. Holds under a right.
-4. `lanes`, `standing` and the two builders go.
-5. Namlu: every account keeps its id. The first allowance begins the program with the same signature. Page allowances are rights, and stopping one returns nothing, since nothing left. The stays app reserves by a hold.
+1. The controller: book, rules where they name signers, Lean, kit, wallet.
+2. Holds under a right.
+3. `lanes`, `standing` and the two builders go.
+4. Namlu:
+   - Every account keeps its id. The first allowance is one entry: the key begins `account` at its own id, with itself as the only member, its word kept, and the right. Later ones are an `act`.
+   - A page or an agent pays by a take under its right. Stopping ends the right, and nothing returns, since nothing left.
+   - Who spends what, and how much is left, is read from the account's state (`right/<id>`), no longer from rows. The follower copies it.
+   - The approval window reviews the two cases of §13.3 and knows `account` by its hash.
+   - The stays app reserves by a hold under the agent's right (§13.5), and by `hold` where the guest pays for themselves.
+   - `purseTerms`, `spendingRight` and the two branches of `allowPlan` go.
 
-*To be checked before step 2:* that Chronolog's runner can begin a program at an id that the book chooses, as it does for a `thingId`. If it can't, that is built there.
+*To be checked before step 1:* that Chronolog's runner can begin a program at an id that the book chooses, as it does for a `thingId`. If it can't, that is built there.
 
 ### 13.10 For the owner to look at
 
 1. **A key's other roles stay the key's.** Where a contract counts a signature, as a member or a voter, it still counts that of a key which gave up its word over its own money. Recovery saves the money, not those places.
 2. **No other program for an account.** Who wants one moves the money to a new account. *The other way:* an account that holds only its owner's money may replace its program.
 3. **The key keeps its word unless it is given up.** A stolen key then spends all, as today.
+
+### 13.11 Left out: a guard for each asset
+
+Looked at on 28 December 2026, in place of freezing ([13 §6](13-people.md)): an asset names a program that may refuse moves of it, and freezing is one such program. Allow-lists and limits on transfers would then need nothing new in the core. Not taken up:
+
+- **It would hold up exits.** Freezing is the rules', which a vault doesn't check, so a freeze holds up no exit (§12). A guard that the book has to ask is seen by the vault, and an issuer could shut it.
+- **Every move would run it.** Whoever pays, takes an offer or trades in a pool would have to ask the guard and pay for it, out of the 16 asks of an entry.
+- **A broken guard holds everybody's money.** No program is replaced, so a guard that always says no, or fails, leaves no way out. A freeze is a row that the freezer can release, and nothing runs that could fail.
+- **Nobody needs more than freezing yet.**
+
+Freezing is also less woven in than it looks: it is mostly the rules', which only say no. The book knows who the freezer is and whether it agreed, and an asset's id says whether there is one.
+

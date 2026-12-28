@@ -38,6 +38,15 @@ const open = (limit: PoolLimit | null = LIMIT) => {
   for (const [to, amount] of [[B, 300n], [C, 100n]] as const) l.apply(pay({ from: A, to, resourceId: share.resourceId, amount }))
 }
 
+it('defines its shares and nothing else in its name, and nobody who only asks it does', () => {
+  const other = l.asset(pool.thing, 'other').definition, opening = put(null)
+  expect(l.outcome({ ...opening, definitions: [...opening.definitions!, other] })).toBe(MALFORMED)
+  open()
+  const swap = trade(pool, book(), B, 0, 10n, 1n)
+  expect(l.outcome({ ...swap, definitions: [other] })).toBe('resource:issuer_unsigned')
+  expect(l.outcome(swap)).toBe('accepted')
+})
+
 it('lets a tenth go each day, in the order in which people said that they leave', () => {
   open()
   const [first, second] = [name('first'), name('second')], before = has(B)
