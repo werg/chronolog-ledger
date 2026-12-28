@@ -11,3 +11,4 @@ crate-type = ["cdylib"]
 bridge = { path = "../bridge" }
 contract = { path = "../../contract" }
 passage = { path = "../passage" }
+rights = { path = "../rights" }

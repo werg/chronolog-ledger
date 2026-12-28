@@ -43,7 +43,7 @@ export class World {
     }
     const [at] = this.home.apply({ asks: [newWatch(watch.id, terms, start)], signers: [C] })
     this.watch = { at: at!, program: watch.id }
-    const [v] = this.home.apply({ asks: [newVault(vault.id, { peer: peerOf(AWAY, { kind: 'account', account: at! }), asset: usd.resourceId, limit: 900n, waitMs: leastWait(terms), founder: C })], signers: [C] })
+    const [v] = this.home.apply({ asks: [newVault(vault.id, { peer: peerOf(AWAY, { kind: 'account', account: at! }), asset: usd.resourceId, limit: 900n, waitMs: leastWait(terms), founder: C, accounts: account.id })], signers: [C] })
     this.vault = { at: v!, program: vault.id }
     this.claim = claimAsset(AWAY, C, { name: 'usd at home', limit: 900n })
     const [c] = this.away.apply(beginClaims(claims.id, this.claim, { peer: peerOf(TEST_LEDGER, sourceBy('home')), vault: v! }, C))

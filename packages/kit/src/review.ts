@@ -121,7 +121,11 @@ export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly
     if ((a.first && !opening && !terms || a.input !== null && !wish && !takes) && me(a.at) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
     const given = wish && 'rights' in wish ? wish.rights : wish?.kind === 'pass' ? [wish.right] : []
     const rights = !me(a.at) || !speaksToMe ? [] : [...opening?.rights ?? [], ...given]
-    for (const { id, terms: t } of rights) if (t.total === null && t.period === null) concerns.push({ kind: 'unlimited-right', ask: i, right: toHex(id) })
+    for (const { id, terms: t } of rights) {
+      if (t.total === null && t.period === null) concerns.push({ kind: 'unlimited-right', ask: i, right: toHex(id) })
+      // Whatever it reserves into has what was reserved
+      if (t.holds && !find.isTerms(t.holds.program)) concerns.push({ kind: 'unknown-program', ask: i })
+    }
     if (terms && me(terms.owner) && !terms.takers && !terms.to && !terms.price) concerns.push({ kind: 'for-anybody', ask: i })
     return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, terms, takes, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe }
   })

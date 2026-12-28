@@ -76,7 +76,7 @@ def none_ : CborVal := .array []
 
 def newRight (s : State) (id : ByteArray) (each days : Nat) : CborVal := fields [("id", .bytes id), ("terms", fields [
   ("of", .bytes s.pay.currency.asset), ("holder", .bytes s.device), ("to", .null), ("mints", .bool false), ("total", .null), ("once", .null),
-  ("period", fields [("ms", .uint DAY_MS), ("amount", amountBytes each)]), ("fromMs", .uint 0), ("untilMs", .uint ((s.today + days) * DAY_MS)), ("depth", .uint 0), ("buys", .bool false)])]
+  ("period", fields [("ms", .uint DAY_MS), ("amount", amountBytes each)]), ("fromMs", .uint 0), ("untilMs", .uint ((s.today + days) * DAY_MS)), ("depth", .uint 0), ("buys", .bool false), ("holds", .null)])]
 /-- `owed`: it pays for nothing that is asked for whoever gets it, as whatever goes by a right that may not buy. -/
 def give (much : Nat) (to : PrincipalId) (owed : Bool) : CborVal := fields [("to", (To.account to).encode), ("from", .uint 0), ("owed", .bool owed), ("amount", amountBytes much)]
 /-- On the word of the passkey, its only member. -/

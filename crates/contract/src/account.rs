@@ -19,6 +19,11 @@ record! { Pending { rules: Rules = "rules", ready_at_ms: u64 = "readyAtMs", } }
 
 record! { Period { ms: u64 = "ms", amount: Amount = "amount", } }
 record! {
+    /// That what a right lets go may also be reserved: laid in a new account of `program` (`terms`) that only one payee takes from, the right's `to` where it
+    /// names one, for `ms` at most. It counts when it is laid, and what comes back to the account gives nothing back to the limits.
+    Holds { ms: u64 = "ms", program: Id = "program", }
+}
+record! {
     /// What the holder of a right may take.
     Terms {
         /// Of this asset. Or it's a name for something else that another program asks an agreement to, and then amounts count that.
@@ -30,6 +35,7 @@ record! {
         once: Option<Amount> = "once",
         /// How many more times it can be passed on, from one to the next.
         depth: u32 = "depth",
+        holds: Option<Holds> = "holds",
         /// Whether it is about making some of the asset, which this account issues, and not about what lies in the account.
         mints: bool = "mints",
         total: Option<Amount> = "total",

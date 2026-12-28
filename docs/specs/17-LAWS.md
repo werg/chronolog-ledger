@@ -319,6 +319,8 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 
 *Decided by the owner on 2026-12-27. Built in Chronolog: the letting in, one for the programs of apps and contracts alike; the ledger's own is gone. Not built: laws at the powers that a topic gives to what is below it.*
 
+*Decided by the owner on 2026-12-28:* **governance is bound by its constitution, the laws at the top, and can change anything else.** Whatever is below them a ledger's governance can change: a program, the laws it is held to, and what its owner chose. *Built in Chronolog:* a rebind of the topic at the top can add a law and never drop one, and the next program has to be shown to keep them all. So a constitution can be tightened by a vote and not loosened. *Not built:* that it reaches what governance does below. The rules hand down changes and name a money book, and neither is held to a law today. The ledger declares no constitution.
+
 **What a topic is made of** (decided by the owner on 2026-12-27, Chronolog's to build) has three parts:
 
 - *program:* what it computes, with the commands it takes and sends. Laws are shown of this alone;
@@ -382,7 +384,7 @@ It is the same law each time, word for word, so whoever rests on it need not kno
 
 **More laws from above stop nobody.** They hold for whatever begins later, and for the next program of what is there. A topic that runs goes on under those it began with, and everybody sees which ones it hasn't. Whoever sets a law can have it hold for all from a day on: then what isn't proved by then is tested at each step, and if the law can't be tested, it answers only by its way out. That is said where the law is set, waits as every change of the rules does ([12 §4](12-CHANGING-THE-PROGRAM.md)), and never is the default.
 
-**Fewer laws from above take nothing from anybody.** What a topic began under is no setting: it is written at the topic, beside which program it has, and compared with the program's row when that is exchanged. So nobody goes through all that is below when a law is set. People put money in because of those laws, and a program above may rest on them. So a law that goes at the top goes only for what begins later.
+**Fewer laws from above take nothing from anybody.** What a topic began under is no setting: it is written at the topic, beside which program it has, and compared with the program's row when that is exchanged. So nobody goes through all that is below when a law is set. People put money in because of those laws, and a program above may rest on them. So a law that goes at the top goes only for what begins later, unless a ledger's governance changes what is written at a topic, within its constitution.
 
 **A way out is the topic's own.** It fits its state, so no law from above can name one. A topic names it as it begins, as now (section 6), and it answers when the program is convicted of any law on its path.
 

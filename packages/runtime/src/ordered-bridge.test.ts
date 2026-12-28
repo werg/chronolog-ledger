@@ -34,7 +34,7 @@ it('bridges an asset between two Chronolog logs using checked shown rows, even a
   await away.net.settle()
 
   const done = async (...of: Parameters<typeof write>) => { const w = await write(...of); expect(w.outcome).toBe('accepted'); return w.begun }
-  const vault = (await done(home, home.alice, { asks: [newVault(vaults.id, { peer: peerOf(away.ref, sourceBy('away')), asset: usd.resourceId, limit: 500n, waitMs: 3_600_000n, founder: mine })], signers: [mine] }))()
+  const vault = (await done(home, home.alice, { asks: [newVault(vaults.id, { peer: peerOf(away.ref, sourceBy('away')), asset: usd.resourceId, limit: 500n, waitMs: 3_600_000n, founder: mine, accounts: program('account').id })], signers: [mine] }))()
   const claim = claimAsset(away.ref, admin, { name: 'usd from home', limit: 500n })
   const there = (await done(away, away.alice, beginClaims(claims.id, claim, { peer: peerOf(home.ref, sourceBy('home')), vault: vault.at }, admin)))()
   const row = async (on: LedgerSession, { at }: Contract, key: Uint8Array) => (await on.state(at, key))!

@@ -24,7 +24,7 @@ class World {
     const plain = new TestLedger(everybody), usd = this.usd = plain.asset(carol, 'usd')
     this.home = new TestLedger(everybody, { assets: [usd], accounts: [{ owner: A, resourceId: usd.resourceId, amount: 5_000n }, { owner: B, resourceId: usd.resourceId, amount: 100n }] })
     this.away = new TestLedger(everybody, {}, AWAY)
-    const [vault] = this.home.apply({ asks: [newVault(vaultProgram.id, { peer: peerOf(AWAY, by ?? sourceBy('away')), asset: usd.resourceId, limit, waitMs: 7n * DAY, founder: C })], signers: [C] })
+    const [vault] = this.home.apply({ asks: [newVault(vaultProgram.id, { peer: peerOf(AWAY, by ?? sourceBy('away')), asset: usd.resourceId, limit, waitMs: 7n * DAY, founder: C, accounts: program('account').id })], signers: [C] })
     this.vault = { at: vault!, program: vaultProgram.id }
     this.claim = claimAsset(AWAY, C, { name: 'usd at home', limit })
     const [claims] = this.away.apply(beginClaims(claimsProgram.id, this.claim, { peer: peerOf(TEST_LEDGER, sourceBy('home')), vault: vault! }, C))

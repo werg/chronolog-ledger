@@ -1,9 +1,9 @@
 import { newContract } from './intent.js'
 import {
-  balanceRowPath, codec, concatBytes, equalBytes, stateRowPath, toHex, utf8,
+  balanceRowPath, Begins, codec, concatBytes, equalBytes, stateRowPath, toHex, utf8,
   type Of, type ShownPart,
 } from '@chronolog-ledger/core'
-import type { Speaking } from './account.js'
+import { RULES_KEY, type Speaking } from './account.js'
 import { accountOf } from './accounts.js'
 import { asset, assetOf, type Asset } from './assets.js'
 import type { Asking, IntentPlan, LedgerId, Party, Contract } from './intent.js'
@@ -38,7 +38,7 @@ export const Peer = record({ log: id, domain: domainId, by: Word })
 export type Peer = Of<typeof Peer>
 export const Claims = record({ asset: id, at: id })
 export type Claims = Of<typeof Claims>
-export const VaultBook = record({ held: amount, peer: Peer, asset: id, limit: amount, claims: nullable(Claims), latest: nullable(ShownState), waitMs: u64, closing: nullable(u64), founder: id })
+export const VaultBook = record({ held: amount, peer: Peer, asset: id, limit: amount, claims: nullable(Claims), latest: nullable(ShownState), waitMs: u64, closing: nullable(u64), founder: id, accounts: id })
 export type VaultBook = Of<typeof VaultBook>
 export const ClaimsBook = record({ peer: Peer, asset: id, vault: id })
 export type ClaimsBook = Of<typeof ClaimsBook>
@@ -46,10 +46,10 @@ export const Deposit = record({ to: id, back: id, amount })
 export type Deposit = Of<typeof Deposit>
 export const Exit = record({ to: id, amount })
 export type Exit = Of<typeof Exit>
-const VaultOpening = record({ peer: Peer, asset: id, limit: amount, waitMs: u64, founder: id })
+const VaultOpening = record({ peer: Peer, asset: id, limit: amount, waitMs: u64, founder: id, accounts: id })
 const VaultWish = choice({
   answer: { claims: Claims }, deposit: { name: id, payee: id, amount, refund: id },
-  arrived: { name: id }, pay: { name: id }, close: {}, show: {}, leave: { payee: id, principal: id }, return: { name: id },
+  arrived: { name: id }, pay: { name: id }, close: {}, show: {}, leave: { payee: id, principal: id, first: nullable(Begins) }, return: { name: id },
 })
 const ClaimsOpening = record({ peer: Peer, asset: id, limit: amount, vault: id })
 const ClaimsWish = choice({ enter: { name: id }, leave: { name: id, payee: id, amount }, paid: { name: id } })
@@ -57,6 +57,8 @@ export const VAULT_KEY = utf8('vault'), CLAIMS_KEY = utf8('claims'), STANDS_KEY 
 export const inKey = (name: Uint8Array) => concatBytes(utf8('in/'), name)
 export const outKey = (name: Uint8Array) => concatBytes(utf8('out/'), name)
 export const leftKey = (principal: Uint8Array) => concatBytes(utf8('left/'), principal)
+/** Where the rules of an account stand, which a vault is shown of one that leaves (`takeClaim`). */
+export const rulesRowPath = (domain: string, account: Uint8Array) => stateRowPath(domain, account, RULES_KEY)
 export const BRIDGE_ERRORS: Readonly<Record<number, string>> = { 1: 'bridge:not_named', 2: 'bridge:malformed', 3: 'bridge:not_known', 4: 'bridge:not_open', 5: 'bridge:not_closed', 6: 'bridge:too_much', 7: 'bridge:not_yours', 8: 'bridge:other_row' }
 
 /**
@@ -109,8 +111,8 @@ const withShown = (to: Asking, shown?: ShownPart | null): IntentPlan => ({ asks:
 
 /* At home */
 
-/** `waitMs`: how long the other ledger may be silent once somebody starts to close it. */
-export const newVault = (program: Uint8Array, t: { readonly peer: Peer; readonly asset: Uint8Array; readonly limit: bigint; readonly waitMs: bigint; readonly founder: Uint8Array }): Asking =>
+/** `waitMs`: how long the other ledger may be silent once somebody starts to close it. `accounts`: the program of accounts that several decide about, which may leave it. */
+export const newVault = (program: Uint8Array, t: { readonly peer: Peer; readonly asset: Uint8Array; readonly limit: bigint; readonly waitMs: bigint; readonly founder: Uint8Array; readonly accounts: Uint8Array }): Asking =>
   newContract(program, VaultOpening.encode(t))
 const vaultAsk = (it: Contract, v: VaultBook, wish: Of<typeof VaultWish>, more: Partial<Asking> = {}): Asking =>
   ({ ...it, input: VaultWish.encode(wish), reads: seeing(v.peer), ...more })
@@ -132,9 +134,15 @@ export const arrived = (it: Contract, v: VaultBook, name: Uint8Array, shown?: Sh
 export const closeVault = (it: Contract, v: VaultBook): IntentPlan => ({ asks: [vaultAsk(it, v, { kind: 'close' })] })
 /** Show it a later state, by any shown part from its peer (even with an empty row list). */
 export const showState = (it: Contract, v: VaultBook, shown?: ShownPart): IntentPlan => withShown(vaultAsk(it, v, { kind: 'show' }), shown)
-/** Once it is closed: what `principal` has of the claim in its last state (`claimBalancePath`), on its signature. So only a key can, and no account (Spec 06 §2.2). */
-export const takeClaim = (it: Contract, v: VaultBook, principal: Uint8Array, to: Uint8Array, by: Pick<Speaking, 'signers'>, shown?: ShownPart): IntentPlan =>
-  withShown(vaultAsk(it, v, { kind: 'leave', payee: to, principal }, { ...paying(it, v, to), signers: by.signers ?? [] }), shown)
+/**
+ * Once it is closed: what `principal` has of the claim in its last state (`claimBalancePath`), on its word. A key signs. An account that several decide about is
+ * named as it began (`newAccount`), is shown with its rules there (`rulesRowPath`), and `by` are the members that it takes by those.
+ */
+export const takeClaim = (it: Contract, v: VaultBook, principal: Uint8Array | (Contract & { readonly first?: Begins | null }), to: Uint8Array, by: Pick<Speaking, 'signers'>, shown?: ShownPart): IntentPlan => {
+  const key = principal instanceof Uint8Array, at = key ? principal : principal.at, first = key ? null : principal.first
+  if (first === undefined || !key && first === null) throw new TypeError('bridge: say what the account began with')
+  return withShown(vaultAsk(it, v, { kind: 'leave', payee: to, principal: at, first }, { ...paying(it, v, to), signers: by.signers ?? [] }), shown)
+}
 /** Once it is closed: a deposit that never arrived, as its last state shows (`enteredRowPath` absent), goes back. Without one that it was shown, nothing has to be. */
 export function returnDeposit(it: Contract, v: VaultBook, name: Uint8Array, d: Deposit, shown: ShownPart | null = null): IntentPlan {
   const ask = vaultAsk(it, v, { kind: 'return', name }, { ...paying(it, v, d.back) })

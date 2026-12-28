@@ -454,6 +454,7 @@ dependencies = [
  "bridge",
  "contract",
  "passage",
+ "rights",
 ]
 
 [[package]]

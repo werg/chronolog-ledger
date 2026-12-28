@@ -113,7 +113,7 @@ export async function runBridgeDemo() {
   await home.sync()
   await away.sync()
 
-  const vault = (await accepted(home, alice, { asks: [newVault(vaults.id, { peer: peerOf(away.ref, sourceBy('away')), asset: usd.resourceId, limit: 500n, waitMs: BigInt(HOUR_MS), founder: a })], signers: [a] })).begun()
+  const vault = (await accepted(home, alice, { asks: [newVault(vaults.id, { peer: peerOf(away.ref, sourceBy('away')), asset: usd.resourceId, limit: 500n, waitMs: BigInt(HOUR_MS), founder: a, accounts: loadContract('account').id })], signers: [a] })).begun()
   const claimed = claimAsset(away.ref, b, { name: 'usd from home', limit: 500n }), claim = claimed.resourceId
   const there = (await accepted(away, bob, beginClaims(claims.id, claimed, { peer: peerOf(home.ref, sourceBy('home')), vault: vault.at }, b))).begun()
   const book = async () => VaultBook.decode(await home.state(vault, VAULT_KEY)), claimBook = async () => ClaimsBook.decode(await away.state(there, CLAIMS_KEY))

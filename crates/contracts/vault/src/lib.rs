@@ -1,7 +1,12 @@
 //! Keeps an asset here while claims on it go about on another ledger (`claims`).
+//!
+//! Once closed, whoever has claims in the last state leaves with them: a key by its signature, and an account about which several decide (`account`) on that of
+//! as many of its members as it takes, by the rules that its state there shows. Members who are accounts themselves, or units of an asset, can't speak here.
 use bridge::{row_of, shown, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
-use contract::{choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
+use contract::account::{Opening as AccountOpening, Rules};
+use contract::{account_id, choice, decode, record, yes, Amount, Begins, First, To, Id, Look, Mine, Needs, No, Question, ShownPart, State, Word, WordExt, MALFORMED};
 use passage::{fits, is_closed, show, Clock};
+use rights::decided;
 
 record! { Claims { at: Id = "at", asset: Id = "asset", } }
 record! { Vault {
@@ -15,10 +20,12 @@ record! { Vault {
     wait_ms: u64 = "waitMs",
     closing: Option<u64> = "closing",
     founder: Id = "founder",
+    /// The program of accounts that several decide about, whose words for who speaks it reads over there.
+    accounts: Id = "accounts",
 } }
 record! {
     /// What one begins with, and so what its id stands for.
-    Opening { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", wait_ms: u64 = "waitMs", founder: Id = "founder", }
+    Opening { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", wait_ms: u64 = "waitMs", founder: Id = "founder", accounts: Id = "accounts", }
 }
 choice! { Wish {
     Answer = "answer" { claims: Claims = "claims" },
@@ -27,7 +34,8 @@ choice! { Wish {
     Pay = "pay" { name: Id = "name" },
     Close = "close" {},
     Show = "show" {},
-    Leave = "leave" { payee: Id = "payee", principal: Id = "principal" },
+    /// `first`: what `principal` began with, where it is an account and no key.
+    Leave = "leave" { first: Option<Begins> = "first", payee: Id = "payee", principal: Id = "principal" },
     Return = "return" { name: Id = "name" },
 } }
 
@@ -53,16 +61,31 @@ impl Vault {
     }
 }
 
+/// Whether those who sign speak for the account `principal` over there. It began with `first`, which its id says, and goes by the rules that the shown state has
+/// for it, or, where that state shows that it never began, by those that it began with.
+fn speak_for(v: &Vault, x: &ShownPart, mine: &Mine, principal: &Id, first: &Begins) -> Result<bool, No> {
+    if account_id(&First { program: v.accounts, salt: first.salt, input: first.input.clone() }) != *principal {
+        return Ok(false);
+    }
+    let rules = match v.peer.state_row(x, principal, b"rules")? {
+        Some(row) => decode::<Rules>(row),
+        None => decode::<AccountOpening>(&first.input).map(|o| o.rules),
+    }
+    .map_err(|_| MALFORMED)?;
+    let (weights, said): (Vec<u64>, Vec<bool>) = rules.own.members.iter().map(|m| (m.weight, mine.signers.contains(&m.who))).unzip();
+    Ok(rules.own.threshold > 0 && decided(&weights, &said, rules.own.threshold))
+}
+
 contract::program!(needs, begin, run);
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(600, first, input)
 }
 fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { peer, asset, limit, wait_ms, founder } = decode(first).map_err(|_| MALFORMED)?;
+    let Opening { peer, asset, limit, wait_ms, founder, accounts } = decode(first).map_err(|_| MALFORMED)?;
     if !limit.is_u128() || limit == Amount::ZERO {
         return Err(MALFORMED);
     }
-    state.set(b"vault", &Vault { held: Amount::ZERO, peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder })?;
+    state.set(b"vault", &Vault { held: Amount::ZERO, peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder, accounts })?;
     Ok(yes())
 }
 fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
@@ -132,7 +155,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             }
             v.closing = Some(q.at_ms);
         }
-        (Wish::Leave { payee, principal }, Some(c)) => {
+        (Wish::Leave { payee, principal, first }, Some(c)) => {
             if !v.closed(q) {
                 return Err(NOT_CLOSED);
             }
@@ -143,9 +166,13 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let last = v.latest.ok_or(NOT_KNOWN)?;
             let x = shown(q)?;
             v.peer.matches_root(x, &last.root)?;
-            // A signature alone. An account's id is the same on every ledger, so whoever has its first words can begin it here, by the rules that it began
-            // with; who speaks for it over there may be others by now (Spec 28 §13.11)
-            if !mine.signers.contains(&principal) {
+            // An account's id is the same on every ledger, so whoever has its first words can begin it here, by the rules that it began with. Who speaks for it
+            // over there may be others by now, and that is who counts
+            let speaks = match &first {
+                None => mine.signers.contains(&principal),
+                Some(first) => speak_for(&v, x, mine, &principal, first)?,
+            };
+            if !speaks {
                 return Err(NOT_YOURS);
             }
             let balance = v.peer.balance_of(x, &principal, &c.asset)?;

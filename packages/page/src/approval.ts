@@ -118,6 +118,7 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
   const right = (t: RightTerms): string => {
     const limits = [...t.once === null ? [] : [`${some(t.once, t.of)} at a time`], ...t.period === null ? [] : [`${some(t.period.amount, t.of)} ${every(t.period.ms)}`], ...t.total === null ? [] : [`${some(t.total, t.of)} in all`]]
     return [`${t.holder === null ? 'anybody' : person(t.holder)} may ${t.mints ? 'make' : 'take'} ${limits.length > 0 ? `at most ${limits.join(' and ')}` : `as much ${label(t.of)} as they like`}`, ...t.to === null ? [] : [`only for ${person(t.to)}`], ...t.buys ? ['also to pay for things'] : [],
+      ...t.holds === null ? [] : [`and may reserve it for ${t.to === null ? 'somebody' : 'them'} for up to ${span(t.holds.ms)}`],
       ...t.fromMs > 0n ? [`from ${timeText(t.fromMs)}`] : [], t.untilMs === null ? 'until you end it' : `until ${timeText(t.untilMs)}`, ...t.depth > 0 ? [`and pass it on ${t.depth} times`] : []].join(', ')
   }
   const granted = (rights: AccountOpening['rights']) => { for (const r of rights) fact('New right', right(r.terms)) }

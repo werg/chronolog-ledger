@@ -85,8 +85,8 @@ export const sale = (t: Laid & { readonly price: Sum; readonly per?: bigint; rea
 export interface Aside extends Asking { readonly terms: Terms }
 export const aside = (program: Uint8Array, terms: Terms, salt?: Uint8Array): Aside => ({ ...newContract(program, Terms.encode(terms), salt), terms })
 
-/** Set it aside: `from` pays all of it in. */
-export const setAside = (a: Aside, from: Party): IntentPlan => ({ asks: [a], gives: [{ from: { owner: from, resourceId: a.terms.of }, amount: a.terms.amount, to: a }] })
+/** Set it aside: `from` pays all of it in. It takes it in as a price that others pay it, also where `from` speaks by a right whose gives are owed. */
+export const setAside = (a: Aside, from: Party): IntentPlan => ({ asks: [a], gives: [{ from: { owner: from, resourceId: a.terms.of }, amount: a.terms.amount, to: a, owed: false }] })
 
 /** An account that stands, and what lies there now. */
 export interface Lot { readonly aside: Aside; readonly has: bigint; /** When others' time is up (`Terms.until`, counted out). */ readonly untilMs: bigint | null }

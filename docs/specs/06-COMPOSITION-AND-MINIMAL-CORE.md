@@ -61,7 +61,7 @@ Anybody can start closing the vault. For `waitMs` anybody can show it a later st
 
 * Somebody looks at home once every `waitMs`, or an old state can win.
 * What happened over there after the last state is undone.
-* **`leave` takes the signature of a key.** Claims that lie in an account under a program can't be taken out like this, since its program runs only there. Beginning it at home with the same `First` gives the same id, but by the rules that it began with: whoever was removed over there would speak for it again. So its word is not enough, until the vault reads who speaks for it in the last state ([28 §13.11](28-WHAT-IS-LEFT-TO-BUILD.md)).
+* **`leave` is on the word of whoever has the claims in the last state.** A key signs. An account under `account` names what it began with, which its id says, and the members who sign are counted by the rules that the last state has for it, or, where that state shows that it never began, by those it began with. So a member who was removed over there has no word here. Only members who are keys count: an account that only other accounts or a unit of an asset speak for can't leave, and neither can one under another program, such as what was set aside. The vault is told at its opening which `account` program it reads.
 * It is for a ledger that stopped. A committee that goes on signing can keep the vault open while it leaves out somebody's exit. Against that, too, there is the `watch`: a request.
 * If those who sign over there lost their keys, only a stronger step names others, and the source stops at it. What is left is the way out, or setting the source anew.
 

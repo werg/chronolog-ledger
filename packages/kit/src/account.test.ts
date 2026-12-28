@@ -8,6 +8,7 @@ import { BOOK_KEY, leavePool, newPool, openPool, PoolBook, trade } from './marke
 import * as terms from './terms.js'
 import { program, TestLedger, testSigner } from './testing.js'
 import { asAPrice } from './payouts.fixture.js'
+import { DECIDES, fresh, tell } from '../../../conformance/ledger-fixtures.js'
 
 const [alice, bob, carol, dan] = ['alice', 'bob', 'carol', 'dan'].map(testSigner) as [ReturnType<typeof testSigner>, ...ReturnType<typeof testSigner>[]] as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId, name = (s: string) => sha256(utf8(s)), DAY = 86_400_000n
@@ -25,6 +26,71 @@ function shared(own: AccountRules, more: Parameters<typeof newAccount>[2] = {}) 
 /** What lies in an account for something set aside, as it stands now. */
 const lot = (l: TestLedger, a: terms.Aside): terms.Lot => terms.lot(a.program, a.at, l.state.said(a.at, terms.TERMS_KEY)!)
 const NOT_DECIDED = 'no:3', NOT_YET = 'no:4', TOO_MUCH = 'no:5', NO_RIGHT = 'no:6', NOT_ITS_OWN = 'ask:malformed'
+
+/** A right that B has in A's account: to C alone, 100 in all, and it may be reserved for them for a week. */
+const toCarol = (more: Partial<Parameters<typeof right>[3]> = {}) => right(name('r'), start().usd.resourceId, B, { to: C, total: 100n, holds: { ms: 7n * DAY, program: under.id }, ...more })
+const held = (at: Uint8Array, sum: { resourceId: Uint8Array; amount: bigint }, payee: Uint8Array = C, more: Partial<terms.Terms> = {}, programId = under.id) =>
+  terms.aside(programId, { ...terms.hold({ owner: at, sum, to: payee, until: terms.forDays(3) }), ...more })
+
+it('gives an allowance from an empty account, which pays once something is there', () => {
+  const s = start(), [at] = s.l.apply({ asks: [newAccount(account.id, rules(group(1, A)), { rights: [toCarol()] })] })
+  const joint = { at: at!, program: account.id }, pays = (amount: bigint) => pay({ from: byRight(joint, { signers: [B] }, s.usd.resourceId, name('r')), to: C, ...s.dollars(amount) })
+  expect(s.l.outcome(pays(10n))).not.toBe('accepted')
+  s.l.apply(pay({ from: A, to: joint.at, ...s.dollars(50n) }))
+  s.l.apply(pays(10n))
+  expect([s.l.balance(joint.at, s.usd), s.l.balance(carol, s.usd)]).toEqual([40n, 10n])
+})
+
+it('lets an agent reserve for whom its right names, and nothing that could keep it from them', () => {
+  const { l, dollars, usd, joint } = shared(rules(group(1, A)), { rights: [toCarol()] })
+  const agent = byRight(joint, { signers: [B] }, usd.resourceId, name('r'))
+  const reserve = (a: terms.Aside) => terms.setAside(a, agent)
+  const other = (more: Partial<terms.Terms>, programId?: Uint8Array) => l.outcome(reserve(held(joint.at, dollars(10n), C, more, programId)))
+  // Somebody else's, somewhere else, for more than one, for a price, in portions, later or for longer than the right says: it isn't reserved for them
+  for (const wrong of [{ owner: B }, { takers: [B] }, { takers: [B, C] }, { takers: null }, { to: D }, { to: null }, { price: { of: usd.resourceId, least: 1n, per: null, as: null } },
+    { period: { ms: DAY, amount: 1n } }, { fromMs: l.now + DAY }, { until: null }, { until: terms.forDays(8) }, { until: terms.untilMs(l.now + 8n * DAY) }]) expect(other(wrong), JSON.stringify(wrong, (_, v) => typeof v === 'bigint' ? String(v) : v)).not.toBe('accepted')
+  // Two into one account: only one of them could ever be had
+  const once = held(joint.at, dollars(10n))
+  expect(l.outcome({ asks: [once], gives: [0, 1].map(() => ({ from: { owner: agent, resourceId: usd.resourceId }, amount: 10n, to: once, owed: false })) })).toBe(NO_RIGHT)
+  l.apply(reserve(once))
+  expect([l.balance(once.at, usd), l.balance(joint.at, usd)]).toEqual([10n, 490n])
+  // What stands already is no reservation: money sent after it would lie there for good
+  expect(l.outcome({ asks: [], gives: [{ from: { owner: agent, resourceId: usd.resourceId }, amount: 10n, to: once.at }] })).toBe(NO_RIGHT)
+  // It is Carol's to take, and Alice can't have it back before its time
+  expect(l.outcome(terms.takeAside(once, 1n, { taker: joint.at, by: terms.speaking(acting(joint, { signers: [A] })) }))).not.toBe('accepted')
+  l.apply(terms.takeAside(once, 4n, { taker: C, by: { signers: [C] } }))
+  // It counted when it was laid, and what comes back gives nothing back
+  l.apply(terms.handBack(once, 6n, C, { signers: [C] }))
+  l.apply(reserve(held(joint.at, dollars(90n), C, { reference: name('order') })))
+  expect(l.outcome(reserve(held(joint.at, dollars(1n), C, { reference: name('another') })))).toBe(TOO_MUCH)
+})
+
+it('reserves only as far as every right of the line says', () => {
+  const R = name('r'), P = name('passed'), Q = name('not-reserving')
+  const { l, dollars, usd, joint } = shared(rules(group(1, A)), { rights: [toCarol({ depth: 1 }), right(Q, start().usd.resourceId, B, { total: 100n, depth: 1, buys: true, to: C })] })
+  const down = right(P, usd.resourceId, D, { to: C, total: 100n, holds: { ms: 30n * DAY, program: under.id } })
+  l.apply(passOn(joint, { signers: [B] }, R, down))
+  const by = byRight(joint, { signers: [D] }, usd.resourceId, P), lay = (until: terms.Until) => terms.setAside(held(joint.at, dollars(10n), C, { until }), by)
+  expect(l.outcome(lay(terms.forDays(8)))).toBe(NO_RIGHT)
+  l.apply(lay(terms.forDays(7)))
+  // Passed on from a right that reserves nothing, it reserves nothing
+  l.apply(passOn(joint, { signers: [B] }, Q, right(name('n'), usd.resourceId, D, { to: C, total: 100n, holds: { ms: DAY, program: under.id } })))
+  expect(l.outcome(terms.setAside(held(joint.at, dollars(10n), C, { until: terms.forDays(1) }), byRight(joint, { signers: [D] }, usd.resourceId, name('n'))))).toBe(NO_RIGHT)
+})
+
+it('asks a script that holds a right, which can say no and never more', () => {
+  const R = name('r'), script = fresh()
+  const { l, dollars, usd, joint } = shared(rules(group(1, A)), { rights: [right(R, start().usd.resourceId, script.at, { total: 100n })] })
+  l.apply({ asks: [script] })
+  const by = (answer: Parameters<typeof tell>[1]) => byRight(joint, { accounts: [tell(script.at, answer)] }, usd.resourceId, R)
+  const pays = (amount: bigint, answer: Parameters<typeof tell>[1] = { agrees: { kind: 'to', accounts: [joint.at] } }) => l.outcome(pay({ from: by(answer), to: D, ...dollars(amount) }))
+  expect(pays(1n, {})).not.toBe('accepted')
+  expect(pays(101n)).toBe(TOO_MUCH)
+  expect(pays(101n, DECIDES)).toBe(TOO_MUCH)
+  l.apply(pay({ from: by({ agrees: { kind: 'to', accounts: [joint.at] } }), to: D, ...dollars(60n) }))
+  expect(pays(41n)).toBe(TOO_MUCH)
+  expect(l.balance(joint.at, usd)).toBe(440n)
+})
 
 it('pays, sells and trades on the word of as many as it takes', () => {
   const { l, usd, art, dollars, joint } = shared(rules(group(2, A, B, C)))

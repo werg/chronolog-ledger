@@ -1,6 +1,7 @@
 //! An account about which several decide: a joint account, a board, an office, or one person with several devices.
 //! Who has decided, and how much a right still allows, is counted by `rights`, about which the laws are proved.
-use contract::account::{From, Group, Note, OpenBody, OpenWord, Opening, Pending, Right, Rules, Taken, Terms, Wish};
+use contract::account::{From, Group, Holds, Note, OpenBody, OpenWord, Opening, Pending, Right, Rules, Taken, Terms, Wish};
+use contract::terms::{Kind, Terms as Reserved};
 use contract::{decode, record, statement_type, yes, Agrees, Amount, Give, Id, Mine, Needs, No, Question, Source, State, To, Word, MALFORMED};
 use rights::{decided, take, Limit, Used};
 use std::cell::RefCell;
@@ -139,6 +140,23 @@ impl Account<'_> {
         }
         Ok(line)
     }
+    /// Whether a give reserves what it gives, as `h` allows: it goes into an account of its program that begins in this entry, ours, which only the payee takes
+    /// from and nothing goes from but to them or back, at once, for no price and no longer than `h` says. So whoever lays it there chooses nothing that could
+    /// keep it from them or get it anywhere else.
+    fn reserves(&self, h: &Holds, payee: Option<Id>, of: &Id, g: &Give) -> bool {
+        let now = self.q.at_ms;
+        let ours = |t: Reserved| {
+            let one = t.takers.as_deref().is_some_and(|list| list.len() == 1 && t.to == Some(list[0]));
+            let until = t.until.as_ref().is_some_and(|u| match u.kind {
+                Kind::At => u.ms <= now.saturating_add(h.ms),
+                Kind::For => u.ms <= h.ms,
+            });
+            one && until && payee.is_none_or(|p| t.to == Some(p)) && t.owner == self.said.mine.me && t.of == *of && t.amount == g.amount && t.price.is_none() && t.period.is_none() && t.from_ms <= now
+        };
+        self.q.asks.iter().any(|a| {
+            g.to == To::Account { owner: a.at } && a.program == h.program && a.first.as_ref().is_some_and(|f| decode::<Reserved>(&f.input).is_ok_and(ours))
+        })
+    }
     fn take(&mut self, of: &Id, id: &Id, uses: Amount, gives: Vec<Give>) -> Result<(), No> {
         let line = self.line(id)?;
         self.need(line[0].2.terms.holder.is_none_or(|who| self.said.by(&who)))?;
@@ -150,9 +168,11 @@ impl Account<'_> {
                     Source::Supply { resource_id, .. } => t.mints && resource_id == of,
                     Source::Account { resource_id, .. } => !t.mints && resource_id == of,
                 });
-                // Without `buys`, what is taken pays for nothing
-                let counts = t.buys || g.owed || matches!(g.to, To::Supply { .. });
-                is_it && counts && t.to.is_none_or(|to| g.to == To::Account { owner: to })
+                // Just the one give goes there: a second one of the same sum would lie there for good
+                let aside = t.holds.as_ref().is_some_and(|h| self.reserves(h, t.to, of, g)) && gives.iter().filter(|x| x.to == g.to).count() == 1;
+                // Without `buys`, what is taken pays for nothing. What is reserved is taken in for the payee, and buys nothing by that
+                let counts = t.buys || g.owed || aside || matches!(g.to, To::Supply { .. });
+                is_it && counts && (aside || t.to.is_none_or(|to| g.to == To::Account { owner: to }))
             };
             if t.of != *of || !gives.iter().all(fits) {
                 return Err(NO_RIGHT);

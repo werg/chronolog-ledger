@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 pub mod account;
+pub mod terms;
 #[doc(hidden)]
 pub mod words;
 

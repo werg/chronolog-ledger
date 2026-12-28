@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { balanceKey, Carried, carriedHash, toHex } from '@chronolog-ledger/core'
+import { balanceKey, Carried, carriedHash, stateKey, toHex } from '@chronolog-ledger/core'
 import { closeVault, deposit, leaveClaims, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
 import { askAbout, carried, closeQuestion, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
-import { acting, group, newAccount, rules } from './account.js'
+import { acting, change, group, newAccount, rules, RULES_KEY } from './account.js'
 import { pay } from './accounts.js'
-import type { IntentPlan } from './intent.js'
+import type { Asking, IntentPlan } from './intent.js'
 import * as terms from './terms.js'
 import { program, TestLedger } from './testing.js'
 import { A, account, B, bob, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
 import { asAPrice } from './payouts.fixture.js'
 
-const LATE = 'no:10', EARLY = 'no:11', NOT_FOUND = 'no:12', BAD = 'no:9', NOT_THERE = 'no:4', NOT_KNOWN = 'no:3'
+const LATE = 'no:10', EARLY = 'no:11', NOT_FOUND = 'no:12', BAD = 'no:9', NOT_THERE = 'no:4', NOT_KNOWN = 'no:3', NOT_YOURS = 'no:7'
 
 describe('a ledger that is checked', () => {
   it('takes no stake that somebody can freeze, who could then keep others from asking', () => {
@@ -216,5 +216,27 @@ describe('a ledger that is checked', () => {
     w.home.apply(payExit(w.vault, w.v, name(1), B, w.shows([w.exitKey(1)])))
     w.home.apply(returnDeposit(w.vault, w.v, name(2), d, w.shows([w.enteredKey(2)])))
     expect([w.has(A), w.has(B), w.has(w.vault.at)]).toEqual([700n, 1_300n, 0n])
+  })
+  it('pays what lies in an account on the word of whoever speaks for it in that state', () => {
+    const w = new World(), accounts = account.id, claims = (to: Uint8Array | Asking, amount: bigint) => pay({ from: B, to, resourceId: w.claim.resourceId, amount })
+    // Bob keeps claims in an account of his, which Alice has taken over since, and in one that never began
+    const moved = newAccount(accounts, rules(group(1, B)), { salt: name(9) }), never = newAccount(accounts, rules(group(1, B)), { salt: name(10) })
+    w.away.apply(claims(moved, 100n))
+    w.away.apply(change({ at: moved.at, program: accounts }, { signers: [B] }, rules(group(1, A))))
+    w.away.apply(claims(never.at, 40n))
+    w.home.apply(w.post(1))
+    w.wait(3n * DAY)
+    w.home.apply(w.stand(1))
+    w.home.apply(closeVault(w.vault, w.v))
+    w.home.apply(showState(w.vault, w.v, w.shows([])))
+    w.wait(leastWait(w.w.terms))
+    const takes = (of: typeof moved, by: Uint8Array) => takeClaim(w.vault, w.v, of, by, { signers: [by] }, w.shows([balanceKey(of.at, w.claim.resourceId), stateKey(of.at, RULES_KEY)]))
+    expect(w.code(takes(moved, B))).toBe(NOT_YOURS)
+    expect(w.code(takes(never, A))).toBe(NOT_YOURS)
+    // Its id is what it began with, so nobody can name other words for it
+    expect(w.code(takeClaim(w.vault, w.v, { ...moved, first: never.first }, A, { signers: [A] }, w.shows([balanceKey(moved.at, w.claim.resourceId)])))).toBe(NOT_YOURS)
+    w.home.apply(takes(moved, A))
+    w.home.apply(takes(never, B))
+    expect([w.has(A), w.has(B)]).toEqual([700n + 100n, 1_000n + 40n])
   })
 })

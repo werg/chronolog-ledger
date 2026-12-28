@@ -42,6 +42,11 @@ export const RightTerms = record({
   fromMs: u64, untilMs: nullable(u64),
   /** How many more times it can be passed on, from one to the next. */
   depth: u32,
+  /**
+   * That what it lets go may also be reserved: laid in a new account of `program` (`terms`) that only one payee takes from, `to` where the right names one, for
+   * `ms` at most (`setAside` with `byRight`). It counts when it is laid, and what comes back to the account gives nothing back to the limits.
+   */
+  holds: nullable(record({ ms: u64, program: id })),
 })
 export type RightTerms = Of<typeof RightTerms>
 export const Right = record({ tx: id, from: nullable(record({ id, tx: id })), terms: RightTerms, taken: record({ all: amount, period: u64, latest: amount }) })
@@ -80,7 +85,7 @@ export const group = (threshold: number, ...who: readonly Uint8Array[]): Group =
 export const rules = (own: Group, more: Partial<Omit<AccountRules, 'own'>> = {}): AccountRules => ({ own, waitMs: 0n, helpers: null, ...more })
 /** A right to take of `of`. By default whatever its holder likes, for good, and what they take by it pays for nothing (`buys`). */
 export const right = (id: Uint8Array, of: Uint8Array, holder: Uint8Array | null, more: Partial<Omit<RightTerms, 'of' | 'holder'>> = {}): NewRight =>
-  ({ id, terms: { of, holder, to: null, buys: false, mints: false, total: null, once: null, period: null, fromMs: 0n, untilMs: null, depth: 0, ...more } })
+  ({ id, terms: { of, holder, to: null, buys: false, mints: false, total: null, once: null, period: null, fromMs: 0n, untilMs: null, depth: 0, holds: null, ...more } })
 
 export interface Notes { readonly [name: string]: Uint8Array | null }
 const notesOf = (notes: Notes = {}) => Object.entries(notes).map(([name, value]) => ({ key: noteKey(name), value }))

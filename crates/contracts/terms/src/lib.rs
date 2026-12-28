@@ -2,63 +2,16 @@
 //! they name, where they allow, for what they ask, no more in a period than they give, until when they hold. What an ask comes to is `conditions`' and how
 //! much a period allows `rights`', both proved.
 use conditions::{decide, pays_for, Who};
-use contract::{choice, decode, names, record, yes, Amount, Cbor, To, Id, Look, Mine, Needs, No, Question, Read, Reader, ShownAsk, State, Word, WordExt, MALFORMED};
+use contract::terms::{Form, Kind, Price, Terms, Until};
+use contract::{account::Period, choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, ShownAsk, State, Word, WordExt, MALFORMED};
 use rights::{take, Limit, Used};
 
 /// How many may be named whose word takes it, and how many places one take goes to.
 const MAX_TAKERS: usize = 16;
 const MAX_PARTS: usize = 16;
 
-names! { Kind { At = "at", For = "for", } }
-record! {
-    /// Until when others have it: a time, or so long from when it begins.
-    Until { ms: u64 = "ms", kind: Kind = "kind", }
-}
-record! { Period { ms: u64 = "ms", amount: Amount = "amount", } }
-record! {
-    /// At least `least` of `of` for each begun `per` of what is taken, or for the whole. `form`: paid into an account of this program that begins so.
-    Price { form: Option<Box<Form>> = "as", of: Id = "of", per: Option<Amount> = "per", least: Amount = "least", }
-}
-record! {
-    /// The first words of the account that a price is paid into, but for what the offer fills in. `payer`: its taker, and where alone it goes, is whoever pays.
-    Form {
-        to: Option<Id> = "to",
-        bound: bool = "bound",
-        payer: bool = "payer",
-        price: Option<Price> = "price",
-        until: Option<Until> = "until",
-        from_ms: u64 = "fromMs",
-        period: Option<Period> = "period",
-        takers: Option<Vec<Id>> = "takers",
-    }
-}
-record! {
-    /// What it begins with, and so what its id stands for.
-    Terms {
-        of: Id = "of",
-        to: Option<Id> = "to",
-        bound: bool = "bound",
-        owner: Id = "owner",
-        price: Option<Price> = "price",
-        until: Option<Until> = "until",
-        amount: Amount = "amount",
-        from_ms: u64 = "fromMs",
-        period: Option<Period> = "period",
-        takers: Option<Vec<Id>> = "takers",
-        reference: Option<Id> = "reference",
-    }
-}
 record! { Taken { all: Amount = "all", latest: Amount = "latest", period: u64 = "period", } }
 record! { Aside { used: Taken = "used", terms: Terms = "terms", until_ms: Option<u64> = "untilMs", } }
-/// The form inside a price is read and written as it is.
-impl Cbor for Box<Form> {
-    fn read(r: &mut Reader) -> Read<Self> {
-        Form::read(r).map(Box::new)
-    }
-    fn write(&self, out: &mut Vec<u8>) {
-        (**self).write(out);
-    }
-}
 record! { Part { to: Id = "to", amount: Amount = "amount", } }
 choice! { Ask {
     Take = "take" { parts: Vec<Part> = "parts", taker: Option<Id> = "taker" },

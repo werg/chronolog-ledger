@@ -16,7 +16,7 @@ fn rules(threshold: u64, members: &[u8]) -> Rules {
     Rules { own: group(threshold, &members.iter().map(|n| who(*n)).collect::<Vec<_>>()), wait_ms: 0, helpers: None }
 }
 fn right(n: u8, holder: u8) -> NewRight {
-    let terms = Terms { of: gold(), to: None, once: None, depth: 0, mints: false, total: None, buys: true, from_ms: 0, holder: Some(who(holder)), period: None, until_ms: None };
+    let terms = Terms { of: gold(), to: None, once: None, depth: 0, holds: None, mints: false, total: None, buys: true, from_ms: 0, holder: Some(who(holder)), period: None, until_ms: None };
     NewRight { id: [n; 32], terms }
 }
 

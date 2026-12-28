@@ -46,6 +46,10 @@ describe('a transaction in the approval window', () => {
     const begins = (more: object) => ({ asks: [newAccount(account.id, rules(group(1, me)), { rights: [right(unit, usd.resourceId, page, more)] })], signers: [me] })
     expect(shown(begins({ total: 500n })).all).toContain(`New right: ${toHex(page)} may take at most 5 “usd” [1] in all, until you end it`)
     expect(() => shown(begins({}))).toThrow('without any limit')
+    // What it may reserve is said too, and it is nothing to approve where the program that would hold it is unknown
+    const reserves = (program: Uint8Array) => allow({ to: bob, total: 500n, holds: { ms: 7n * 86_400_000n, program } })
+    expect(shown(reserves(under.id)).all).toContain(`New right: ${toHex(page)} may take at most 5 “usd” [1] in all, only for ${toHex(bob)}, and may reserve it for them for up to 7 days, until you end it`)
+    expect(() => shown(reserves(account.id))).toThrow('doesn\'t know')
   })
   it('says whom it freezes, in what and why, and who can do that to an asset', () => {
     const note = asset(TEST_LEDGER, bob, { name: 'note', freezer: me }), why = new Uint8Array(32).fill(9), look: Lookup = { asset: () => ({ definition: note.definition, name: 'note' }) }

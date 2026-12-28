@@ -354,7 +354,7 @@ By its author, by reasoning. Each gets a test or a place in a model with its ste
 Only the second is built. Each can still go the other way.
 
 1. **A freeze on the other ledger doesn't hold up an exit** (§3.2). *The other way:* freezing moves into the book. Then vaults see it, and the book is larger and has a power over people's money in it.
-2. **No pool can be given another program,** not even by whoever its owner named ([04 §6](04-PROGRAMS.md)). It follows from what you decided about contracts on 27 December. *The other way:* the ledger's rules hand such a right down.
+2. **No pool can be given another program,** not even by whoever its owner named ([04 §6](04-PROGRAMS.md)). It follows from the stock rules, which give nobody the right. *The other way:* the members have their rules hand it down.
 3. **Confidential rows and private messages between logs go,** and hidden coins do their work (§6.5).
 4. **No combining of proofs** (§6.3). So a member who checks hidden payments fetches gigabytes a day, as computed, and phones don't check.
 5. **Strangers together have one share** (§5.3).
@@ -436,7 +436,7 @@ What changes in it, and nothing else does:
 - A member, a helper or a holder is a key, any account, or whoever shows a unit of an asset. All by `q.speaks`.
 - A right's terms get two fields.
   - **`buys: bool`** says whether what is taken may count as a price. If not, every give is owed. The four rights of an escrow have no. An agent's allowance has yes.
-  - **`holds: null | { program: Id; ms: U64 }`,** for a right that names `to`. A give may then also go to an account that begins here under that program, `terms`, if its first words say: owner this account, the same sum, takers and `to` just the payee, no price, no period, no `fromMs` ahead, `until` at most `ms` from now. The limits count when it is laid, and what comes back doesn't give them back. *A right that names no `to` needs none of this:* its holder can already begin a hold and pay into it.
+  - **`holds: null | { program: Id; ms: U64 }`.** A give may then also go to an account that begins in the same entry under that program, `terms`, if its first words say: owner this account, the same sum, takers and `to` just one payee, the right's `to` where it names one, no price, no period, no `fromMs` ahead, `until` at most `ms` from now, and it is the only give there. The payee is so sure of it, and what is given there isn't owed, since it is taken in for them. The limits count when it is laid, and what comes back doesn't give them back. *Built.*
 - `act` gives what the members say, with `owed` as they say it.
 
 **The kit's accounts of people are `account`,** with one member at first. So a second device, helpers, an allowance or a new key change nothing for anybody else, and nobody ever has to move house. A key's own account is there for whoever wants the cheapest payment: a machine, a key used once.
@@ -511,14 +511,14 @@ Buying from an offer takes 1.4 times as long as from a row, and an `account` buy
 
 **Home.** The book gets smaller, so what a vault rests on does. A step more often has a contract in it, and home runs that as it does now.
 
-**Not built: the way out of a closed vault for an account under a program.** `leave` takes a key's signature alone ([06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). It has to read who speaks for the account in the last state: the row `rules` where it began over there, and `First` only where that state shows that it never did. Who is named there has to be looked at the same way, where it is an account or a unit's holder.
+**The way out of a closed vault** reads who speaks for an account in the last state ([06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). *Built,* for members who are keys. Not for members who are accounts or units, and not for other programs.
 
 **The rules** see the accounts that something leaves and say no to frozen ones. They still can't move anything.
 
 ### 13.12 For the owner to look at
 
 1. **Rows with terms leave the core.** On 23 December you decided that deposits and holds are terms on rows and need no program. This turns that round, because of what you asked on the 28th. *The other way:* the book keeps rows, without `lanes`, `standing` and `form`. Then an offer stays a third cheaper, and the core keeps a language of conditions that nobody can extend. `owed`, the ids and `relies` are worth building either way.
-2. **Who may give an account another program.** Today the members can give their rules that right ([04 §6](04-PROGRAMS.md)), and nobody else has it. Cleaner: *only the account itself,* by its own word (`becomes: Id` in `Word`), after its notice. Then no vote touches anybody's contract, a pool's program simply has no such word, and a person can go over to a better `account` and keep their id. `RulesToBook.changes` and `BookInput.changes` would go. **It overturns what you decided on 27 December, so it is step 6 and waits for your word.** The rest doesn't need it.
+2. **Who may give an account another program.** *Decided by the owner on 2026-12-28:* a ledger's governance is bound by its constitution, the laws at its top, and can change anything else ([17 §13](17-LAWS.md)). So nothing new is built here: the members' way of [04 §6](04-PROGRAMS.md) stays.
 3. **People's accounts are `account` from the start,** and every payment of theirs runs it. That is the price for never moving house.
 4. **A freeze doesn't follow what was set aside** (§13.8).
 
@@ -579,7 +579,6 @@ Each step lands whole, in Rust, Lean, the kit, the runtime, the page and the spe
 | **3, built** | **`terms`** with its base and proofs, and the kit's words over it, beside rows for this step alone | – | the eight laws; every use in [17 §2](17-LAWS.md)'s table as a test; measured against the bar of §13.11 |
 | **4, built** | **Rows go** | rows with terms, their topic, lanes, standing orders, `Own.holders` | – |
 | **5** | **Rights with `buys` and `holds`, programs as holders; people's accounts are `account`** in the wallet, the page, the proved apps and the review | the kit's two ways to give an allowance | a script as a holder, in a test, that says no and can't say more; an allowance from an empty account; an agent that reserves |
-| **6** | *Only with the owner's yes:* `becomes` (§13.12.2) | `changes` in rules and book | an account goes over to another program after its notice and keeps its id; a pool can't |
 | **7** | **Namlu** | see below | its two payment tests pass, and all others |
 
 C10 and C11 are Chronolog's and can come at any time. If step 3 misses its bar, the design changes before step 4 and not after.
