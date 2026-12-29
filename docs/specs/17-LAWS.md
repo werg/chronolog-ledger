@@ -56,7 +56,7 @@ A part that goes to the owner is owed in any case, so money on its way back to s
 
 **Laws, over the Rust** (`crates/contracts/conditions/proof`, `crates/contracts/rights/proof`, as in [04 §7](04-PROGRAMS.md)): `owner_is_paid` (each take by others wants at least the price of begun pieces); `owner_can_leave` (unbound at any moment, bound from `until` on, whatever others did, as long as something is left); `bound_holds` (before that the owner takes nothing); `nothing_is_left` (from `until` on anybody sends what is left back) and `back_needs_a_taker` (before that only a taker); in each period no more than it says (`rights`). *Tried, not proved:* what stands around them, such as that the account that a price begins says the rest of the form.
 
-**The kit's words** for it: `purse` (somebody may spend it until it is taken back), `hold` (only one person can have it, and it is bound until a time), `sale` (for whoever pays the price, whole or in pieces), and `takeAside`, `handBack` and `capture` to take it. An account is named by its id, which is known beforehand, so a form or a bill can name it.
+**The kit's words** for it: `said` (with one taker: they may spend it until it is taken back), `hold` (only one person can have it, and it is bound until a time), `sale` (for whoever pays the price, whole or in pieces), and `takeAside`, `handBack` and `capture` to take it. An account is named by its id, which is known beforehand, so a form or a bill can name it.
 
 | What | How | Program beyond `terms` |
 |---|---|---|

@@ -172,7 +172,7 @@ describe('the ledger on a page log', () => {
   it('finds what was given, by whom, and what is defined', async () => {
     const { p, a, b, sync, run, alice, bob } = await setup(), points = asset((await a.terms()), bob.principalId, { name: 'points' })
     expect((await run(defineAsset(points, bob.principalId, [{ to: alice.principalId, amount: 7n }]))).outcome).toBe('accepted')
-    const purse = terms.aside(under.id, terms.purse({ owner: alice.principalId, sum: { resourceId: points.resourceId, amount: 5n }, to: bob.principalId, until: terms.forDays(2) }))
+    const purse = terms.aside(under.id, terms.said({ owner: alice.principalId, of: points.resourceId, amount: 5n, takers: [bob.principalId], until: terms.forDays(2) }))
     expect((await run(terms.setAside(purse, alice.principalId))).outcome).toBe('accepted')
     await sync()
     for (const l of [a, b]) {

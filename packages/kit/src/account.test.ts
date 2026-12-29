@@ -281,7 +281,7 @@ it('trades in a pool, for a person and for an account', () => {
   l.apply(leavePool(pool, book(), A, shares))
   expect([l.balance(pool.at, usd), l.balance(pool.at, art)]).toEqual([0n, 0n])
   // Money set aside for somebody by an account
-  const carols = terms.aside(under.id, terms.purse({ owner: joint.at, sum: dollars(40n), to: C, until: terms.untilMs(5n * DAY) }))
+  const carols = terms.aside(under.id, terms.said({ owner: joint.at, of: dollars(0n).resourceId, amount: 40n, takers: [C], until: terms.untilMs(5n * DAY) }))
   l.apply(terms.setAside(carols, acting(joint, { signers: [A, B] })))
   l.apply(terms.takeAside(carols, 15n, { taker: C, by: { signers: [C] } }))
   expect([l.balance(carol, usd), lot(l, carols).has]).toEqual([15n, 25n])

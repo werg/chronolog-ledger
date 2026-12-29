@@ -6,7 +6,7 @@ import { fromLane, piecesCost } from './sums.js'
 
 /**
  * Something set aside (`crates/contracts/terms`, Spec 17 §2): an account for itself, which takes all of it in when it begins and lets it go only as its first
- * words say. A purse, a hold, a deposit, an offer, an order, a loan against a pledge: they differ only in those words. Its id is known beforehand, so it can be
+ * words say. A hold, a deposit, an offer, an order, a loan against a pledge: they differ only in those words. Its id is known beforehand, so it can be
  * named before it holds anything.
  */
 const { amount, choice, flag, id, list, nullable, oneOf, record, u64 } = codec
@@ -58,7 +58,10 @@ export type Kept = Of<typeof Kept>
 export const TERMS_KEY = utf8('terms')
 
 const open = { takers: null, to: null, price: null, period: null, fromMs: 0n, until: null, bound: false } as const
-/** The terms with what isn't said left open: anybody's, to anybody, for nothing, at once, for good. */
+/**
+ * The terms with what isn't said left open: anybody's, to anybody, for nothing, at once, for good. With one of `takers`, they may spend it until its owner takes
+ * it back. That puts the money away for them; an allowance that leaves it where it is, is a right in an `account` (`account.ts`).
+ */
 export const said = (t: Pick<Terms, 'owner' | 'of' | 'amount'> & Partial<Terms>): Terms => ({ ...open, reference: null, ...t })
 export const form = (f: Partial<Form>): Form => ({ ...open, payer: false, ...f })
 
@@ -69,12 +72,6 @@ export const untilMs = (ms: bigint): Until => ({ kind: 'at', ms })
 
 interface Laid { readonly owner: Uint8Array; readonly sum: Sum; readonly reference?: Uint8Array | null }
 const laid = ({ owner, sum, reference = null }: Laid, rest: Partial<Terms>): Terms => said({ owner, of: sum.resourceId, amount: sum.amount, reference, ...rest })
-/**
- * `to` may spend it until its owner takes it back, with `period` no more than so much in each stretch of that length, counted from 1970. With `only`, to them alone.
- * The money is put away for that. An allowance that leaves it where it is, is a right in an `account` (`account.ts`).
- */
-export const purse = (t: Laid & { readonly to: Uint8Array; readonly until?: Until; readonly only?: Uint8Array; readonly period?: Period; readonly fromMs?: bigint }): Terms =>
-  laid(t, { takers: [t.to], until: t.until ?? null, to: t.only ?? null, period: t.period ?? null, fromMs: t.fromMs ?? 0n })
 /** Only `to` can have it, all or part, and it is its owner's again when the time is up. */
 export const hold = (t: Laid & { readonly to: Uint8Array; readonly until: Until }): Terms => laid(t, { takers: [t.to], to: t.to, until: t.until, bound: true })
 /**

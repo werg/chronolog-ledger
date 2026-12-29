@@ -167,8 +167,8 @@ describe('caps on what a contract gives, one offer in several accounts and purse
     const usd = coin(alice, 'usd')
     const s = new Scenario('purses by the period', { assets: [usd], accounts: [has(alice, usd, 200n)] })
     s.now = 50_000n
-    const sum = { resourceId: usd.resourceId, amount: 100n }, MINUTE = 60_000n
-    const purse = (period: terms.Period) => terms.purse({ owner: A, to: B, sum, period, fromMs: 2n * MINUTE, until: terms.forDays(30) })
+    const MINUTE = 60_000n
+    const purse = (period: terms.Period) => terms.said({ owner: A, of: usd.resourceId, amount: 100n, takers: [B], period, fromMs: 2n * MINUTE, until: terms.forDays(30) })
 
     // 1. A period that lets nothing through is none
     const unfit = (name: string, period: terms.Period) => s.run(name, terms.setAside(terms.aside(program('terms').id, purse(period), sha256(utf8(name))), A), 'no:2@4')

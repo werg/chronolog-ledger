@@ -590,7 +590,7 @@ Each step lands whole, in Rust, Lean, the kit, the runtime, the page and the spe
 | **5, built** | **Rights with `buys` and `holds`, programs as holders; people's accounts are `account`** in the wallet, the page, the proved apps and the review | the kit's two ways to give an allowance | a script as a holder, in a test, that says no and can't say more; an allowance from an empty account; an agent that reserves |
 | **7** | **Namlu** | see below | its two payment tests pass, and all others |
 
-*Step 5 as built:* the two allowances that went are the apps', the filled account that a device paid from and money set aside for somebody to take. `terms.purse` stays the word for money that is put away for somebody. The people of a shared account are still named by their keys, and only money goes through their own accounts. The pool takes shares in as it takes anything, wanting them back at their supply, so that somebody's account can leave it.
+*Step 5 as built:* the two allowances that went are the apps', the filled account that a device paid from and money set aside for somebody to take. Money put away for somebody is `terms.said` with them as its taker; the word `purse` for that is gone, since it said nothing more. The people of a shared account are still named by their keys, and only money goes through their own accounts. The pool takes shares in as it takes anything, wanting them back at their supply, so that somebody's account can leave it.
 
 C10 and C11 are Chronolog's and can come at any time. If step 3 misses its bar, the design changes before step 4 and not after.
 

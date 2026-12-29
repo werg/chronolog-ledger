@@ -88,11 +88,11 @@ describe('a transaction in the approval window', () => {
     const aside = (t: terms.Terms, who = me) => shown(terms.setAside(terms.aside(under.id, t), who), { who }).all.filter(x => x.startsWith('You set aside'))
     expect(shown(up, { who: bob }).all.find(x => x.startsWith('You set aside'))).toMatch(/^You set aside: one unit of “art” \[\d\] in the account [0-9a-f]{64}: anybody may take it, for at least 60 “usd” \[\d\] for all of it, for 1 day$/u)
     const said = (amount: string, what: string) => [expect.stringMatching(new RegExp(`^You set aside: ${amount} “usd” \\[1\\] in the account [0-9a-f]{64}: ${toHex(bob)} may take it, ${what}$`, 'u'))]
-    expect(aside(terms.purse({ owner: me, sum: $(100n), to: bob, only: bob, until: terms.forDays(3) }))).toEqual(said('1', `only to ${toHex(bob)}, for 3 days`))
-    expect(aside(terms.purse({ owner: me, sum: $(1000n), to: bob, until: terms.forDays(30), period: { ms: 86_400_000n, amount: 50n }, fromMs: 1_800_000_000_000n })))
+    expect(aside(terms.said({ owner: me, of: usd.resourceId, amount: 100n, takers: [bob], to: bob, until: terms.forDays(3) }))).toEqual(said('1', `only to ${toHex(bob)}, for 3 days`))
+    expect(aside(terms.said({ owner: me, of: usd.resourceId, amount: 1000n, takers: [bob], until: terms.forDays(30), period: { ms: 86_400_000n, amount: 50n }, fromMs: 1_800_000_000_000n })))
       .toEqual(said('10', 'no more than 0\\.5 “usd” \\[1\\] every day, from 2027-01-15 08:00:00 UTC, for 30 days'))
     // In four accounts that can be taken apart from each other, each is said
-    const lanes = [1, 2, 3, 4].map(() => terms.setAside(terms.aside(under.id, terms.purse({ owner: me, sum: $(250n), to: bob, until: terms.forDays(30) })), me))
+    const lanes = [1, 2, 3, 4].map(() => terms.setAside(terms.aside(under.id, terms.said({ owner: me, of: usd.resourceId, amount: 250n, takers: [bob], until: terms.forDays(30) })), me))
     const four = shown({ asks: lanes.flatMap(p => p.asks!), gives: lanes.flatMap(p => p.gives!) }).all
     expect(four).toContain('You give: 10 “usd” [1]')
     expect(four.filter(x => x.startsWith('You set aside'))).toEqual(Array(4).fill(said('2\\.5', 'for 30 days')[0]))

@@ -78,7 +78,7 @@ describe('the ledger a page ships', () => {
     await expect(a!.ledger.approve(shown)).rejects.toMatchObject({ code: 'LEDGER_PROPOSAL_UNKNOWN' })
     const paid = await a!.ledger.send(pay, () => true)
     expect(paid).toMatchObject({ outcome: 'accepted' })
-    const purse = page.terms.aside(termsProgram!, page.terms.purse({ owner: owner.principalId, to: member.principalId, sum: { resourceId: points.resourceId, amount: 5n }, until: page.terms.forDays(3) }))
+    const purse = page.terms.aside(termsProgram!, page.terms.said({ owner: owner.principalId, of: points.resourceId, amount: 5n, takers: [member.principalId], until: page.terms.forDays(3) }))
     await a!.ledger.send(page.terms.setAside(purse, owner.principalId), () => true)
     await sync()
     expect([await b!.ledger.balances(owner.principalId), await b!.ledger.balances(member.principalId)]).toEqual([new Map([[id, 65n]]), new Map([[id, 30n]])])
@@ -191,7 +191,7 @@ describe('the ledger a page ships', () => {
     expect([(await a!.ledger.send(draw(20n), yes))!.outcome, (await a!.ledger.send(draw(1n), yes))!.outcome, await has(mallory)]).toEqual(['accepted', 'no:5', 520n])
 
     // What was set aside for them is taken with the passkey, and the window says from the bytes what comes to them
-    const purse = page.terms.aside(termsProgram!, page.terms.purse({ owner: device.principalId, to: who, sum: { ...asset, amount: 10n }, until: page.terms.forDays(3) }))
+    const purse = page.terms.aside(termsProgram!, page.terms.said({ owner: device.principalId, of: asset.resourceId, amount: 10n, takers: [who], until: page.terms.forDays(3) }))
     await a!.ledger.send(page.terms.setAside(purse, device.principalId), yes)
     const [lot] = await a!.ledger.lots(who), take = page.terms.takeAside(lot!.aside, 10n, { taker: who, by: { signers: [who] } })
     expect(await a!.ledger.approveIn(open(), (await a!.ledger.propose(take)).id, who, { names })).toMatchObject({ outcome: 'accepted' })

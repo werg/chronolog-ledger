@@ -55,7 +55,7 @@ it('counts nothing as paid that whoever ordered could have back, or that somebod
   order(orderJob(desk, is, { from: A, what, name: name(1) }))
   const made = { owner: A, sum: $(10n), reference: name(1) }, later = terms.forDays(2)
   for (const t of [
-    terms.purse({ ...made, to: K, until: later }),
+    terms.said({ owner: A, of: $(0n).resourceId, amount: 10n, reference: name(1), takers: [K], until: later }),
     terms.hold({ ...made, to: C, until: later }),
     terms.hold({ ...made, to: K, until: later, reference: name(2) })
   ]) order(terms.setAside(terms.aside(under.id, t), A))

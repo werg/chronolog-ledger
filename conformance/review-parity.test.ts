@@ -40,9 +40,10 @@ function world(seed: number) {
       else if (r.chance(0.1)) gives.push({ from: { owner: alice, resourceId: assets[0]!.resourceId }, amount: 2n, to: { supply: assets[0]!.resourceId } })
       else if (r.chance(0.45)) {
         const owner = r.chance(0.5) ? idOf(party) : r.pick(everybody), until = terms.forDays(1 + r.below(9))
-        const said = r.chance(0.5)
-          ? terms.purse({ owner, sum: sum(), to: r.pick(everybody.filter(x => !equalBytes(x, owner))), until })
-          : terms.sale({ owner, sum: sum(), price: sum(), until })
+        const one = r.chance(0.5), what = sum()
+        const said = one
+          ? terms.said({ owner, of: what.resourceId, amount: what.amount, takers: [r.pick(everybody.filter(x => !equalBytes(x, owner)))], until })
+          : terms.sale({ owner, sum: what, price: sum(), until })
         add(terms.setAside(terms.aside(under.id, said, sha256(new Uint8Array([seed, i, n]))), party))
       } else add(pay({ from: party, to: r.pick(everybody), ...sum() }))
     }

@@ -47,7 +47,7 @@ describe('review before signing', () => {
     const { $, review } = world(), theirs = new Uint8Array(32).fill(5), kinds = (plan: IntentPlan) => review(plan, [a, theirs]).concerns.map(x => x.kind)
     // Something anybody may have for nothing
     const aside = (t: terms.Terms) => terms.setAside(terms.aside(under.id, t), a)
-    expect([kinds(aside(terms.purse({ owner: a, sum: $(5n), to: b, until: terms.forDays(1) }))), kinds(aside(terms.said({ owner: a, of: $(0n).resourceId, amount: 5n, until: terms.forDays(1) })))]).toEqual([[], ['for-anybody']])
+    expect([kinds(aside(terms.said({ owner: a, of: $(0n).resourceId, amount: 5n, takers: [b], until: terms.forDays(1) }))), kinds(aside(terms.said({ owner: a, of: $(0n).resourceId, amount: 5n, until: terms.forDays(1) })))]).toEqual([[], ['for-anybody']])
     const giving = (more: object) => decide({ at: theirs, program: account.id }, { signers: [a] }, { rights: [right(new Uint8Array(32), $(0n).resourceId, b, more)] })
     expect([{}, { total: 5n }, { period: { ms: 9n, amount: 5n } }].map(more => kinds(giving(more)))).toEqual([['unlimited-right'], [], []])
     // The same for a right that an account begins with, which they take for theirs
