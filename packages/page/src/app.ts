@@ -116,10 +116,10 @@ const workOf = (ledger: LedgerSession) => {
 
 /** The account of the person whose principal that is (Spec 28 §13.8). */
 const accountOf = (program: Uint8Array, key: Uint8Array): Uint8Array => personOf(program, key).at
-/** What a proved app is told of the accounts, and of that of whoever looks (`Person.Own`). */
+/** What a proved app is told of the accounts, and of that of whoever looks (`Person.Own`). Uses an O(1) point query on `RULES_KEY` instead of scanning `LedgerTables`. */
 const ownAccount = async (ledger: LedgerSession, work: (program: Uint8Array) => Promise<number>, program: Uint8Array, me: Uint8Array) => ledger.binding === null
   ? { program: toHex(program), work: 0, begun: false }
-  : { program: toHex(program), work: await work(program), begun: (await ledger.stateOf(accountOf(program, me))).has(toHex(RULES_KEY)) }
+  : { program: toHex(program), work: await work(program), begun: (await ledger.state(accountOf(program, me), RULES_KEY)) !== null }
 /** Names for the approval window: of people's keys and of their accounts. */
 const named = (people: readonly { readonly key: Uint8Array; readonly name: string }[] = [], program?: Uint8Array) =>
   Object.fromEntries(people.flatMap(p => [[toHex(p.key), p.name], ...program ? [[toHex(accountOf(program, p.key)), p.name]] : []]))
@@ -133,8 +133,9 @@ const ledgerTransport = (
   later: (id: string, why: string | null) => Promise<void>,
   passkey: Passkey | undefined,
   namesFor: (app: LogApplicationSession) => Promise<Readonly<Record<string, string>>>,
+  shared?: LedgerSession,
 ) => {
-  const { app, identity } = context, ledger = ledgerOf(context), payer = () => (passkey ? passkey.key : identity.publicKey), sent = new Map<string, Sent>()
+  const { app, identity } = context, ledger = shared ?? ledgerOf(context), payer = () => (passkey ? passkey.key : identity.publicKey), sent = new Map<string, Sent>()
   const became = async ({ once, at, name, factId }: Sent): Promise<string | null | undefined> => {
     if (factId === null) {
       const [{ mark }] = await ledger.read({ kind: 'mark', mark: { kind: 'once', onceId: once }, topic: topic('account', at) })
@@ -220,13 +221,13 @@ const ledgerTransport = (
 }
 
 /** For an app over `Pay.rules`: `export default provedApp(released(…), ofLedger(…))` is a whole `worker-extensions.mjs`. `about`: null as long as there is no money here. */
-export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey, { early = false }: { /** The app can be seen before anybody has begun the ledger. Nobody has anything then. */ readonly early?: boolean } = {}): MakeWorld<WorkerContext> => (context, later) => {
+const ofLedgerWith = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey, { early = false, shared }: { /** The app can be seen before anybody has begun the ledger. Nobody has anything then. */ readonly early?: boolean; readonly shared?: LedgerSession } = {}): MakeWorld<WorkerContext> => (context, later) => {
   let checked: string | null = null
   const { app } = context
   const { ledger, payer, base, news, work } = ledgerTransport(context, later, passkey, async a => {
     const of = await about(a)
     return { ...named(of?.people, of?.accountProgram), ...of?.names, ...of && { [toHex(of.currency.asset)]: of.currency.name } }
-  })
+  }, shared)
   return {
     ...base,
     async known() {
@@ -251,6 +252,7 @@ export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | 
     },
   }
 }
+export const ofLedger = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey, options: { /** The app can be seen before anybody has begun the ledger. Nobody has anything then. */ readonly early?: boolean } = {}): MakeWorld<WorkerContext> => ofLedgerWith(about, passkey, options)
 
 /** The day until which something lasts, as the apps write it. */
 const dayOf = (ms: bigint | null | undefined): string => {
@@ -268,7 +270,7 @@ const rightsIn = (state: ReadonlyMap<string, Uint8Array>): { readonly id: string
 /** For an app over `Account.rules`: the same, with what others may have of theirs that they can end whenever they like. */
 export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => async (context, later) => {
   let of: AccountAbout | null = null, checked: string | null = null, set: LedgerSession | null = null
-  const ledger = ledgerOf(context), work = workOf(ledger), world = await ofLedger(async app => (of = await about(app)), passkey)(context, later)
+  const ledger = ledgerOf(context), work = workOf(ledger), world = await ofLedgerWith(async app => (of = await about(app)), passkey, { shared: ledger })(context, later)
   return { ...world, async known() {
     const is = await world.known(), { quoteCurrency: quote, currency, everyday, termsProgram } = of ?? {}
     if (!is || !quote || !currency || everyday === undefined || !termsProgram) return null
@@ -330,7 +332,7 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
       const fin = (i: number) => nat(final.kind === 'final' ? final.answers[i]! : 0n)
       const meName = of.people.find(p => equalBytes(p.key, me))?.name ?? 'You'
       // What I have coming: whatever is through, or else what is through next
-      const out = toHex(utf8('out')), today = BigInt(Math.floor(Date.now() / 86_400_000))
+      const out = toHex(utf8('out')), today = BigInt(Math.floor(app.session.nowMs() / DAY_MS))
       const mine = book.limit ? [...await ledger.stateOf(of.poolId)].filter(([key]) => key.startsWith(out)).map(([key, row]) => ({ ticket: key.slice(out.length), waits: PoolTicket.decode(row) }))
         .filter(x => equalBytes(x.waits.payee, account)).map(x => ({ ...x, ready: isReady(book, x.waits, today) })).sort((a, b) => Number(b.ready) - Number(a.ready) || Number(a.waits.day - b.waits.day)) : []
       const first = mine[0]
@@ -452,7 +454,7 @@ const RIGHT_WORDS: Readonly<Record<string, string>> = {
 export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | null>, passkey?: Passkey, options: { readonly early?: boolean } = {}): MakeWorld<WorkerContext> => async (context, later) => {
   const { app, identity } = context, device = principalId(identity.publicKey), ledger = ledgerOf(context)
   const say = (why: string | null) => (why === null ? null : Object.entries(RIGHT_WORDS).find(([code]) => why.endsWith(code))?.[1] ?? why)
-  const world = await ofLedger(async a => { const of = await about(a); return of && { ...of, names: { ...of.names, [toHex(device)]: 'The device you are at' } } }, passkey, options)(context, async (id, why) => { await later(id, say(why)) })
+  const world = await ofLedgerWith(async a => { const of = await about(a); return of && { ...of, names: { ...of.names, [toHex(device)]: 'The device you are at' } } }, passkey, { ...options, shared: ledger })(context, async (id, why) => { await later(id, say(why)) })
   return { ...world,
     async known() {
       const is = await world.known()

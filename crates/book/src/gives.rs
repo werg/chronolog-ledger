@@ -84,6 +84,27 @@ pub fn check_shapes(d: &Deal) -> Rule<()> {
     require(ok, "deal:malformed")
 }
 
+/// Stage 3 (`admit`): check that every supply source and every signer burn names a known asset of the right kind,
+/// without reading account balances (which can never refuse and are read once in `settle`).
+pub fn check_sources(definitions: &Definitions, d: &Deal) -> Rule<()> {
+    for source in &d.from {
+        if let Some(of) = source.supply() {
+            supply::check(definitions, &of)?;
+        }
+    }
+    for g in &d.gives {
+        if let Some(gone) = g.to.supply() {
+            supply::check(definitions, &gone)?;
+            let what = match d.from.get(g.from as usize).or_refuse("deal:malformed")? {
+                Source::Account { resource_id, .. } => *resource_id,
+                Source::Supply { resource_id, unit } => Supply { resource_id: *resource_id, unit: *unit }.what(),
+            };
+            require(what == gone.what(), "supply:wrong_asset")?;
+        }
+    }
+    Ok(())
+}
+
 /// What lies where the deal gives from, with what the signers destroy checked against it.
 pub fn load(state: &State, definitions: &Definitions, d: &Deal) -> Rule<Vec<Held>> {
     let of = |source: &Source| match source {

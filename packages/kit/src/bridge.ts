@@ -122,7 +122,7 @@ export const answerFor = (it: Contract, v: VaultBook, claims: Claims, by: Speaki
 /** Pay into it, for `to` over there. `name`: 32 random bytes not used before (`randomBridgeName`). Should it never arrive, `back` has it again, by default whoever paid. */
 export function deposit(it: Contract, v: VaultBook, d: { readonly name?: Uint8Array; readonly from: Party; readonly to: Uint8Array; readonly amount: bigint; readonly back?: Uint8Array }): IntentPlan {
   const name = d.name ?? randomBridgeName()
-  const ask = vaultAsk(it, v, { kind: 'deposit', name, payee: d.to, amount: d.amount, refund: d.back ?? accountOf(d.from) }, { from: [{ owner: it.at, resourceId: v.asset }] })
+  const ask = vaultAsk(it, v, { kind: 'deposit', name, payee: d.to, amount: d.amount, refund: d.back ?? accountOf(d.from) })
   return { asks: [ask], gives: [{ from: { owner: d.from, resourceId: v.asset }, amount: d.amount, to: it.at }] }
 }
 /** Pay what somebody left with over there (`exitRowPath`), to whom it names. */

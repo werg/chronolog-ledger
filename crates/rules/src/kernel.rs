@@ -44,24 +44,34 @@ pub fn open_entry(payload_bytes: &[u8]) -> Option<OpenEntry> {
 }
 
 /// Phase 1 (`admit`): check `Own`, that the book is told of the same one, `Own.rules`, home checkability,
+/// and hand `RulesToBook` down to `book`, along with the optional raw `Own` bytes to pass as `note` to `settle`. Writes NOTHING.
+pub fn admit_with_note(
+    ctx: &RulesContext<'_>,
+    payload_bytes: &[u8],
+    shown: &[ShownPart],
+) -> Result<(RulesToBook, Option<alloc::rc::Rc<[u8]>>), Refusal> {
+    match admit_inner(ctx, payload_bytes, shown) {
+        Ok(out) => Ok(out),
+        Err(Stop::Refused(code)) => Err(Refusal { code, stage: 1 }),
+        Err(Stop::Fault(_)) => Err(Refusal { code: "intent:malformed_inputs".into(), stage: 1 }),
+    }
+}
+
+/// Phase 1 (`admit`): check `Own`, that the book is told of the same one, `Own.rules`, home checkability,
 /// and hand `RulesToBook` down to `book`. Writes NOTHING.
 pub fn admit(
     ctx: &RulesContext<'_>,
     payload_bytes: &[u8],
     shown: &[ShownPart],
 ) -> Result<RulesToBook, Refusal> {
-    match admit_inner(ctx, payload_bytes, shown) {
-        Ok(to_book) => Ok(to_book),
-        Err(Stop::Refused(code)) => Err(Refusal { code, stage: 1 }),
-        Err(Stop::Fault(_)) => Err(Refusal { code: "intent:malformed_inputs".into(), stage: 1 }),
-    }
+    admit_with_note(ctx, payload_bytes, shown).map(|(to_book, _)| to_book)
 }
 
 fn admit_inner(
     ctx: &RulesContext<'_>,
     payload_bytes: &[u8],
     shown: &[ShownPart],
-) -> Rule<RulesToBook> {
+) -> Rule<(RulesToBook, Option<alloc::rc::Rc<[u8]>>)> {
     let entry = open_entry(payload_bytes).or_refuse("codec:invalid_cbor")?;
     // Bind `BookInput` to `Own` (Spec 03 §2.2: "that the book's part belongs to it")
     require(entry.book_input.told() == entry.own_hash, "intent:malformed_inputs")?;
@@ -84,11 +94,38 @@ fn admit_inner(
     freezing::check_shapes(&entry.own, &entry.book_input)?;
 
     let check_freezes = entry.own.freezes.iter().map(freezing::Freeze::check_req).collect();
-    Ok(RulesToBook {
-        changes: Vec::new(),
-        signatures: entry.payload.signatures,
-        check_freezes,
-    })
+    Ok((
+        RulesToBook {
+            changes: Vec::new(),
+            signatures: entry.payload.signatures,
+            check_freezes,
+        },
+        entry.payload.own,
+    ))
+}
+
+/// Phase 2 (`settle`) using the `Own` bytes forwarded via `admitted.note`, avoiding re-decoding `Payload`/`BookInput`/signatures.
+/// Returns the `frozen/<id>` updates and whether `own.book` announced the next money book.
+pub fn settle_note(
+    state: &impl FrozenState,
+    own_bytes: Option<&[u8]>,
+    book_up: &[u8],
+    at_ms: u64,
+) -> Result<(Vec<(Id, Option<Frozen>)>, bool), Refusal> {
+    let run = || -> Rule<(Vec<(Id, Option<Frozen>)>, bool)> {
+        let own: Own = match own_bytes {
+            None => Own::default(),
+            Some(bytes) => decode(bytes).or_refuse("codec:invalid_cbor")?,
+        };
+        let up: BookToRules = decode(book_up).or_refuse("intent:malformed_inputs")?;
+        let updates = freezing::settle(state, &own, &up, at_ms)?;
+        Ok((updates, own.book))
+    };
+    match run() {
+        Ok(out) => Ok(out),
+        Err(Stop::Refused(code)) => Err(Refusal { code, stage: 5 }),
+        Err(Stop::Fault(_)) => Err(Refusal { code: "intent:malformed_inputs".into(), stage: 5 }),
+    }
 }
 
 /// Phase 2 (`settle`): check `BookToRules.left` against `frozen/<id>`, check `BookToRules.freezes` verdicts,

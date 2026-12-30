@@ -166,6 +166,7 @@ impl Ledger {
         let mut asks: Vec<_> = input.deal.asks.iter().map(|ask| (ask.at, ask)).collect();
         // The runner asks in the order of the topics' names, so where several say no, the no of the first of those is heard
         asks.sort_by_key(|(at, _)| *at);
+        let admitted_tx_id = admitted.tx_id;
         let all = admitted.all.unwrap_or_default();
         let each: BTreeMap<String, Vec<u8>> = admitted.each.into_iter().collect();
         let absent = asks.iter().find_map(|(me, ask)| {
@@ -201,7 +202,7 @@ impl Ledger {
             }
         }
 
-        let settled = match deal::settle(state, input, &call, &below).ok()? {
+        let settled = match deal::settle_with_tx_id(state, input, &call, &below, Some(admitted_tx_id)).ok()? {
             Ok(settled) => settled,
             Err(r) => return refused(ran, &r.code, r.stage),
         };
@@ -282,7 +283,7 @@ fn uses_of(OpenEntry { own, book_input: input, payload, .. }: &OpenEntry, config
     // Each layer comes after all that the one above it uses, as Chronolog's runner has it
     let mut uses: BTreeMap<String, (String, u64)> = freezing::topic_uses(own, input).into_iter().map(|(id, how)| (freezing::topic_name(&id), (how.into(), 0))).collect();
     // A deal that the book can't take asks nobody
-    if let Some((_, of_book, _)) = deal::check_bounds(input, payload.book.input.len(), config).filter(|_| book::ask::asks_once(&input.deal)) {
+    if let Some((of_book, _)) = deal::check_bounds(input, payload.book.input.len(), config).filter(|_| book::ask::asks_once(&input.deal)) {
         uses.extend(of_book.told().map(|t| (format!("book/{}", t.name), (t.how.to_string(), 1 + t.turn))));
         let after = 2 + of_book.told().map(|t| t.turn).max().unwrap_or(0);
         uses.extend(input.deal.asks.iter().map(|ask| (format!("book/{}", Topic::State(ask.at).name()), ("write".into(), after))));

@@ -257,6 +257,60 @@ it('lets a person back in, and shuts nobody out at once', () => {
   expect(AccountRules.decode(l.state.said(joint.at, RULES_KEY)!)).toEqual(mine(B))
 })
 
+it('never lets recovery helpers speak for the account to other contracts, offers, or issuers', () => {
+  const mine = rules(group(1, A), { waitMs: 3n * DAY, helpers: group(1, C) })
+  const { l, usd, dollars, joint } = shared(mine)
+  // Another treasury where `joint` is the sole member, and an offer owned by `joint`
+  const [firmId] = l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, joint.at))), ...dollars(200n) }))
+  const firm = { at: firmId!, program: account.id }
+  const offer = terms.aside(under.id, terms.sale({ owner: joint.at, sum: dollars(100n), price: dollars(100n), until: terms.forDays(5) }))
+  l.apply(terms.setAside(offer, acting(joint, { signers: [A] })))
+  // Helper C tries to attach `stop` (a no-op helpers are allowed to call) to impersonate `joint` via `relies`
+  const stopByHelper = stop(joint, { signers: [C] }).asks![0]!
+  expect(l.outcome(pay({ from: acting(firm, { accounts: [stopByHelper] }), to: C, ...dollars(50n) }))).toBe('word:not_agreed')
+  expect(l.outcome(terms.takeAside(offer, 100n, { taker: joint.at, to: C, by: { accounts: [stopByHelper] } }))).toBe('word:not_agreed')
+  // Helper C also cannot define an asset as `joint` or consume `joint`'s `once`
+  const forged = l.asset(joint.at, 'forged').definition
+  expect(l.outcome({ ...stop(joint, { signers: [C] }), definitions: [forged] })).toBe('resource:issuer_unsigned')
+  expect(l.outcome({ ...stop(joint, { signers: [C] }), once: { id: onceId(null, name('stolen').slice(4)), at: joint.at } })).toBe('once:not_by_its_account')
+  // While Alice (`own`) CAN still act through `joint` as a member of `firm`
+  l.apply(pay({ from: acting(firm, { accounts: [acting(joint, { signers: [A] })] }), to: D, ...dollars(50n) }))
+  expect(l.balance(dan, usd)).toBe(50n)
+})
+
+it('does not poison an owner transaction with spurious relies when a helper or co-member account is asked earlier without agreeing', () => {
+  const s = start(), silent = fresh()
+  s.l.apply({ asks: [silent] })
+  // `silent` (an obedient account that returns `Agrees::No`) is both a co-member in a 1-of-2 `own` group and a `helper`
+  const [guardedId] = s.l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, A, silent.at), { waitMs: 3n * DAY, helpers: group(1, silent.at) })), ...s.dollars(200n) }))
+  const guarded = { at: guardedId!, program: account.id }
+  // `silent` is asked before `guarded` and returns `Agrees::No`, yet Alice signs directly for `guarded`: must succeed!
+  s.l.apply({
+    ...pay({ from: acting(guarded, { signers: [A] }), to: D, ...s.dollars(25n) }),
+    asks: [tell(silent.at, {}), acting(guarded, { signers: [A] })],
+  })
+  expect(s.l.balance(dan, s.usd)).toBe(25n)
+  // `say` by Alice when `silent` is asked earlier without agreeing also succeeds
+  const w = name('open-word'), plan = openPlan(w, s.l.draw({ ...pay({ from: acting(guarded, {}, { word: w }), to: D, ...s.dollars(10n) }), once: { id: onceId(100, name('p').slice(4)) } }))
+  s.l.apply({ asks: [tell(silent.at, {}), ...say(guarded, { signers: [A] }, plan).asks!] })
+  expect(s.l.state.said(guarded.at, wordKey(w))).not.toBeNull()
+})
+
+it('deduplicates merged reads and rejects cyclic `after` dependencies when drawing a plan', () => {
+  const { l, usd, joint } = shared(rules(group(1, A)))
+  const readKey = { at: name('other'), key: utf8('k') }
+  const a1 = { ...acting(joint, { signers: [A] }), reads: [readKey] }
+  const a2 = { ...acting(joint, { signers: [A] }), reads: [readKey] }
+  const drawn = l.draw({ asks: [a1, a2], gives: [{ from: { owner: a1, resourceId: usd.resourceId }, amount: 1n, to: D }] })
+  expect(drawn.deal.asks).toHaveLength(1)
+  expect(drawn.deal.asks[0]!.reads).toHaveLength(1)
+  // Cyclic `after` throws clearly instead of silently mis-ordering asks
+  const x: { at: Uint8Array; program: Uint8Array; input: null; after?: unknown[] } = { at: name('x'), program: account.id, input: null }
+  const y = { at: name('y'), program: account.id, input: null, after: [x] }
+  x.after = [y]
+  expect(() => l.draw({ asks: [x as never], signers: [A] })).toThrow('cyclic after dependency')
+})
+
 it('keeps a deal between two and an arbiter', () => {
   const { l, usd, dollars } = start(), R = ESCROW_RIGHTS, [id] = l.apply(escrow(account.id, A, { buyer: A, seller: B, arbiter: C, ...dollars(100n), deadlineMs: 9n * DAY })), joint = { at: id!, program: account.id }
   const go = (who: Uint8Array, by: Uint8Array, to: Uint8Array) => pay({ from: byRight(joint, { signers: [who] }, usd.resourceId, by), to, ...dollars(100n) })

@@ -58,7 +58,8 @@ pub struct Refusal {
     pub stage: u8,
 }
 
-/// Output of `book` Phase 1 (`admit`): messages for contracts below (`all`, `each` sorted by topic UTF-8 bytes).
+/// Output of `book` Phase 1 (`admit`): messages for contracts below (`all`, `each` sorted by topic UTF-8 bytes),
+/// plus `tx_id` forwarded via `note` so `settle` skips redundant Deal CBOR re-encoding and SHA-256.
 pub struct AdmittedBook {
     pub tx_id: Id,
     pub all: Option<Vec<u8>>,
@@ -94,26 +95,26 @@ impl<'a> BookCall<'a> {
 const MAX_LOOKED_AT: usize = 64;
 
 /// Check that a `Deal` + `BookInput` meets static bounds before `admit`.
-pub fn check_bounds(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<(Id, Uses, u64)> {
+/// Does not hash `Deal` (`tx_id`) so `bound` avoids redundant CBOR re-encoding and SHA-256.
+pub fn check_bounds(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<(Uses, u64)> {
     let deal = &input.deal;
     if !signed::fits(deal) || deal.asks.len() != input.needs.len() {
         return None;
     }
-    let tx_id = deal.tx_id(&input.told());
     let uses = Uses::of_input(input);
     let (topics, total) = (uses.count(), work::total_book_fuel(input, input_bytes));
     let fits = topics <= MAX_NAMED && work::looked_at(input).len() <= MAX_LOOKED_AT && total <= config.max_fuel && work::can_be_told(deal, input_bytes) && (!config.checkable || work::can_be_shown(topics, total, input_bytes));
-    fits.then_some((tx_id, uses, total))
+    fits.then_some((uses, total))
 }
 /// What this book itself needs besides fuel: its topics, and whose keys. None: it takes no such deal.
-pub fn needs(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<(Id, NeedsBelow)> {
-    let (tx_id, uses, _) = check_bounds(input, input_bytes, config).filter(|_| crate::ask::asks_once(&input.deal))?;
+pub fn needs(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<NeedsBelow> {
+    let (uses, _) = check_bounds(input, input_bytes, config).filter(|_| crate::ask::asks_once(&input.deal))?;
     let signers: BTreeSet<Id> = input.deal.signers.iter().chain(input.statements.iter().flat_map(|s| &s.core.signers)).copied().collect();
-    Some((tx_id, NeedsBelow { uses: uses.told().collect(), signers: signers.into_iter().collect() }))
+    Some(NeedsBelow { uses: uses.told().collect(), signers: signers.into_iter().collect() })
 }
 /// The same with all that the contracts it asks need, summed up as Chronolog's runner does it. The rules that name this book know it by this, so that an entry doesn't have to say it.
 pub fn needs_in_all(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<NeedsBelow> {
-    let (_, NeedsBelow { mut uses, mut signers }) = needs(input, input_bytes, config)?;
+    let NeedsBelow { mut uses, mut signers } = needs(input, input_bytes, config)?;
     // What is asked comes after all that the book uses itself
     let after = 1 + uses.iter().map(|u| u.turn).max().unwrap_or(0);
     for (ask, below) in input.deal.asks.iter().zip(&input.needs) {
@@ -159,7 +160,7 @@ fn admit_inner(
     stage: &mut u8,
 ) -> Rule<AdmittedBook> {
     let deal = &input.deal;
-    let (tx_id, ..) = check_bounds(input, call.input_bytes, call.config).or_refuse("bounds:exceeded")?;
+    check_bounds(input, call.input_bytes, call.config).or_refuse("bounds:exceeded")?;
 
     signed::is_for(deal, &state)?;
     signed::in_time(deal, call.at_ms)?;
@@ -172,12 +173,13 @@ fn admit_inner(
     signed::is_new(deal, &state)?;
 
     *stage = 2;
+    let tx_id = deal.tx_id(&input.told());
     let statements = signed::authenticate(deal, &tx_id, &call.rules.signatures, call.said_by(), &input.statements, host)?;
 
     *stage = 3;
     let definitions = open_definitions(&state, deal)?;
-    let held = gives::load(&state, &definitions, deal)?;
-    check_givers(deal, &definitions, &held)?;
+    gives::check_sources(&definitions, deal)?;
+    check_givers(deal, &definitions)?;
 
     if deal.asks.is_empty() {
         return Ok(AdmittedBook { tx_id, all: None, each: Vec::new() });
@@ -234,8 +236,19 @@ pub fn settle(
     call: &BookCall<'_>,
     below: &[(String, Option<Vec<u8>>)],
 ) -> Result<Result<SettledBook, Refusal>, Fault> {
+    settle_with_tx_id(state, input, call, below, None)
+}
+
+/// Phase 2 (`settle`) reusing `tx_id` forwarded from `admit` via `note`.
+pub fn settle_with_tx_id(
+    state: State<'_>,
+    input: &BookInput,
+    call: &BookCall<'_>,
+    below: &[(String, Option<Vec<u8>>)],
+    admitted_tx_id: Option<Id>,
+) -> Result<Result<SettledBook, Refusal>, Fault> {
     let mut stage = 4u8;
-    match settle_inner(state, input, call, below, &mut stage) {
+    match settle_inner(state, input, call, below, admitted_tx_id, &mut stage) {
         Ok(settled) => Ok(Ok(settled)),
         Err(Stop::Refused(code)) => Ok(Err(Refusal { code, stage })),
         Err(Stop::Fault(fault)) => Err(fault),
@@ -247,26 +260,28 @@ fn settle_inner(
     input: &BookInput,
     call: &BookCall<'_>,
     below: &[(String, Option<Vec<u8>>)],
+    admitted_tx_id: Option<Id>,
     stage: &mut u8,
 ) -> Rule<SettledBook> {
     let deal = &input.deal;
-    let tx_id = deal.tx_id(&input.told());
-    let uses = Uses::of_input(input);
+    let tx_id = admitted_tx_id.unwrap_or_else(|| deal.tx_id(&input.told()));
     let definitions = Definitions::new(&deal.definitions, state);
     let held = gives::load(&state, &definitions, deal)?;
 
-    // Decode each program's `Word` from `below` (matched by topic name `state/<hex>`).
-    let by_topic: BTreeMap<&str, Option<&[u8]>> = below.iter().map(|(t, up)| (t.as_str(), up.as_deref())).collect();
-    let mut words = Vec::with_capacity(deal.asks.len());
-    for a in &deal.asks {
-        let me = a.at;
-        let topic = Topic::State(me).name();
-        let bytes = by_topic.get(topic.as_str()).and_then(|o| *o).or_refuse("ask:no_answer")?;
-        let word: Word = decode(bytes).or_refuse("ask:no_answer")?;
-        words.push(word);
-    }
-
-    let heard = ask::hear(deal, words, &held, &uses, &definitions)?;
+    let heard = if deal.asks.is_empty() {
+        ask::Heard::default()
+    } else {
+        let uses = Uses::of_input(input);
+        let by_topic: BTreeMap<&str, Option<&[u8]>> = below.iter().map(|(t, up)| (t.as_str(), up.as_deref())).collect();
+        let mut words = Vec::with_capacity(deal.asks.len());
+        for a in &deal.asks {
+            let topic = Topic::State(a.at).name();
+            let bytes = by_topic.get(topic.as_str()).and_then(|o| *o).or_refuse("ask:no_answer")?;
+            let word: Word = decode(bytes).or_refuse("ask:no_answer")?;
+            words.push(word);
+        }
+        ask::hear(deal, words, &held, &uses, &definitions)?
+    };
     // Signed, or an account that agrees to the whole deal
     let decides = |id: &Id| deal.signed_by(id) || heard.agrees.iter().any(|(who, a)| who == id && *a == Agrees::Deal {});
     require(decides(&deal.once.at), "once:not_by_its_account")?;
@@ -276,20 +291,38 @@ fn settle_inner(
     }
 
     *stage = 5;
-    let all_gives: Vec<Give> = deal.gives.iter().cloned().chain(heard.gives).collect();
-    let all_wants: Vec<Want> = deal.wants.iter().cloned().chain(heard.wants).collect();
-    let left = gives::strike(&held, &all_wants, &all_gives)?;
-    check_keeps(deal, &heard.keeps, &left, &held, &all_gives)?;
+    let combined_gives: Vec<Give>;
+    let all_gives: &[Give] = if heard.gives.is_empty() {
+        &deal.gives
+    } else {
+        combined_gives = deal.gives.iter().cloned().chain(heard.gives).collect();
+        &combined_gives
+    };
+    let combined_wants: Vec<Want>;
+    let all_wants: &[Want] = if heard.wants.is_empty() {
+        &deal.wants
+    } else {
+        combined_wants = deal.wants.iter().cloned().chain(heard.wants).collect();
+        &combined_wants
+    };
+    let left = gives::strike(&held, all_wants, all_gives)?;
+    if !heard.keeps.is_empty() {
+        check_keeps(deal, &heard.keeps, &left, &held, all_gives)?;
+    }
 
-    let supplies = supply::settle(&state, &definitions, &deal.from, &all_gives)?;
-    let accounts = accounts::touched(&state, &uses, &deal.from, &held, &all_gives)?;
+    let supplies = supply::settle(&state, &definitions, &deal.from, all_gives)?;
+    // Topic::Account(owner) is Write iff it is `once.at` or an account source in `deal.from` (otherwise Add).
+    let is_written = |owner: &Id| {
+        *owner == deal.once.at || deal.from.iter().any(|s| matches!(s, Source::Account { owner: o, .. } if o == owner))
+    };
+    let accounts = accounts::touched(&state, is_written, &deal.from, &held, all_gives)?;
     let balances = accounts.iter().map(Touched::left).collect::<Rule<Vec<_>>>()?;
 
-    let left = compute_left_holders(deal, &held, &all_gives);
+    let left = compute_left_holders(deal, &held, all_gives);
     let freezes = check_freezes(&definitions, &call.rules.check_freezes, &decides)?;
     let changes = validate_changes(input, &call.rules.changes)?;
 
-    let writes = build_writes(&state, deal, &tx_id, &definitions, &all_gives, &supplies, &accounts, &balances)?;
+    let writes = build_writes(&state, deal, &tx_id, &definitions, all_gives, &supplies, &accounts, &balances)?;
 
     Ok(SettledBook { tx_id, writes, up: BookToRules { left, freezes: freezes.into() }, changes })
 }
@@ -308,12 +341,15 @@ fn open_definitions<'a>(state: &State<'a>, deal: &'a Deal) -> Rule<Definitions<'
 }
 
 /// Each give of the signers' is out of an account that signs, or made by an issuer that does.
-fn check_givers(deal: &Deal, definitions: &Definitions, held: &[Held]) -> Rule<()> {
+fn check_givers(deal: &Deal, definitions: &Definitions) -> Rule<()> {
     for g in &deal.gives {
-        let (source, lot) = deal.from.get(g.from as usize).zip(held.get(g.from as usize)).or_refuse("deal:malformed")?;
-        match source.supply() {
-            Some(of) => definitions.may_mint(&of, &asset_principal(&of.resource_id), |id| deal.signed_by(id))?,
-            None => require(deal.signed_by(&lot.owner), "word:not_signed")?,
+        let source = deal.from.get(g.from as usize).or_refuse("deal:malformed")?;
+        match source {
+            Source::Supply { resource_id, unit } => {
+                let of = Supply { resource_id: *resource_id, unit: *unit };
+                definitions.may_mint(&of, &asset_principal(&of.resource_id), |id| deal.signed_by(id))?
+            }
+            Source::Account { owner, .. } => require(deal.signed_by(owner), "word:not_signed")?,
         }
     }
     Ok(())

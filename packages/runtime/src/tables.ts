@@ -44,11 +44,16 @@ export class LedgerTables<State> {
     stands(state: State, topic: string): boolean
   }) {}
 
-  /** The rows of `table` as of now with all of `labels`, in the order of their keys. Beside the program's own labels each has `id`, the last part of its key. */
-  find<T extends Table>(table: T, labels: Readonly<Record<string, Uint8Array | undefined>> = {}): Promise<Filed<T>[]> {
-    const found = this.turn.then(async () => { await this.follow(); return this.match(table, labels) })
+  /** Run one or more table queries against a single synchronized snapshot. */
+  read<R>(fn: (match: <T extends Table>(table: T, labels?: Readonly<Record<string, Uint8Array | undefined>>) => Filed<T>[]) => R): Promise<R> {
+    const found = this.turn.then(async () => { await this.follow(); return fn((table, labels = {}) => this.match(table, labels)) })
     this.turn = found.catch(() => {})
     return found
+  }
+
+  /** The rows of `table` as of now with all of `labels`, in the order of their keys. Beside the program's own labels each has `id`, the last part of its key. */
+  find<T extends Table>(table: T, labels: Readonly<Record<string, Uint8Array | undefined>> = {}): Promise<Filed<T>[]> {
+    return this.read(match => match(table, labels))
   }
 
   private match<T extends Table>(table: T, labels: Readonly<Record<string, Uint8Array | undefined>>): Filed<T>[] {
@@ -56,7 +61,7 @@ export class LedgerTables<State> {
     const [first, ...rest] = wanted.map(l => this.by.get(l) ?? new Set<string>()).sort((a, b) => a.size - b.size)
     return [...first!].filter(name => rest.every(s => s.has(name))).sort().map(name => {
       const { key, row } = this.rows.get(name)!
-      return { key, row: structuredClone(row) as Kept[T] }
+      return { key, row: cloneRow(row) as Kept[T] }
     })
   }
 
@@ -128,4 +133,5 @@ export class LedgerTables<State> {
     this.rows.delete(name)
   }
 }
+const cloneRow = (row: unknown): unknown => typeof row === 'bigint' ? row : row instanceof Uint8Array ? Uint8Array.from(row) : structuredClone(row)
 const labelled = (table: string, labels: BatchChanges['rows'][number]['labels']): string[] => [...labels].flatMap(([label, ids]) => ids.map(id => `${table}/${label}/${toHex(id)}`))

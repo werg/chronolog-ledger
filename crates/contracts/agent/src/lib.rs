@@ -119,16 +119,19 @@ impl AgentState {
 }
 
 fn verdict_given(q: &Question, mine: &Mine, said: &mut Word, verifier: &Id, subtask: u64, artifact_hash: &Id) -> bool {
-    if q.speaks(verifier, mine, said) {
+    if mine.signers.contains(verifier) {
         return true;
     }
     let kind = statement_type(VERDICT_STATEMENT);
-    q.statements.iter().any(|st| {
+    if q.statements.iter().any(|st| {
         st.core.type_id == kind
             && st.core.signers.contains(verifier)
             && decode::<SubtaskVerdict>(&st.core.payload)
                 .is_ok_and(|v| v.agent == mine.me && v.subtask == subtask && v.artifact_hash == *artifact_hash)
-    })
+    }) {
+        return true;
+    }
+    q.speaks(verifier, mine, said)
 }
 
 contract::program!(needs, begin, run);
@@ -224,7 +227,11 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         Wish::ReclaimSubtask { number } => {
             let key = task_key(number);
             let task = state.get::<Subtask>(&key)?.ok_or(NO_TASK)?;
-            if !q.speaks(&s.agent, mine, &mut said) && !q.speaks(&s.owner, mine, &mut said) { return Err(NOT_ALLOWED); }
+            let allowed = mine.signers.contains(&s.agent)
+                || mine.signers.contains(&s.owner)
+                || q.speaks(&s.agent, mine, &mut said)
+                || q.speaks(&s.owner, mine, &mut said);
+            if !allowed { return Err(NOT_ALLOWED); }
             if q.at_ms < task.deadline_ms { return Err(NOT_EXPIRED); }
             let next_encumbered = s.encumbered.low().checked_sub(task.budget.low()).ok_or(MALFORMED)?;
             s.encumbered = Amount::from_u128(next_encumbered);

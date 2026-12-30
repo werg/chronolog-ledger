@@ -71,7 +71,8 @@ export const AccountWish = choice({
 export type AccountWish = Of<typeof AccountWish>
 
 /** A plan that waits, whole, so that each of them sees what it is that they agree to: what the ledger's rules are told of it, and the deal without what isn't there yet. */
-const OpenBody = record({ own: raw, plan: raw })
+export const OpenBody = record({ own: raw, plan: raw })
+export type OpenBody = Of<typeof OpenBody>
 /** What members said to a plan that waits for others. `body`: an `OpenBody`. */
 export const OpenWord = record({ body: raw, said: list(id), untilMs: u64 })
 export type OpenWord = Of<typeof OpenWord>
@@ -130,8 +131,8 @@ export const byRight = (it: Contract, by: Speaking, asset: Uint8Array, right: Ui
     return AccountWish.encode({ kind: 'take', asset, right, uses: more.uses ?? 0n, gives })
   }), owes: !more.buys,
 })
-/** What its members or helpers decide, and not whoever has a right, or anybody. */
-const DECIDED: readonly AccountWish['kind'][] = ['join', 'propose', 'stop', 'change']
+/** What only the account's own members decide (so the account emits `Agrees::Deal` and may take `once.at`). `propose` and `stop` may be called by helpers alone. */
+const DECIDED: readonly AccountWish['kind'][] = ['join', 'change']
 const alone = (it: Contract, by: Speaking, wish: AccountWish): IntentPlan => ({ asks: [{ ...speak(it, by, AccountWish.encode(wish)), decides: DECIDED.includes(wish.kind) }] })
 /** Give rights, end some, or keep notes. */
 export const decide = (it: Contract, by: Speaking, what: Decided): IntentPlan => ({ asks: [acting(it, by, what)] })

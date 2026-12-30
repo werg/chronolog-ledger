@@ -1,6 +1,5 @@
 import { codec, concatBytes, statementType, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
-import { accountOf } from './accounts.js'
 import { newContract, signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Contract } from './intent.js'
 
 /**
@@ -207,7 +206,7 @@ export interface SubtaskSpec {
 }
 
 /** Post a proof-gated subtask, encumbering `budget` against economic drawdown and runway conservation. */
-export function postSubtask(it: Contract, asset: Uint8Array, by: Authority, task: SubtaskSpec): IntentPlan {
+export function postSubtask(it: Contract, _asset: Uint8Array, by: Authority, task: SubtaskSpec): IntentPlan {
   return {
     asks: [{
       ...it,
@@ -219,7 +218,6 @@ export function postSubtask(it: Contract, asset: Uint8Array, by: Authority, task
         budget: task.budget,
         deadlineMs: task.deadlineMs,
       }),
-      from: [{ owner: it.at, resourceId: asset }],
       ...speakingOf(by),
     }],
   }

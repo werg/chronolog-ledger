@@ -128,17 +128,31 @@ const twoQuestions = () => new TypeError('intent: a plan asks one account two th
  * One ask for all that names one account. A name that says no more than where it begins, or whose word is needed, goes with the one that says what is wanted. Two that want
  * something have to want the same: what is made of what moves is compared once that is known (`inputOf`), and bytes are one question only as the very same object.
  */
+const sameCaps = (a: readonly { readonly of: Uint8Array; readonly max: bigint }[], b: readonly { readonly of: Uint8Array; readonly max: bigint }[]): boolean =>
+  a.length === b.length && a.every((x, i) => equalBytes(x.of, b[i]!.of) && x.max === b[i]!.max)
+const sameKeys = (a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean =>
+  a.length === b.length && a.every((x, i) => equalBytes(x, b[i]!))
 const merged = (all: readonly Asking[]): Asking => {
   const said = all.filter(a => a.input !== null), first = said[0] ?? all[0]!
   if (all.length === 1) return first
   if (said.some(a => a !== first && (typeof a.input !== 'function' || typeof first.input !== 'function'))) throw twoQuestions()
+  const brings = all.flatMap(a => a.brings != null ? [a.brings] : [])
+  if (brings.some(b => !equalBytes(b, brings[0]!))) throw twoQuestions()
+  const maxGives = all.flatMap(a => a.maxGives != null ? [a.maxGives] : [])
+  if (maxGives.some(m => !sameCaps(m, maxGives[0]!))) throw twoQuestions()
+  const forSigners = all.flatMap(a => a.forSigners != null ? [a.forSigners] : [])
+  if (forSigners.some(s => !sameKeys(s, forSigners[0]!))) throw twoQuestions()
   return {
     ...first,
     first: all.find(a => a.first)?.first ?? null,
+    brings: brings[0] ?? null,
+    maxGives: maxGives[0] ?? null,
+    forSigners: forSigners[0] ?? null,
     decides: all.some(a => a.decides),
+    owes: all.some(a => a.owes),
     signers: all.flatMap(a => a.signers ?? []),
     shows: unique(all.flatMap(a => a.shows ?? []), g => nameOf(fromOf(g))),
-    reads: all.flatMap(a => a.reads ?? []),
+    reads: unique(all.flatMap(a => a.reads ?? []), r => toHex(r.at) + ':' + toHex(r.key)),
     from: all.flatMap(a => a.from ?? []),
     pays: all.flatMap(a => a.pays ?? []),
     content: all.flatMap(a => a.content ?? [])
@@ -196,24 +210,28 @@ export async function drawnFrom({ deal, own }: Signable, needs: (below: AskBelow
 /** All of it but what the contracts need. */
 function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null | undefined): Omit<Drawn, 'needs'> {
   // All that names each account, the accounts in the order in which they are first named
-  const named = new Map<string, Asking[]>()
+  const named = new Map<string, Asking[]>(), seen = new Set<Asking>()
   const ask = (a: Asking): void => {
-    const all = named.get(toHex(a.at))
-    if (all?.includes(a)) return
+    if (seen.has(a)) return
+    seen.add(a)
     for (const before of a.after ?? []) ask(before)
+    const k = toHex(a.at), all = named.get(k)
     if (all) all.push(a)
-    else named.set(toHex(a.at), [a])
+    else named.set(k, [a])
   }
   const gives = plan.gives ?? [], wants = plan.wants ?? []
   const parties = [...gives.map(wordOf), ...wants.map(w => w.by)]
   for (const p of [...plan.asks ?? [], ...parties, ...gives.map(g => g.to)]) if (!(p instanceof Uint8Array) && !('supply' in p)) ask(p)
   // Whose word an account goes by is asked before it, also where only a later name of it says so
-  const groups: Asking[][] = [], placed = new Set<string>()
+  const groups: Asking[][] = [], placed = new Set<string>(), visiting = new Set<string>()
   const place = (at: string): void => {
     if (placed.has(at)) return
-    placed.add(at)
+    if (visiting.has(at)) throw new TypeError('intent: cyclic after dependency')
+    visiting.add(at)
     const its = named.get(at)!
     for (const a of its) for (const before of a.after ?? []) place(toHex(before.at))
+    visiting.delete(at)
+    placed.add(at)
     groups.push(its)
   }
   for (const at of named.keys()) place(at)

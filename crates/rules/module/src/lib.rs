@@ -105,7 +105,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 let _: Id = fact.get("id")?;
                 let _: Option<Id> = fact.some("author")?;
                 let _: u64 = fact.get("atMs")?;
-                let payload = fact.bytes("payload")?.to_vec();
+                let payload = fact.bytes("payload")?;
                 let _ = fact.bytes("seal")?;
                 // Nobody looks at them here but for a home
                 let shown = if config.home.is_some() { read_shown_parts(fact)? } else { fact.raw("shown").map(|_| Vec::new()).unwrap_or_default() };
@@ -119,16 +119,17 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 config: &config,
                 config_bytes: &config_bytes,
             };
-            match kernel::admit(&ctx, &payload, &shown) {
+            match kernel::admit_with_note(&ctx, payload, &shown) {
                 Err(r) => Ok(Map::of("judged")
                     .text("code", &r.code)
                     .text("stage", "syntax")
                     .bytes("answer", &[])
                     .value("lasts", &true)
                     .encode()),
-                Ok(to_book) => {
+                Ok((to_book, own_note)) => {
                     let given = encode(&to_book);
                     Ok(Map::of("admitted")
+                        .maybe("note", own_note.as_deref())
                         .list("each", &[("book", given)], |(topic, bytes), out| {
                             Map::new().text("topic", topic).bytes("given", bytes).write(out);
                         })
@@ -137,34 +138,34 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
             }
         }
         "settle" => {
-            let (at_ms, payload) = f.map("fact", |fact| {
+            let at_ms = f.map("fact", |fact| {
                 let _: Id = fact.get("id")?;
                 let _: Option<Id> = fact.some("author")?;
                 let at_ms: u64 = fact.get("atMs")?;
-                let payload = fact.bytes("payload")?.to_vec();
+                let _ = fact.bytes("payload")?;
                 let _ = fact.bytes("seal")?;
                 let _ = fact.raw("shown");
-                Ok((at_ms, payload))
+                Ok(at_ms)
             })?;
-            let _note = f.maybe_bytes("note")?;
-            let below: Vec<(String, Vec<u8>, Option<Vec<u8>>)> = f.maps("below", |b| {
-                let topic = b.text("topic")?.to_string();
+            let note = f.maybe_bytes("note")?;
+            let below: Vec<(&str, &[u8], Option<&[u8]>)> = f.maps("below", |b| {
+                let topic = b.text("topic")?;
                 let _: Id = b.get("program")?;
-                let ans = b.bytes("answer")?.to_vec();
-                let up = b.maybe_bytes("up")?.map(|u| u.to_vec());
+                let ans = b.bytes("answer")?;
+                let up = b.maybe_bytes("up")?;
                 Ok((topic, ans, up))
             })?;
             f.end()?;
-            let Some((_, tx_answer, Some(up))) = below.iter().find(|(t, _, _)| t == "book") else {
+            let Some((_, tx_answer, Some(up))) = below.iter().find(|(t, _, _)| *t == "book") else {
                 return Ok(Map::of("judged").text("code", "intent:malformed_inputs").text("stage", "deal").bytes("answer", &[]).encode());
             };
             let topics = FrozenTopics::default();
-            match kernel::settle(&topics, &payload, up, at_ms) {
+            match kernel::settle_note(&topics, note, up, at_ms) {
                 Err(r) => Ok(Map::of("judged").text("code", &r.code).text("stage", "deal").bytes("answer", &[]).encode()),
-                Ok(updates) => {
+                Ok((updates, announces_book)) => {
                     topics.write(&updates);
                     let done = Map::of("judged").text("code", ACCEPTED).text("stage", "done").bytes("answer", tx_answer);
-                    let Some(from) = config.book_from.filter(|_| kernel::open_entry(&payload).is_some_and(|e| e.own.book)) else {
+                    let Some(from) = config.book_from.filter(|_| announces_book) else {
                         return Ok(done.encode());
                     };
                     let change = |_: &(), out: &mut Vec<u8>| {

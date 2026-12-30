@@ -43,24 +43,45 @@ impl<'a> Voices<'a> {
         let word = word.map(|id| word_key(&id)).and_then(|key| Some((state.get::<OpenWord>(&key).ok()??, key))).filter(|(w, _)| holds(w)).map(|(w, key)| (key, w));
         Self { q, mine, approval: statement_type("chronolog-ledger/account/approval/v1"), relied: RefCell::new(Vec::new()), word }
     }
-    fn by(&self, who: &Id) -> bool {
+    fn direct(&self, who: &Id) -> bool {
         let q = self.q;
         let approves = |payload: &[u8]| decode::<Approval>(payload).is_ok_and(|a| a.plan == q.plan);
         self.mine.signers.contains(who)
             || q.statements.iter().any(|s| s.core.type_id == self.approval && s.core.signers.contains(who) && approves(&s.core.payload))
             || self.word.iter().any(|(_, w)| w.said.contains(who))
             || q.gives.iter().any(|g| matches!(q.from.get(g.from as usize), Some(Source::Account { resource_id, .. }) if resource_id == who))
-            || q.asked_before(&self.mine.me, who) && {
-                let mut relied = self.relied.borrow_mut();
-                if let Err(at) = relied.binary_search(who) {
-                    relied.insert(at, *who);
-                }
-                true
-            }
+    }
+    fn asked(&self, who: &Id) -> bool {
+        self.q.asked_before(&self.mine.me, who)
+    }
+    fn rely(&self, who: &Id) {
+        let mut relied = self.relied.borrow_mut();
+        if let Err(at) = relied.binary_search(who) {
+            relied.insert(at, *who);
+        }
+    }
+    fn by(&self, who: &Id) -> bool {
+        self.direct(who) || self.asked(who) && {
+            self.rely(who);
+            true
+        }
     }
     fn group(&self, g: &Group) -> bool {
-        let (weights, said): (Vec<u64>, Vec<bool>) = g.members.iter().map(|m| (m.weight, self.by(&m.who))).unzip();
-        decided(&weights, &said, g.threshold)
+        let weights: Vec<u64> = g.members.iter().map(|m| m.weight).collect();
+        let direct: Vec<bool> = g.members.iter().map(|m| self.direct(&m.who)).collect();
+        if decided(&weights, &direct, g.threshold) {
+            return true;
+        }
+        let said: Vec<bool> = g.members.iter().zip(&direct).map(|(m, &d)| d || self.asked(&m.who)).collect();
+        if !decided(&weights, &said, g.threshold) {
+            return false;
+        }
+        for (m, (&d, &s)) in g.members.iter().zip(direct.iter().zip(&said)) {
+            if !d && s {
+                self.rely(&m.who);
+            }
+        }
+        true
     }
     fn helpers(&self, r: &Rules) -> bool {
         r.helpers.as_ref().is_some_and(|g| self.group(g))
@@ -245,9 +266,10 @@ fn everybody(r: &Rules) -> Vec<Id> {
 
 fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
     let rules = a.state.get::<Rules>(b"rules")?.ok_or(MALFORMED)?;
-    let (own, helpers) = (a.said.group(&rules.own), a.said.helpers(&rules));
-    a.out.agrees = if own || helpers { Agrees::Deal {} } else { Agrees::No {} };
-    if own || helpers {
+    let own = a.said.group(&rules.own);
+    // Only the account's own members decide for it in the rest of the deal; recovery helpers can only propose/stop changes (and co-sign immediate changes).
+    a.out.agrees = if own { Agrees::Deal {} } else { Agrees::No {} };
+    if own {
         if let Some((key, _)) = &a.said.word {
             a.state.drop(key);
         }
@@ -265,7 +287,13 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             }
             let all = everybody(&rules);
             w.said.retain(|who| all.contains(who));
-            let new: Vec<Id> = all.iter().filter(|who| a.said.by(who) && !w.said.contains(who)).copied().collect();
+            let mut new: Vec<Id> = all.iter().filter(|who| !w.said.contains(who) && a.said.direct(who)).copied().collect();
+            if new.is_empty() {
+                new = all.iter().filter(|who| !w.said.contains(who) && a.said.asked(who)).copied().collect();
+                for who in &new {
+                    a.said.rely(who);
+                }
+            }
             a.need(!new.is_empty())?;
             w.said.extend(new);
             a.state.set(&key, &w)
@@ -273,8 +301,20 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
         Wish::Unsay { word } => {
             let key = word_key(&word);
             let mut w = a.state.get::<OpenWord>(&key)?.ok_or(MALFORMED)?;
-            let theirs: Vec<Id> = everybody(&rules).into_iter().filter(|who| a.said.by(who)).collect();
-            let (before, over) = (w.said.len(), w.until_ms <= a.q.at_ms);
+            let all = everybody(&rules);
+            let mut theirs: Vec<Id> = all.iter().filter(|who| a.said.direct(who)).copied().collect();
+            let over = w.until_ms <= a.q.at_ms;
+            let direct_works = w.said.iter().any(|who| theirs.contains(who)) || over && !theirs.is_empty();
+            if !direct_works {
+                let asked: Vec<Id> = all.iter().filter(|who| !theirs.contains(who) && a.said.asked(who)).copied().collect();
+                for who in &asked {
+                    if w.said.contains(who) || over {
+                        a.said.rely(who);
+                    }
+                }
+                theirs.extend(asked);
+            }
+            let before = w.said.len();
             w.said.retain(|who| !theirs.contains(who));
             a.need(w.said.len() < before || over && !theirs.is_empty())?;
             if over || w.said.is_empty() {
@@ -303,7 +343,7 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             a.state.set(b"rules", &checked(rules)?)
         }
         Wish::Change { ends, rules: next } => {
-            a.need(own && (rules.wait_ms == 0 || helpers))?;
+            a.need(own && (rules.wait_ms == 0 || a.said.helpers(&rules)))?;
             for id in ends {
                 a.end(&id)?;
             }
@@ -312,12 +352,12 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             Ok(())
         }
         Wish::Propose { rules: next } => {
-            a.need(own || helpers)?;
+            a.need(own || a.said.helpers(&rules))?;
             let ready_at_ms = a.q.at_ms.checked_add(rules.wait_ms).ok_or(MALFORMED)?;
             a.state.set(b"change", &Pending { rules: checked(next)?, ready_at_ms })
         }
         Wish::Stop {} => {
-            a.need(own || helpers)?;
+            a.need(own || a.said.helpers(&rules))?;
             a.state.drop(b"change");
             Ok(())
         }

@@ -7,9 +7,9 @@
  */
 import { approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import {
-  assetId, Deal, equalBytes, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8,
+  assetId, Deal, DealPlan, equalBytes, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8,
 } from '@chronolog-ledger/core'
-import { formatAmount, keySigner, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
+import { formatAmount, keySigner, OpenBody, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
 import { TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
@@ -39,7 +39,10 @@ const WHY_NOT: Record<Concern['kind'], string> = {
 }
 
 /** What signing this does to `who`, in words. It throws `NotShown` for whatever it can't explain. */
-export function describe({ deal, own }: Signable, who: Uint8Array, programs: Readable, look: Lookup): ShownWrite & { readonly yes: string } {
+export function describe(what: Signable, who: Uint8Array, programs: Readable, look: Lookup): ShownWrite & { readonly yes: string } {
+  return describeAt(what, who, programs, look, 0)
+}
+function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable, look: Lookup, depth: number): ShownWrite & { readonly yes: string } {
   const seen = new Map<string, AssetNamed>(), isItsName = ({ name, definition: d }: AssetNamed) => name !== undefined && !LOOKS_LIKE_OURS.test(name) && equalBytes(sha256(utf8(name)), d.metadataDigest)
   const asset = (id: Uint8Array): AssetNamed => { const key = toHex(id), a = seen.get(key) ?? look.asset(key); seen.set(key, a); return a }
   // Two assets can have one name, so each gets a number that its own lines below have too
@@ -132,6 +135,9 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
     if ('revokes' in w) for (const r of w.revokes) fact('Ends the right', toHex(r))
     if ('notes' in w) noted(w.notes)
     switch (w.kind) {
+      case 'act':
+        if (w.word !== null) fact('Uses the waiting word', toHex(w.word))
+        break
       case 'take': fact('Takes by the right', toHex(w.right)); if (w.uses > 0n) throw new NotShown('It uses a right for something that this window can\'t show.'); break
       case 'pass': fact('Passes on the right', toHex(w.source)); fact('New right', right(w.right.terms)); break
       case 'end': fact('Ends the right', toHex(w.right)); break
@@ -139,7 +145,27 @@ export function describe({ deal, own }: Signable, who: Uint8Array, programs: Rea
       case 'propose': fact('Proposes other rules', ''); ruled(w.rules); break
       case 'stop': fact('Stops a change', 'the one that waits'); break
       case 'finish': fact('Finishes a change', 'the one that waited'); break
+      case 'say': {
+        if (depth > 0) throw new NotShown('A waiting plan cannot approve another waiting plan.')
+        let inner: Signable
+        try {
+          const { own: innerOwn, plan: innerPlan } = OpenBody.decode(w.plan)
+          inner = { deal: { ...DealPlan.decode(innerPlan), signers: [who], statements: [], shows: 0 }, own: Own.decode(innerOwn) }
+        } catch { throw unreadable() }
+        const shown = describeAt(inner, who, programs, look, depth + 1)
+        fact('Agrees to a waiting plan', `${toHex(w.word)}, until ${timeText(w.untilMs)}`)
+        for (const [k, v] of shown.facts) if (k !== 'Ledger' || v !== `${toHex(deal.logId)}/${deal.domainId}`) fact(`Waiting plan — ${k}`, v)
+        for (const item of shown.words ?? []) words.push(item)
+        for (const warn of shown.warnings ?? []) warnings.push(`Waiting plan: ${warn}`)
+        break
+      }
+      case 'unsay': fact('Withdraws your word from a waiting plan', toHex(w.word)); break
       case 'change': break
+      default: {
+        const exhaustive: never = w
+        void exhaustive
+        throw unreadable()
+      }
     }
   }
 

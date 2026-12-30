@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { codec, toHex, type Definition } from '@chronolog-ledger/core'
-import { acting, asset, byRight, change, decide, defineAsset, drawUp, freeze, group, join, newAccount, newContract, pay, payAll, release, right, rules, signStatement, terms, unitOf, type IntentPlan, type LedgerId } from '@chronolog-ledger/kit'
+import { acting, asset, byRight, change, decide, defineAsset, drawUp, freeze, group, join, newAccount, newContract, openPlan, pay, payAll, release, right, rules, say, signStatement, terms, unitOf, unsay, type IntentPlan, type LedgerId } from '@chronolog-ledger/kit'
 import { program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { describe as words, type Lookup } from './approval.js'
 
@@ -124,6 +124,26 @@ describe('a transaction in the approval window', () => {
     expect(() => shown(pay({ from: bob, to: me, ...$(1n) }))).toThrow('doesn\'t need your signature')
     expect(() => shown({ ...pay({ from: me, to: bob, ...$(1n) }), statements: [signStatement(TEST_LEDGER, unit, codec.id, unit, [testSigner('bob')])] })).toThrow('can\'t show')
     expect(() => shown({ asks: [byRight(joint, { signers: [me] }, usd.resourceId, unit, { uses: 5n })] })).toThrow('uses a right for something')
+  })
+  it('shows the waiting plan inside `say`, refuses unsafe or unreadable ones, and shows `unsay`', () => {
+    const word = new Uint8Array(32).fill(7), untilMs = 1_800_000_000_000n
+    const waiting = openPlan(word, draft(TEST_LEDGER, { ...pay({ from: acting(joint, {}, { word }), to: bob, ...$(500n) }), validUntilMs: untilMs }))
+    const w = shown(say(joint, { signers: [me] }, waiting))
+    expect(w.all).toEqual(expect.arrayContaining([
+      `Agrees to a waiting plan: ${toHex(word)}, until 2027-01-15 08:00:00 UTC`,
+      `Waiting plan — Leaves an account: ${toHex(joint.at)}: 5 “usd” [1]`,
+      `Waiting plan — Goes to: ${toHex(bob)}: 5 “usd” [1], from the account ${toHex(joint.at)}`,
+    ]))
+    // `unsay` states clearly which waiting plan is withdrawn
+    expect(shown(unsay(joint, { signers: [me] }, word)).all).toContain(`Withdraws your word from a waiting plan: ${toHex(word)}`)
+    // A waiting plan that grants an unlimited right or asks an unknown program MUST be refused
+    const badRight = openPlan(word, draft(TEST_LEDGER, { ...decide(joint, {}, { rights: [right(unit, usd.resourceId, page)] }), validUntilMs: untilMs }))
+    expect(() => shown(say(joint, { signers: [me] }, badRight))).toThrow('without any limit')
+    const unknownProg = openPlan(word, draft(TEST_LEDGER, { asks: [{ at: joint.at, program: new Uint8Array(32).fill(3), input: new Uint8Array() }], signers: [me], validUntilMs: untilMs }))
+    expect(() => shown(say(joint, { signers: [me] }, unknownProg))).toThrow('doesn\'t know')
+    // Nested `say` inside `say` is refused
+    const nested = openPlan(word, draft(TEST_LEDGER, { ...say(joint, { signers: [me] }, waiting), validUntilMs: untilMs }))
+    expect(() => shown(say(joint, { signers: [me] }, nested))).toThrow('another waiting plan')
   })
   it('enforces per-ask signature scoping via forSigners (Spec 18 §6)', () => {
     const [alice, mallory] = [testSigner('me'), testSigner('mallory')]

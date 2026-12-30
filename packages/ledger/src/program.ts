@@ -1,4 +1,4 @@
-/** In-memory ledger state, and step verification/history. Node only (`LedgerState` loads `rules-worlds.wasm`). */
+/** In-memory ledger state, and step verification/history. Node only (`LedgerState` loads `rules-module.wasm`, `book-module.wasm` and `rules-writer.wasm`). */
 export {
   balanceKey,
   boundOf,

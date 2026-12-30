@@ -1,6 +1,7 @@
 import { sha256, utf8 } from '@chronolog-ledger/core'
 import { describe, expect, it } from 'vitest'
 import { acting, group, newAccount, rules } from './account.js'
+import { fresh, tell } from '../../../conformance/ledger-fixtures.js'
 import {
   AGENT_KEY, AGENT_REFUSAL, AgentState, AgentSubtask, agentSpend, amendAgent, fundAgent, killAgent, newAgent,
   postSubtask, reclaimSubtask, refillCompute, setAgentFrozen, settleSubtask, signSubtaskVerdict, taskKey,
@@ -397,5 +398,30 @@ describe('agent treasury contract (Spec 22)', () => {
     l.apply(reclaimSubtask(treasury, O, second.number))
     l.apply(killAgent(treasury, usd.resourceId, O, O))
     expect([l.balance(treasury.at, usd), state().encumbered]).toEqual([0n, 0n])
+  })
+
+  it('reclaims expired subtasks on owner signature even when an agent account is asked earlier without agreeing', () => {
+    const signers = [owner, agentKey, provider, worker, verifier, merchant, stranger]
+    const tmp = new TestLedger(signers), usd = tmp.asset(owner, 'usd')
+    const l = new TestLedger(signers, { assets: [usd], accounts: [{ owner: O, resourceId: usd.resourceId, amount: 2_000n }] })
+    l.now = 10_000n
+    const silent = fresh()
+    l.apply({ asks: [silent] })
+    const [made] = l.apply(newAgent(agentProg.id, {
+      owner: O, agent: silent.at, asset: usd.resourceId, computeProviders: [P],
+      minRunwayReserve: 200n, maxPerTx: 150n, maxEpochDrawdown: 300n, maxComputePerEpoch: 250n,
+      epochMs: EPOCH_MS, verifiers: [V], longestTaskMs: 5_000n, initialFunding: { from: O, amount: 1_000n },
+    }))
+    const treasury: Contract = { at: made!, program: agentProg.id }
+    // Agent (`silent`) posts a subtask by agreeing to `treasury`
+    const posting = postSubtask(treasury, usd.resourceId, { accounts: [tell(silent.at, { agrees: { kind: 'deal' } })] }, {
+      number: 0n, worker: W, verifier: V, budget: 100n, deadlineMs: l.now + 2_000n,
+    })
+    l.apply({ ...posting, signers: [O] })
+    l.now += 2_000n
+    // `silent` is asked earlier in the deal returning `Agrees::No`, while `owner` signs directly: owner's reclaim MUST succeed!
+    const reclaim = reclaimSubtask(treasury, O, 0n)
+    l.apply({ asks: [tell(silent.at, {}), ...reclaim.asks!], signers: [O] })
+    expect(AgentState.decode(l.state.said(treasury.at, AGENT_KEY)!).encumbered).toBe(0n)
   })
 })

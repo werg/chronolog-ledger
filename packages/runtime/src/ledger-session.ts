@@ -410,10 +410,12 @@ export class LedgerSession {
   /** The contracts that match `filter`, by their account's id (hex), each with its program (hex). */
   async contracts({ at, program, named }: ContractFilter = {}): Promise<Map<string, string>> {
     void this.inForce
-    const all = await this.tables.find('contracts', { at, program })
-    // Whom its state names stands in its rows
-    const about = named && new Set((await this.tables.find('state', { at, named })).map(({ key }) => toHex(key[0]!)))
-    return new Map(all.map(({ key, row }) => [toHex(key[0]!), toHex(row)] as const).filter(([id]) => !about || about.has(id)))
+    return this.tables.read(match => {
+      const all = match('contracts', { at, program })
+      // Whom its state names stands in its rows
+      const about = named && new Set(match('state', { at, named }).map(({ key }) => toHex(key[0]!)))
+      return new Map(all.map(({ key, row }) => [toHex(key[0]!), toHex(row)] as const).filter(([id]) => !about || about.has(id)))
+    })
   }
   /** All that stands in the state of an account's program, by its key (hex), as this replica has folded it (provisional). */
   async stateOf(at: Uint8Array): Promise<Map<string, Uint8Array>> {
@@ -427,27 +429,30 @@ export class LedgerSession {
   async lots(named?: Uint8Array): Promise<terms.Lot[]> {
     const program = this.termsProgram
     if (!program) return []
-    const found = await this.contracts({ program, ...named && { named } })
-    const all = await Promise.all([...found.keys()].map(async id => {
-      const at = fromHex(id), kept = (await this.stateOf(at)).get(toHex(terms.TERMS_KEY))
-      // Nothing is kept once nothing is left
-      return kept ? [terms.lot(program, at, kept)] : []
-    }))
-    return all.flat()
+    void this.inForce
+    return this.tables.read(match => {
+      const contracts = new Set(match('contracts', { program }).map(({ key }) => toHex(key[0]!)))
+      if (contracts.size === 0) return []
+      return match('state', named ? { named } : {}).flatMap(({ key, row }) =>
+        contracts.has(toHex(key[0]!)) && equalBytes(key[1]!, terms.TERMS_KEY) ? [terms.lot(program, key[0]!, row)] : [])
+    })
   }
 
   /** Every resource defined here, and how much of it there is (provisional). */
   async assets(): Promise<Asset[]> {
     void this.inForce
-    const supply = new Map((await this.tables.find('supply')).map(({ key, row }) => [toHex(key[0]!), row]))
-    return (await this.tables.find('definitions')).map(({ key, row }) => ({ definition: row, supply: supply.get(toHex(key[0]!)) ?? { totalMinted: 0n, totalBurned: 0n, circulating: 0n } }))
+    return this.tables.read(match => {
+      const supply = new Map(match('supply').map(({ key, row }) => [toHex(key[0]!), row]))
+      return match('definitions').map(({ key, row }) => ({ definition: row, supply: supply.get(toHex(key[0]!)) ?? { totalMinted: 0n, totalBurned: 0n, circulating: 0n } }))
+    })
   }
 
   /** The account of whoever's key this is (Spec 28 §13.8), as it stands on this replica: with what begins it while it has not. */
   async personOf(key: Uint8Array): Promise<Asking> {
     const program = this.accountProgram
     if (!program) throw new TypeError('LEDGER_NO_ACCOUNT_PROGRAM')
-    return personOf(program, key, (await this.stateOf(personOf(program, key).at)).has(toHex(RULES_KEY)))
+    const at = personOf(program, key).at
+    return personOf(program, key, (await this.state(at, RULES_KEY)) !== null)
   }
 
   /** A principal's balances as this replica has folded them (provisional), by asset (hex). */

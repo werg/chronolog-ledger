@@ -89,7 +89,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 let _: Id = fact.get("id")?;
                 let author: Option<Id> = fact.some("author")?;
                 let at_ms: u64 = fact.get("atMs")?;
-                let payload = fact.bytes("payload")?.to_vec();
+                let payload = fact.bytes("payload")?;
                 let _seal = fact.bytes("seal")?;
                 let shown = read_shown_parts(fact)?;
                 Ok((at_ms, author, payload, shown))
@@ -97,20 +97,20 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
             let rules_bytes = if f.has("given") {
                 f.map("given", |g| {
                     let _ = g.maybe_bytes("all")?;
-                    Ok(g.maybe_bytes("each")?.map(|b| b.to_vec()))
+                    g.maybe_bytes("each")
                 })?
             } else {
                 None
             };
             f.end()?;
-            admit(&place, &config, at_ms, author, &payload, &shown, rules_bytes.as_deref())
+            admit(&place, &config, at_ms, author, payload, &shown, rules_bytes)
         }
         "settle" => {
             let (at_ms, author, payload) = f.map("fact", |fact| {
                 let _: Id = fact.get("id")?;
                 let author: Option<Id> = fact.some("author")?;
                 let at_ms: u64 = fact.get("atMs")?;
-                let payload = fact.bytes("payload")?.to_vec();
+                let payload = fact.bytes("payload")?;
                 let _seal = fact.bytes("seal")?;
                 // `admit` has looked at it
                 let _ = fact.raw("shown");
@@ -119,12 +119,12 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
             let rules_bytes = if f.has("given") {
                 f.map("given", |g| {
                     let _ = g.maybe_bytes("all")?;
-                    Ok(g.maybe_bytes("each")?.map(|b| b.to_vec()))
+                    g.maybe_bytes("each")
                 })?
             } else {
                 None
             };
-            let _note = f.maybe_bytes("note")?;
+            let note = f.maybe_bytes("note")?;
             let below: Vec<(String, Option<Vec<u8>>)> = f.maps("below", |b| {
                 let topic = b.text("topic")?.to_string();
                 let _: Id = b.get("program")?;
@@ -133,7 +133,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 Ok((topic, up))
             })?;
             f.end()?;
-            settle(&place, &config, at_ms, author, &payload, rules_bytes.as_deref(), &below)
+            settle(&place, &config, at_ms, author, payload, rules_bytes, note, &below)
         }
         "query" => {
             let (interface, ask) = (f.text("interface")?, f.bytes("ask")?);
@@ -184,7 +184,7 @@ fn bound(config: &BookConfig, payload: &[u8]) -> Vec<u8> {
     let Ok(input) = decode::<BookInput>(payload) else {
         return empty(work::of_bytes(payload.len()));
     };
-    let Some((_, needs)) = deal::needs(&input, payload.len(), config) else {
+    let Some(needs) = deal::needs(&input, payload.len(), config) else {
         return empty(work::of_bytes(payload.len()));
     };
     let own_fuel = work::book_fuel(&input, payload.len());
@@ -291,6 +291,7 @@ fn admit(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn settle(
     place: &Place,
     config: &BookConfig,
@@ -298,6 +299,7 @@ fn settle(
     author: Option<Id>,
     payload: &[u8],
     rules_bytes: Option<&[u8]>,
+    note: Option<&[u8]>,
     below: &[(String, Option<Vec<u8>>)],
 ) -> Result<Vec<u8>, No> {
     let Ok(input) = decode::<BookInput>(payload) else {
@@ -312,7 +314,8 @@ fn settle(
     let topics = Topics::default();
     let state = State { log_id: &place.log_id, domain_id: &place.domain_id, tables: &topics };
     let call = BookCall { at_ms, author: author.as_ref(), config, input_bytes: payload.len(), rules: &rules };
-    let res = deal::settle(state, &input, &call, below).map_err(|_| No::Fault("state"))?;
+    let admitted_tx_id = note.and_then(|b| Id::try_from(b).ok());
+    let res = deal::settle_with_tx_id(state, &input, &call, below, admitted_tx_id).map_err(|_| No::Fault("state"))?;
     match res {
         Err(refusal) => Ok(refused_outcome(&refusal.code, refusal.stage)),
         Ok(settled) => {

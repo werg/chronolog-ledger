@@ -40,7 +40,7 @@ for (const name of await readdir(join(root, 'packages'))) {
 // --- what a log takes as it is ----------------------------------------------------------------------------
 await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'content/contracts'), { recursive: true })
-const modules = ['rules-module', 'book-module', 'rules-worlds', 'rules-writer']
+const modules = ['rules-module', 'book-module', 'rules-writer']
 for (const name of modules) await cp(buildModule('rules', name), join(out, `content/${name}.wasm`))
 for (const name of await readdir(join(root, 'crates/contracts'))) {
   // Those that are modules, and not what they have in common
