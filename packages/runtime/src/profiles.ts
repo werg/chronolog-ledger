@@ -50,17 +50,18 @@ export interface MemberTimes {
  * (`governedBy`). To vote gives nobody a say in that, and to govern gives nobody a vote. Whoever `confirms` accounts lets people in, each account with
  * one vote and nobody asked; without them the governors let everybody in.
  *
- * Or fixed machines do. A `committee` settles with more than two thirds of its weight; members weighing less than a third in all may show different replicas
- * different things without two replicas deciding differently. It refuses one that a single member could break: fewer than four members, or one weighing a third or
- * more. Nobody governs such a ledger alone, its owner included (`governedBy`). `one` machine or the `owners` are for people who trust them, and they make
- * all of the log's domains final.
+ * Or fixed machines do. A `committee` settles both the ledger and the log's authority with more than two thirds of its weight (leaving unrelated domains with the
+ * owners); members weighing less than a third in all may show different replicas different things without two replicas deciding differently. It refuses one that a
+ * single member could break: fewer than four members, or one weighing a third or more. Nobody governs such a ledger alone, its owner included (`governedBy`).
+ * `one` machine or the `owners` are for people who trust them, and they make all of the log's domains final.
  */
 export function members(who: Validators): LedgerProfile {
   if ('one' in who) return { finality: notaryPolicy(who.one) }
   if ('owners' in who) return { finality: OWNERS }
   if (!('committee' in who)) return present(who)
   const { signers, quorum } = byzantine(who.committee)
-  return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum), signers: governedBy(who.committee.map(m => principalOf(m.key))) }
+  const committee = committeePolicy(signers, quorum)
+  return { finality: OWNERS, authorityFinality: committee, ledgerFinality: committee, signers: governedBy(who.committee.map(m => principalOf(m.key))) }
 }
 function present({ first, governors, confirms, oneLiarIn = 20, groups, closingEveryMs }: Extract<Validators, { readonly first: unknown }>): LedgerProfile {
   if (distinct(first.map(key => ({ key }))).length < 4 || distinct(governors.map(key => ({ key }))).length === 0) throw new Error('COMMITTEE_INVALID: it takes four voters to begin, and governors')

@@ -58,7 +58,7 @@ One voter proposes, the others endorse, and the one who completes the number put
 | :-- | :-- |
 | `read`: roles that only read, or also deliver keys | Who writes keeps `read` through the role that writes. It cannot be gated, since every member needs it for its own name and keys |
 | `courier`: starting a key epoch | Only private domains have keys, and the ledger's is not one. A private ledger must first answer how one courier is kept from starting a key and giving it to nobody |
-| `anchor`: signing finality | Counts only where a domain names owners as its signers. The ledger and the authority name the members |
+| `anchor`: signing finality | Counts only where a domain names owners as its signers. The ledger and the authority name the members (under `members({ committee })`, `members({ first, governors })`, and `agreed`, while unrelated domains on the log stay with the owners) |
 | `decide`: vouching for an execution | Lets a replica skip a computation. Replicas of the ledger run every payment themselves |
 | Withdrawing an invitation the voters gave | Chronolog judges it without the quorum. It keeps newcomers out until the voters give another one, and touches no member |
 | Its own account and key | It pays like anybody else, and the voters cannot remove the creator's key |
