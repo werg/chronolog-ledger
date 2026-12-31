@@ -26,6 +26,7 @@ import {
   guardianPause,
   guardianUnpause,
   hibernateAgent,
+  inspectAgentGovernance,
   killAgent,
   newAgent,
   newSovereignAgent,
@@ -635,5 +636,59 @@ describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2
     // Meanwhile the old fork has its own isolated state and cannot touch the canonical treasury
     forkedLedger.apply(settleSubtask(treasury, usd.resourceId, { number: 1n, worker: W, artifactHash: v1Art }, { verdict: verdict1, submitter: W }))
     expect(l.balance(worker, usd)).toBe(250n) // canonical ledger completely unaffected
+  })
+
+  it('inspectAgentGovernance reports mode, pause expiry, distributable surplus, beneficiary caps, and amendment timelock readiness', () => {
+    const { l, usd, treasury, state, gov } = setupSovereign(2_000n, {
+      beneficiaries: [{ who: CR, shareBps: 2_000n, cap: 500n }],
+      amendmentDelayMs: 5_000n,
+      maxPauseMs: 4_000n,
+    })
+
+    // Reserve 200 in subtask + pause for 3000ms + propose & approve amendment 0
+    l.apply(postSubtask(treasury, AG, { number: 0n, worker: W, verifier: V1, budget: 200n, deadlineMs: l.now + 10_000n }))
+    l.apply(guardianPause(treasury, GU, 3_000n))
+    l.apply(proposeAmendment(treasury, AG, 0n, { maxPauseMs: 2_000n }))
+    l.apply(approveAmendment(treasury, REV, 0n))
+
+    const proposal0 = AmendmentProposal.decode(l.state.said(treasury.at, amendKey(0n))!)
+    const pausedView = inspectAgentGovernance({
+      state: state(),
+      governance: gov(),
+      proposals: [{ proposalId: 0n, proposal: proposal0 }],
+      nowMs: l.now + 1_000n,
+    })
+    expect(pausedView.mode).toBe('sovereign')
+    expect(pausedView.lifecycle).toBe('active')
+    expect(pausedView.guardianPaused).toBe(true)
+    expect(pausedView.pauseRemainingMs).toBe(2_000n)
+    expect(pausedView.canSpend).toBe(false)
+    expect(pausedView.canEnactAmendments).toBe(true)
+    expect(pausedView.unencumbered).toBe(1_800n)
+    expect(pausedView.minRunwayReserve).toBe(400n)
+    expect(pausedView.distributableSurplus).toBe(1_400n) // 1800 - 400 reserve
+    expect(pausedView.beneficiaries[0]?.remainingCap).toBe(500n)
+    expect(pausedView.pendingAmendments[0]).toMatchObject({
+      proposalId: 0n,
+      agentApproved: true,
+      reviewerApproved: true,
+      readyToEnact: false,
+      remainingDelayMs: 4_000n,
+    })
+
+    // After pause auto-expires and amendment timelock elapses
+    const readyView = inspectAgentGovernance({
+      state: state(),
+      governance: gov(),
+      proposals: [{ proposalId: 0n, proposal: proposal0 }],
+      nowMs: l.now + 5_000n,
+    })
+    expect(readyView.guardianPaused).toBe(false)
+    expect(readyView.pauseRemainingMs).toBe(0n)
+    expect(readyView.canSpend).toBe(true)
+    expect(readyView.pendingAmendments[0]).toMatchObject({
+      readyToEnact: true,
+      remainingDelayMs: 0n,
+    })
   })
 })
