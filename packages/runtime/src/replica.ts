@@ -7,7 +7,7 @@ import {
   type AuthorityAssertion, type BootCheckpoint, type DomainLogGenesis, type SequencePolicy, type SettlementPolicy, type TopicOptions,
 } from '@chronolog/peer-session'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
-import { ContentAddressedStore, hashCasNode, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
+import { ContentAddressedStore, createInProcessSandbox, hashCasNode, MemoryBytesStore, type BytesStore } from '@chronolog/peer-session/kernel'
 import { historyOf, takeHistory } from './history.js'
 import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
 import { VOTER } from './profiles.js'
@@ -126,7 +126,7 @@ export async function openLedger({ genesis, identity, domain = LEDGER_DOMAIN, co
   // The content goes in first: a replica opened again folds what it holds at once
   for (const bytes of content) await putGenesis(cas, bytes)
   const { now, after, store, orderingKey, gatherMs, signing, accountProgram, termsProgram } = options
-  const session = await LogSession.open({ logId: genesis.logId, genesis, identity, engine: loadCommitteeEngine, modules: { cas, sandbox: new QuickJsSandbox({ builtins: createBuiltinRuntime({}) }) },
+  const session = await LogSession.open({ logId: genesis.logId, genesis, identity, engine: loadCommitteeEngine, modules: { cas, sandbox: createInProcessSandbox({ builtins: createBuiltinRuntime({}) }) },
     ...(now && { now }), ...(after && { after }), ...(store && { store }), ...(orderingKey && { orderingKey }), ...(gatherMs !== undefined && { gatherMs }), ...(signing && { signing }) })
   return LedgerSession.over(hostless(session, genesis, cas), { domain, ...(accountProgram && { accountProgram }), ...(termsProgram && { termsProgram }) })
 }
