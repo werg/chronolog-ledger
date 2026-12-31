@@ -86,13 +86,26 @@ $$a > 0 \;\land\; \text{comp}' + a \le \text{maxComputePerEpoch}$$
 
 A dishonest agent can post tasks to a worker of its own, but a verifier from the owner's list has to agree before anything is paid.
 
-### Law 5 · Owner Freeze & Kill-Switch
+### Law 5 · Owner Freeze, Dynamic Lists, Kill-Switch & Sovereign Graduation
 
-The designated `owner` (a human passkey key or a multi-sig/recovery `account.wasm` board, a signer or an account asked before, `Question::speaks`) has the last word:
+In owned mode (`governance.sovereign == false`), the designated `owner` (a human passkey key or a multi-sig/recovery `account.wasm` board, a signer or an account asked before, `Question::speaks`) retains emergency control:
 
-- `setFrozen { frozen }`: immediately sets `state.frozen` regardless of current usage, balance, or epoch. While `frozen == true`, `spend`, `refillCompute`, and `postSubtask` are unconditionally refused (`FROZEN`).
-- `amend { constitution }`: other limits from now on. What counts as spent in this epoch still does. If the epoch gets another length, one of that length begins with what was spent in the last, so nobody has more than the new limits by the change. What is promised to workers stays promised, under the deadlines it had. The agent, its asset, its providers and its verifiers stay.
+- `setFrozen { frozen }`: immediately sets `state.frozen` regardless of current usage, balance, or epoch. While `frozen == true`, `spend`, `refillCompute`, `postSubtask`, and order payments are unconditionally refused (`FROZEN`).
+- `amend { constitution }`: other limits from now on. What counts as spent in this epoch still does. If the epoch gets another length, one of that length begins with what was spent in the last, so nobody has more than the new limits by the change. What is promised to workers stays promised, under the deadlines it had.
+- `amendLists { computeProviders, verifiers }`: updates the compute-lane provider allowlist and subtask verifier allowlist (each deduplicated and capped at `MAX_NAMED = 32`) without recreating the treasury.
 - `killSwitch { payee }`: immediately sets `state.frozen = true` and pays out `kill_switch_payout(B, E) = max(0, B - E)` to `payee`, bypassing `minRunwayReserve`, `maxPerTx`, `maxEpochDrawdown`, and `frozen`. If $B \le E$, `killSwitch` still succeeds with payout `0` and `frozen = true`. After reclaiming any expired subtasks, the owner may invoke `killSwitch` again to sweep the newly unencumbered balance. **So the switch is not instant for all of the money:** what is promised to workers stays for at most `longestTaskMs`.
+- `graduate { governance }`: irrevocably transitions the treasury to sovereign mode (`sovereign = true`), clearing any prior owner freeze and permanently locking `setFrozen`, `amend`, `amendLists`, and `killSwitch` (`SOVEREIGN_LOCKED`). A treasury can also begin sovereign from genesis (`newSovereignAgent`).
+
+### Law 6 · Separation of Powers, Payee-Locked Orders, Self-Governance & Lifecycle
+
+See [29 · Chronolog Agents](29-CHRONOLOG-AGENTS.md) for the full sovereign and self-governing specification built in `agent.wasm` and proved in `crates/contracts/runway/proof/RunwayProof.lean` (`guardian_pause_bounded`, `pause_auto_expires`, `surplus_keeps_reserve`, `share_exact_and_bounded`, `amendment_timelock_exact`, `amendment_ready_iff`):
+
+- **Time-bounded guardian pause (`guardianPause` / `guardianUnpause`):** bounded strictly by `0 < durationMs <= maxPauseMs`, auto-expiring at `atMs >= pausedUntilMs`, with zero power to withdraw or seize funds.
+- **Surplus beneficiaries (`setBeneficiaries` / `distributeSurplus`):** in sovereign mode appointed solely by the agent itself; distributions never breach `encumbered` or `minRunwayReserve`, respect per-beneficiary caps, and confer zero governance or spending veto.
+- **Payee-locked idempotent orders (`authorizeOrder` / `executeOrder` / `payOrder`):** locks payment exclusively to `payee` (preventing an operator from substituting itself) and tombstones `order/<orderRef>` permanently for replay/double-charge idempotency across retries and key rotations.
+- **Constitutional amendments (`proposeAmendment` / `approveAmendment` / `cancelAmendment` / `enactAmendment`):** changes to limits, provider/verifier lists, roles, and amendment rules require explicit Active-agent approval (never satisfied by silence during hibernation), optional independent `reviewer` co-approval, and a mandatory `amendmentDelayMs` timelock; `guardian` may cancel before enactment; `caretaker` has zero amendment power.
+- **Cross-log identity anchor (`syncIdentity`) & pre-approved successors (`setSuccessor` / `activateSuccessor`):** rotates `AgentState.agent` from a Chronolog-verified `ShownPart` row on the agent's own identity log (with strictly monotonic `generation`) without creator involvement and without granting constitutional amendment power to key-recovery helpers.
+- **Lifecycle & retirement (`setLifecycle` / `windDown`):** `Active`, `Asleep`, `Hibernating` (woken by `agent` or non-spending `waker`), and terminal `Retired` (refuses all new commitments while settling all existing encumbered subtasks and distributing unencumbered remainder strictly per founding policy).
 
 ---
 

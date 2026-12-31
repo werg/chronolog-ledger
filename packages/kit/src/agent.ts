@@ -1,15 +1,29 @@
-import { codec, concatBytes, statementType, utf8, type Of, type SignedStatement } from '@chronolog-ledger/core'
+import {
+  codec, concatBytes, statementType, utf8,
+  type Of, type ShownPart, type SignedStatement,
+} from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
-import { newContract, signStatement, type Asking, type IntentPlan, type LedgerId, type Party, type Signer, type Contract } from './intent.js'
+import {
+  newContract, signStatement,
+  type Asking, type Contract, type IntentPlan, type LedgerId, type Party, type Signer,
+} from './intent.js'
 
 /**
- * A purse that somebody else spends from, within limits that its owner set (`crates/contracts/agent`, Spec 22).
+ * A purse for an economically autonomous agent, from owner-controlled allowances to sovereign self-governance
+ * (`crates/contracts/agent`, Specs 22 & 29).
  *
- * What the agent spends leaves the reserve, only named providers are paid from the lane for computation, and only named verifiers release what a task was
- * promised. The owner can stop the agent and take back at any time what isn't promised. What is promised comes back after the task's deadline, which is never
- * further away than `longestTaskMs`.
+ * - In owned mode (Stages 1–4): the agent spends within its constitution (`minRunwayReserve`, `maxPerTx`,
+ *   `maxEpochDrawdown`, `maxComputePerEpoch`), and the owner may freeze, amend limits/lists, invoke `killSwitch`,
+ *   or irrevocably `graduate` the treasury into sovereign mode.
+ * - In sovereign mode (Stage 5, or sovereign from genesis): no owner kill-switch or unilateral freeze can seize
+ *   funds. Powers are separated across `guardian` (time-bounded pause + amendment cancel), `reviewer` (amendment
+ *   co-approval), `beneficiaries` (surplus share with zero governance veto), `caretaker` (settle/reclaim existing
+ *   obligations with dormant amendment power), `waker` (wake from sleep/hibernation without spend authority),
+ *   payee-locked idempotent orders (`authorizeOrder`/`executeOrder`/`payOrder`), constitutional timelocked
+ *   amendments (`proposeAmendment`/`approveAmendment`/`enactAmendment`), cross-log identity anchor sync via
+ *   Chronolog `shown` rows (`syncAgentIdentity`), and orderly retirement (`retireAgent`/`windDownAgent`).
  */
-const { amount, choice, flag, id, list, record, u64 } = codec
+const { amount, choice, domainId, flag, id, list, nullable, raw, record, str, u64 } = codec
 
 export const AgentConstitution = record({
   epochMs: u64,
@@ -40,6 +54,128 @@ export const AgentState = record({
 })
 export type AgentState = Of<typeof AgentState>
 
+export const BeneficiarySpec = record({
+  who: id,
+  shareBps: u64,
+  cap: nullable(amount),
+})
+export type BeneficiarySpec = Of<typeof BeneficiarySpec>
+
+export const Beneficiary = record({
+  who: id,
+  shareBps: u64,
+  cap: nullable(amount),
+  paid: amount,
+})
+export type Beneficiary = Of<typeof Beneficiary>
+
+export const SuccessorPolicy = record({
+  key: id,
+  codeHash: nullable(id),
+  readyAtMs: u64,
+})
+export type SuccessorPolicy = Of<typeof SuccessorPolicy>
+
+export const IdentityAnchor = record({
+  source: str,
+  domain: domainId,
+  account: id,
+  rowKey: raw,
+  generation: u64,
+})
+export type IdentityAnchor = Of<typeof IdentityAnchor>
+
+export const AgentIdentityRecord = record({
+  agent: id,
+  codeHash: nullable(id),
+  generation: u64,
+})
+export type AgentIdentityRecord = Of<typeof AgentIdentityRecord>
+
+export const GovernanceOpening = record({
+  sovereign: flag,
+  guardian: nullable(id),
+  maxPauseMs: u64,
+  reviewer: nullable(id),
+  amendmentDelayMs: u64,
+  caretaker: nullable(id),
+  waker: nullable(id),
+  windDownTo: nullable(id),
+  beneficiaries: list(BeneficiarySpec),
+  identityAnchor: nullable(IdentityAnchor),
+})
+export type GovernanceOpening = Of<typeof GovernanceOpening>
+
+export const GovernanceState = record({
+  sovereign: flag,
+  guardian: nullable(id),
+  maxPauseMs: u64,
+  pausedUntilMs: u64,
+  reviewer: nullable(id),
+  amendmentDelayMs: u64,
+  caretaker: nullable(id),
+  waker: nullable(id),
+  windDownTo: nullable(id),
+  beneficiaries: list(Beneficiary),
+  lifecycle: u64,
+  proposals: u64,
+  successor: nullable(SuccessorPolicy),
+  identityAnchor: nullable(IdentityAnchor),
+})
+export type GovernanceState = Of<typeof GovernanceState>
+
+export const RoleChange = choice({
+  keep: {},
+  set: { member: id },
+  clear: {},
+})
+export type RoleChange = Of<typeof RoleChange>
+
+export const AmendmentChange = record({
+  constitution: nullable(AgentConstitution),
+  computeProviders: nullable(list(id)),
+  verifiers: nullable(list(id)),
+  agent: nullable(id),
+  guardian: RoleChange,
+  maxPauseMs: nullable(u64),
+  reviewer: RoleChange,
+  amendmentDelayMs: nullable(u64),
+  caretaker: RoleChange,
+  waker: RoleChange,
+  windDownTo: RoleChange,
+  questionHash: nullable(id),
+  identityAnchor: nullable(IdentityAnchor),
+})
+export type AmendmentChange = Of<typeof AmendmentChange>
+
+export const AmendmentProposal = record({
+  change: AmendmentChange,
+  proposedAtMs: u64,
+  readyAtMs: nullable(u64),
+  agentApproved: flag,
+  reviewerApproved: flag,
+})
+export type AmendmentProposal = Of<typeof AmendmentProposal>
+
+export const OrderRecord = record({
+  payee: id,
+  maxAmount: amount,
+  compute: flag,
+  expiresAtMs: u64,
+  paid: flag,
+})
+export type OrderRecord = Of<typeof OrderRecord>
+
+export const OrderAuthStatement = record({
+  agent: id,
+  orderRef: id,
+  payee: id,
+  maxAmount: amount,
+  compute: flag,
+  expiresAtMs: u64,
+})
+export type OrderAuthStatement = Of<typeof OrderAuthStatement>
+
 export const AgentSubtask = record({
   budget: amount,
   worker: id,
@@ -57,19 +193,21 @@ export type SubtaskVerdict = Of<typeof SubtaskVerdict>
 
 /** What an agent's treasury begins with. */
 export const AgentOpening = record({
-    agent: id,
-    asset: id,
-    owner: id,
-    amount,
-    epochMs: u64,
-    maxPerTx: amount,
-    computeProviders: list(id),
-    maxEpochDrawdown: amount,
-    minRunwayReserve: amount,
-    maxComputePerEpoch: amount,
-    verifiers: list(id),
-    longestTaskMs: u64,
+  agent: id,
+  asset: id,
+  owner: id,
+  amount,
+  epochMs: u64,
+  maxPerTx: amount,
+  computeProviders: list(id),
+  maxEpochDrawdown: amount,
+  minRunwayReserve: amount,
+  maxComputePerEpoch: amount,
+  verifiers: list(id),
+  longestTaskMs: u64,
+  governance: nullable(GovernanceOpening),
 })
+
 export const AgentWish = choice({
   fund: { amount },
   spend: { payee: id, amount },
@@ -80,16 +218,51 @@ export const AgentWish = choice({
   setFrozen: { frozen: flag },
   amend: { constitution: AgentConstitution },
   killSwitch: { payee: id },
+  amendLists: { computeProviders: list(id), verifiers: list(id) },
+  graduate: { governance: GovernanceOpening },
+  guardianPause: { durationMs: u64 },
+  guardianUnpause: {},
+  setBeneficiaries: { beneficiaries: list(BeneficiarySpec) },
+  distributeSurplus: { amount },
+  authorizeOrder: { orderRef: id, payee: id, maxAmount: amount, compute: flag, expiresAtMs: u64 },
+  executeOrder: { orderRef: id, amount },
+  payOrder: { orderRef: id, payee: id, amount, maxAmount: amount, compute: flag, expiresAtMs: u64 },
+  proposeAmendment: { proposalId: u64, change: AmendmentChange },
+  approveAmendment: { proposalId: u64 },
+  cancelAmendment: { proposalId: u64 },
+  enactAmendment: { proposalId: u64 },
+  setSuccessor: { successor: nullable(SuccessorPolicy) },
+  activateSuccessor: { codeHash: nullable(id) },
+  syncIdentity: {},
+  setLifecycle: { state: u64 },
+  windDown: {},
 })
 export type AgentWish = Of<typeof AgentWish>
 
 export const AGENT_KEY = utf8('agent')
+export const GOVERNANCE_KEY = utf8('governance')
 export function taskKey(number: bigint): Uint8Array {
   const count = new Uint8Array(8)
   new DataView(count.buffer).setBigUint64(0, number, false)
   return concatBytes(utf8('task/'), count)
 }
+export function orderKey(orderRef: Uint8Array): Uint8Array {
+  return concatBytes(utf8('order/'), orderRef)
+}
+export function amendKey(proposalId: bigint): Uint8Array {
+  const count = new Uint8Array(8)
+  new DataView(count.buffer).setBigUint64(0, proposalId, false)
+  return concatBytes(utf8('amend/'), count)
+}
 export const SUBTASK_VERDICT_TYPE = statementType('chronolog-ledger/agent/subtask-verdict/v1')
+export const ORDER_AUTH_TYPE = statementType('chronolog-ledger/agent/order-auth/v1')
+
+export const AGENT_LIFECYCLE = {
+  active: 0n,
+  asleep: 1n,
+  hibernating: 2n,
+  retired: 3n,
+} as const
 
 /** Refusal codes returned by `agent.wasm`. */
 export const AGENT_REFUSAL = {
@@ -105,6 +278,16 @@ export const AGENT_REFUSAL = {
   thereAlready: 'no:10',
   unknownVerifier: 'no:11',
   outOfTurn: 'no:12',
+  sovereignLocked: 'no:13',
+  retired: 'no:14',
+  inactive: 'no:15',
+  orderExists: 'no:16',
+  noOrder: 'no:17',
+  orderExpired: 'no:18',
+  noProposal: 'no:19',
+  notReady: 'no:20',
+  approvalRequired: 'no:21',
+  staleIdentity: 'no:22',
 } as const
 
 type Authority = Uint8Array | Speaking
@@ -112,6 +295,34 @@ const speakingOf = (by: Authority | undefined): { readonly signers?: readonly Ui
   if (!by) return {}
   if (by instanceof Uint8Array) return { signers: [by] }
   return { ...(by.signers ? { signers: by.signers } : {}), ...(by.accounts ? { after: by.accounts } : {}) }
+}
+
+export interface GovernanceOpeningInput {
+  readonly sovereign: boolean
+  readonly guardian?: Uint8Array | null
+  readonly maxPauseMs?: bigint
+  readonly reviewer?: Uint8Array | null
+  readonly amendmentDelayMs?: bigint
+  readonly caretaker?: Uint8Array | null
+  readonly waker?: Uint8Array | null
+  readonly windDownTo?: Uint8Array | null
+  readonly beneficiaries?: readonly { readonly who: Uint8Array; readonly shareBps: bigint; readonly cap?: bigint | null }[]
+  readonly identityAnchor?: IdentityAnchor | null
+}
+
+function toGovernanceOpening(g: GovernanceOpeningInput): GovernanceOpening {
+  return {
+    sovereign: g.sovereign,
+    guardian: g.guardian ?? null,
+    maxPauseMs: g.maxPauseMs ?? 0n,
+    reviewer: g.reviewer ?? null,
+    amendmentDelayMs: g.amendmentDelayMs ?? 0n,
+    caretaker: g.caretaker ?? null,
+    waker: g.waker ?? null,
+    windDownTo: g.windDownTo ?? null,
+    beneficiaries: (g.beneficiaries ?? []).map(b => ({ who: b.who, shareBps: b.shareBps, cap: b.cap ?? null })),
+    identityAnchor: g.identityAnchor ?? null,
+  }
 }
 
 export interface NewAgentParams {
@@ -128,13 +339,15 @@ export interface NewAgentParams {
   readonly verifiers: readonly Uint8Array[]
   /** How far away a task's deadline may be, and so how long promised money may take to come back. */
   readonly longestTaskMs: bigint
+  /** Optional governance & sovereign configuration (omit for default owner-controlled mode). */
+  readonly governance?: GovernanceOpeningInput | null
   /** Authority speaking for `owner` (defaults to signing directly as `owner`). */
   readonly by?: Authority
   /** Optional initial deposit into the newly created treasury in the same transaction. */
   readonly initialFunding?: { readonly from: Party; readonly amount: bigint }
 }
 
-/** Create a new autonomous agent treasury under `owner`'s constitution, optionally capitalized atomically. */
+/** Create a new autonomous agent treasury under `owner`'s constitution (or sovereign from genesis via `governance`). */
 export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPlan {
   const input = AgentOpening.encode({
     owner: params.owner,
@@ -149,6 +362,7 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
     epochMs: params.epochMs,
     verifiers: params.verifiers,
     longestTaskMs: params.longestTaskMs,
+    governance: params.governance ? toGovernanceOpening(params.governance) : null,
   })
   const at: Asking = { ...newContract(program, input), ...speakingOf(params.by ?? params.owner) }
   if (!params.initialFunding) return { asks: [at] }
@@ -157,6 +371,21 @@ export function newAgent(program: Uint8Array, params: NewAgentParams): IntentPla
     asks: [at],
     gives: [{ from: { owner: from, resourceId: params.asset }, amount: initialAmount, to: at }],
   }
+}
+
+/** Convenience builder for creating a sovereign agent treasury from genesis (no owner kill-switch from day one). */
+export function newSovereignAgent(
+  program: Uint8Array,
+  params: Omit<NewAgentParams, 'governance' | 'owner'> & {
+    readonly creator?: Uint8Array
+    readonly governance: Omit<GovernanceOpeningInput, 'sovereign'>
+  },
+): IntentPlan {
+  return newAgent(program, {
+    ...params,
+    owner: params.creator ?? params.agent,
+    governance: { ...params.governance, sovereign: true },
+  })
 }
 
 /**
@@ -263,7 +492,7 @@ export function settleSubtask(
   }
 }
 
-/** Reclaim an expired subtask's encumbrance at or after `deadlineMs`, authorized by `agent` or `owner`. */
+/** Reclaim an expired subtask's encumbrance at or after `deadlineMs`, authorized by `agent`, `owner` (if not sovereign), or `caretaker`. */
 export function reclaimSubtask(it: Contract, by: Authority, number: bigint): IntentPlan {
   return {
     asks: [{
@@ -274,7 +503,7 @@ export function reclaimSubtask(it: Contract, by: Authority, number: bigint): Int
   }
 }
 
-/** Freeze or unfreeze agent spending. Unconditionally authorized by `owner`. */
+/** Freeze or unfreeze agent spending. Unconditionally authorized by `owner` in owned mode (refused once sovereign). */
 export function setAgentFrozen(it: Contract, by: Authority, frozen: boolean): IntentPlan {
   return {
     asks: [{
@@ -286,12 +515,28 @@ export function setAgentFrozen(it: Contract, by: Authority, frozen: boolean): In
   }
 }
 
-/** Other limits for the agent from now on, by `owner`. What was spent in this epoch still counts, and what is promised for tasks stays so. */
+/** Other limits for the agent from now on, by `owner` in owned mode. What was spent in this epoch still counts, and what is promised for tasks stays so. */
 export function amendAgent(it: Contract, by: Authority, constitution: AgentConstitution): IntentPlan {
   return { asks: [{ ...it, input: AgentWish.encode({ kind: 'amend', constitution }), decides: true, ...speakingOf(by) }] }
 }
 
-/** Stops the agent and pays all that isn't promised for a task to `to`, whatever the reserve. An empty purse is stopped with `setAgentFrozen`. */
+/** Amend the allowed compute providers and verifiers in owned mode (`!sovereign`). */
+export function amendAgentLists(
+  it: Contract,
+  by: Authority,
+  lists: { readonly computeProviders: readonly Uint8Array[]; readonly verifiers: readonly Uint8Array[] },
+): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'amendLists', computeProviders: lists.computeProviders, verifiers: lists.verifiers }),
+      decides: true,
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Stops the agent and pays all that isn't promised for a task to `to`, whatever the reserve. Refused once graduated to sovereign mode. */
 export function killAgent(it: Contract, asset: Uint8Array, by: Authority, to: Uint8Array): IntentPlan {
   return {
     asks: [{
@@ -302,5 +547,299 @@ export function killAgent(it: Contract, asset: Uint8Array, by: Authority, to: Ui
       decides: true,
       ...speakingOf(by),
     }],
+  }
+}
+
+/** Irrevocably graduate an owned treasury into sovereign mode: disables owner kill-switch/freeze/direct-amend forever. */
+export function graduateAgent(
+  it: Contract,
+  by: Authority,
+  governance: Omit<GovernanceOpeningInput, 'sovereign'>,
+): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'graduate', governance: toGovernanceOpening({ ...governance, sovereign: true }) }),
+      decides: true,
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Time-bounded guardian pause (`0 < durationMs <= maxPauseMs`). Auto-expires at `atMs + durationMs`; guardian cannot withdraw funds. */
+export function guardianPause(it: Contract, by: Authority, durationMs: bigint): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'guardianPause', durationMs }),
+      decides: true,
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** End an active guardian pause early (authorized by `guardian`, or by `agent` + `reviewer` together). */
+export function guardianUnpause(it: Contract, by: Authority): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'guardianUnpause' }),
+      decides: true,
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Appoint or update surplus beneficiaries (sovereign mode: ONLY `agent`; owned mode: `owner`). */
+export function setBeneficiaries(
+  it: Contract,
+  by: Authority,
+  beneficiaries: readonly { readonly who: Uint8Array; readonly shareBps: bigint; readonly cap?: bigint | null }[],
+): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({
+        kind: 'setBeneficiaries',
+        beneficiaries: beneficiaries.map(b => ({ who: b.who, shareBps: b.shareBps, cap: b.cap ?? null })),
+      }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Distribute `amount` of unencumbered, above-reserve surplus to appointed beneficiaries (`agent` authorized). */
+export function distributeSurplus(
+  it: Contract,
+  asset: Uint8Array,
+  by: Authority,
+  amount: bigint,
+  payees: readonly Uint8Array[],
+): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'distributeSurplus', amount }),
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: payees.map(to => ({ of: asset, to })),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+export interface OrderAuthorizationSpec {
+  readonly orderRef: Uint8Array
+  readonly payee: Uint8Array
+  readonly maxAmount: bigint
+  readonly compute: boolean
+  readonly expiresAtMs: bigint
+}
+
+/** Record a payee-locked, idempotent order authorization on-ledger (`agent` authorized). */
+export function authorizeOrder(it: Contract, by: Authority, order: OrderAuthorizationSpec): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'authorizeOrder', ...order }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Execute a previously authorized order (permissionless; pays EXCLUSIVELY the locked `payee`, once per `orderRef`). */
+export function executeOrder(
+  it: Contract,
+  asset: Uint8Array,
+  order: { readonly orderRef: Uint8Array; readonly payee: Uint8Array; readonly amount: bigint; readonly submitter?: Uint8Array },
+): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'executeOrder', orderRef: order.orderRef, amount: order.amount }),
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: [{ of: asset, to: order.payee }],
+    }],
+    ...(order.submitter ? { signers: [order.submitter] } : {}),
+  }
+}
+
+/** Sign an off-ledger `chronolog-ledger/agent/order-auth/v1` statement authorizing payment for `orderRef` exclusively to `payee`. */
+export function signOrderAuthorization(
+  ledger: LedgerId,
+  agentThing: Uint8Array,
+  order: OrderAuthorizationSpec,
+  agentSigner: Signer,
+): SignedStatement {
+  return signStatement(ledger, ORDER_AUTH_TYPE, OrderAuthStatement, { agent: agentThing, ...order }, [agentSigner])
+}
+
+/** Pay an order directly using a signed `OrderAuthStatement` (or `agent` signature); idempotent by `orderRef` across retries & key rotations. */
+export function payOrder(
+  it: Contract,
+  asset: Uint8Array,
+  order: OrderAuthorizationSpec & { readonly amount: bigint },
+  auth: { readonly by?: Authority; readonly authorization?: SignedStatement; readonly submitter?: Uint8Array },
+): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'payOrder', ...order }),
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: [{ of: asset, to: order.payee }],
+      ...speakingOf(auth.by),
+    }],
+    ...(auth.authorization ? { statements: [auth.authorization] } : {}),
+    ...(auth.submitter ? { signers: [auth.submitter] } : {}),
+  }
+}
+
+export interface AmendmentChangeInput {
+  readonly constitution?: AgentConstitution | null
+  readonly computeProviders?: readonly Uint8Array[] | null
+  readonly verifiers?: readonly Uint8Array[] | null
+  readonly agent?: Uint8Array | null
+  readonly guardian?: RoleChange
+  readonly maxPauseMs?: bigint | null
+  readonly reviewer?: RoleChange
+  readonly amendmentDelayMs?: bigint | null
+  readonly caretaker?: RoleChange
+  readonly waker?: RoleChange
+  readonly windDownTo?: RoleChange
+  readonly questionHash?: Uint8Array | null
+  readonly identityAnchor?: IdentityAnchor | null
+}
+
+const KEEP_ROLE: RoleChange = { kind: 'keep' }
+export const setRole = (member: Uint8Array): RoleChange => ({ kind: 'set', member })
+export const clearRole = (): RoleChange => ({ kind: 'clear' })
+export const keepRole = (): RoleChange => KEEP_ROLE
+
+function toAmendmentChange(c: AmendmentChangeInput): AmendmentChange {
+  return {
+    constitution: c.constitution ?? null,
+    computeProviders: c.computeProviders ?? null,
+    verifiers: c.verifiers ?? null,
+    agent: c.agent ?? null,
+    guardian: c.guardian ?? KEEP_ROLE,
+    maxPauseMs: c.maxPauseMs ?? null,
+    reviewer: c.reviewer ?? KEEP_ROLE,
+    amendmentDelayMs: c.amendmentDelayMs ?? null,
+    caretaker: c.caretaker ?? KEEP_ROLE,
+    waker: c.waker ?? KEEP_ROLE,
+    windDownTo: c.windDownTo ?? KEEP_ROLE,
+    questionHash: c.questionHash ?? null,
+    identityAnchor: c.identityAnchor ?? null,
+  }
+}
+
+/** Propose a constitutional amendment (never allowed by caretaker; silence during hibernation never counts as approval). */
+export function proposeAmendment(it: Contract, by: Authority, proposalId: bigint, change: AmendmentChangeInput): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'proposeAmendment', proposalId, change: toAmendmentChange(change) }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Record explicit approval by `agent` (must be Active) and/or `reviewer` on a pending constitutional amendment. */
+export function approveAmendment(it: Contract, by: Authority, proposalId: bigint): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'approveAmendment', proposalId }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Cancel a pending constitutional amendment before enactment (`agent`, `guardian`, `reviewer`, or `owner` if not sovereign). */
+export function cancelAmendment(it: Contract, by: Authority, proposalId: bigint): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'cancelAmendment', proposalId }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Enact a fully approved constitutional amendment once its timelock delay has elapsed (permissionless). */
+export function enactAmendment(it: Contract, proposalId: bigint, submitter?: Uint8Array): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'enactAmendment', proposalId }),
+    }],
+    ...(submitter ? { signers: [submitter] } : {}),
+  }
+}
+
+/** Pre-approve (or clear) a successor key + optional code hash (`agent` authorized). */
+export function setSuccessor(it: Contract, by: Authority, successor: SuccessorPolicy | null): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'setSuccessor', successor }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Activate a pre-approved successor once `readyAtMs` has elapsed (`successor.key` authorized). */
+export function activateSuccessor(it: Contract, by: Authority, codeHash: Uint8Array | null = null): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'activateSuccessor', codeHash }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+/** Sync `AgentState.agent` from a Chronolog-verified `ShownPart` row on the agent's own identity log. */
+export function syncAgentIdentity(it: Contract, shown: readonly ShownPart[], submitter?: Uint8Array): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'syncIdentity' }),
+    }],
+    shown,
+    ...(submitter ? { signers: [submitter] } : {}),
+  }
+}
+
+/** Transition agent lifecycle (`active` / `asleep` / `hibernating` / `retired`). */
+export function setAgentLifecycle(it: Contract, by: Authority, state: bigint): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'setLifecycle', state }),
+      ...speakingOf(by),
+    }],
+  }
+}
+
+export const sleepAgent = (it: Contract, by: Authority): IntentPlan => setAgentLifecycle(it, by, AGENT_LIFECYCLE.asleep)
+export const hibernateAgent = (it: Contract, by: Authority): IntentPlan => setAgentLifecycle(it, by, AGENT_LIFECYCLE.hibernating)
+export const wakeAgent = (it: Contract, by: Authority): IntentPlan => setAgentLifecycle(it, by, AGENT_LIFECYCLE.active)
+export const retireAgent = (it: Contract, by: Authority): IntentPlan => setAgentLifecycle(it, by, AGENT_LIFECYCLE.retired)
+
+/** Distribute all unencumbered remainder of a retired treasury strictly per its founding beneficiaries + `windDownTo` policy. */
+export function windDownAgent(
+  it: Contract,
+  asset: Uint8Array,
+  payees: readonly Uint8Array[],
+  submitter?: Uint8Array,
+): IntentPlan {
+  return {
+    asks: [{
+      ...it,
+      input: AgentWish.encode({ kind: 'windDown' }),
+      from: [{ owner: it.at, resourceId: asset }],
+      pays: payees.map(to => ({ of: asset, to })),
+    }],
+    ...(submitter ? { signers: [submitter] } : {}),
   }
 }

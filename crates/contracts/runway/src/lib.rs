@@ -134,6 +134,61 @@ pub fn kill_switch_payout(balance: u128, encumbered: u128) -> u128 {
     }
 }
 
+/// Computes the expiry timestamp of a time-bounded guardian pause.
+///
+/// Refuses a zero duration, any duration exceeding `max_pause_ms`, or timestamp overflow so a guardian
+/// can never impose an indefinite freeze.
+pub fn pause_until(at_ms: u64, duration_ms: u64, max_pause_ms: u64) -> Option<u64> {
+    if duration_ms == 0 || duration_ms > max_pause_ms || at_ms > u64::MAX - duration_ms {
+        return None;
+    }
+    Some(at_ms + duration_ms)
+}
+
+/// Whether a time-bounded guardian pause is still active at `at_ms`.
+/// Once `at_ms >= paused_until_ms`, the pause expires automatically without human intervention.
+pub fn is_paused(paused_until_ms: u64, at_ms: u64) -> bool {
+    at_ms < paused_until_ms
+}
+
+/// Surplus available for beneficiary distributions without breaching either encumbered subtask
+/// obligations or `min_runway_reserve`.
+pub fn distributable_surplus(balance: u128, encumbered: u128, min_runway_reserve: u128) -> u128 {
+    if balance <= encumbered {
+        return 0;
+    }
+    let free = balance - encumbered;
+    if free <= min_runway_reserve {
+        0
+    } else {
+        free - min_runway_reserve
+    }
+}
+
+/// Exact overflow-free basis-point share `floor(surplus * share_bps / 10_000)` for `share_bps <= 10_000`.
+pub fn share_of(surplus: u128, share_bps: u64) -> Option<u128> {
+    if share_bps > 10_000 {
+        return None;
+    }
+    let bps = share_bps as u128;
+    let q = surplus / 10_000;
+    let r = surplus % 10_000;
+    Some(q * bps + (r * bps) / 10_000)
+}
+
+/// Computes the earliest enactment timestamp for an approved constitutional amendment, failing closed on overflow.
+pub fn amendment_ready_at(approved_at_ms: u64, delay_ms: u64) -> Option<u64> {
+    if approved_at_ms > u64::MAX - delay_ms {
+        return None;
+    }
+    Some(approved_at_ms + delay_ms)
+}
+
+/// Whether a constitutional amendment's timelock delay has elapsed at `at_ms`.
+pub fn amendment_ready(ready_at_ms: u64, at_ms: u64) -> bool {
+    at_ms >= ready_at_ms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +327,39 @@ mod tests {
             check_compute_spend(&c, &u, u128::MAX, 0, 1_000, 5),
             Some(Usage { epoch: 1, economic_spent: u128::MAX - 5, compute_spent: u128::MAX })
         );
+    }
+
+    #[test]
+    fn guardian_pause_is_bounded_and_auto_expires() {
+        assert_eq!(pause_until(10_000, 0, 5_000), None);
+        assert_eq!(pause_until(10_000, 5_001, 5_000), None);
+        assert_eq!(pause_until(u64::MAX - 10, 11, 5_000), None);
+        let until = pause_until(10_000, 5_000, 5_000).unwrap();
+        assert_eq!(until, 15_000);
+        assert!(is_paused(until, 10_000));
+        assert!(is_paused(until, 14_999));
+        assert!(!is_paused(until, 15_000));
+        assert!(!is_paused(until, 20_000));
+    }
+
+    #[test]
+    fn surplus_and_shares_preserve_reserve_and_handle_u128_max() {
+        assert_eq!(distributable_surplus(1_000, 300, 200), 500);
+        assert_eq!(distributable_surplus(500, 300, 200), 0);
+        assert_eq!(distributable_surplus(200, 300, 200), 0);
+        assert_eq!(share_of(1_000, 2_000), Some(200));
+        assert_eq!(share_of(1_000, 10_000), Some(1_000));
+        assert_eq!(share_of(1_000, 10_001), None);
+        assert_eq!(share_of(u128::MAX, 10_000), Some(u128::MAX));
+        assert_eq!(share_of(u128::MAX, 5_000), Some(u128::MAX / 2));
+    }
+
+    #[test]
+    fn amendment_timelock_enforces_delay_and_overflow_safety() {
+        assert_eq!(amendment_ready_at(u64::MAX - 5, 6), None);
+        let ready = amendment_ready_at(10_000, 3_600_000).unwrap();
+        assert_eq!(ready, 3_610_000);
+        assert!(!amendment_ready(ready, 3_609_999));
+        assert!(amendment_ready(ready, 3_610_000));
     }
 }

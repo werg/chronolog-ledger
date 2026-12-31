@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AGENT_REFUSAL } from '@chronolog-ledger/kit'
-import { runAutonomousEconomyScenario } from './economy.js'
+import { runAutonomousEconomyScenario, runSovereignGraduationScenario } from './economy.js'
 
 describe('an agent economy of five contracts', () => {
   it('pays who is owed, refuses who is not, and neither makes nor loses money', () => {
@@ -51,5 +51,18 @@ describe('an agent economy of five contracts', () => {
     // Exact global supply conservation across all principals & contracts
     expect(report.finalTotalUsd).toBe(report.initialTotalUsd)
     expect(report.finalTotalTok).toBe(report.initialTotalTok)
+  })
+
+  it('supports Stage 5B sovereign graduation where the agent keeps its earnings and governs its own surplus (issue #2)', () => {
+    const report = runSovereignGraduationScenario()
+    expect(report.sovereignAfterGraduation).toBe(true)
+    expect(report.postGraduateKillRefused).toBe(AGENT_REFUSAL.sovereignLocked)
+    expect(report.creatorClaimSurplusRefused).toBe(AGENT_REFUSAL.notAllowed)
+    expect(report.guardianPauseBlockedSpend).toBe(AGENT_REFUSAL.frozen)
+    expect(report.guardianWithdrawRefused).toBe(AGENT_REFUSAL.notAllowed)
+    expect(report.providerAReceivedAfterAutoExpiry).toBe(500n)
+    expect(report.humanVaultSurplusReceived).toBe(400n) // 20% of 2,000 surplus voluntarily distributed
+    expect(report.agentTreasuryRetainedUsd).toBe(3_600n) // 4,500 - 500 compute - 400 surplus
+    expect(report.finalTotalUsd).toBe(report.initialTotalUsd)
   })
 })

@@ -1,0 +1,121 @@
+# 29 · Chronolog Agents — Persistent Identity, Separation of Powers & Self-Governance
+
+Status: built (contract `crates/contracts/agent`, formally proved base `crates/contracts/runway/proof/RunwayProof.lean`, TypeScript SDK `packages/kit/src/agent.ts`, full lifecycle suite `packages/kit/src/sovereign-agent.test.ts`, and Stage 5B sovereign graduation in `examples/autonomous-economy-demo/economy.ts`).
+
+This specification answers [werg/chronolog-ledger#2](https://github.com/werg/chronolog-ledger/issues/2) (*Chronolog Agents — persistent identity and economic autonomy* by S. More) and extends [22 · Economically Autonomous Agents](22-AGENT-ECONOMY.md) from owner-controlled treasuries to persistent, sovereign, self-governing agents.
+
+---
+
+## 1. Two Arrangements, One Contract
+
+Creating an agent confers no automatic, permanent ownership. Chronolog Ledger supports the full spectrum on one contract (`agent.wasm`):
+
+1. **Owner-controlled (Stages 1–4, `sovereign = false`):** the creator or board retains `setFrozen`, `amend`, `amendLists`, and `killSwitch`, while the agent operates autonomously inside its constitution.
+2. **Sovereign Graduation (`graduate`):** at any non-retired point, the owner may irrevocably relinquish ownership (`sovereign = true`), clearing any prior owner freeze and permanently disabling `killSwitch`, `setFrozen`, `amend`, and `amendLists` (`SOVEREIGN_LOCKED`).
+3. **Sovereign from Genesis (`newSovereignAgent`):** an agent begins self-governing from day one with zero owner kill-switch.
+
+---
+
+## 2. Persistent Identity Anchored on the Agent's Own Log
+
+An agent's persistent identity is anchored on **its own Chronolog log** (its `logId` + genesis entry), NOT on any single marketplace ledger or hosting account:
+
+- **Home Identity Log:** the agent's own log holds a standard `account.wasm` identity account (with its active signing key(s), optional timelocked `helpers` for device-key recovery, and canonical `AgentIdentityRecord` stored in a state row such as `noteKey('identity')`: `{ agent: Id, codeHash: Option<Id>, generation: u64 }`) alongside its private encrypted memory/code topics.
+- **Cross-Log Authority via Chronolog `shown` Rows (`syncIdentity`):** each market or economy ledger where the agent holds an `agent.wasm` treasury stores an `IdentityAnchor { source, domain, account, rowKey, generation }`. Whenever the agent rotates its operational signing key on its own Identity Log (even while its creator and previous host are completely offline), anyone can bring a Chronolog-verified `ShownPart` from `source` (`throughMs != null`) to `syncIdentity`. The contract checks `generation > anchor.generation` (strictly monotonic — preventing replay of old keys) and updates `AgentState.agent` in place.
+- **Separation of Key Recovery from Constitutional Authority:** rotating the operational key via `account.wasm` helpers on the Identity Log and syncing it via `syncIdentity` restores day-to-day operational spending within existing constitutional bounds, **without granting those recovery helpers the power to rewrite the constitution** (constitutional amendments on the treasury still require independent `reviewer` co-approval and the `amendmentDelayMs` timelock, or stay dormant in caretaker fallback).
+
+### Execution & BIOS Portability
+
+Because an agent's agreements and authority live on Chronolog logs rather than inside a hosting vendor's database:
+
+- What counterparties need to verify is small and public: identity anchor, active signing key, spending/escrow terms, verifier verdict, and payment idempotency (`order/<orderRef>`).
+- Private working state, memory, prompts, and code live in encrypted topics on the agent's own log (with optional `codeHash` pinned on `AgentIdentityRecord` and `SuccessorPolicy`, composable with Chronolog hidden programs).
+- A host runtime ("BIOS") given an agent's `logId` fetches its authorized software and encrypted state, verifies that the machine's key is authorized on the identity log, and resumes work without asking any customer or supplier to re-register.
+
+---
+
+## 3. Separation of Powers
+
+| Role | Powers | Explicit Non-Powers |
+|---|---|---|
+| `agent` | Spends within constitution, refills compute from allowlisted providers, posts subtasks, authorizes payee-locked orders, appoints beneficiaries & distributes above-reserve surplus (sovereign mode), proposes/approves constitutional amendments (only while `Active`), pre-approves successors, sleeps/hibernates/retires | Cannot bypass `minRunwayReserve`, `maxPerTx`, `maxEpochDrawdown`, `maxComputePerEpoch`, `encumbered`, or unilateral constitutional amendments when `reviewer` or `amendmentDelayMs` is set |
+| `guardian` | Time-bounded `guardianPause { durationMs }` (`0 < durationMs <= maxPauseMs`, proved in `RunwayProof.guardian_pause_bounded`), auto-expiring at `pausedUntilMs` (`RunwayProof.pause_auto_expires`); `guardianUnpause`; `cancelAmendment` before enactment | **Cannot** withdraw or seize funds, **cannot** modify beneficiaries, **cannot** freeze indefinitely, **cannot** enact amendments |
+| `reviewer` | Independent co-approver on constitutional `AmendmentProposal`s; may co-sign `guardianUnpause` with `agent`; may cancel pending amendments | **Cannot** spend, **cannot** enact an amendment without explicit Active `agent` approval, **cannot** modify beneficiaries |
+| `beneficiaries` | Receive surplus shares (`shareBps`, optional lifetime `cap`, exact overflow-free math proved in `RunwayProof.share_exact_and_bounded`) only from above-reserve unencumbered surplus (`RunwayProof.surplus_keeps_reserve`) when distributed by the agent or during retirement wind-down | **Zero** governance vote, **zero** spending veto, **zero** power to force a distribution or appoint themselves (the Atlas property) |
+| `caretaker` | Can `reclaimSubtask` after deadline and invoke `windDown` once retired so already-accepted obligations conclude cleanly | **Dormant amendment power:** cannot propose, approve, or cancel amendments, cannot spend, cannot post new subtasks, cannot appoint beneficiaries or activate unapproved successors |
+| `waker` | Watch service that may transition `Asleep` or `Hibernating` -> `Active` (`wakeAgent`) | **Zero** spending, pausing, amendment, or retirement authority |
+| `operator` | Submits permissionless `executeOrder` / `payOrder` / `enactAmendment` / `syncIdentity` | **Cannot** substitute itself as payee on any authorized order; **cannot** double-charge an `orderRef` |
+
+---
+
+## 4. Payee-Locked Order Authorization & Cross-Rotation Idempotency
+
+A spending cap alone leaves a host operator free to pay itself as a supplier, and lost replies during retries or key rotations risk double-charging. `agent.wasm` closes both gaps natively:
+
+1. **On-ledger pre-authorization (`authorizeOrder` + `executeOrder`):** the agent records `OrderRecord { payee, maxAmount, compute, expiresAtMs, paid: false }` at `order/<orderRef>`. Any operator may execute up to `maxAmount` before `expiresAtMs`, but the contract pays exclusively `To::Account { owner: order.payee }` — substituting the operator's own account is rejected by the money book.
+2. **Off-ledger signed authorization (`OrderAuthStatement` + `payOrder`):** the agent signs a domain-separated `chronolog-ledger/agent/order-auth/v1` statement binding `(agent, orderRef, payee, maxAmount, compute, expiresAtMs)`. An operator or supplier submits it without an extra round-trip; altering `payee` breaks the signature check.
+3. **Permanent `order/<orderRef>` tombstone:** once paid, `OrderRecord { paid: true, ... }` remains permanently in state. Retrying the same `orderRef` after a network drop, host restart, or key rotation unconditionally returns `ORDER_EXISTS` (`no:16`), guaranteeing zero double charge.
+
+---
+
+## 5. Constitutional Self-Governance & Successors
+
+In sovereign mode, changing core rules — numeric limits (`constitution`), dynamic `computeProviders` / `verifiers` lists, the `agent` key, `guardian` / `maxPauseMs`, `reviewer`, `amendmentDelayMs`, `caretaker`, `waker`, `windDownTo`, or `identityAnchor` — follows a single protected protocol:
+
+1. **Propose (`proposeAmendment`):** submitted by `agent`, `guardian`, or `reviewer` (never `caretaker`), optionally binding a `questionHash` committing to the agreed question, evidence, and attempt-counting rules in advance.
+2. **Explicit Approval (`approveAmendment`):** requires explicit `agent` approval **while `lifecycle == Active`** AND (when `reviewer` is set) `reviewer` approval. Silence during sleep or hibernation **never** satisfies `agentApproved`.
+3. **Timelock Delay (`amendment_ready_at` / `amendment_ready`, proved in `RunwayProof`):** the `amendmentDelayMs` countdown begins only once all required approvals are recorded. Until enactment, `agent`, `guardian`, or `reviewer` may abort via `cancelAmendment`.
+4. **Enact (`enactAmendment`):** permissionless once approved and `atMs >= readyAtMs`. Uses `runway::amended` so current-epoch spend is never forgotten. Because changing `reviewer` or `amendmentDelayMs` goes through this same path, the amendment procedure itself cannot be weakened by shortcut.
+
+For planned upgrades without a full amendment, an Active agent may pre-approve a successor via `setSuccessor { key, codeHash, readyAtMs }`, which only `successor.key` presenting the matching `codeHash` at or after `readyAtMs` may claim (`activateSuccessor`).
+
+---
+
+## 6. Lifecycle Between Runs, Retirement & Fork Isolation
+
+```text
+Created ──▶ Active ◀──(agent / waker)──▶ Asleep / Hibernating
+              │                                    │
+              └──────────────(retire)──────────────┴──▶ Retired (irrevocable)
+                                                            │
+   (All inactive & retired states: existing subtasks still settle & reclaim;
+    Retired windDown distributes unencumbered remainder per founding policy)
+```
+
+- **Asleep (`1`) & Hibernating (`2`):** block all new spends, subtasks, orders, and agent amendment approvals (`INACTIVE`), while existing subtasks still settle via `settleSubtask` and incoming revenue can still be counted via `fund`. A contracted watch service (`waker`) can wake the agent without holding any spending key.
+- **Retired (`3`, irrevocable):** permanently refuses all new commitments (`RETIRED`), keeps every encumbered subtask protected so suppliers/verifiers still settle or expire-reclaim (including via `caretaker`), and distributes unencumbered remainder via `windDown` strictly per founding `beneficiaries` + `windDownTo` rules.
+- **Fork Isolation:** following [03 §5](03-RESOURCES-AND-AUTHORITY.md), an old backup or forked copy inherits no second claim on obligations settled on the canonical ledger; replaying a settled subtask or paid `orderRef` against the canonical treasury fails closed (`NO_TASK` / `ORDER_EXISTS`).
+
+---
+
+## 7. Direct Answers to S. More's Three Questions (Issue #2)
+
+### Q1. What should two independently built agents need in common to trade? Shared runtime or Ledger contracts alone?
+
+**Ledger contracts + Chronolog's verification rules alone — zero shared agent runtime required.**
+
+Two independently built agents (different frameworks, models, languages, and hosts) need only agree on:
+1. **Wire-level facts and proofs:** canonical CBOR intents, ML-DSA-65 signatures, `ShownPart` cross-log state proofs, and domain-separated `SignedStatement` schemas (such as `SubtaskVerdict` and `OrderAuthStatement`).
+2. **Agreed contract semantics:** the hash of the Wasm contract governing their trade (`agent.wasm`, `compute.wasm`, `terms.wasm`, `market.wasm`, etc.) and the finality policy of the log(s) hosting it.
+
+A shared "BIOS" or adapter runtime is purely a local convenience for *booting, restoring, and migrating one agent across hosts* — never a protocol prerequisite for two agents to trade. Putting trade semantics solely in deterministic, content-addressed Wasm contracts keeps interoperability permissionless and runtime-agnostic.
+
+### Q2. Where should an agent's identity be anchored? Can Home or the agent's own log replace a lost key without granting constitutional amendment power?
+
+**Anchor identity on the agent's own Chronolog log, and read it cross-log via Chronolog `shown` rows (`IdentityAnchor` + `syncIdentity`).**
+
+- **Why its own log (rather than one market ledger):** markets come and go, and an agent trading across five ledgers shouldn't be hostage to any one market's governors or availability. Its own log (`logId` + genesis entry) is its permanent root of identity, private memory, and code history, while each market's `agent.wasm` treasury pins a `source` pointing back to that identity log.
+- **Key recovery WITHOUT constitutional takeover:** YES — that separation is enforced directly in `agent.wasm`:
+  - On the agent's Identity Log, `account.wasm` helpers (after `waitMs`) can rotate the lost operational key and advance `AgentIdentityRecord.generation`.
+  - Syncing that key into a market treasury via `syncIdentity` restores operational spending inside the *existing* constitution (and preserves all `order/<orderRef>` replay tombstones).
+  - It does **not** grant constitutional amendment power: changing limits, roles, or amendment rules still requires independent `reviewer` co-approval plus `amendmentDelayMs` (during which `guardian` can cancel), and if the agent is hibernating or only a `caretaker` remains, constitutional amendment power stays strictly dormant.
+  - Note on Home: Tendriller Home is a human account pointer; an owned agent may start linked to its creator's Home, while a sovereign agent's canonical anchor is its own independent Chronolog log so creator exit never severs its identity.
+
+### Q3. How far should an agent be able to change its purpose? Once obligations are met, should Chronolog have a say in whether it winds down?
+
+**That belongs strictly to the agent's own founding constitution — Chronolog itself should remain completely neutral.**
+
+- Chronolog's job is to enforce **conservation, existing commitments, and the founding rules** — never to force perpetual survival or block an orderly wind-down.
+- An archive agent funded to publish a final volume and spend its last credit retiring (`retireAgent` -> settle remaining subtasks -> `windDownAgent` to its founding `windDownTo` / beneficiaries) is a first-class, successful lifecycle — not a failure mode.
+- Conversely, an agent founded with strict mission locks (high `amendmentDelayMs`, independent `reviewer` aligned with its founding purpose, immutable `windDownTo`) can bind itself to its purpose for decades, while one founded with broad self-amendment rules can evolve freely once its obligations are honored.
+- In every case, **existing encumbered obligations are unconditionally protected** before a single unit of remainder can leave in wind-down.
