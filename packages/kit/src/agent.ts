@@ -843,3 +843,137 @@ export function windDownAgent(
     ...(submitter ? { signers: [submitter] } : {}),
   }
 }
+
+export type AgentLifecycleName = 'active' | 'asleep' | 'hibernating' | 'retired'
+
+export interface InspectedBeneficiary {
+  readonly who: Uint8Array
+  readonly shareBps: bigint
+  readonly cap: bigint | null
+  readonly paid: bigint
+  readonly remainingCap: bigint | null
+}
+
+export interface InspectedAmendment {
+  readonly proposalId: bigint
+  readonly proposedAtMs: bigint
+  readonly readyAtMs: bigint | null
+  readonly agentApproved: boolean
+  readonly reviewerApproved: boolean
+  readonly readyToEnact: boolean
+  readonly remainingDelayMs: bigint
+  readonly change: AmendmentChange
+}
+
+export interface AgentGovernanceSnapshot {
+  readonly mode: 'owned' | 'sovereign'
+  readonly lifecycle: AgentLifecycleName
+  readonly frozen: boolean
+  readonly guardianPaused: boolean
+  readonly pauseRemainingMs: bigint
+  readonly canSpend: boolean
+  readonly canEnactAmendments: boolean
+  readonly held: bigint
+  readonly encumbered: bigint
+  readonly unencumbered: bigint
+  readonly minRunwayReserve: bigint
+  readonly distributableSurplus: bigint
+  readonly guardian: Uint8Array | null
+  readonly reviewer: Uint8Array | null
+  readonly caretaker: Uint8Array | null
+  readonly waker: Uint8Array | null
+  readonly windDownTo: Uint8Array | null
+  readonly amendmentDelayMs: bigint
+  readonly maxPauseMs: bigint
+  readonly beneficiaries: readonly InspectedBeneficiary[]
+  readonly pendingAmendments: readonly InspectedAmendment[]
+  readonly successor: SuccessorPolicy | null
+  readonly identityAnchor: IdentityAnchor | null
+}
+
+function lifecycleName(code: bigint): AgentLifecycleName {
+  if (code === AGENT_LIFECYCLE.asleep) return 'asleep'
+  if (code === AGENT_LIFECYCLE.hibernating) return 'hibernating'
+  if (code === AGENT_LIFECYCLE.retired) return 'retired'
+  return 'active'
+}
+
+/**
+ * Pure, deterministic inspection helper for dashboards, wallets, and agents reading an
+ * `AgentState` + optional `GovernanceState` + open `AmendmentProposal`s at `nowMs`.
+ * Mirrors the formally proved `runway` arithmetic (`is_paused`, `distributable_surplus`, `amendment_ready`).
+ */
+export function inspectAgentGovernance(input: {
+  readonly state: AgentState
+  readonly governance?: GovernanceState | null
+  readonly proposals?: ReadonlyArray<{ readonly proposalId: bigint; readonly proposal: AmendmentProposal }>
+  readonly nowMs: bigint
+}): AgentGovernanceSnapshot {
+  const { state, nowMs } = input
+  const gov = input.governance ?? null
+  const mode: 'owned' | 'sovereign' = gov?.sovereign ? 'sovereign' : 'owned'
+  const lifecycle: AgentLifecycleName = gov ? lifecycleName(gov.lifecycle) : 'active'
+  const pausedUntilMs = gov?.pausedUntilMs ?? 0n
+  const guardianPaused = pausedUntilMs > nowMs
+  const pauseRemainingMs = guardianPaused ? pausedUntilMs - nowMs : 0n
+  const unencumbered = state.held > state.encumbered ? state.held - state.encumbered : 0n
+  const reserve = state.constitution.minRunwayReserve
+  const distributableSurplus = unencumbered > reserve ? unencumbered - reserve : 0n
+  const canSpend = !state.frozen && !guardianPaused && lifecycle === 'active'
+  const canEnactAmendments = mode === 'sovereign' && lifecycle === 'active'
+
+  const beneficiaries: InspectedBeneficiary[] = (gov?.beneficiaries ?? []).map(b => ({
+    who: b.who,
+    shareBps: b.shareBps,
+    cap: b.cap,
+    paid: b.paid,
+    remainingCap: b.cap === null ? null : (b.cap > b.paid ? b.cap - b.paid : 0n),
+  }))
+
+  const pendingAmendments: InspectedAmendment[] = (input.proposals ?? []).map(({ proposalId, proposal }) => {
+    const readyAtMs = proposal.readyAtMs
+    const reviewerSatisfied = gov?.reviewer === null || gov?.reviewer === undefined || proposal.reviewerApproved
+    const readyToEnact = canEnactAmendments
+      && proposal.agentApproved
+      && reviewerSatisfied
+      && readyAtMs !== null
+      && nowMs >= readyAtMs
+    const remainingDelayMs = readyAtMs !== null && readyAtMs > nowMs ? readyAtMs - nowMs : 0n
+    return {
+      proposalId,
+      proposedAtMs: proposal.proposedAtMs,
+      readyAtMs,
+      agentApproved: proposal.agentApproved,
+      reviewerApproved: proposal.reviewerApproved,
+      readyToEnact,
+      remainingDelayMs,
+      change: proposal.change,
+    }
+  })
+
+  return {
+    mode,
+    lifecycle,
+    frozen: state.frozen,
+    guardianPaused,
+    pauseRemainingMs,
+    canSpend,
+    canEnactAmendments,
+    held: state.held,
+    encumbered: state.encumbered,
+    unencumbered,
+    minRunwayReserve: reserve,
+    distributableSurplus,
+    guardian: gov?.guardian ?? null,
+    reviewer: gov?.reviewer ?? null,
+    caretaker: gov?.caretaker ?? null,
+    waker: gov?.waker ?? null,
+    windDownTo: gov?.windDownTo ?? null,
+    amendmentDelayMs: gov?.amendmentDelayMs ?? 0n,
+    maxPauseMs: gov?.maxPauseMs ?? 0n,
+    beneficiaries,
+    pendingAmendments,
+    successor: gov?.successor ?? null,
+    identityAnchor: gov?.identityAnchor ?? null,
+  }
+}

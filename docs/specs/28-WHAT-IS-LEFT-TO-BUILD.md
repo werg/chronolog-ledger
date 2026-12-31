@@ -301,6 +301,7 @@ The design is Chronolog's `PROOFS_BY_DESIGN.md` §10, and nearly all of it is Ch
 | [25 §5](25-ZK-AUTO-RESEARCH.md) | A proof that has others in it | off. An example, and several checked proofs do the same | – |
 | [26 §4](26-CONFIDENTIAL-MARKETS-AND-SOLVERS.md) | Several solvers for one job | off, until somebody asks: whoever wants it splits the job | – |
 | [27 §2.2](27-FLAT-SEALED-ENTRIES.md) | Sealed offers in one step | needs a key that the members hold in parts, which nobody has for ML-KEM. The two steps stay | – |
+| [29](29-CHRONOLOG-AGENTS.md) | Sovereign agents (graduation, separated guardian/beneficiary/reviewer/caretaker/waker roles, payee-locked idempotent orders, timelocked amendments, cross-log identity anchor sync, retirement & wind-down) | **built** in `crates/contracts/agent` + `crates/contracts/runway` (12 Lean theorems) + `packages/kit/src/agent.ts` (`inspectAgentGovernance`, `sovereign-agent.test.ts`, Stage 5B demo). External host BIOS portability and legal personhood remain outside the ledger | – |
 | [NATIVE](../NATIVE.md) 1 | A page calls `setUp` | the genesis declares the ledger, which a log can since 0.12.0 | T |
 | 2 | 18 calls of its own for a page | live queries over named rows, in the page's own tables. Each program names its rows itself, contracts too | C, T |
 | 5 | A seat in a browser | frames through the page's connection and browser-safe seat store (Chronolog removed its unreleased `browser-seat` prototype in 0.20.0) | C, T |
