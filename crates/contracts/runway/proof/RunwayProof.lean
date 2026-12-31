@@ -200,6 +200,117 @@ theorem the_rest_comes_back (b p : U128) : kill_switch_payout b p ⦃ r => r.val
   · step as ⟨r, hr⟩; omega
   · simp only [WP.spec_ok]; refine ⟨by scalar_tac, fun h => by scalar_tac⟩
 
+private theorem max64 : (core.num.U64.MAX).val = U64.max := by simp [core.num.U64.MAX, U64.rMax, U64.max, U64.numBits]
+private theorem rmax64 : U64.rMax = U64.max := by simp [U64.rMax, U64.max, U64.numBits]
+private theorem room10k : 10000 * 10000 ≤ U128.max := by simp [U128.max, U128.numBits]
+
+/-- **A guardian pause is strictly positive, bounded by `max_pause_ms`, and expires automatically at or after `until`.** -/
+theorem guardian_pause_bounded (at_ms dur max_p : U64) :
+    pause_until at_ms dur max_p ⦃ r => match r with
+      | none => dur.val = 0 ∨ max_p.val < dur.val ∨ U64.max < at_ms.val + dur.val
+      | some u => 0 < dur.val ∧ dur.val ≤ max_p.val ∧ u.val = at_ms.val + dur.val ⦄ := by
+  have hm := max64
+  have hrm := rmax64
+  unfold pause_until
+  split
+  · simp only [WP.spec_ok]; left; scalar_tac
+  split
+  · simp only [WP.spec_ok]; right; left; scalar_tac
+  step as ⟨rem, hrem⟩
+  split
+  · simp only [WP.spec_ok]; right; right; scalar_tac
+  step as ⟨u, hu⟩
+  exact ⟨by scalar_tac, by scalar_tac, hu⟩
+
+/-- **Once `at_ms ≥ paused_until_ms`, a guardian pause has expired.** -/
+theorem pause_auto_expires (until_ms at_ms : U64) :
+    is_paused until_ms at_ms ⦃ r => r = decide (at_ms.val < until_ms.val) ⦄ := by
+  unfold is_paused
+  simp only [WP.spec_ok]
+  by_cases h : at_ms < until_ms
+  · have hv : at_ms.val < until_ms.val := h
+    simp [h, hv]
+  · have hv : ¬ at_ms.val < until_ms.val := h
+    simp [h, hv]
+
+/-- **Surplus distribution never touches promised subtask funds or `min_runway_reserve`.** -/
+theorem surplus_keeps_reserve (b p res : U128) :
+    distributable_surplus b p res ⦃ s => s.val = b.val - p.val - res.val ∧ (p.val + res.val ≤ b.val → p.val + res.val + s.val = b.val) ∧ (b.val ≤ p.val + res.val → s.val = 0) ⦄ := by
+  unfold distributable_surplus
+  split
+  · simp only [WP.spec_ok]; refine ⟨by scalar_tac, by scalar_tac, by scalar_tac⟩
+  step as ⟨free, hfree⟩
+  split
+  · simp only [WP.spec_ok]; refine ⟨by scalar_tac, by scalar_tac, by scalar_tac⟩
+  step as ⟨s, hs⟩
+  refine ⟨by omega, by omega, by omega⟩
+
+/-- **A basis-point share is exact (`floor(surplus * bps / 10000)`), overflow-free, and never exceeds `surplus`.** -/
+theorem share_exact_and_bounded (s : U128) (bps : U64) :
+    share_of s bps ⦃ r => match r with
+      | none => 10000 < bps.val
+      | some out => bps.val ≤ 10000 ∧ out.val = (s.val * bps.val) / 10000 ∧ out.val ≤ s.val ⦄ := by
+  unfold share_of
+  split
+  · simp only [WP.spec_ok]; scalar_tac
+  rename_i hbps
+  have hbps' : bps.val ≤ 10000 := by scalar_tac
+  have hsmax : s.val ≤ U128.max := by scalar_tac
+  have hdiv : s.val = 10000 * (s.val / 10000) + s.val % 10000 := (Nat.div_add_mod s.val 10000).symm
+  have hmul : s.val * bps.val = 10000 * ((s.val / 10000) * bps.val) + (s.val % 10000) * bps.val := by
+    conv_lhs => rw [hdiv]
+    rw [Nat.add_mul, Nat.mul_assoc]
+  have hexact : (s.val * bps.val) / 10000 = (s.val / 10000) * bps.val + ((s.val % 10000) * bps.val) / 10000 := by
+    rw [hmul, Nat.mul_add_div (by decide)]
+  have hle : (s.val * bps.val) / 10000 ≤ s.val := by
+    calc (s.val * bps.val) / 10000 ≤ (s.val * 10000) / 10000 := Nat.div_le_div_right (Nat.mul_le_mul_left _ hbps')
+      _ = s.val := Nat.mul_div_cancel _ (by decide)
+  have hqmul : (s.val / 10000) * bps.val ≤ U128.max := by
+    have h1 : (s.val / 10000) * bps.val ≤ (s.val / 10000) * 10000 := Nat.mul_le_mul_left _ hbps'
+    have h2 : (s.val / 10000) * 10000 ≤ s.val := Nat.div_mul_le_self s.val 10000
+    exact Nat.le_trans (Nat.le_trans h1 h2) hsmax
+  have hrmul : (s.val % 10000) * bps.val ≤ U128.max := by
+    have h1 : s.val % 10000 < 10000 := Nat.mod_lt s.val (by decide)
+    have h2 : (s.val % 10000) * bps.val ≤ 10000 * 10000 := Nat.mul_le_mul (Nat.le_of_lt h1) hbps'
+    exact Nat.le_trans h2 room10k
+  step as ⟨b128, hb128⟩
+  have hb128v : b128.val = bps.val := by rw [hb128]; scalar_tac
+  step as ⟨q, hq⟩
+  step as ⟨rem, hrem⟩
+  step as ⟨qb, hqb⟩
+  · rw [hq, hb128v]; exact hqmul
+  step as ⟨rb, hrb⟩
+  · rw [hrem, hb128v]; exact hrmul
+  step as ⟨rbq, hrbq⟩
+  step as ⟨out, hout⟩
+  refine ⟨hbps', ?_, ?_⟩
+  · rw [hout, hqb, hrbq, hrb, hq, hrem, hb128v]; exact hexact.symm
+  · rw [hout, hqb, hrbq, hrb, hq, hrem, hb128v, ← hexact]; exact hle
+
+/-- **A constitutional amendment is never ready before `approved_at_ms + delay_ms`, and overflow fails closed.** -/
+theorem amendment_timelock_exact (approved delay : U64) :
+    amendment_ready_at approved delay ⦃ r => match r with
+      | none => U64.max < approved.val + delay.val
+      | some ready => ready.val = approved.val + delay.val ⦄ := by
+  have hm := max64
+  have hrm := rmax64
+  unfold amendment_ready_at
+  step as ⟨rem, hrem⟩
+  split
+  · simp only [WP.spec_ok]; scalar_tac
+  step as ⟨ready, hready⟩
+  exact hready
+
+theorem amendment_ready_iff (ready at_ms : U64) :
+    amendment_ready ready at_ms ⦃ r => r = decide (ready.val ≤ at_ms.val) ⦄ := by
+  unfold amendment_ready
+  simp only [WP.spec_ok]
+  by_cases h : at_ms ≥ ready
+  · have hv : ready.val ≤ at_ms.val := h
+    simp [h, hv]
+  · have hv : ¬ ready.val ≤ at_ms.val := h
+    simp [h, hv]
+
 end RunwayProof
 #print axioms RunwayProof.ordinary_says
 #print axioms RunwayProof.computing_says
@@ -207,3 +318,9 @@ end RunwayProof
 #print axioms RunwayProof.never_more_in_an_epoch
 #print axioms RunwayProof.other_limits_forget_nothing
 #print axioms RunwayProof.the_rest_comes_back
+#print axioms RunwayProof.guardian_pause_bounded
+#print axioms RunwayProof.pause_auto_expires
+#print axioms RunwayProof.surplus_keeps_reserve
+#print axioms RunwayProof.share_exact_and_bounded
+#print axioms RunwayProof.amendment_timelock_exact
+#print axioms RunwayProof.amendment_ready_iff

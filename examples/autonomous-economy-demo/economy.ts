@@ -18,10 +18,15 @@ import {
   ComputeMarketConfig,
   ComputeProvider,
   deliverJob,
+  distributeSurplus,
   effectiveBondBps,
   finalizeJob,
   fundAgent,
+  GOVERNANCE_KEY,
+  GovernanceState,
+  graduateAgent,
   group,
+  guardianPause,
   jobKey,
   killAgent,
   meetsProviderPolicy,
@@ -39,6 +44,7 @@ import {
   resolveComputeDispute,
   revealAuctionBid,
   rules,
+  setBeneficiaries,
   signComputeDisputeVerdict,
   signFingerprintAudit,
   signTeeComputeAttestation,
@@ -682,5 +688,132 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
       postKillSpendRefused,
       postKillRefillRefused,
     },
+  }
+}
+
+export interface SovereignGraduationReport {
+  readonly sovereignAfterGraduation: boolean
+  readonly postGraduateKillRefused: string
+  readonly creatorClaimSurplusRefused: string
+  readonly guardianPauseBlockedSpend: string
+  readonly guardianWithdrawRefused: string
+  readonly humanVaultSurplusReceived: bigint
+  readonly agentTreasuryRetainedUsd: bigint
+  readonly providerAReceivedAfterAutoExpiry: bigint
+  readonly initialTotalUsd: bigint
+  readonly finalTotalUsd: bigint
+}
+
+/**
+ * Alternative Stage 5 (Issue #2): instead of pulling the kill switch and reclaiming 4,500 credits, the 2-of-2
+ * human vault irrevocably graduates the agent treasury into sovereign mode. From that point on:
+ * - Neither the human vault nor the guardian can seize funds or pull a kill switch.
+ * - The guardian can impose a time-bounded pause that auto-expires cleanly.
+ * - The agent keeps and reinvests its earnings, declines external beneficiary claims, and later voluntarily
+ *   appoints the human vault for a 20% share of a surplus distribution above its runway reserve.
+ */
+export function runSovereignGraduationScenario(): SovereignGraduationReport {
+  const [devicePhone, deviceHardware, agentKey, guardianKey, reviewerKey, providerA, auditor] = [
+    'sov-demo-phone',
+    'sov-demo-hw',
+    'sov-demo-agent',
+    'sov-demo-guardian',
+    'sov-demo-reviewer',
+    'sov-demo-provider-a',
+    'sov-demo-auditor',
+  ].map(testSigner) as [Person, Person, Person, Person, Person, Person, Person]
+
+  const D1 = devicePhone.principalId
+  const D2 = deviceHardware.principalId
+  const AG = agentKey.principalId
+  const GU = guardianKey.principalId
+  const REV = reviewerKey.principalId
+  const PA = providerA.principalId
+  const AUD = auditor.principalId
+  const everyone = [devicePhone, deviceHardware, agentKey, guardianKey, reviewerKey, providerA, auditor]
+
+  const accountProg = program('account')
+  const agentProg = program('agent')
+  const probe = new TestLedger(everyone)
+  const usd = probe.asset(devicePhone, 'usd')
+  const INITIAL_USD = 20_000n
+
+  const ledger = new TestLedger(everyone, {
+    assets: [usd],
+    accounts: [{ owner: D1, resourceId: usd.resourceId, amount: INITIAL_USD }],
+  })
+  ledger.now = 10_000n
+
+  const vaultAsk = newAccount(accountProg.id, rules(group(2, D1, D2)))
+  const [vaultId] = ledger.apply({
+    asks: [vaultAsk],
+    gives: [{ from: { owner: D1, resourceId: usd.resourceId }, amount: INITIAL_USD, to: vaultAsk }],
+  })
+  const humanVault: Contract = { at: vaultId!, program: accountProg.id }
+
+  const [agentId] = ledger.apply(newAgent(agentProg.id, {
+    owner: humanVault.at,
+    agent: AG,
+    asset: usd.resourceId,
+    computeProviders: [PA],
+    verifiers: [AUD],
+    longestTaskMs: 10_000n,
+    minRunwayReserve: 1_500n,
+    maxPerTx: 2_000n,
+    maxEpochDrawdown: 3_500n,
+    maxComputePerEpoch: 1_500n,
+    epochMs: 10_000n,
+    by: { accounts: [acting(humanVault, { signers: [D1, D2] })] },
+  }))
+  const agentTreasury: Contract = { at: agentId!, program: agentProg.id }
+  ledger.apply(fundAgent(agentTreasury, usd.resourceId, acting(humanVault, { signers: [D1, D2] }), 4_500n))
+
+  // Stage 5B: 2-of-2 human owner irrevocably graduates the treasury to sovereign mode
+  ledger.apply(graduateAgent(agentTreasury, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, {
+    guardian: GU,
+    maxPauseMs: 5_000n,
+    reviewer: REV,
+    amendmentDelayMs: 10_000n,
+    windDownTo: humanVault.at,
+  }))
+
+  const gov = GovernanceState.decode(ledger.state.said(agentTreasury.at, GOVERNANCE_KEY)!)
+
+  // Owner kill-switch is permanently disabled; creator cannot unilaterally claim 20% of surplus
+  const postGraduateKillRefused = ledger.outcome(
+    killAgent(agentTreasury, usd.resourceId, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, humanVault.at),
+  )
+  const creatorClaimSurplusRefused = ledger.outcome(
+    setBeneficiaries(agentTreasury, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, [
+      { who: humanVault.at, shareBps: 2_000n },
+    ]),
+  )
+
+  // Guardian can pause briefly (5s) without taking funds; pause auto-expires and agent buys compute
+  ledger.apply(guardianPause(agentTreasury, GU, 5_000n))
+  const guardianPauseBlockedSpend = ledger.outcome(refillCompute(agentTreasury, usd.resourceId, AG, PA, 500n))
+  const guardianWithdrawRefused = ledger.outcome(agentSpend(agentTreasury, usd.resourceId, GU, GU, 100n))
+  ledger.now += 5_000n
+  ledger.apply(refillCompute(agentTreasury, usd.resourceId, AG, PA, 500n))
+
+  // Later, the sovereign agent voluntarily appoints the human vault as a 20% surplus beneficiary and distributes 2_000n
+  const vaultBeforeSurplus = ledger.balance(humanVault.at, usd)
+  ledger.apply(setBeneficiaries(agentTreasury, AG, [{ who: humanVault.at, shareBps: 2_000n }]))
+  ledger.apply(distributeSurplus(agentTreasury, usd.resourceId, AG, 2_000n, [humanVault.at]))
+
+  const allHolders = [D1, D2, AG, GU, REV, PA, AUD, humanVault.at, agentTreasury.at]
+  const finalTotalUsd = allHolders.reduce((sum, who) => sum + ledger.balance(who, usd), 0n)
+
+  return {
+    sovereignAfterGraduation: gov.sovereign,
+    postGraduateKillRefused,
+    creatorClaimSurplusRefused,
+    guardianPauseBlockedSpend,
+    guardianWithdrawRefused,
+    humanVaultSurplusReceived: ledger.balance(humanVault.at, usd) - vaultBeforeSurplus,
+    agentTreasuryRetainedUsd: ledger.balance(agentTreasury.at, usd),
+    providerAReceivedAfterAutoExpiry: ledger.balance(PA, usd),
+    initialTotalUsd: INITIAL_USD,
+    finalTotalUsd,
   }
 }
