@@ -30,7 +30,7 @@ function checkParity(scenarios: readonly Scenario[]) {
   }
 }
 
-describe('caps on what a contract gives, one offer in several accounts and purses by the period (in the runner of a replica, natively and in Lean)', () => {
+describe('caps on what a contract gives, one offer in several accounts and period limits under terms (in the runner of a replica, natively and in Lean)', () => {
   it('enforces Ask.maxGives spend ceilings and surfaces them in canonical review', () => {
     const usd = coin(alice, 'usd'), gold = coin(alice, 'gold')
     const CHEST = fixed(77)
@@ -165,19 +165,19 @@ describe('caps on what a contract gives, one offer in several accounts and purse
 
   it('lets an agent draw so much in each period and no more, and its owner take back all at once', () => {
     const usd = coin(alice, 'usd')
-    const s = new Scenario('purses by the period', { assets: [usd], accounts: [has(alice, usd, 200n)] })
+    const s = new Scenario('period limits under terms', { assets: [usd], accounts: [has(alice, usd, 200n)] })
     s.now = 50_000n
     const MINUTE = 60_000n
-    const purse = (period: terms.Period) => terms.said({ owner: A, of: usd.resourceId, amount: 100n, takers: [B], period, fromMs: 2n * MINUTE, until: terms.forDays(30) })
+    const limit = (period: terms.Period) => terms.said({ owner: A, of: usd.resourceId, amount: 100n, takers: [B], period, fromMs: 2n * MINUTE, until: terms.forDays(30) })
 
     // 1. A period that lets nothing through is none
-    const unfit = (name: string, period: terms.Period) => s.run(name, terms.setAside(terms.aside(program('terms').id, purse(period), sha256(utf8(name))), A), 'no:2@4')
+    const unfit = (name: string, period: terms.Period) => s.run(name, terms.setAside(terms.aside(program('terms').id, limit(period), sha256(utf8(name))), A), 'no:2@4')
     unfit('a period of no length', { ms: 0n, amount: 10n })
     unfit('nothing in a period', { ms: MINUTE, amount: 0n })
     unfit('more in a period than there can be', { ms: MINUTE, amount: 1n << 128n })
 
-    // 2. A purse for agent Bob: 100 in all, at most 25 in a minute, from the second minute on
-    const first = set(s, 'alice sets up a purse for agent bob', purse({ ms: MINUTE, amount: 25n }))
+    // 2. An allowance for agent Bob: 100 in all, at most 25 in a minute, from the second minute on
+    const first = set(s, 'alice sets up a period limit for agent bob', limit({ ms: MINUTE, amount: 25n }))
     const draw = (a: terms.Aside, amount: bigint) => terms.takeAside(a, amount, signs(B))
     const used = (a: terms.Aside) => terms.Kept.decode(kept(s, a)!).used
 
@@ -196,7 +196,7 @@ describe('caps on what a contract gives, one offer in several accounts and purse
     expect(kept(s, first)).toBeNull()
 
     // 4. Periods in which nobody drew are gone: after ten of them there is what one gives, not ten times that
-    const idle = set(s, 'a second purse, not drawn from for ten periods', purse({ ms: MINUTE, amount: 25n }))
+    const idle = set(s, 'a second allowance, not drawn from for ten periods', limit({ ms: MINUTE, amount: 25n }))
     s.run('no more than one period gives after ten idle ones', draw(idle, 26n), 'no:3@4', { time: 780_000n })
     s.run('one draw after ten idle periods', draw(idle, 25n), 'accepted', { time: 780_000n })
     expect(used(idle).period).toBe(13n)

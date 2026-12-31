@@ -1,7 +1,7 @@
 # 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
-**Status:** Active foundational specification (2026-12-26). It states what the ledger takes from Chronolog, the clean boundary between both repositories, and what remains open upstream.
-**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.8.0). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
+**Status:** Active foundational specification (2026-12-31). It states what the ledger takes from Chronolog, the clean boundary between both repositories, and what remains open upstream.
+**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.21.2). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
 **Design:** Chronolog's `docs/BATCH_PROGRAMS.md`, `docs/STATE_TREE.md`, `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design that Chronolog does not run yet are upstream asks in §5.
 
 ---
@@ -11,7 +11,7 @@
 `chronolog-ledger` is a downstream repository on top of Chronolog:
 
 * **Path A (architecture):** Chronolog is the distributed computing runtime. Each computation declares and verifies the agreement, availability, disclosure and computational evidence it needs.
-* **Path B (economic core):** what people have lies in rows, and what several decide about, in accounts under a program ([Spec 03](03-RESOURCES-AND-AUTHORITY.md), [Spec 04](04-PROGRAMS.md)). One transaction moves all of it or nothing, and the money book itself checks that nothing is made or lost. A ledger is a domain of a log whose topic is bound to the ledger's rules (`crates/rules`), with the money book (`crates/book`) below them and each contract below that, all WebAssembly modules (§3.2).
+* **Path B (economic core):** what people have lies in balances of accounts, and conditions or multi-party authority live in accounts under WebAssembly programs such as `terms` and `account` ([Spec 03](03-RESOURCES-AND-AUTHORITY.md), [Spec 04](04-PROGRAMS.md)). One transaction moves all of it or nothing, and the money book itself checks that nothing is made or lost. A ledger is a domain of a log whose topic is bound to the ledger's rules (`crates/rules`), with the money book (`crates/book`) below them and each contract below that, all WebAssembly modules (§3.2).
 * **Path C (deployment):** a public settlement hub, built from the same shown rows and the same finality as everything else.
 
 Nothing is publicly launched. Breaking changes are preferred to compatibility shims, and there is one way of doing each thing. Keeping a function does not justify keeping the infrastructure it used to run on.
@@ -40,10 +40,17 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the ledger's registration and `AnchorPolicy` (§3; the domain record is Chronolog's), the Chronolog primitives the ledger consumes (§4) and the upstream asks (§5). |
 | **Spec 01** | No format. The questions a reader keeps apart, and the ways to believe a state. |
 | **Spec 02** | The shared types of its §2, and the ordering lanes as the ledger uses them. |
-| **Spec 03** | Assets (`ResourceDescriptor`) and their ids, accounts and theirs (`First`), rows and their terms, marks, statements, the contents of the tables, the entry in its layers (`Payload`, `Own`, `BookInput`, `Deal`), the stages and their codes, prices of work. |
+| **Spec 03** | Assets (`ResourceDescriptor`) and their ids, accounts and theirs (`First`), balances, marks, statements, the contents of the tables, the entry in its layers (`Payload`, `Own`, `BookInput`, `Deal`), the stages and their codes, prices of work. |
 | **Spec 04** | What an ask names, the question a program gets, its answer, and the contracts there are. |
 | **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
 | **Spec 06** | How the ledger reads the rows Chronolog shows it of another log, and the bridge. |
+| **Spec 07** | `BookOf`, claims about steps and their evidence, and the checked vault (`watch`). |
+| **Spec 11** | The batch-program messages between Chronolog's runner, the rules, the money book and contracts. |
+| **Spec 12** | Program upgrade rules, `adopts` / `adopt`, and `rules` hash binding. |
+| **Spec 13** | Freeze records, `once` expiry conventions, and personal accounts. |
+| **Spec 14** | Topic names and concurrency/ordering modes (`read`, `write`, `add`, `spend`, `fixed`). |
+| **Spec 17** | `terms` (`Terms`, `Form`, `TermsAsk`, `Kept`) and contract laws. |
+| **Spec 18** | Canonical `reviewIntent`, `forSigners`, and `maxGives` end-to-end properties. |
 | **Spec 21** | What stands in the topic of the releases of other apps for a page: `Offered`. |
 | **Spec 22** | Autonomous agent economy schemas: `AgentConstitution`, `AgentState`, `AgentSubtask`, `SubtaskVerdict`, `AgentWish`. |
 | **Spec 23** | Verified compute market schemas: `ComputeMarketConfig`, `ComputeProvider`, `ComputeJob`, `ZkComputeReceipt`, `TeeComputeAttestation`, `ComputeDisputeVerdict`, `FingerprintAudit`, `PromptCommitment`, `ComputeWish`. |
@@ -89,7 +96,7 @@ The topics of a log are one tree, and each can set something for itself and what
 
 A ledger is a domain at any topic, `ledger` unless somebody says otherwise, so one log can have several. Its **domain id** is that topic's name ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). `ledgerSettings(order)` (`packages/runtime/src/topics.ts`) is what its topic sets, in the log of a page as in any other, and `createLedgerLog` (`replica.ts`) makes a log with one:
 
-* its program is bound to everything below it (`ledger/*/*`, `ledgerTopics`): every account, asset and contract is a topic of its own ([Spec 14](14-TOPICS.md)). The program knows its topics by the part after the ledger's place (`account/<id>`), and whoever shows a row names the topic in full (`ledger/account/<id>`);
+* its rules program is bound to the ledger's topics (`ledger/frozen/*`, `ledger/book`, `ledger/book/*/*`, `ledger/book/*/*/*/*` — `ledgerTopics`): every account, asset, supply, freeze and contract is a topic of its own ([Spec 14](14-TOPICS.md)). The rules bind `book` below them and the book binds each contract below `book/state/<id>`. Each program knows its topics by the part after its own place, and whoever shows a row names the topic in full (e.g. `ledger/book/account/<id>`);
 * its limit of work for one entry is `LEDGER_FACT_FUEL`, the most that Chronolog's runner lets any entry take;
 * every way for members to order a ledger (`sequencer`, `crash-quorum`, `bft-qc`) is registered and among what it `allows`, so a ledger that begins with one orderer can go over to a committee (§3.4);
 * each domain names who makes it final. Who makes the authority domain final is a setting of its own (`authorityFinality`).
@@ -98,7 +105,7 @@ The ledger registers no interpreter: its module runs the contracts, which are We
 
 ### 3.2 What runs
 
-* **The ledger is one WebAssembly module, and Chronolog runs it as a batch program** (Chronolog's `docs/BATCH_PROGRAMS.md`, [Spec 11](11-BATCH-PROGRAMS.md)). `LedgerSession.bind` binds the module to the ledger's topics, with the genesis and the config. The binding names no state: the module makes the first one from the genesis on every device, and one that breaks its rules binds nothing (`BATCH_GENESIS_REFUSED`).
+* **The ledger is three layers of WebAssembly programs, and Chronolog runs them as batch programs** (Chronolog's `docs/BATCH_PROGRAMS.md`, [Spec 11](11-BATCH-PROGRAMS.md)): the ledger's rules (`crates/rules`) at the domain's topic, the money book (`crates/book`) below them at `book`, and each contract (`crates/contracts`) below the book at `book/state/<id>`. `LedgerSession.bind` binds the rules module to the ledger's topics, with the genesis and the config. The binding names no state: the rules and book make the first state from the genesis on every device, and one that breaks their rules binds nothing (`BATCH_GENESIS_REFUSED`).
 * **Any program that the log binds is run,** whoever wrote it. `LedgerSession` asks it by the interfaces it names, and `LEDGER_INTERFACE_UNKNOWN` says that it has none of ours. Roots and finality are right all the same.
 * **Chronolog orders, folds and stores.** A replica is held by this process (`openLedger`) or by an app's page (`LedgerSession.on`). The state of a topic lies in Chronolog's state tree, whose root is the ledger's state commitment. What a replica lacks, state or program, it gets from its host or from linked peers.
 * **Another program or config** is an act of the log's authority (`LedgerSession.change`). The state goes over as it is. A program that cannot read it does not come into force, and the one before goes on (`BATCH_PROGRAM_NOT_FOLLOWED`, [Spec 12](12-CHANGING-THE-PROGRAM.md)).
@@ -157,7 +164,7 @@ No member can write a payment for somebody else on either lane, since every repl
 
 ## 4. Chronolog Primitives the Ledger Consumes
 
-| Primitive | In Chronolog 0.4.0 | Ledger use | Check |
+| Primitive | In Chronolog 0.21.2 | Ledger use | Check |
 | :--- | :--- | :--- | :--- |
 | **Entries** | Signed with ML-DSA-65, dated by their authors, with an id each | One entry carries one transaction. Its author, id and time are what the kernel gets | `packages/runtime/src/ledger-session.test.ts` |
 | **Batch programs** | Programs below programs, `BATCH_LIMITS`, `LogSession.query`, `boundOf` | The ledger's rules, book and contracts (§3.2) | `conformance/`: the modules against the same Rust on plain rows and Lean |
@@ -174,7 +181,7 @@ Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplication
 
 ### 4.1 What belongs where
 
-A ledger is one use of Chronolog. Whatever a log without money needs too is Chronolog's: logs and entries, order, finality, seats and their journals, identity, storage, proofs of runs, receipts of where something comes from, trees, checkpoints and cryptography. The ledger has what is about value alone: balances, rows and their terms, contracts and what they may give, the laws of conservation, and the contracts of the kit. If a piece of the first kind turns up here, it moves there and is used from a release.
+A ledger is one use of Chronolog. Whatever a log without money needs too is Chronolog's: logs and entries, order, finality, seats and their journals, identity, storage, proofs of runs, receipts of where something comes from, trees, checkpoints and cryptography. The ledger has what is about value alone: balances, accounts and their words, contracts and what they may give, the laws of conservation, and the contracts of the kit. If a piece of the first kind turns up here, it moves there and is used from a release.
 
 ---
 
@@ -192,7 +199,7 @@ A ledger is one use of Chronolog. Whatever a log without money needs too is Chro
 
 * **By 0.8.0:** a member without a share or money can't fill a log with entries that are refused for nothing. Their entries are kept without a trial as long as no more than 256 of one day came to nothing; past that each is tried first, as a stranger's is (Chronolog's `docs/BATCH_PROGRAMS.md`, "What members send"). In a private domain the devices keep theirs out just the same, and the service, which can't tell there which entries are for a program, holds a member back by the log's `ingressRateLimit` alone.
 * **By 0.7.2:** batches of rising times, so of two states it is always clear which is later (Spec 06 §2.2); the place of a program (log, domain, creator) told at `start` and `run`; taking over a state from an earlier program in bounded steps (`adopt`); what a domain shows to others (`exports`, `outbox`, Chronolog's `docs/CROSS_DOMAIN.md`).
-* **Written there and not released** (2026-12-26): a committee's seat in a browser, and the `optimistic` and `zk-validity` verifiers. The ledger doesn't use them. A review that day found that in the second a backdated claim is final at once and that any stranger can halt it, so it isn't fit for value as it stands.
+* **Removed upstream in 0.20.0:** Chronolog removed its unreleased `browser-seat` prototype; the ledger never depended on it. The `optimistic` and `zk-validity` verifiers are not used here either.
 * **Not needed:** lists that force entries in. With all members ordering by themselves nobody can leave an entry out.
 * **By 0.5.0:** whose rows a domain's programs get is said in the log's authority. Until then the owner of a ledger that its voters govern could, alone, point a vault at signers of their own.
 * **By 0.4.0:** programs in WebAssembly that get bytes and give bytes, and say whose fault a stop was; programs and state from linked peers; closing the authority domain while others write; changing who makes the authority final, and who votes and orders, in one step; approvers that no single one can take out; entries that nobody can withdraw from an ordered domain.

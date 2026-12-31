@@ -116,9 +116,14 @@ theorem once_by_leave : Agreed c s tx a tx.deal.once.at_ ∨ ∃ x ∈ a.heard, 
   · exact .inl (signers_signed h _ signs)
   · exact .inr ⟨x, hx, is, (answered_by_its_program h hx).1, once⟩
 
-/-- **Nobody issues in another's name**: an asset is defined by the leave of its issuer. -/
-theorem defined_by_leave {d : ResourceDescriptor} (hd : d ∈ tx.deal.definitions) : Spoke c s tx a d.issuerPrincipalId :=
-  speaks_spoke h (h.reads.defines d hd).2.1
+/-- **Nobody issues in another's name**: an asset is defined only by the leave of its issuer (signed, or a program that answered `.deal`). -/
+theorem defined_by_leave {d : ResourceDescriptor} (hd : d ∈ tx.deal.definitions) :
+    Agreed c s tx a d.issuerPrincipalId ∨ ∃ x ∈ a.heard, x.contract.id = d.issuerPrincipalId ∧ Says c tx a x ∧ x.said.agrees = .deal := by
+  have dec : decides tx.deal a.heard d.issuerPrincipalId = true := h.defines d hd
+  simp only [decides, decide_eq_true_eq] at dec
+  rcases dec with signs | ⟨x, hx, is, agrees⟩
+  · exact .inl (signers_signed h _ signs)
+  · exact .inr ⟨x, hx, is, (answered_by_its_program h hx).1, agrees⟩
 
 private theorem gives_are {g : Give} (hg : g ∈ a.settled.gives) : g ∈ tx.deal.gives ∨ g ∈ a.heard.flatMap (·.said.gives) := by
   rw [h.gives] at hg

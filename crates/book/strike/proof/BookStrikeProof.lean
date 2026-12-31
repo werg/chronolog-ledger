@@ -147,9 +147,9 @@ theorem strike_moves_eq (lots : Slice U128) (moves : Slice book_strike.Move) :
     have h0 : (0#usize).val = 0 := rfl
     rw [h0]; simp only [List.take_zero, takenFrom, Nat.add_zero, same0]
 
-/-- One obligation is covered iff `due_ok` holds and either `due = 0` or `paid_ok ∧ due ≤ paid`. -/
+/-- One obligation is covered iff `due_ok` holds and either `due = 0`, `paid` overflowed `u128` (`paid_ok = false`, so `paid ≥ 2^128 > due`), or `due ≤ paid`. -/
 def obligationCovered (o : book_strike.Obligation) : Prop :=
-  o.due_ok = true ∧ (o.due.val = 0 ∨ (o.paid_ok = true ∧ o.due.val ≤ o.paid.val))
+  o.due_ok = true ∧ (o.due.val = 0 ∨ o.paid_ok = false ∨ o.due.val ≤ o.paid.val)
 
 theorem all_covered_eq (items : Slice book_strike.Obligation) :
     book_strike.all_covered items ⦃ b =>
@@ -174,21 +174,26 @@ theorem all_covered_eq (items : Slice book_strike.Obligation) :
               intro hall
               have := hall j.val hj_lt
               rw [← hitem] at this
-              rcases this.2 with h0 | ⟨_, hge⟩ <;> scalar_tac
+              rcases this.2 with h0 | hnp | hge
+              · scalar_tac
+              · rw [hpok] at hnp; cases hnp
+              · scalar_tac
             · step as ⟨j1, hj1⟩
               refine ⟨by omega, fun k hk hkj1 => ?_, by omega⟩
               by_cases hkj : k < j.val
               · exact hj_inv k hk hkj
               · have hkeq : k = j.val := by omega
                 subst hkeq; rw [← hitem]
-                exact ⟨hdok, Or.inr ⟨hpok, by scalar_tac⟩⟩
-          · rw [if_neg hpok, WP.spec_ok]; simp only [Bool.false_eq_true, false_iff]
-            intro hall
-            have := hall j.val hj_lt
-            rw [← hitem] at this
-            rcases this.2 with h0 | ⟨hp, _⟩
-            · scalar_tac
-            · exact absurd hp hpok
+                exact ⟨hdok, Or.inr (Or.inr (by scalar_tac))⟩
+          · rw [if_neg hpok]
+            step as ⟨j1, hj1⟩
+            refine ⟨by omega, fun k hk hkj1 => ?_, by omega⟩
+            by_cases hkj : k < j.val
+            · exact hj_inv k hk hkj
+            · have hkeq : k = j.val := by omega
+              subst hkeq; rw [← hitem]
+              have hpf : item.paid_ok = false := by cases hp : item.paid_ok <;> simp_all
+              exact ⟨hdok, Or.inr (Or.inl hpf)⟩
         · step as ⟨j1, hj1⟩
           refine ⟨by omega, fun k hk hkj1 => ?_, by omega⟩
           by_cases hkj : k < j.val

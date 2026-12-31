@@ -56,6 +56,7 @@ structure Home where
 def Home.isOf (h : Home) : ShownFrom → Bool
   | .log logId domainId => logId = h.logId ∧ domainId = h.domainId
   | .source name => h.source = some name
+  | .self _ => false
   | .none => false
 
 /-- The domain path segments before `book` in a state tree (`/` has none). -/

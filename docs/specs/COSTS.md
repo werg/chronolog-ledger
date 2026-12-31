@@ -9,7 +9,7 @@ Measured on 28 December 2026 on an Intel Core i7-1360P (4 fast cores, 8 slow one
 | Entry | Fastest | 10th percentile | Median | Bound | Used | Payload | Load |
 | :-- | --: | --: | --: | --: | --: | --: | --: |
 | plain payment | 1.25 ms | 1.34 ms | 1.96 ms | 2,093 | 1,026 | 3,935 B | 5 |
-| taking from 4 rows at once | 1.37 ms | 1.45 ms | 2.08 ms | 5,148 | 1,782 | 4,731 B | 5 |
+| taking from 4 lots at once (measured prior to `terms` migration; re-run `pnpm bench:rust-kernel`) | 1.37 ms | 1.45 ms | 2.08 ms | 5,148 | 1,782 | 4,731 B | 5 |
 | payment out of an account of several (`account.wasm`) | 1.54 ms | 1.59 ms | 1.76 ms | 3,858 | 1,372 | 7,545 B | 5 |
 | swap in a pool (`market.wasm`) | 1.34 ms | 1.38 ms | 1.55 ms | 4,280 | 1,556 | 4,477 B | 5 |
 

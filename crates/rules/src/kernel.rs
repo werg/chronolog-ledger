@@ -6,7 +6,7 @@ use crate::config::{rules_hash, RulesConfig};
 use crate::freezing::{self, Frozen, FrozenState};
 use crate::types::{Own, Payload};
 use crate::work;
-use book::cbor::decode;
+use book::cbor::{decode, decode_part};
 use book::deal::Refusal;
 use book::ids::{sha256, DomainId, Id, NOTHING_TOLD};
 use book::imports::{state_row_at, ShownEntryRow, ShownPart};
@@ -34,7 +34,7 @@ pub fn open_entry(payload_bytes: &[u8]) -> Option<OpenEntry> {
     let payload: Payload = decode(payload_bytes).ok()?;
     let (own, own_hash) = match &payload.own {
         None => (Own::default(), NOTHING_TOLD),
-        Some(own) => (decode(own).ok()?, sha256(own)),
+        Some(own) => (decode_part(own).ok()?, sha256(own)),
     };
     if payload.own.is_some() && own_hash == NOTHING_TOLD {
         return None;
@@ -91,6 +91,7 @@ fn admit_inner(
     }
 
     require(!entry.own.book || ctx.config.book_from.is_some(), "book:stays")?;
+    require(entry.book_input.changes.is_empty(), "intent:malformed_inputs")?;
     freezing::check_shapes(&entry.own, &entry.book_input)?;
 
     let check_freezes = entry.own.freezes.iter().map(freezing::Freeze::check_req).collect();

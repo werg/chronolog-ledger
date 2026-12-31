@@ -21,7 +21,7 @@ impl Home {
         match of {
             ShownFrom::Source { name } => self.source.as_deref() == Some(name.as_ref()),
             ShownFrom::Log { log_id, domain_id } => *log_id == self.log_id && *domain_id == self.domain_id,
-            ShownFrom::None {} => false,
+            ShownFrom::SelfDomain { .. } | ShownFrom::None {} => false,
         }
     }
 }

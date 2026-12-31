@@ -6,12 +6,17 @@
 //! **Its law.** A fund can name a law that each strategy has to keep, and who checks that. Then one trades only once more of them say so than may lie, and as many stop it
 //! for good. Nobody needs a strategy to get the money out.
 use contract::{
-    choice, decode, record, sha256, statement_type, yes, AdmitParts, Cbor, ChildAsk, To, Id, Look, Mine, NeedsWithParts, No, PartAnswer, Question, State, Word, WordExt, MALFORMED,
+    choice, decode, record, sha256, statement_type, yes, AdmitParts, Cbor, ChildAsk, ChildBegins, Id, Look, Mine, NeedsWithParts, No, PartAnswer, Question, State, TestedLaw, To, Word, WordExt, MALFORMED,
 };
 
 record! {
-    /// What a strategy has to keep (Chronolog's `lawId`), and who says whether it does. More than `liars` have to.
+    /// What a strategy has to keep (Chronolog's `lawId`), and who says whether it does.
+    /// When `checkers` is empty and `liars == 0`, Chronolog's authority `shown` register (`state.law_shown`, C5) decides.
     Law { law: Id = "law", liars: u32 = "liars", checkers: Vec<Id> = "checkers", }
+}
+record! {
+    /// One runtime-tested `'answer'` law for `TradesUnder` (C5 part 3).
+    TestedLawSpec { law: Option<Id> = "law", module: Id = "module", }
 }
 record! {
     /// `of`: what the law calls ku, and corn. `owner`: who may take money out and choose the strategy, a person or an account about which several decide.
@@ -36,6 +41,8 @@ choice! { Wish {
     Withdraw = "withdraw" { side: u32 = "side", payee: Id = "payee", amount: u64 = "amount" },
     /// `begins`: it never stood below this fund before.
     Trades = "trades" { begins: bool = "begins", program: Id = "program" },
+    /// Have a strategy trade under Chronolog C5 child-topic `laws` and/or runtime-`tested` `'answer'` laws.
+    TradesUnder = "tradesUnder" { laws: Vec<Id> = "laws", begins: bool = "begins", tested: Vec<TestedLawSpec> = "tested", program: Id = "program" },
     /// Another law from now on, or none. No strategy trades until one is chosen again.
     Under = "under" { under: Option<Law> = "under" },
     Stop = "stop" { program: Id = "program" },
@@ -70,7 +77,11 @@ fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> NeedsWithParts {
     let ask = |program: Id, fuel: u32, begins| ChildAsk { topic: place(&program), program, fuel: fuel.into(), input: Vec::new(), begins };
     let asks = match decode(input) {
         Ok(Wish::Deal { program, units, .. }) => vec![ask(program, units, None)],
-        Ok(Wish::Trades { program, begins: true }) => vec![ask(program, BEGINS, Some((Vec::new(), NOTICE_MS)))],
+        Ok(Wish::Trades { program, begins: true }) => vec![ask(program, BEGINS, Some(ChildBegins::new(Vec::new(), NOTICE_MS)))],
+        Ok(Wish::TradesUnder { program, begins: true, laws, tested }) => {
+            let tested = tested.into_iter().map(|t| TestedLaw { law: t.law, module: t.module }).collect();
+            vec![ask(program, BEGINS, Some(ChildBegins::new(Vec::new(), NOTICE_MS).with_laws(laws).with_tested(tested)))]
+        }
         _ => Vec::new(),
     };
     NeedsWithParts { fuel: 900 + (begun + input.len()) as u64, signers: Vec::new(), asks }
@@ -105,7 +116,8 @@ fn enough<T: Cbor>(q: &Question, law: &Law, kind: &str, about: impl Fn(T) -> boo
     })
 }
 fn sound(law: &Law) -> bool {
-    law.checkers.len() <= 64 && law.checkers.windows(2).all(|two| two[0] < two[1]) && law.checkers.len() > law.liars as usize
+    (law.checkers.is_empty() && law.liars == 0)
+        || (law.checkers.len() <= 64 && law.checkers.windows(2).all(|two| two[0] < two[1]) && law.checkers.len() > law.liars as usize)
 }
 
 fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
@@ -156,8 +168,41 @@ fn settle(input: &[u8], q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer
         }
         Wish::Trades { program, .. } => {
             owners(&fund, &mut said)?;
-            if fund.law.as_ref().is_some_and(|law| state.has(&stopped(law, &program)) || !enough(q, law, KEEPS, |x: Keeps| x.law == law.law && x.program == program)) {
-                return Err(NOT_CHECKED);
+            if let Some(law) = &fund.law {
+                if state.has(&stopped(law, &program)) {
+                    return Err(NOT_CHECKED);
+                }
+                let ok = if law.checkers.is_empty() {
+                    state.law_shown(&program, &law.law)
+                } else {
+                    enough(q, law, KEEPS, |x: Keeps| x.law == law.law && x.program == program)
+                };
+                if !ok {
+                    return Err(NOT_CHECKED);
+                }
+            }
+            state.set(STRATEGY, &program)?;
+        }
+        Wish::TradesUnder { program, laws, tested, .. } => {
+            owners(&fund, &mut said)?;
+            if let Some(law) = &fund.law {
+                if state.has(&stopped(law, &program)) {
+                    return Err(NOT_CHECKED);
+                }
+                let ok = if law.checkers.is_empty() {
+                    let is_tested = tested.iter().any(|t| t.law == Some(law.law));
+                    let is_bound = laws.contains(&law.law);
+                    if !is_tested && !is_bound {
+                        false
+                    } else {
+                        is_tested || state.law_shown(&program, &law.law)
+                    }
+                } else {
+                    enough(q, law, KEEPS, |x: Keeps| x.law == law.law && x.program == program)
+                };
+                if !ok {
+                    return Err(NOT_CHECKED);
+                }
             }
             state.set(STRATEGY, &program)?;
         }

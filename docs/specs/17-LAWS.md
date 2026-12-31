@@ -2,7 +2,7 @@
 
 Status: something set aside on terms (§2), programs (§3) and contracts with proofs for those that pool or choose (§4) are built: [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md). Letting somebody's code in under a law, and stopping it again (§5, §6), is Chronolog's now, for apps and contracts alike (its `docs/AUTHORITY_MODEL.md`, `Law`); a contract that takes parts under a law of its own does it itself, as the [fund](../../examples/fund/README.md) shows. So are the three means against a hole that nobody has found yet, and the wait before a pool gets another program (§8, §9; `crates/contracts/leaving`, the market's `limit`). The builds of §5 and §7 on the log itself are design. The trials named below (`experiments/`, a7236) were made on 23 December 2026 and are not kept: what they showed is said here, and nothing of it is checked now. What is marked *proved* in §2 is proved in Lean over the Rust of `terms` and the book; elsewhere it is proved about a model and about programs as functions (`experiments/laws`, in those trials). What is proved about the running rules is listed in Spec 03 §6.3, and about the contracts in Spec 04 §7. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
 
-It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md). Spec 16 (being written) says who may change code and laws. How builds run on the log is Chronolog's (`docs/DERIVATIONS.md`).
+It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md). Who may change programs and laws is in [12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) and Chronolog's `docs/AUTHORITY_MODEL.md`. How builds run on the log is Chronolog's (`docs/DERIVATIONS.md`).
 
 ## 1. What it is for
 
@@ -13,7 +13,7 @@ People and their agents submit programs that work with what belongs to others: a
 
 | Example | What is needed |
 |---|---|
-| Shelf, exchange, standing offer, loan against a pledge, subscription, an agent's purse | `terms` |
+| Shelf, exchange, standing offer, loan against a pledge, subscription, an agent's allowance | `terms` |
 | Rental with a deposit, ride with escrow | `terms`, and a program that anybody may write |
 | Auction | `terms`, and one law: the highest bid wins |
 | Pot with shares, lending to whoever comes, insurance, automatic market maker | laws and proofs |
@@ -63,7 +63,7 @@ A part that goes to the owner is owed in any case, so money on its way back to s
 | Shelf | apples in an account, at least 5 ku each (`per` 1) | only for extras, such as a fee |
 | Standing offer, matcher | two offers that name nobody. Whoever fits them together keeps what is over | none |
 | Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other. As a standing offer too, while the lender is asleep (`price.as`) | none |
-| Agent's purse | an amount for the agent, back at any time | none |
+| Agent's allowance | an amount set aside for the agent, back at any time | none |
 | Rental | the deposit, only to the landlord, bound until day 60 | one that says how much. The worst it can do is what the deposit allows |
 | Ride | the fare is the driver's already, and may only go back to the rider, until day 3. So silence pays the driver | one that hears the rider |
 | Auction | the painting from 10 up; bids bound until the day after. The losers' accounts aren't touched, and they take theirs back from that day | the house, with one law (section 4) |

@@ -1,10 +1,10 @@
 # What is left to build
 
-Status: design of 27 December 2026, asked for by the owner. **Nothing on this page is built** unless a line says so. Steps 1 to 3 of §10 are, and have moved to the specs that own them. It was written from the code of both repositories.
+Status: design of 27 December 2026 (updated 31 December 2026), asked for by the owner. **Nothing on this page is built** unless a line says so. Steps 1 to 3 of §10 and steps 1 to 5 of §13 are built and have moved to the specs that own them. It was written from the code of both repositories.
 
 This page has one design for everything that the other specs still leave open, in the order in which it gets built. **It is meant to become empty.** What is built moves into the spec that owns it, in the same commit, and goes from here. Where this page and another one differ about something unbuilt, this one holds. §12 lists where it decides something anew.
 
-> **Owns,** until they are built: the share of a person (§5); the rows of `hidden` (§6); accounts, words and deals, and the program `terms` (§13).
+> **Owns,** until they are built: the share of a person (§5); the rows of `hidden` (§6); remaining Namlu migration & C10/C11 follow-ups (§13).
 
 ## 1. In short
 
@@ -44,7 +44,8 @@ This page has one design for everything that the other specs still leave open, i
 - *What the book tells the contracts is at most 960 KiB,* not 1 MiB, since the runner's own words lie beside it. The largest entry that the form allows is tested against it.
 - *All of the book's own checks that can fail come before a contract's work is taken for good.* It settles what is its own before the rules hear of it.
 - *A module starts with 320 KiB of memory* (`crates/door`). Clearing Rust's usual 1 MiB took longer than most entries reckon.
-- *The laws on parts of a contract* aren't there yet (§4.2, part 2). Until then the fund counts by itself what its checkers signed. That goes with step 6.
+- *The laws on parts of a contract* are now built in Chronolog (§4.2, parts 2 & 3: `begins.laws`, `begins.tested`, `state.law_shown`) and exercised in `examples/fund` (`letTradeUnder`, `authorityLaw`) alongside statement-based checkers.
+- *Topic reclamation (`over: true`)*: when a child topic is empty and ends its lifecycle (e.g. a fully spent `terms` account), `state.end_topic()` reclaims its runner row completely.
 
 **The bar was:** a plain payment no larger than before, and at most a fifth more time. It is a byte smaller and faster ([COSTS.md](COSTS.md)).
 
@@ -102,8 +103,8 @@ kind    { place, who, atMost, laws: [law], tested: bool, sends: [command], below
 | | What | Replaces |
 |---|---|---|
 | **1. Shown.** *Built* | One way to let code in: *run the checker here, or take so many claims of so many people*. Claims are counted at the entry's place, for good. A hash is said first and shown later, so that nobody copies. `L + 1` can convict | `admission.rs`, the letting in of `release.ts`, `laws.ts` of the kit |
-| **2. Kinds** | A topic says what it takes below itself, and under which laws. The runner compares rows when something begins or is exchanged, and never at an ordinary write | the ledger's `programs: open \| genesis`, the fund's shell |
-| **3. Tested** | Where `tested` is yes, the topic above runs the law on each answer and takes a no as a refusal. The entry pays | – |
+| **2. Kinds.** *Built* | A parent program declares `laws` on child topics (`begins.laws` / `next.laws`, `state.law_shown`). Chronolog's runner enforces them on every `enter` and `change` (and automatically blocks convicted programs with `program:unshown`) | the ledger's `programs: open \| genesis`, the fund's shell |
+| **3. Tested.** *Built* | A parent program attaches runtime `'answer'` checker modules (`begins.tested` / `next.tested`). Chronolog runs each checker on the child's answer (refusing with `program:law_failed` on false) and skips any whose `law` is already `shown` at zero fuel | – |
 | **4. TypeScript** | LemmaScript writes a program out for Lean, and the statement comes from the law and never from comments in the file | Dafny (§8) |
 
 - **A way out** belongs to the contract that needs one, is named when it begins, and stands in its row. It answers once the program is convicted. A contract that asks its parts needs none ([04 §6.1](04-PROGRAMS.md)).
@@ -121,7 +122,7 @@ Asked for by the owner on 28 December 2026, after step 5 of §13: parents should
 
 - **Today** an introduced topic of Chronolog says who may introduce below it (`owner` or `writers`), a batch program can refuse an ask that begins below it by its own code (`admit`), and `bind` takes laws for the topic itself. Nothing says for what is below who begins it and what its program keeps. That is the kinds of part 2 (§4.2), and they are the way to say it.
 - **Beginning what already stands is done, not refused,** where the program is the same. An account's id is the hash of what it begins with, so a second beginning can only be the same one. Today anybody who knows a key can begin its account first, and a payment that was signed before is refused (`program:begun`). Chronolog's runner takes the ask, and the contract's side skips `begin` where something stands.
-- **A cap instead of an assumption.** An ask can name the most that its program may give (`maxGives`, and `pays` for where to), and the book holds every program to it. The kit and `Person.lean` set both from the words that an account is asked with. Then `Obeys` of the on-ledger theorems is something the book checks and no longer something they take for granted, for any account program, and the approval window can say the most that leaves under a program that it doesn't know. What else such a program may do, such as who can act on the account later, it still can't say.
+- **A cap instead of an assumption.** An ask can name the most that its program may give (`maxGives`, and `pays` for where to), and the book holds every program to it (`Review.ask_gives_bounded_step` and `Window.ask_gives_bounded_run` are proved in Lean). `packages/kit/src/review.ts` and `packages/page/src/approval.ts` surface pinned laws (`LawDescription`) and `maxGives` ceilings for law-governed programs while staying fail-closed without both. What else such a program may do in its own state, such as who can act on the account later, the window still cannot read and warns accordingly.
 - **Vaults.** A vault is a contract like any other and somebody can write another one, but the one of the library can't be extended: it takes no program that has a say, and it reads who speaks for an account only in the form of the one `account` program that it was begun with. To be designed: a program that the founder names and the vault asks, which can refuse a deposit or a way out and never add; and a row that any account program writes to say who speaks for it, which the vault reads instead.
 
 ## 5. A share for each person
@@ -301,8 +302,8 @@ The design is Chronolog's `PROOFS_BY_DESIGN.md` §10, and nearly all of it is Ch
 | [26 §4](26-CONFIDENTIAL-MARKETS-AND-SOLVERS.md) | Several solvers for one job | off, until somebody asks: whoever wants it splits the job | – |
 | [27 §2.2](27-FLAT-SEALED-ENTRIES.md) | Sealed offers in one step | needs a key that the members hold in parts, which nobody has for ML-KEM. The two steps stay | – |
 | [NATIVE](../NATIVE.md) 1 | A page calls `setUp` | the genesis declares the ledger, which a log can since 0.12.0 | T |
-| 2 | 14 calls of its own for a page | live queries over named rows, in the page's own tables. Each program names its rows itself, contracts too | C, T |
-| 5 | A seat in a browser | Chronolog's module, with frames through the page's connection | C, T |
+| 2 | 18 calls of its own for a page | live queries over named rows, in the page's own tables. Each program names its rows itself, contracts too | C, T |
+| 5 | A seat in a browser | frames through the page's connection and browser-safe seat store (Chronolog removed its unreleased `browser-seat` prototype in 0.20.0) | C, T |
 | 6 | Two lists, who orders and who governs | one vote an account, a set in Chronolog's rules | C |
 | Tools | Dafny | its three files get their laws in Lean with §4.2, part 4, and it goes. Left are Lean, TLA+ and Rattle | L |
 
@@ -334,7 +335,7 @@ Each step lands on main whole, with its specs, proofs and tests, and with what i
 | **8** | TypeScript in Lean (§4.2, part 4) | 2 | the fund's strategy in TypeScript is let in by its proof; Dafny is gone |
 | **9** | Seats and names in Chronolog; `hidden` | 3, 5, and 2 for proofs | §6.6 but for the review. Stays off |
 | **10** | The rest of §8 that is marked L, C or T | as it says there | each by its line |
-| **11** | **Accounts, words and deals** (§13, in seven steps of its own) | – | §13.16. *Before 4:* it closes a hole, Namlu needs it, and what is modelled and proved about vaults should be about the book that stays |
+| **11** | **Accounts, words and deals** (§13: steps 1–5 built; remaining: Namlu migration) | – | §13.16. *Steps 1–5 are built* (closing the hole and fixing the book that vaults will be modelled and proved over); step 7 (Namlu) remains |
 
 *Why in this order:* 11 comes next, as said there. 5 is needed before strangers are let into any ledger. 9 comes last, since it can't be used before a review anyway.
 
@@ -553,10 +554,10 @@ It would add one field to a definition and change nothing else here. So it can c
 
 ### 13.14 To be proved
 
-Proved of the book and of `terms` is in [03 §6.3](03-RESOURCES-AND-AUTHORITY.md) and [17 §2](17-LAWS.md). *Left:*
+Proved of the book, `terms`, and `rights` is in [03 §6.3](03-RESOURCES-AND-AUTHORITY.md), [04 §7](04-PROGRAMS.md), and [17 §2](17-LAWS.md). *Completed:*
 
-1. `id_says_its_first`: two different `First` have different ids unless SHA-256 collides, and no key's id is an account's.
-2. Those of `rights` that steps 5 and 6 add, and that a give under a right without `buys` is owed.
+1. `id_says_its_first` (`formal/lean/ChronologLedger/Canonical.lean`, in `CheckAxioms.lean`): two different `First` have different ids unless SHA-256 collides, and no key's id is an account's.
+2. `rights` (`crates/contracts/rights/proof/RightsProof.lean`): `cancel_rest_says`, `may_give_says`, `no_buys_is_owed`, and `pass_allowed_says` are proved over the Rust source.
 
 ### 13.15 Attacks
 

@@ -244,7 +244,7 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
     match wish {
         Wish::RegisterProvider { provider, longest_ms, least_per_1k, bond_deposit } => {
             if !q.speaks(&provider, mine, said) { return Err(NOT_AUTHORIZED); }
-            if !bond_deposit.is_u128() { return Err(MALFORMED); }
+            if !bond_deposit.is_u128() || !least_per_1k.is_u128() { return Err(MALFORMED); }
             let pk = prov_key(&provider);
             let existing = state.get::<Provider>(&pk)?;
             let deposit = bond_deposit.low();
@@ -390,7 +390,7 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
             let jk = job_key(&job_id);
             let mut job = state.get::<Job>(&jk)?.ok_or(NOT_FOUND)?;
             if job.status != STATUS_DELIVERED_PENDING { return Err(WRONG_STATE); }
-            if passed(job.delivered_ms, cfg.challenge_ms, q.at_ms) { return Err(TOO_LATE); }
+            if cfg.challenge_ms == 0 || passed(job.delivered_ms, cfg.challenge_ms, q.at_ms) { return Err(TOO_LATE); }
             if challenger == job.provider { return Err(NOT_AUTHORIZED); }
             let bond = bond_required(job.escrow.low(), cfg.challenge_bond_bps).ok_or(MALFORMED)?;
             said.want(mine.me, cfg.asset, bond);
@@ -405,7 +405,10 @@ fn handle(q: &Question, mine: &Mine, state: &mut State, cfg: &MarketConfig, wish
             let job = state.get::<Job>(&jk)?.ok_or(NOT_FOUND)?;
             if job.status != STATUS_CHALLENGED { return Err(WRONG_STATE); }
             let challenger = job.challenger.ok_or(MALFORMED)?;
-            if !q.speaks(&cfg.arbitrator, mine, said) && !has_dispute_verdict(q, &cfg.arbitrator, &job_id, provider_cheated) {
+            let authorized = mine.signers.contains(&cfg.arbitrator)
+                || has_dispute_verdict(q, &cfg.arbitrator, &job_id, provider_cheated)
+                || q.speaks(&cfg.arbitrator, mine, said);
+            if !authorized {
                 return Err(NOT_AUTHORIZED);
             }
             let pk = prov_key(&job.provider);

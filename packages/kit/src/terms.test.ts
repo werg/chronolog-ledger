@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { aside, asksFor, capture, form, handBack, hold, Kept, lot, paidInto, sale, said, setAside, takeAcross, takeAside, TERMS_KEY, untilMs, type Aside, type Lot, type Price, type Terms } from './terms.js'
 import { program, TestLedger, testSigner } from './testing.js'
+import { fresh, tell } from '../../../conformance/ledger-fixtures.js'
 
 const [alice, bob, carol] = ['alice', 'bob', 'carol'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, id = program('terms').id
@@ -38,7 +39,7 @@ it('a shelf: anybody has apples for 5 a piece, and the rest stays the seller’s
   // What is left is the owner's to take, and then nothing is left of the account
   l.apply(takeAside(shelf, 17n, signs(A)))
   expect([w.has(A, apples), w.has(shelf, apples), l.state.said(shelf.at, TERMS_KEY)]).toEqual([97n, 0n, null])
-  expect(l.outcome(takeAside(shelf, 1n, { to: B }))).toBe(NOTHING)
+  expect(l.outcome(takeAside(shelf, 1n, { to: B }))).toBe('program:other')
 })
 it('two standing offers that name nobody: whoever fits them together keeps what is over', () => {
   const w = world(), { l } = w, { usd, apples } = w.assets
@@ -230,7 +231,7 @@ it('has no effect where somebody was quicker in one account, unless each is an e
   const s = shelf([9n, 9n, 6n, 6n]), seen = s.there(), late = takeAcross(seen, 20n, signs(B))
   s.l.apply(takeAside(seen[0]!.aside, 9n, signs(B)))
   const before = s.there()
-  expect(() => s.l.apply(late)).toThrow(NOTHING)
+  expect(() => s.l.apply(late)).toThrow('program:other')
   expect(s.there()).toEqual(before)
   const one = seen.slice(0, 2).map(x => { try { s.l.apply(takeAside(x.aside, 9n, signs(B))); return true } catch { return false } })
   expect([one, s.apples()]).toEqual([[false, true], 18n])
@@ -245,4 +246,22 @@ it('takes nothing for one offer that is several, and no more than there is', () 
   expect(() => takeAcross([lanes[0]!, other], 1n, signs(B))).toThrow('not the accounts of one offer')
   expect(() => takeAcross([], 1n, signs(B))).toThrow('not the accounts of one offer')
   for (const n of [0n, -1n]) expect(() => takeAcross(lanes, n, signs(B))).toThrow('terms: amount')
+})
+
+it('enforces bound even when takers is null and does not poison expired handBack with silent taker relies', () => {
+  const w = world(), { l } = w, { usd } = w.assets
+  // `bound: true, takers: null, to: B, price: null`: nobody (not even via taker: null) may route funds back to owner before `until`
+  const boundGift = w.put(said({ owner: A, of: w.usd, amount: 50n, to: B, bound: true, until: { kind: 'at', ms: l.now + DAY } }))
+  expect(l.outcome({ asks: [asksFor(boundGift, 50n, { to: A })], signers: [A] })).toBe(NOT_SO)
+  expect(l.outcome({ asks: [asksFor(boundGift, 20n, { to: B, also: [{ to: A, amount: 30n }] })], signers: [A] })).toBe(NOT_SO)
+  l.apply({ asks: [asksFor(boundGift, 20n, { to: B })], signers: [C] })
+  expect([w.has(B, usd), w.has(boundGift, usd)]).toEqual([1_020n, 30n])
+
+  // Expired `handBack` when `taker` is a silent contract asked earlier returning `Agrees::No` must NOT poison `relies`
+  const silent = fresh()
+  l.apply({ asks: [silent] })
+  const held = w.put(said({ owner: A, of: w.usd, amount: 40n, takers: [silent.at], to: B, bound: true, until: { kind: 'at', ms: l.now + DAY } }))
+  l.now += DAY
+  l.apply({ asks: [tell(silent.at, {}), ...handBack(held, 40n, silent.at, {}).asks!], signers: [C] })
+  expect([w.has(A, usd), w.has(held, usd)]).toEqual([950n, 0n])
 })

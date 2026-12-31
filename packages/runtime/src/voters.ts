@@ -5,8 +5,11 @@ import { NOTICE_MS } from './notice.js'
 import { enough } from './quorum.js'
 
 /** A log that these devices (ids) have together, and nobody alone (Chronolog's AUTHORITY_MODEL §2.11). What its state is they sign with as many. */
-export const governedBy = (devices: readonly string[]): Pick<GenesisSigners, 'devices' | 'need' | 'roots'> =>
-  ({ devices, need: enough(devices.length), roots: { keys: devices, quorum: enough(devices.length) } })
+export const governedBy = (devices: readonly string[]): Pick<GenesisSigners, 'devices' | 'need' | 'roots'> => {
+  if (devices.length === 0) throw new Error('VOTERS_INVALID: at least one governor is required')
+  if (new Set(devices).size !== devices.length) throw new Error('VOTERS_INVALID: a governor is listed twice')
+  return { devices, need: enough(devices.length), roots: { keys: devices, quorum: enough(devices.length) } }
+}
 
 /**
  * What only the voters may do together (Spec 10 §2 goes through all that an owner holds):
@@ -31,6 +34,7 @@ export const handToVoters = (regs: AuthorityRegisters, noticeMs = NOTICE_MS): Au
  * of before signed: the state's roots, and the closing of the log's authority.
  */
 export function changeVoters({ signers, signerLists }: AuthorityRegisters, next: readonly string[], orders: Readonly<Record<string, SequencePolicy>> = {}): SignerChange[] {
+  if (next.length === 0) throw new Error('VOTERS_INVALID: at least one voter is required')
   if (new Set(next).size !== next.length) throw new Error('VOTERS_INVALID: a voter is listed twice')
   const before = Object.keys(signers.devices), gone = before.filter(id => !next.includes(id)), come = next.filter(id => !before.includes(id))
   const theirs = [...signerLists].filter(([, l]) => before.some(id => id in l.signers))

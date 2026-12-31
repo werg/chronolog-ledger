@@ -61,6 +61,7 @@ pub struct Obligation {
 }
 
 /// Check that every obligation is well-formed and covered (`due <= paid`, `Strike.Ok.paid`).
+/// When `due_ok` holds (`due < 2^128`) and `paid_ok` is `false` (`paid >= 2^128`), `paid > due` so the obligation is covered.
 pub fn all_covered(items: &[Obligation]) -> bool {
     let mut i = 0usize;
     while i < items.len() {
@@ -69,7 +70,7 @@ pub fn all_covered(items: &[Obligation]) -> bool {
             return false;
         }
         if item.due > 0u128 {
-            if !item.paid_ok || item.paid < item.due {
+            if item.paid_ok && item.paid < item.due {
                 return false;
             }
         }

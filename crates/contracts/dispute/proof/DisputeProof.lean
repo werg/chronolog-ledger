@@ -108,6 +108,8 @@ inductive Step (t : Times) (bond fee : U128) (now : U64) : Life → Life → Pro
   | over {l r held x s} : dispute.shares .Over bond fee = ok s → Step t bond fee now ⟨none, l ++ x :: r, held, false⟩ ⟨none, l ++ r, held - total s, false⟩
   | stand {p asked held s} : dispute.stands p t now = ok true → dispute.shares .Kept bond fee = ok s →
       Step t bond fee now ⟨some p, asked, held, false⟩ ⟨none, asked, held - total s, true⟩
+  | withdraw {p held s} : p.open = 0#u64 → dispute.shares .Kept bond fee = ok s →
+      Step t bond fee now ⟨some p, [], held, false⟩ ⟨none, [], held - total s, false⟩
 /-- All that can come after a post was made. -/
 inductive From (t : Times) (bond fee : U128) : Life → Life → Prop
   | here {a} : From t bond fee a a
@@ -141,6 +143,10 @@ theorem step_kept {t bond fee now a b} (hb : 2 * bond.val + 2 * fee.val ≤ U128
   | stand _ hs =>
     have hs := (said (shares_says _ _ _ hb) hs).1
     simp only [Option.isSome_some, if_true] at *
+    exact ⟨by rintro _ ⟨⟩, by simp only [total]; simp; omega⟩
+  | withdraw _ hs =>
+    have hs := (said (shares_says _ _ _ hb) hs).1
+    simp only [Option.isSome_some, if_true, List.length_nil] at *
     exact ⟨by rintro _ ⟨⟩, by simp only [total]; simp; omega⟩
 /-- Whatever happens, there is as much as all open questions and the post are owed, and nothing beside it. -/
 theorem always_kept {t bond fee a b} (hb : 2 * bond.val + 2 * fee.val ≤ U128.max) (f : From t bond fee a b) (k : Kept bond fee a) : Kept bond fee b := by
@@ -177,6 +183,7 @@ theorem step_doubt {t bond fee now a b} (k : Kept bond fee a) (s : Step t bond f
       have := List.length_pos_of_mem hx
       simp only at *
       omega
+  | withdraw _ _ => exact ⟨rfl, .inl rfl⟩
 /-- **One honest question is enough.** Once somebody asked for a step that cannot be shown, the post never stands. -/
 theorem never_stands {t bond fee a b} (hb : 2 * bond.val + 2 * fee.val ≤ U128.max) (k : Kept bond fee a) (f : From t bond fee a b)
     (d : a.stood = false) (x : Question) (hx : x ∈ a.asked) (e : x.answerable = false) : b.stood = false := by

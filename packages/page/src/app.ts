@@ -179,12 +179,13 @@ const ledgerTransport = (
       } },
       concerns: () => true,
       async send(id: string, _: unknown, sign: (once: Uint8Array) => Uint8Array | null, ask: (kind: string, of: unknown) => Promise<unknown>) {
-        const once = newOnce(), bytes = sign(once)
+        const once = newOnce(undefined, app.session.nowMs()), bytes = sign(once)
         if (bytes === null) return 'This can\'t be written as a ledger transaction'
         const deal = Deal.decode(bytes), what: Signable = { deal, own: EMPTY_OWN }
+        if (deal.signers.length !== 1) return 'This is to be paid by another key than the one in use here'
         // Beside a passkey this device has its own key, for what was laid aside for it. That needs no window
-        const purse = payer(), own = deal.signers.every(s => equalBytes(s, principalId(identity.publicKey))), key = own ? identity.publicKey : purse
-        if (purse === null || key === null || !deal.signers.every(s => equalBytes(s, principalId(key)))) return 'This is to be paid by another key than the one in use here'
+        const purse = payer(), own = equalBytes(deal.signers[0]!, principalId(identity.publicKey)), key = own ? identity.publicKey : purse
+        if (purse === null || key === null || !equalBytes(deal.signers[0]!, principalId(key))) return 'This is to be paid by another key than the one in use here'
         const signs = passkey !== undefined && !own
         let signature: Uint8Array | null = null
         try {
@@ -269,12 +270,11 @@ const rightsIn = (state: ReadonlyMap<string, Uint8Array>): { readonly id: string
 }
 /** For an app over `Account.rules`: the same, with what others may have of theirs that they can end whenever they like. */
 export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => async (context, later) => {
-  let of: AccountAbout | null = null, checked: string | null = null, set: LedgerSession | null = null
+  let of: AccountAbout | null = null, checked: string | null = null
   const ledger = ledgerOf(context), work = workOf(ledger), world = await ofLedgerWith(async app => (of = await about(app)), passkey, { shared: ledger })(context, later)
   return { ...world, async known() {
     const is = await world.known(), { quoteCurrency: quote, currency, everyday, termsProgram } = of ?? {}
     if (!is || !quote || !currency || everyday === undefined || !termsProgram) return null
-    set ??= LedgerSession.on(context.app, { domain: context.domain ?? LEDGER_DOMAIN, termsProgram })
     if (checked !== toHex(quote.asset)) { await hasOurDecimals(ledger, quote); checked = toHex(quote.asset) }
     const state = is.state as { readonly currency: Readonly<Record<string, string>>; readonly others: readonly { readonly key: string; readonly name: string }[] }
     const me = fromHex(is.me), mine = accountOf(of!.accountProgram, me)
@@ -282,7 +282,7 @@ export const ofAccount = (about: (app: LogApplicationSession) => Promise<Account
       const name = state.others.find(p => equalBytes(accountOf(of!.accountProgram, fromHex(p.key)), account))?.name
       return name === undefined ? toHex(account).slice(0, 8) : `${name} (directory)`
     }
-    const offers = (await set.lots(mine)).flatMap(({ aside: { at, terms: t }, has, untilMs }) => {
+    const offers = (await ledger.lots(mine, termsProgram)).flatMap(({ aside: { at, terms: t }, has, untilMs }) => {
       // Only what is theirs, of this money, and theirs to have back whenever they like
       if (!equalBytes(t.owner, mine) || !equalBytes(t.of, currency.asset) || t.bound) return []
       // Something for a price that a taker of `per` or less gets all of is an offer for that price

@@ -18,7 +18,7 @@ Per Architectural Principle 6 (*"Examples and infrastructure lie apart: what onl
 |---|---|---|
 | **Core: Sealed Domains & Cross-Domain / Cross-Log Encryption** | Chronolog (`docs/SOVEREIGN_DOMAINS.md §6`, `docs/POST_QUANTUM_CRYPTOGRAPHY.md`, `docs/CROSS_DOMAIN.md`, `docs/SHOWN.md`) | ML-KEM-768 recipient lockboxes (`hpke-mlkem768-aes256gcm`), epoch-scoped AES-256-GCM content sealing, optional `authorTime: 'sealed'` and `author: 'pseudonym'`, sibling-domain `shown` (`of: ['self', domain]`), cross-log `shown` + asynchronous `outbox`, and Plonky3 BLAKE3 STARK `proof: ['zk', ...]`. |
 | **Core: Deterministic Private Evaluation Proofs** | Chronolog (`docs/WASM_NATIVE_PROOFS.md`, `docs/WASI_PROCESS_PROOFS.md`, `docs/WASM_RULES.md`) | Proofs of hidden runs (`posix/v1`, `chronolog-wasm-rules/v2`) binding a deterministic Wasm evaluator module, a committed VFS prolly tree (`chronolog/vfs`), salted private inputs/reads (`32`-byte private salt), exact metered fuel, and deterministic stdout. |
-| **Core: Value Conservation & Settlement** | Chronolog Ledger (`Spec 03`, `Spec 04`, `Spec 17`) | `U256` balances, conditional rows, zero-import Wasm contracts, ML-DSA-65 signed statements (`StatementCore`), and atomic all-or-nothing transitions. |
+| **Core: Value Conservation & Settlement** | Chronolog Ledger (`Spec 03`, `Spec 04`, `Spec 17`) | `U256` balances, accounts under `terms`, zero-import Wasm contracts, ML-DSA-65 signed statements (`StatementCore`), and atomic all-or-nothing transitions. |
 | **Application Layer: Benchmark Market & Auto-Research Loop** | `crates/examples/benchmark/`, `examples/benchmark-demo/` | Curator-operated benchmark hub contract (`benchmark`), pure fixed-point scoring & anti-overfitting query-budget accounting (`scoring.rs`), Mode A (public artifact) & Mode B (private research IP atomic key-swap) settlement, salted WASI journal-to-statement bridge, and scientific lineage DAG records. |
 
 ---
@@ -70,7 +70,7 @@ flowchart LR
 
 Adaptive querying of a private test set leaks information over time (adaptive overfitting / Goodhart's Law). The application layer counters this with three orthogonal mechanisms:
 
-1. **Paid evaluations (`queryFee`):** Every `SubmitEval` atomically transfers `queryFee` (in the hub's settlement asset, `U256`) directly from the submitting author to `benchmark.sponsor` (validated via `q.takes` with `laid: None`, guaranteeing free, unconditional settlement).
+1. **Paid evaluations (`queryFee`):** Every `SubmitEval` atomically transfers `queryFee` (in the hub's settlement asset, `U256`) directly from the submitting author to `benchmark.sponsor` (enforced via `said.want(benchmark.sponsor, config.asset, queryFee)`, which the book checks against non-owed gives).
 2. **Monotonic Per-Principal Query Caps (`maxQueries`):** For each `(benchId, author)` pair, the hub maintains a state row at `b"q/" || benchId[..16] || author[..16]` holding `QueryCount { used: u32 }`. Every submission invokes `consume_query_budget(used, maxQueries)`:
    - Strictly monotonic: `used' = used + 1`.
    - Refuses with `BUDGET_EXHAUSTED` (`ask:no(8)`) once `used >= maxQueries`.
@@ -90,7 +90,7 @@ All scores are expressed as **deterministic integer parts-per-million (`scorePpm
    - *Open* are the program, what it may do, how it ended, what it printed and what it took (`PROVED_RUN_OPEN`). *Closed* is the input, with the tasks and the key in it.
    - The evaluator reads nothing but its input, and prints `{ scorePpm, suiteRootHex, candidateRefHex, keyCommitmentHex }`, each hash worked out by itself. That is what ties the closed input to the question.
    - The tasks begin with 32 random bytes. Otherwise somebody could guess few and short tasks by their hash.
-3. `proofVerifier` checks the proof (`provedScore`, on `provedRun` of the runtime) and signs the `ZkScoreStatement` that it gives, under the statement type `chronolog-ledger/benchmark/zk-score/v1`. A proof made for another question is refused, and so is one of a run that read a file, could start other programs, didn't end well or took too much fuel.
+3. `proofVerifier` checks the proof (`provedScore` / `provedShardedScore`, on `provedRun` / `verifyProvedRuns` of `@chronolog/ledger/proofs` and `ZkProofChecker` of `@chronolog/ledger/node`) and signs the `ZkScoreStatement` (or general `ProvedRunStatement` / M-of-N checker account `recordProvedRun` in `@chronolog/ledger/kit`). A proof made for another question is refused, and so is one of a run that read a file, could start other programs, didn't end well or took too much fuel.
 4. Anyone submits `RecordZkScore { subId, benchId, fuelUsed, scorePpm }` carrying the signed statement.
 5. The hub contract verifies the statement, marks `sub.scored = true`, and checks:
    - No active Mode B reveal lock is held on `benchId`.
@@ -237,6 +237,7 @@ The hub begins with `asset`, `proofVerifier` and `revealWindowMs` (its `First.in
 - `{ "kind": "createBenchmark", "bounty": Amount, "benchId": Id, "maxFuel": u64, "sponsor": Id, "queryFee": Amount, "suiteRoot": Id, "targetPpm": u64, "deadlineMs": u64, "maxQueries": u32, "evaluatorRef": Id, "thresholdPpm": u64, "minImprovementPpm": u64 }`
 - `{ "kind": "submitEval", "subId": Id, "author": Id, "benchId": Id, "candidateRef": Id, "keyCommitment": Id | null }`
 - `{ "kind": "recordZkScore", "subId": Id, "benchId": Id, "fuelUsed": u64, "scorePpm": u64 }`
+- `{ "kind": "recordVerifiedZkScore", "subId": Id, "benchId": Id, "proofRef": Id }` — trustless on-chain `wasm-native/v1` verification via Chronolog's `state.zk_verify` host word: every replica verifies the declared `HandedProof` bundle (`proofRef`) directly inside Wasm against the contract-derived `runPlace(log, domain, ScoreQuestion)` and `evaluatorRef`, requiring no `proofVerifier` signature or `ZkScoreStatement`.
 - `{ "kind": "revealKey", "benchId": Id, "secretKey": bytes }`
 - `{ "kind": "forfeitUnrevealed", "benchId": Id }`
 - `{ "kind": "reclaimExpired", "benchId": Id }`

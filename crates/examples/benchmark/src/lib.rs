@@ -1,7 +1,7 @@
 //! Curator-operated ZK-verified auto-research and private-task benchmark market (Spec 25).
 mod scoring;
 
-use contract::{choice, decode, record, sha256, statement_type, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
+use contract::{choice, decode, encode, prefixed, record, sha256, statement_type, yes, Amount, Id, Look, Mine, Needs, No, Question, State, To, Word, WordExt, MALFORMED};
 use scoring::{consume_query_budget, milestone_payout, qualifies_for_bounty, MAX_SCORE_PPM};
 use std::rc::Rc;
 
@@ -63,6 +63,85 @@ record! {
 }
 
 record! {
+    /// Canonical score question bound into `place` (`examples/benchmark-demo/run.ts::ScoreQuestion`).
+    ScoreQuestion {
+        sub_id: Id = "subId",
+        bench_id: Id = "benchId",
+        max_fuel: u64 = "maxFuel",
+        suite_root: Id = "suiteRoot",
+        candidate_ref: Id = "candidateRef",
+        evaluator_ref: Id = "evaluatorRef",
+        key_commitment: Option<Id> = "keyCommitment",
+    }
+}
+
+fn run_place(log: &Id, domain: &str, question: &ScoreQuestion) -> Id {
+    let q_cbor = encode(question);
+    let mut preimage = Vec::with_capacity(32 + 4 + domain.len() + q_cbor.len());
+    preimage.extend_from_slice(log);
+    preimage.extend_from_slice(&(domain.len() as u32).to_be_bytes());
+    preimage.extend_from_slice(domain.as_bytes());
+    preimage.extend_from_slice(&q_cbor);
+    prefixed("chronolog-ledger/benchmark/run/v1", &preimage)
+}
+
+struct ParsedEval {
+    candidate_ref: Id,
+    key_commitment: Option<Id>,
+    score_ppm: u64,
+    suite_root: Id,
+}
+
+fn parse_hex_id(s: &str) -> Option<Id> {
+    if s.len() != 64 { return None; }
+    let bytes = s.as_bytes();
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = (nibble(bytes[2 * i])? << 4) | nibble(bytes[2 * i + 1])?;
+    }
+    Some(out)
+}
+
+/// Strict parser for the canonical JSON line printed by `crates/examples/evaluator`:
+/// `{"candidateRefHex":"<64hex>","keyCommitmentHex":null|"<64hex>","scorePpm":<decimal>,"suiteRootHex":"<64hex>"}`
+fn parse_evaluator_stdout(raw: &[u8]) -> Option<ParsedEval> {
+    let text = core::str::from_utf8(raw).ok()?.trim();
+    let rest = text.strip_prefix("{\"candidateRefHex\":\"")?;
+    let (cand_hex, rest) = rest.split_at_checked(64)?;
+    let candidate_ref = parse_hex_id(cand_hex)?;
+    let rest = rest.strip_prefix("\",\"keyCommitmentHex\":")?;
+    let (key_commitment, rest) = if let Some(after) = rest.strip_prefix("null") {
+        (None, after)
+    } else {
+        let rest = rest.strip_prefix('"')?;
+        let (key_hex, rest) = rest.split_at_checked(64)?;
+        (Some(parse_hex_id(key_hex)?), rest.strip_prefix('"')?)
+    };
+    let rest = rest.strip_prefix(",\"scorePpm\":")?;
+    let comma = rest.find(',')?;
+    let score_str = &rest[..comma];
+    if score_str.is_empty() || !score_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let score_ppm: u64 = score_str.parse().ok()?;
+    if score_ppm > MAX_SCORE_PPM {
+        return None;
+    }
+    let rest = rest[comma..].strip_prefix(",\"suiteRootHex\":\"")?;
+    let (suite_hex, rest) = rest.split_at_checked(64)?;
+    let suite_root = parse_hex_id(suite_hex)?;
+    if rest != "\"}" {
+        return None;
+    }
+    Some(ParsedEval { candidate_ref, key_commitment, score_ppm, suite_root })
+}
+
+record! {
     /// What one begins with, and so what its id stands for.
     Opening { asset: Id = "asset", proof_verifier: Id = "proofVerifier", reveal_window_ms: u64 = "revealWindowMs", }
 }
@@ -74,6 +153,8 @@ choice! { Wish {
     },
     SubmitEval = "submitEval" { sub_id: Id = "subId", author: Id = "author", bench_id: Id = "benchId", candidate_ref: Id = "candidateRef", key_commitment: Option<Id> = "keyCommitment" },
     RecordZkScore = "recordZkScore" { sub_id: Id = "subId", bench_id: Id = "benchId", fuel_used: u64 = "fuelUsed", score_ppm: u64 = "scorePpm" },
+    /// Trustless on-chain `wasm-native/v1` verification via Chronolog's `state.zk_verify`: no `proofVerifier` signature required.
+    RecordVerifiedZkScore = "recordVerifiedZkScore" { sub_id: Id = "subId", bench_id: Id = "benchId", proof_ref: Id = "proofRef" },
     RevealKey = "revealKey" { bench_id: Id = "benchId", secret_key: Rc<[u8]> = "secretKey" },
     ForfeitUnrevealed = "forfeitUnrevealed" { bench_id: Id = "benchId" },
     ReclaimExpired = "reclaimExpired" { bench_id: Id = "benchId" },
@@ -81,7 +162,11 @@ choice! { Wish {
 
 contract::program!(needs, begin, run);
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
-    Needs::of(1_000, first, input)
+    let base = match input.and_then(|b| decode::<Wish>(b).ok()) {
+        Some(Wish::RecordVerifiedZkScore { .. }) => 450_000,
+        _ => 1_000,
+    };
+    Needs::of(base, first, input)
 }
 fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     let Opening { asset, proof_verifier, reveal_window_ms } = decode(first).map_err(|_| MALFORMED)?;
@@ -149,35 +234,36 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                     })
             });
             if !verified { return Err(BAD_PROOF); }
-            sub.scored = true;
-            state.set(&sk, &sub)?;
-
-            if qualifies_for_bounty(score_ppm, b.threshold_ppm, b.best_score_ppm, b.min_improvement_ppm, fuel_used, b.max_fuel) {
-                let remaining = b.bounty_remaining.low();
-                let payout = milestone_payout(remaining, score_ppm, b.threshold_ppm, b.target_ppm);
-                match sub.key_commitment {
-                    None => {
-                        b.best_score_ppm = score_ppm;
-                        b.best_winner = Some(sub.author);
-                        if payout > 0 {
-                            b.bounty_remaining = Amount::from_u128(remaining - payout);
-                            said.pays_out(q.mine(&mine.me, &hub.asset)?, payout, To::Account { owner: sub.author });
-                        }
-                        state.set(&bk, &b)?;
-                    }
-                    Some(commit) => {
-                        if payout > 0 {
-                            b.bounty_remaining = Amount::from_u128(remaining - payout);
-                            b.locked_bounty = Amount::from_u128(payout);
-                            b.pending_winner = Some(sub.author);
-                            b.pending_key_commitment = Some(commit);
-                            b.pending_score_ppm = score_ppm;
-                            b.pending_reveal_deadline_ms = q.at_ms.saturating_add(hub.reveal_window_ms);
-                            state.set(&bk, &b)?;
-                        }
-                    }
-                }
+            apply_scored(q, mine, state, &hub, &bk, &mut b, &sk, &mut sub, score_ppm, fuel_used, &mut said)?;
+        }
+        (Wish::RecordVerifiedZkScore { sub_id, bench_id, proof_ref }, Some(hub)) => {
+            let bk = bench_key(&bench_id);
+            let mut b = state.get::<Benchmark>(&bk)?.ok_or(NOT_FOUND)?;
+            if q.at_ms >= b.deadline_ms { return Err(EXPIRED); }
+            let sk = sub_key(&sub_id);
+            let mut sub = state.get::<Submission>(&sk)?.ok_or(NOT_FOUND)?;
+            if sub.bench_id != bench_id { return Err(MALFORMED); }
+            if sub.scored { return Err(ALREADY_EXISTS); }
+            if b.pending_winner.is_some() { return Err(LOCKED); }
+            let place = run_place(&q.log, &q.domain, &ScoreQuestion {
+                sub_id,
+                bench_id,
+                max_fuel: b.max_fuel,
+                suite_root: b.suite_root,
+                candidate_ref: sub.candidate_ref,
+                evaluator_ref: b.evaluator_ref,
+                key_commitment: sub.key_commitment,
+            });
+            let verified = state.zk_verify(&proof_ref, &place, Some(&b.evaluator_ref), false).ok_or(BAD_PROOF)?;
+            if verified.fuel_used > b.max_fuel { return Err(BAD_PROOF); }
+            let parsed = parse_evaluator_stdout(&verified.stdout).ok_or(BAD_PROOF)?;
+            if parsed.suite_root != b.suite_root
+                || parsed.candidate_ref != sub.candidate_ref
+                || parsed.key_commitment != sub.key_commitment
+            {
+                return Err(BAD_PROOF);
             }
+            apply_scored(q, mine, state, &hub, &bk, &mut b, &sk, &mut sub, parsed.score_ppm, verified.fuel_used, &mut said)?;
         }
         (Wish::RevealKey { bench_id, secret_key }, Some(hub)) => {
             let bk = bench_key(&bench_id);
@@ -227,4 +313,75 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         _ => return Err(MALFORMED),
     }
     Ok(said)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_scored(
+    q: &Question,
+    mine: &Mine,
+    state: &mut State,
+    hub: &HubConfig,
+    bk: &[u8],
+    b: &mut Benchmark,
+    sk: &[u8],
+    sub: &mut Submission,
+    score_ppm: u64,
+    fuel_used: u64,
+    said: &mut Word,
+) -> Result<(), No> {
+    sub.scored = true;
+    state.set(sk, sub)?;
+    if qualifies_for_bounty(score_ppm, b.threshold_ppm, b.best_score_ppm, b.min_improvement_ppm, fuel_used, b.max_fuel) {
+        let remaining = b.bounty_remaining.low();
+        let payout = milestone_payout(remaining, score_ppm, b.threshold_ppm, b.target_ppm);
+        match sub.key_commitment {
+            None => {
+                b.best_score_ppm = score_ppm;
+                b.best_winner = Some(sub.author);
+                if payout > 0 {
+                    b.bounty_remaining = Amount::from_u128(remaining - payout);
+                    said.pays_out(q.mine(&mine.me, &hub.asset)?, payout, To::Account { owner: sub.author });
+                }
+                state.set(bk, b)?;
+            }
+            Some(commit) => {
+                if payout > 0 {
+                    b.bounty_remaining = Amount::from_u128(remaining - payout);
+                    b.locked_bounty = Amount::from_u128(payout);
+                    b.pending_winner = Some(sub.author);
+                    b.pending_key_commitment = Some(commit);
+                    b.pending_score_ppm = score_ppm;
+                    b.pending_reveal_deadline_ms = q.at_ms.saturating_add(hub.reveal_window_ms);
+                    state.set(bk, b)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_evaluator_stdout_both_modes() {
+        let cand = "01".repeat(32);
+        let key = "02".repeat(32);
+        let suite = "03".repeat(32);
+        let mode_a = format!("{{\"candidateRefHex\":\"{cand}\",\"keyCommitmentHex\":null,\"scorePpm\":833333,\"suiteRootHex\":\"{suite}\"}}");
+        let a = parse_evaluator_stdout(mode_a.as_bytes()).expect("mode A parses");
+        assert_eq!(a.candidate_ref, [1u8; 32]);
+        assert_eq!(a.key_commitment, None);
+        assert_eq!(a.score_ppm, 833_333);
+        assert_eq!(a.suite_root, [3u8; 32]);
+
+        let mode_b = format!("{{\"candidateRefHex\":\"{cand}\",\"keyCommitmentHex\":\"{key}\",\"scorePpm\":1000000,\"suiteRootHex\":\"{suite}\"}}\n");
+        let b = parse_evaluator_stdout(mode_b.as_bytes()).expect("mode B parses");
+        assert_eq!(b.key_commitment, Some([2u8; 32]));
+        assert_eq!(b.score_ppm, 1_000_000);
+
+        let too_high = format!("{{\"candidateRefHex\":\"{cand}\",\"keyCommitmentHex\":null,\"scorePpm\":1000001,\"suiteRootHex\":\"{suite}\"}}");
+        assert!(parse_evaluator_stdout(too_high.as_bytes()).is_none());
+    }
 }

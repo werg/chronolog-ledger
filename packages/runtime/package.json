@@ -6,6 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./page": "./src/ledger-session.ts",
+    "./proofs": "./src/proved-run.ts",
+    "./laws": "./src/laws.ts",
     "./topics": "./src/topics.ts",
     "./testing": "./src/testing.ts",
     "./fixture": "./src/ordered.fixture.ts"
@@ -14,6 +16,6 @@
     "@chronolog-ledger/core": "workspace:*",
     "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
-    "@chronolog/peer-session": "0.21.1"
+    "@chronolog/peer-session": "0.22.0"
   }
 }

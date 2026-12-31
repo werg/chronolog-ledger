@@ -231,6 +231,7 @@ pub fn hear(deal: &Deal, words: Vec<Word>, held: &[Held], uses: &Uses, definitio
                 To::Supply { unit, resource_id } => {
                     let of = Supply { resource_id: *resource_id, unit: *unit };
                     require(uses.how(&crate::state::Topic::Supply(*resource_id)) == Some(How::Write) && source.supply().is_none(), "ask:beyond")?;
+                    crate::supply::check(definitions, &of)?;
                     require(lot.what == of.what(), "supply:wrong_asset")?;
                 }
             }

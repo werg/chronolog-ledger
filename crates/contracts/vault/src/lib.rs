@@ -53,6 +53,9 @@ impl Vault {
     }
     /// So much of what was taken in leaves again.
     fn pays(&mut self, amount: Amount) -> Result<(), No> {
+        if !amount.is_u128() {
+            return Err(MALFORMED);
+        }
         self.held = self.held.low().checked_sub(amount.low()).map(Amount::from_u128).ok_or(TOO_MUCH)?;
         Ok(())
     }
@@ -143,7 +146,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let s = v.peer.sees(mine, x)?;
             v.note(q, s)?;
             v.peer.said(x, &c.at, &key)?;
-            state.drop(&key);
+            // Shrink the deposit body to a 1-byte mark so the name can never be reused on this side either
+            state.set(&key, &1u64)?;
         }
         (Wish::Show {}, Some(_)) => {
             let s = v.peer.sees(mine, shown(q)?)?;

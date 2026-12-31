@@ -114,6 +114,69 @@ theorem strike_is (s : Strike.State) (gs : List Strike.Give) (lots : Slice U128)
     rw [taken_same k hm] at a
     exact ⟨left.val[k]'(by omega), l', List.getElem?_eq_getElem _, hl', by omega⟩
 
+/-- An obligation summarizes `wants` and `Strike.paid` for a `(place, asset)` pair, with `ok = false` when the true sum exceeds `U128.max`. -/
+def ObligationIs (s : Strike.State) (wants : Strike.Place → Strike.Asset → Nat) (gs : List Strike.Give)
+    (pair : Strike.Place × Strike.Asset) (o : book_strike.Obligation) : Prop :=
+  (o.due_ok = true → o.due.val = wants pair.1 pair.2) ∧
+  (o.due_ok = false → U128.max < wants pair.1 pair.2) ∧
+  (o.paid_ok = true → o.paid.val = Strike.paid s pair.1 pair.2 gs) ∧
+  (o.paid_ok = false → U128.max < Strike.paid s pair.1 pair.2 gs)
+
+/-- **Every obligation accepted by `book_strike.all_covered` satisfies `Strike.Ok.paid`** (`wants p a ≤ Strike.paid s p a gs`). -/
+theorem all_covered_is (s : Strike.State) (wants : Strike.Place → Strike.Asset → Nat) (gs : List Strike.Give)
+    (pairs : List (Strike.Place × Strike.Asset)) (items : Slice book_strike.Obligation)
+    (ho : List.Forall₂ (ObligationIs s wants gs) pairs items.val) :
+    book_strike.all_covered items ⦃ b =>
+      (b = true → ∀ p ∈ pairs, wants p.1 p.2 ≤ Strike.paid s p.1 p.2 gs) ∧
+      ((∀ (k : Nat) (hk : k < items.val.length), items.val[k].due_ok = true) →
+        (∀ p ∈ pairs, wants p.1 p.2 ≤ Strike.paid s p.1 p.2 gs) → b = true) ⦄ := by
+  have len := ho.length_eq
+  refine WP.spec_mono (all_covered_eq items) fun b hb => ⟨?_, ?_⟩
+  · intro htrue p hp
+    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hp
+    have hki : k < items.val.length := by omega
+    have hcov := hb.mp htrue k hki
+    obtain ⟨hd1, _, hp1, hp2⟩ := (List.forall₂_iff_get.mp ho).2 k hk hki
+    simp only [List.get_eq_getElem] at hd1 hp1 hp2
+    rw [← hd1 hcov.1]
+    rcases hcov.2 with h0 | hnp | hle
+    · omega
+    · have hgt := hp2 hnp
+      have hdle : items.val[k].due.val ≤ U128.max := by scalar_tac
+      omega
+    · cases hpok : items.val[k].paid_ok with
+      | true => rw [hp1 hpok] at hle; exact hle
+      | false =>
+        have hgt := hp2 hpok
+        have hdle : items.val[k].due.val ≤ U128.max := by scalar_tac
+        omega
+  · intro hall_ok hpaid
+    refine hb.mpr fun k hk => ?_
+    have hkp : k < pairs.length := by omega
+    obtain ⟨hd1, _, hp1, _⟩ := (List.forall₂_iff_get.mp ho).2 k hkp hk
+    simp only [List.get_eq_getElem] at hd1 hp1
+    have hdok := hall_ok k hk
+    refine ⟨hdok, ?_⟩
+    cases hpok : items.val[k].paid_ok with
+    | false => exact Or.inr (Or.inl rfl)
+    | true =>
+      have hle := hpaid pairs[k] (List.getElem_mem hkp)
+      rw [← hd1 hdok, ← hp1 hpok] at hle
+      exact Or.inr (Or.inr hle)
+
+/-- **Account settlement matches exact balance conservation** (`balance + paidIn = next + takenOut`, within `U128.max`). -/
+theorem settle_balance_is (balance takenOut paidIn : U128) :
+    book_strike.settle_balance balance takenOut paidIn ⦃ r =>
+      match r with
+      | some next => takenOut.val ≤ balance.val ∧ balance.val + paidIn.val = next.val + takenOut.val
+      | none => balance.val < takenOut.val ∨ U128.max < balance.val - takenOut.val + paidIn.val ⦄ := by
+  refine WP.spec_mono (settle_balance_eq balance takenOut paidIn) fun r hr => ?_
+  cases r with
+  | some next => exact ⟨hr.1, by omega⟩
+  | none => omega
+
 #print axioms counts_is
 #print axioms strike_is
+#print axioms all_covered_is
+#print axioms settle_balance_is
 end AsTheKernel

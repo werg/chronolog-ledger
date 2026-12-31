@@ -229,7 +229,7 @@ theorem hearGive_ok {a : Allowed} {t : Contract} {g : Give} (h : hearGive a t g 
     have small := (List.getElem?_eq_some_iff.mp hq).1
     refine ⟨small, ⟨x, hx, from_⟩, fun y e => ?_, fun p e => ?_⟩
     · simp only [e, heardTo, bind_ok, require_ok] at to_
-      obtain ⟨_, ⟨how, no⟩, what⟩ := to_
+      obtain ⟨_, ⟨how, no⟩, _, _, what⟩ := to_
       refine ⟨by rw [mintsOf, hx]; exact no, fun r h => ?_, how⟩
       cases hq.symm.trans h; exact what
     · simp only [e, heardTo, require_ok] at to_

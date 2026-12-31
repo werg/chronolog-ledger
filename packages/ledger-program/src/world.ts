@@ -95,14 +95,32 @@ export interface Entered {
   readonly author?: Uint8Array | undefined
   readonly shown?: readonly ShownPart[] | undefined
 }
-const givenPart = ({ of, root, throughMs, rows }: ShownPart): NonNullable<BatchFact['shown']>[number] => ({
-  of: of.kind === 'none' ? null : of.kind === 'source' ? of.name : [of.logId, of.domainId],
+const givenPart = ({ of, root, throughMs, rows, zk }: ShownPart): NonNullable<BatchFact['shown']>[number] => ({
+  of: of.kind === 'none' ? null : of.kind === 'source' ? of.name : of.kind === 'self' ? ['self', of.domainId] : [of.logId, of.domainId],
   root,
   by: throughMs === null ? null : { throughMs: Number(throughMs), authorityMs: Number(throughMs), step: { number: 0, hash: toHex(NOBODY) }, weight: 1 },
   rows: rows.map(({ path, value, taken }) => {
     const isAmount = path.at(-1)?.kind === 'amount'
     return { path: fromPathSteps(path), found: value === null ? false : isAmount ? 'value' : 'bytes', value: value && isAmount ? decodeBalance(value) : value, taken: taken && fromPathSteps(taken) }
   }),
+  ...(zk ? {
+    zk: {
+      verifier: zk.verifier,
+      shape: zk.shape as NonNullable<NonNullable<BatchFact['shown']>[number]['zk']>['shape'],
+      anchorPath: fromPathSteps(zk.anchorPath),
+      depth: Number(zk.depth),
+      listRoot: zk.listRoot,
+      mark: zk.mark,
+      scope: zk.scope,
+      cohortsMask: zk.cohortsMask,
+      validAtMinute: Number(zk.validAtMinute),
+      least: zk.least,
+      msgKind: Number(zk.msgKind),
+      to: Number(zk.to),
+      purpose: zk.purpose,
+      taken: zk.taken ? fromPathSteps(zk.taken) : null,
+    },
+  } : {}),
 })
 const factOf = ({ payload, id, atMs, content, author, shown }: Entered): BatchFact => ({
   id, atMs: Number(atMs), payload, seal: NOTHING, content: content.map(toHex), ...(author ? { author } : {}), ...(shown?.length ? { shown: shown.map(givenPart) } : {}),
@@ -285,7 +303,6 @@ export class LedgerState {
   said(at: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(at, key)) }
   /** Which program an account has. */
   programOf(at: Uint8Array): Uint8Array | null { const row = this.row([topic('state', at), 'program', NOTHING]); return row && ProgramRow.decode(row).program }
-  /** What was laid under terms and lies there still. */
 
   /** As a session asks a ledger's programs (`LogSession.query`, `changes`). The book hears its own names for its topics. */
   askBook<const Q extends readonly BookQuestion[]>(rules: LedgerRules, questions: Q) {

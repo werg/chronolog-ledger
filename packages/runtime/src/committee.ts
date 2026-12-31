@@ -34,7 +34,9 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
   }
   const look = async () => {
     const votes = await trying(() => session.publishVotes()), batches = await trying(() => session.publishBatches())
-    for (const { id, atMs } of changes()) if (atMs <= now()) {
+    const active = changes(), activeIds = new Set(active.map(c => c.id))
+    for (const id of again.keys()) if (!activeIds.has(id)) again.delete(id)
+    for (const { id, atMs } of active) if (atMs <= now()) {
       again.set(id, now() + CHANGE_MS)
       await trying(() => ledger.carryOut(id))
     }

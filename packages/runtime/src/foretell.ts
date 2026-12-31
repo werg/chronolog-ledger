@@ -1,5 +1,5 @@
 import type { AuthorityAssertion, DomainCandidate, LogSession } from '@chronolog/peer-session'
-import { assetId, BOOK_QUESTIONS, bookTopicsAsked, decodeBookAnswers, encodeBookQuestions, equalBytes, fromHex, rulesHash, toHex, topic, topicIn, type BookQuestion, type LedgerRules } from '@chronolog-ledger/core'
+import { assetId, BOOK_QUESTIONS, bookTopicsAsked, decodeBookAnswers, encodeBookQuestions, equalBytes, fromHex, rulesHash, suppliedAsset, toHex, topic, topicIn, type BookQuestion, type LedgerRules } from '@chronolog-ledger/core'
 import { type SignedEntry } from '@chronolog-ledger/kit'
 import type { LedgerEntry } from './ledger-session.js'
 import type { WaitingChange } from './notice.js'
@@ -65,7 +65,7 @@ async function tried(session: LogSession, domain: string, at: DomainCandidate, {
   const uses = (await session.boundOf(book, payload))?.topics ?? []
   const ids = (kind: 'account' | 'state') => uses.flatMap(({ name }) => { const [is, id, ...more] = name.slice(book.length + 1).split('/'); return is === kind && id && !more.length ? [fromHex(id)] : [] })
   const assets = new Map([
-    ...deal.from.map(r => r.resourceId), ...deal.wants.map(w => w.of), ...deal.definitions.map(assetId),
+    ...deal.from.map(r => r.kind === 'supply' ? suppliedAsset(r) : r.resourceId), ...deal.wants.map(w => w.of), ...deal.definitions.map(assetId),
   ].map(id => [toHex(id), id]))
   const questions: BookQuestion[] = [
     ...ids('account').flatMap(owner => [...assets.values()].map(resourceId => ({ kind: 'balance' as const, owner, resourceId }))),

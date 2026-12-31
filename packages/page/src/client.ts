@@ -7,12 +7,12 @@ import { toHex } from '@chronolog-ledger/core'
 import type { SubmitResult } from '@chronolog-ledger/runtime/page'
 export type { Asset, ContractFilter } from '@chronolog-ledger/runtime/page'
 import { TRANSACTION } from './asked.js'
-import type { Approved, AskingMore, LedgerCalls, Proposal } from './worker.js'
+import type { Approved, AskingMore, LedgerCalls, LedgerLaws, Proposal } from './worker.js'
 
 export * from '@chronolog-ledger/kit'
 export { fromHex, principalId, toHex } from '@chronolog-ledger/core'
 export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerSettings, ledgerTopics } from '@chronolog-ledger/runtime/topics'
-export type { Approved, AskingMore, LedgerCalls, LedgerStatus, Proposal, Signature } from './worker.js'
+export type { Approved, AskingMore, LedgerCalls, LedgerLaws, LedgerStatus, Proposal, Signature } from './worker.js'
 
 /** The session of a page (`openBrowserOwner(…).session`), as far as this needs it. */
 export interface PageSession {
@@ -32,7 +32,7 @@ export interface LedgerClient extends Omit<LedgerCalls, 'propose'> {
 }
 /** An open approval window (`openApproval` of `@chronolog/peer-session/approval`). */
 export interface ApprovalAsker { request(kind: string, of: unknown): Promise<unknown> }
-const CALLS = ['status', 'setUp', 'assets', 'balances', 'contracts', 'state', 'lots', 'needs', 'bring', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute', 'rules'] as const satisfies readonly (keyof LedgerCalls)[]
+const CALLS = ['status', 'setUp', 'assets', 'balances', 'contracts', 'state', 'lots', 'needs', 'bring', 'propose', 'approve', 'consider', 'sign', 'asking', 'decline', 'fact', 'dispute', 'rules', 'laws', 'isLawShown'] as const satisfies readonly (keyof LedgerCalls)[]
 
 export function ledgerClient(session: PageSession): LedgerClient {
   const calls = Object.fromEntries(CALLS.map(name => [name, (...args: unknown[]) => session.extensions.call('ledger.' + name, args)])) as unknown as LedgerCalls

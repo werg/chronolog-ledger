@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { checkers } from '@chronolog/ui/lean'
 import { contentRef, encodeBalance, fromHex, LEDGER_DOMAIN, LedgerSession, rulesConfig, toHex } from '@chronolog/ledger'
-import { ESCROW_RIGHTS, rightKey, byRight, escrow, pay, terms } from '@chronolog/ledger/kit'
-import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerPrograms, openLedger, members, ResultChecker } from '@chronolog/ledger/node'
+import { ESCROW_RIGHTS, accountHasLaw, byRight, escrow, pay, provedRunStatement, rattleLawToSpec, rightKey, terms, zkRunPlace } from '@chronolog/ledger/kit'
+import { LawCheckerRunner, lawFromRattle } from '@chronolog/ledger/laws'
+import { PROVED_RUN_OPEN, proveWasiRun, proveWasmNative, provedRun, verifyProvedRuns } from '@chronolog/ledger/proofs'
+import { admitAs, checkProcessResult, checkProvedRun, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerPrograms, openLedger, members, ResultChecker, ZkProofChecker } from '@chronolog/ledger/node'
 import {
   balanceKey, boundOf, firstFalseStep, History, isSo, LedgerState, markKey, rulesOf, stateKey, stepLeaf, topic,
   type Entered, type HeldStep, type Outcome, type Row, type RowKey,
@@ -56,7 +58,9 @@ await replica.bind(programs)
 need(await replica.refusal() === null && toHex((await replica.terms()).logId) === genesis.logId, 'the shipped programs do not answer')
 need([
   LedgerSession, ledgerClient, ledgerExtension, terms.setAside, LEDGER_DOMAIN,
-  checkProcessResult, ResultChecker,
+  checkProcessResult, ResultChecker, checkProvedRun, ZkProofChecker,
+  provedRun, proveWasiRun, proveWasmNative, verifyProvedRuns, PROVED_RUN_OPEN, zkRunPlace, provedRunStatement,
+  LawCheckerRunner, lawFromRattle, rattleLawToSpec, accountHasLaw,
   markKey, stateKey, topic, isSo, History, firstFalseStep, stepLeaf,
 ].every(Boolean), 'an entry is empty')
 // A verified page: what its publisher puts on the log, of the files that are shipped, is what its Worker asks for

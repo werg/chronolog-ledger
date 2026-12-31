@@ -71,12 +71,14 @@ pub fn topic_uses(own: &crate::types::Own, input: &BookInput) -> BTreeMap<Id, &'
     uses
 }
 
-/// Stage 1: shape check of `Own.freezes`, and that `book` declared every freeze asset read.
+/// Stage 1: shape check of `Own.freezes`, and that `book.freeze_assets` declares the exact sorted unique asset set.
 pub fn check_shapes(own: &crate::types::Own, input: &BookInput) -> Rule<()> {
     require(own.freezes.len() <= MAX_FREEZES, "bounds:exceeded")?;
     let twice = own.freezes.iter().enumerate().any(|(i, f)| own.freezes[..i].iter().any(|x| x.at() == f.at()));
-    let assets_declared = own.freezes.iter().all(|f| input.freeze_assets.contains(&f.resource_id));
-    require(!twice && assets_declared, "freeze:malformed")
+    let mut expected: Vec<Id> = own.freezes.iter().map(|f| f.resource_id).collect();
+    expected.sort();
+    expected.dedup();
+    require(!twice && input.freeze_assets == expected, "freeze:malformed")
 }
 
 /// Settle freezing after `book` returned `BookToRules`: refuse if something left a frozen account in that asset,

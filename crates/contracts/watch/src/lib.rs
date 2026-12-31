@@ -100,7 +100,7 @@ fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
 
 fn begin(first: &[u8], q: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     let Opening { terms, start } = decode(first).map_err(|_| MALFORMED)?;
-    let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0;
+    let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0 && terms.include_ms > 0;
     if !sound || start.through_ms > q.at_ms || start.clock_ms > start.through_ms {
         return Err(MALFORMED);
     }

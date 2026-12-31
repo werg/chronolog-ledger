@@ -83,7 +83,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
     // Where it goes, and how much to each
     let (parts, by, who) = match ask {
         Ask::Back { taker: by, amount } => {
-            let speaks = by.is_some_and(|by| t.takers.as_ref().is_some_and(|list| list.contains(&by)) && q.speaks(&by, mine, &mut word));
+            let speaks = !conditions::over(&base, q.at_ms)
+                && by.is_some_and(|by| t.takers.as_ref().is_some_and(|list| list.contains(&by)) && q.speaks(&by, mine, &mut word));
             (vec![Part { to: t.owner, amount }], by, Who::Back { speaks })
         }
         Ask::Take { parts, taker: by } if by == Some(t.owner) => {
@@ -95,8 +96,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         Ask::Take { parts, taker: by } => {
             let named = t.takers.as_ref().is_none_or(|list| by.is_some_and(|by| list.contains(&by)));
             let speaks = named && by.is_none_or(|by| q.speaks(&by, mine, &mut word));
-            // Where it says a place, others have it go there, or back
-            let fits = t.to.is_none_or(|only| parts.iter().all(|p| p.to == only || p.to == t.owner));
+            // Where it says a place, others have it go there; a named taker may also send part back to the owner
+            let fits = t.to.is_none_or(|only| parts.iter().all(|p| p.to == only || t.takers.is_some() && p.to == t.owner));
             (parts, by, Who::Other { speaks, fits, fixed: t.to.is_some() })
         }
     };
@@ -136,6 +137,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
     aside.used = used;
     if aside.used.all.low() == amount {
         state.drop(KEY);
+        state.end_topic();
     } else {
         state.set(KEY, &aside)?;
     }

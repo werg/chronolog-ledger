@@ -130,11 +130,13 @@ fn link_state(linker: &mut Linker<ContractHost>) {
             n
         },
     );
+    let _ = linker.func_wrap("state", "law_shown", |_: Caller<'_, ContractHost>, _p: u32, _l: u32| -> u32 { 0 });
+    let _ = linker.func_wrap("state", "zk_verify", |_: Caller<'_, ContractHost>, _c: u32, _pl: u32, _pr: u32, _f: u32| -> i32 { -1 });
 }
 
 /// Output of running a contract module on one `run` call.
 pub enum ContractOutcome {
-    Accepted { up: Vec<u8>, rows: BTreeMap<Vec<u8>, Vec<u8>> },
+    Accepted { up: Vec<u8>, rows: BTreeMap<Vec<u8>, Vec<u8>>, over: bool },
     Refused { code: String },
     Failed,
 }
@@ -206,8 +208,9 @@ pub fn run_contract(
         return ContractOutcome::Refused { code: code.to_string() };
     }
     let up = f.maybe_bytes("up").ok().flatten().unwrap_or(&[]).to_vec();
+    let over = f.some::<bool>("over").ok().flatten().unwrap_or(false);
     let _ = decode::<book::ask::Word>(&up);
-    ContractOutcome::Accepted { up, rows: store.into_data().rows }
+    ContractOutcome::Accepted { up, rows: store.into_data().rows, over }
 }
 
 /// Load a built contract WASM module from `target/wasm32-unknown-unknown/contract`.

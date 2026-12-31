@@ -8,7 +8,6 @@ import { unvested } from './sums.js'
 /**
  * Something that becomes somebody's over time (`crates/contracts/vesting`): nothing before `cliffMs`, evenly from `startMs` on, all of it at `endMs`. With all three
  * times the same it is locked until then. A `canceller`, if there is one, may stop it: what has vested is still the beneficiary's, and the rest goes to them.
- * Where nobody can stop it, rows do as well: one for each day (`setAside` with `fromDay`).
  */
 const { amount, choice, id, nullable, record, u64 } = codec
 export const VestingTerms = record({ beneficiary: id, canceller: nullable(id), resourceId: id, total: amount, startMs: u64, cliffMs: u64, endMs: u64 })

@@ -144,7 +144,7 @@ export function takeAside(a: Aside, n: bigint, how: Take = {}): IntentPlan {
   const { terms: t } = a, taker = how.taker ?? null, parts = partsOf(a, n, how)
   const there = [asksFor(a, n, how), ...parts.flatMap(p => p.to instanceof Uint8Array ? [] : [p.to])]
   if (!t.price || taker !== null && equalBytes(taker, t.owner)) return { asks: there }
-  const all = parts.reduce((sum, p) => sum + p.amount, 0n), payer = how.payer ?? taker ?? accountOf(parts[0]!.to)
+  const all = parts.reduce((sum, p) => sum + p.amount, 0n), payer = how.payer ?? taker ?? parts[0]!.to
   const into = t.price.as ? how.into ?? paidInto(a, all, taker) : null
   const pays: Giving = { from: { owner: payer, resourceId: t.price.of }, amount: costOf(t, all), to: into ?? t.owner }
   return { asks: into ? [...there, into] : there, gives: [pays] }

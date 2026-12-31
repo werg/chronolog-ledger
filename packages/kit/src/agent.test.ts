@@ -185,7 +185,7 @@ describe('agent treasury contract (Spec 22)', () => {
     const wrongArtifact = idOf('wrong-artifact')
 
     // Posting subtask 1 encumbers 150 (counted against economic drawdown & runway)
-    l.apply(postSubtask(treasury, usd.resourceId, AG, {
+    l.apply(postSubtask(treasury, AG, {
       number: task1,
       worker: W,
       verifier: V,
@@ -200,7 +200,7 @@ describe('agent treasury contract (Spec 22)', () => {
     })
 
     // A number that was there before is refused
-    expect(l.outcome(postSubtask(treasury, usd.resourceId, AG, {
+    expect(l.outcome(postSubtask(treasury, AG, {
       number: task1,
       worker: W,
       verifier: V,
@@ -246,7 +246,7 @@ describe('agent treasury contract (Spec 22)', () => {
 
     // Post subtask 2 and test timeout reclaim + direct verifier settlement protection
     const deadline2 = l.now + 3_000n
-    l.apply(postSubtask(treasury, usd.resourceId, AG, {
+    l.apply(postSubtask(treasury, AG, {
       number: task2,
       worker: W,
       verifier: V,
@@ -268,7 +268,7 @@ describe('agent treasury contract (Spec 22)', () => {
     // Direct verifier signature settlement works too
     l.now += EPOCH_MS
     const task3 = 2n
-    l.apply(postSubtask(treasury, usd.resourceId, AG, {
+    l.apply(postSubtask(treasury, AG, {
       number: task3,
       worker: W,
       verifier: V,
@@ -286,7 +286,7 @@ describe('agent treasury contract (Spec 22)', () => {
     const deadline = l.now + 4_000n
 
     // Encumber 150 for an in-flight subtask
-    l.apply(postSubtask(treasury, usd.resourceId, AG, {
+    l.apply(postSubtask(treasury, AG, {
       number: activeTask,
       worker: W,
       verifier: V,
@@ -303,7 +303,7 @@ describe('agent treasury contract (Spec 22)', () => {
     expect(state().frozen).toBe(true)
     expect(l.outcome(agentSpend(treasury, usd.resourceId, AG, M, 10n))).toBe(AGENT_REFUSAL.frozen)
     expect(l.outcome(refillCompute(treasury, usd.resourceId, AG, P, 10n))).toBe(AGENT_REFUSAL.frozen)
-    expect(l.outcome(postSubtask(treasury, usd.resourceId, AG, {
+    expect(l.outcome(postSubtask(treasury, AG, {
       number: 1n,
       worker: W,
       verifier: V,
@@ -381,14 +381,14 @@ describe('agent treasury contract (Spec 22)', () => {
     const artifactHash = idOf('artifact')
 
     // Whoever may only spend can't name their own judge, or a deadline that never comes
-    expect(l.outcome(postSubtask(treasury, usd.resourceId, AG, { ...first, verifier: S }))).toBe(AGENT_REFUSAL.unknownVerifier)
-    expect(l.outcome(postSubtask(treasury, usd.resourceId, AG, { ...first, deadlineMs: (1n << 64n) - 1n }))).toBe(AGENT_REFUSAL.overLimit)
+    expect(l.outcome(postSubtask(treasury, AG, { ...first, verifier: S }))).toBe(AGENT_REFUSAL.unknownVerifier)
+    expect(l.outcome(postSubtask(treasury, AG, { ...first, deadlineMs: (1n << 64n) - 1n }))).toBe(AGENT_REFUSAL.overLimit)
 
     const verdict = signSubtaskVerdict(l.ref, treasury.at, first.number, artifactHash, verifier)
-    l.apply(postSubtask(treasury, usd.resourceId, AG, first))
+    l.apply(postSubtask(treasury, AG, first))
     l.apply(settleSubtask(treasury, usd.resourceId, { ...first, artifactHash }, { verdict, submitter: W }))
-    expect(l.outcome(postSubtask(treasury, usd.resourceId, AG, first))).toBe(AGENT_REFUSAL.outOfTurn)
-    l.apply(postSubtask(treasury, usd.resourceId, AG, second))
+    expect(l.outcome(postSubtask(treasury, AG, first))).toBe(AGENT_REFUSAL.outOfTurn)
+    l.apply(postSubtask(treasury, AG, second))
     expect(l.outcome(settleSubtask(treasury, usd.resourceId, { ...second, artifactHash }, { verdict, submitter: W }))).toBe(AGENT_REFUSAL.notAllowed)
     expect(l.balance(worker, usd)).toBe(100n)
 
@@ -414,7 +414,7 @@ describe('agent treasury contract (Spec 22)', () => {
     }))
     const treasury: Contract = { at: made!, program: agentProg.id }
     // Agent (`silent`) posts a subtask by agreeing to `treasury`
-    const posting = postSubtask(treasury, usd.resourceId, { accounts: [tell(silent.at, { agrees: { kind: 'deal' } })] }, {
+    const posting = postSubtask(treasury, { accounts: [tell(silent.at, { agrees: { kind: 'deal' } })] }, {
       number: 0n, worker: W, verifier: V, budget: 100n, deadlineMs: l.now + 2_000n,
     })
     l.apply({ ...posting, signers: [O] })

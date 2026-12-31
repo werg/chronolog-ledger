@@ -413,6 +413,7 @@ export function encodings(): Scenario {
     ['a number as a key', refused, 'a10000'], ['bytes as a key', refused, 'a1410000'], ['true as a key', refused, 'a1f500'], ['null as a key', refused, 'a1f600'], ['an array as a key', refused, 'a18000'],
     ['a text and a number as keys, the shorter first', refused, 'a26161001903e800'], ['a key twice', refused, 'a2616100616100'], ['keys in another order', refused, 'a2616200616100'], ['the longer key first', refused, 'a262616100616200'],
     ['a number in more bytes than it needs', refused, '1801'], ['a negative number', refused, '20'], ['a fraction', refused, 'f93c00'], ['a list without its length', refused, '9fff'],
+    ['a tagged bignum', refused, 'c249010000000000000000'],
     ['a byte order mark inside a text', 'accepted', '6461efbbbf'],
   ] as const) {
     const { core, signatures } = statement(null, [alice]), payload = fromHex(hex), says = Loose.encode({ core: { ...core, payload }, signatures: code === 'accepted' ? [alice.sign(statementDigest({ ...core, payload }))] : signatures })

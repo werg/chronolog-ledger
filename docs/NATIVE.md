@@ -7,12 +7,12 @@ The ledger is meant to be a topic of a log like any other, with rules that are c
 | | Bolted on today | Instead | Waits for |
 | :-- | :-- | :-- | :-- |
 | 1 | A page declares the ledger with `module: null`; the owner then calls `register` and `setUp` | Declared in `domain.mjs` with its genesis, like other topics (§1) | Nothing any more: the host names the log, the domain and the creator at `start`, and a genesis can name the creator and its own resources. A page still calls `setUp` |
-| 2 | 14 calls of its own for a page, no live updates, an index in memory | Live queries and SQL over what the program shows; paying is a command (§2) | Tendriller's SDK. Batch programs are there, and since Chronolog 0.7.0 joins across the domains of a page |
-| 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§3) | A release of Chronolog with its `browser-seat` module (written, not released), and a way for the committee's frames through a page's connection |
+| 2 | 18 calls of its own for a page, no live updates, an index in memory | Live queries and SQL over what the program shows; paying is a command (§2) | Tendriller's SDK. Batch programs are there, and since Chronolog 0.7.0 joins across the domains of a page |
+| 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§3) | A way for the committee's frames through a page's connection (Chronolog removed its unreleased `browser-seat` prototype in 0.20.0) |
 | 6 | The members who order and the voters who govern are two lists | One vote an account ([10-MEMBER-CONSENSUS.md](specs/10-MEMBER-CONSENSUS.md) §2) | A row in Chronolog's authority |
-| 7 | Whoever ran the log could stop somebody's money by its roles and a list of revoked keys | Gone. The log's authority decides nothing in the ledger. Several devices, helpers and offices are an `account` ([Spec 04 §7](specs/04-PROGRAMS.md)) | Nothing |
+| 7 | *Done:* log-authority roles and revoked-key lists no longer touch the ledger; several devices, helpers and offices are an `account` ([Spec 04 §7](specs/04-PROGRAMS.md)) | – | Nothing |
 
-**What stays of its own, and why.** Rows and their terms, since the kernel has to look after them whatever programs say. The intent, since several people can sign one, and a vault elsewhere must be able to judge it without the log. The question period of checked vaults, which becomes one kind of evidence for everybody (`stood`).
+**What stays of its own, and why.** The intent, since several people can sign one, and a vault elsewhere must be able to judge it without the log. The question period of checked vaults, which becomes one kind of evidence for everybody (`stood`). Conditions on money set aside now live in `terms.wasm`, a library contract rather than kernel rows.
 
 ## 1. Declared like any topic
 
@@ -58,5 +58,5 @@ Chronolog 0.4.0 signs what orders with a key of its own (`orderingKey`), kept ap
 
 ## Order
 
-1. Rows 1, 2, 7 and 8 in one move, with the part in Tendriller's SDK. The batch programs they waited for are there (Chronolog 0.4.0).
+1. Rows 1 and 2 in one move, with the part in Tendriller's SDK. (Rows 7 and 8 are done, and the batch programs they waited for are in Chronolog.)
 2. Seats on devices (row 5).

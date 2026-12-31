@@ -10,13 +10,13 @@ Autonomous software agents increasingly purchase APIs, hire sub-agents, pay for 
 2. **Self-starvation:** an agent spending its last funds on an external trade cannot pay for compute or execute an orderly wind-down.
 3. **Unverifiable delegation & missing emergency stop:** hiring sub-agents without proof-gated escrow exposes the treasury to non-delivery, while lacking an unconditional human kill-switch prevents containment when an agent misbehaves.
 
-Chronolog Ledger supports two distinct tiers of agent economic autonomy—using existing ledger primitives for simple purses and a dedicated constitutional treasury contract (`agent.wasm`) for sovereign agents—while keeping all verification strictly post-quantum (ML-DSA-65, SHA-256, BLAKE3), whole-number (`U256` / `u128`), and zero-float.
+Chronolog Ledger supports two distinct tiers of agent economic autonomy—using `account.wasm` rights and `terms.wasm` for simple allowances and a dedicated constitutional treasury contract (`agent.wasm`) for sovereign agents—while keeping all verification strictly post-quantum (ML-DSA-65, SHA-256, BLAKE3), whole-number (`U256` / `u128`), and zero-float.
 
 ---
 
 ## 2. Two Tiers of Agent Capitalization
 
-### 2.1 Human-Capitalized Revocable Agent Purses (Rows + Standing Rights)
+### 2.1 Human-Capitalized Revocable Agent Allowances (`account.wasm` Rights + `terms`)
 
 For lightweight or short-lived agents that only need a bounded allowance out of a human's or organization's treasury, no custom contract is needed:
 
@@ -27,7 +27,7 @@ For lightweight or short-lived agents that only need a bounded allowance out of 
 
 When an agent holds its own balance, earns revenue from third parties, manages a dedicated compute runway, and hires sub-agents with proof-gated bounties, its capital lives in an account under `agent.wasm`. That account's state is governed by limits that its owner sets and nobody else can change, checked by the pure `#![no_std]` Rust crate `crates/contracts/runway`.
 
-| Capability | Revocable Purse (`account.wasm` Right) | Sovereign Agent Treasury (`agent.wasm`) |
+| Capability | Revocable Allowance (`account.wasm` Right) | Sovereign Agent Treasury (`agent.wasm`) |
 |---|---|---|
 | Capital custody | Remains in human's `account.wasm` | Held in the balance of the agent's own account |
 | Revenue inflow | Goes to human account | Anyone may pay it; `fund` counts it in, and only what is counted is spent |

@@ -129,7 +129,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 Ok((to_book, own_note)) => {
                     let given = encode(&to_book);
                     Ok(Map::of("admitted")
-                        .maybe("note", own_note.as_deref())
+                        .bytes("note", own_note.as_deref().unwrap_or(&[]))
                         .list("each", &[("book", given)], |(topic, bytes), out| {
                             Map::new().text("topic", topic).bytes("given", bytes).write(out);
                         })
@@ -138,14 +138,14 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
             }
         }
         "settle" => {
-            let at_ms = f.map("fact", |fact| {
+            let (at_ms, payload) = f.map("fact", |fact| {
                 let _: Id = fact.get("id")?;
                 let _: Option<Id> = fact.some("author")?;
                 let at_ms: u64 = fact.get("atMs")?;
-                let _ = fact.bytes("payload")?;
+                let payload = fact.bytes("payload")?;
                 let _ = fact.bytes("seal")?;
                 let _ = fact.raw("shown");
-                Ok(at_ms)
+                Ok((at_ms, payload))
             })?;
             let note = f.maybe_bytes("note")?;
             let below: Vec<(&str, &[u8], Option<&[u8]>)> = f.maps("below", |b| {
@@ -160,7 +160,12 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 return Ok(Map::of("judged").text("code", "intent:malformed_inputs").text("stage", "deal").bytes("answer", &[]).encode());
             };
             let topics = FrozenTopics::default();
-            match kernel::settle_note(&topics, note, up, at_ms) {
+            let settled = match note {
+                Some([]) => kernel::settle_note(&topics, None, up, at_ms),
+                Some(bytes) => kernel::settle_note(&topics, Some(bytes), up, at_ms),
+                None => kernel::settle(&topics, payload, up, at_ms).map(|u| (u, kernel::open_entry(payload).is_some_and(|e| e.own.book))),
+            };
+            match settled {
                 Err(r) => Ok(Map::of("judged").text("code", &r.code).text("stage", "deal").bytes("answer", &[]).encode()),
                 Ok((updates, announces_book)) => {
                     topics.write(&updates);
@@ -189,7 +194,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
             if interface != query::RULES_ROWS {
                 return Err(No::Fault("interface"));
             }
-            if at.is_some() {
+            if at.is_some() || topic.is_empty() {
                 return Ok(Map::of("rows").list("rows", &[] as &[()], |_, _| {}).encode());
             }
             let Some(id) = freezing::parse_topic(topic) else {

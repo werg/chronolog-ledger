@@ -73,13 +73,21 @@ export const VOTER = 'voter'
 /** The same members by the keys they order with. */
 const ordering = <T extends Orderer>(members: readonly T[]) => members.map(({ orders, ...m }) => ({ ...m, key: orders }))
 function byzantine(members: readonly CommitteeMember[]) {
-  const signers = distinct(members), total = signers.reduce((n, m) => n + m.weight, 0), tolerated = bears(total)
-  if (signers.length < 4 || signers.some(m => m.weight > tolerated)) throw new Error('COMMITTEE_INVALID: one member could break it')
+  const signers = distinct(members)
+  if (signers.length < 4) throw new Error('COMMITTEE_INVALID: a Byzantine committee takes at least four members')
+  const total = signers.reduce((n, m) => n + m.weight, 0)
+  if (!Number.isSafeInteger(total) || total > Math.floor(Number.MAX_SAFE_INTEGER / 2)) throw new Error('COMMITTEE_INVALID: weights are too large')
+  const tolerated = bears(total)
+  if (signers.some(m => m.weight > tolerated)) throw new Error('COMMITTEE_INVALID: one member could break it')
   return { signers, quorum: enough(total) }
 }
 function distinct(members: readonly CommitteeMember[]) {
   if (new Set(members.map(m => m.key)).size !== members.length) throw new Error('COMMITTEE_INVALID: a member is listed twice')
-  return members.map(m => ({ key: m.key, weight: m.weight ?? 1 }))
+  return members.map(m => {
+    const weight = m.weight ?? 1
+    if (!Number.isSafeInteger(weight) || weight < 1) throw new Error('COMMITTEE_INVALID: member weight must be a positive integer')
+    return { key: m.key, weight }
+  })
 }
 
 /** How long the members of an ordered ledger wait, in ms. */

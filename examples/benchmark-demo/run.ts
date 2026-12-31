@@ -1,6 +1,6 @@
 import { codec, concatBytes, equalBytes, fromHex, prefixedHash, uint32be, utf8, type Of } from '@chronolog-ledger/core'
 import type { LedgerId } from '@chronolog-ledger/kit'
-import { provedRun, type HandedProof } from '@chronolog-ledger/runtime'
+import { provedRun, verifyProvedRuns, type HandedProof } from '@chronolog-ledger/runtime'
 import { MAX_SCORE_PPM, type ZkScoreStatement } from './benchmark.js'
 
 /**
@@ -34,8 +34,7 @@ export const MEMORY = 16 * 1024 * 1024
  * and with which key, is what was asked. The input stays closed, with the tasks in it and the key of a candidate that nobody has paid for yet.
  */
 export async function provedScore(ledger: LedgerId, question: ScoreQuestion, proof: HandedProof): Promise<ZkScoreStatement> {
-  const { stdout, fuelUsed } = await provedRun(proof, { program: question.evaluatorRef, place: runPlace(ledger, question) })
-  if (fuelUsed > question.maxFuel) throw new RangeError('benchmark: the run took more fuel than the benchmark allows')
+  const { stdout, fuelUsed } = await provedRun(proof, { program: question.evaluatorRef, place: runPlace(ledger, question), maxFuel: question.maxFuel })
   const said = JSON.parse(stdout) as { readonly candidateRefHex: string; readonly keyCommitmentHex: string | null; readonly scorePpm: number; readonly suiteRootHex: string }
   if (!Number.isSafeInteger(said.scorePpm) || said.scorePpm < 0 || BigInt(said.scorePpm) > MAX_SCORE_PPM) throw new RangeError('benchmark: no score between 0 and a million')
   if (!equalBytes(fromHex(said.suiteRootHex), question.suiteRoot)) throw new Error('benchmark: it was scored on other tasks')
@@ -44,6 +43,42 @@ export async function provedScore(ledger: LedgerId, question: ScoreQuestion, pro
   if (key === null || question.keyCommitment === null ? key !== question.keyCommitment : !equalBytes(key, question.keyCommitment)) throw new Error('benchmark: the evaluator opened the candidate with another key')
   const { maxFuel: _, ...of } = question
   return { ...of, fuelUsed, scorePpm: BigInt(said.scorePpm) }
+}
+
+/** One weighted shard of a multi-shard benchmark evaluation (Spec 25 §5). */
+export interface ScoreShard {
+  readonly proof: HandedProof
+  readonly place: Uint8Array
+  readonly weight: bigint
+  readonly maxFuel?: bigint
+}
+
+/**
+ * Verifies an ordered list of weighted evaluation shards via `verifyProvedRuns` (sharing one `verifiedBatches` cache
+ * and enforcing aggregate `question.maxFuel`), combining integer shard scores into one canonical `ZkScoreStatement`.
+ */
+export async function provedShardedScore(ledger: LedgerId, question: ScoreQuestion, shards: readonly ScoreShard[]): Promise<ZkScoreStatement> {
+  let totalWeight = 0n
+  for (const s of shards) {
+    if (s.weight <= 0n) throw new RangeError('benchmark: shard weight must be positive')
+    totalWeight += s.weight
+  }
+  const { runs, totalFuelUsed } = await verifyProvedRuns(
+    shards.map(s => ({ proof: s.proof, place: s.place, ...(s.maxFuel !== undefined ? { maxFuel: s.maxFuel } : {}) })),
+    { program: question.evaluatorRef, maxTotalFuel: question.maxFuel },
+  )
+  let weightedSum = 0n
+  for (let i = 0; i < runs.length; i++) {
+    const said = JSON.parse(runs[i]!.stdout) as { readonly candidateRefHex: string; readonly keyCommitmentHex: string | null; readonly scorePpm: number; readonly suiteRootHex: string }
+    if (!Number.isSafeInteger(said.scorePpm) || said.scorePpm < 0 || BigInt(said.scorePpm) > MAX_SCORE_PPM) throw new RangeError('benchmark: no score between 0 and a million')
+    if (!equalBytes(fromHex(said.suiteRootHex), question.suiteRoot)) throw new Error('benchmark: shard was scored on other tasks')
+    if (!equalBytes(fromHex(said.candidateRefHex), question.candidateRef)) throw new Error('benchmark: shard scored another candidate')
+    const key = said.keyCommitmentHex === null ? null : fromHex(said.keyCommitmentHex)
+    if (key === null || question.keyCommitment === null ? key !== question.keyCommitment : !equalBytes(key, question.keyCommitment)) throw new Error('benchmark: shard opened the candidate with another key')
+    weightedSum += BigInt(said.scorePpm) * shards[i]!.weight
+  }
+  const { maxFuel: _, ...of } = question
+  return { ...of, fuelUsed: totalFuelUsed, scorePpm: weightedSum / totalWeight }
 }
 
 /** What the example's evaluator reads (`crates/examples/evaluator`): the tasks, the candidate as it was handed in, and the key that opens it if it is closed. */

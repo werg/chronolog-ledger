@@ -127,9 +127,13 @@ impl<'a> Reader<'a> {
     pub fn kind(&self) -> Option<u8> {
         self.rest.first().map(|first| first >> 5)
     }
-    /// The bytes of the next value, whatever it is.
+    /// The bytes of the next value, whatever it is (allowing CBOR tag 2 bignums up to 128 bits, as in balance rows).
     pub fn any(&mut self) -> Read<&'a [u8]> {
-        self.taken(|r| r.skip(0))
+        self.taken(|r| r.skip(0, true))
+    }
+    /// The bytes of the next strict ledger CBOR value (no tags, matching Lean `decodeLedgerCbor`).
+    pub fn any_canonical(&mut self) -> Read<&'a [u8]> {
+        self.taken(|r| r.skip(0, false))
     }
     /// The bytes that `read` reads.
     pub fn taken(&mut self, read: impl FnOnce(&mut Self) -> Read<()>) -> Read<&'a [u8]> {
@@ -137,15 +141,15 @@ impl<'a> Reader<'a> {
         read(self)?;
         Ok(&from[..from.len() - self.rest.len()])
     }
-    fn skip(&mut self, depth: usize) -> Read<()> {
+    fn skip(&mut self, depth: usize, allow_large: bool) -> Read<()> {
         ensure(depth <= MAX_DEPTH)?;
         let at = self.rest;
         match self.head()? {
             (0, _) | (7, 20..=22) => Ok(()),
-            // A number too large for 64 bits
-            (6, LARGE) => {
+            // A whole number above 64 bits (up to 128 bits), only allowed in non-strict contexts such as balance rows
+            (6, LARGE) if allow_large => {
                 let bytes = self.bytes()?;
-                ensure(bytes.len() > 8 && bytes[0] != 0)
+                ensure((9..=16).contains(&bytes.len()) && bytes[0] != 0)
             }
             (2, _) => {
                 self.rest = at;
@@ -157,7 +161,7 @@ impl<'a> Reader<'a> {
             }
             (4, n) => {
                 for _ in 0..n {
-                    self.skip(depth + 1)?;
+                    self.skip(depth + 1, allow_large)?;
                 }
                 Ok(())
             }
@@ -168,7 +172,7 @@ impl<'a> Reader<'a> {
                     let key = self.text()?;
                     ensure(last.is_none_or(|last| before(last, key)))?;
                     last = Some(key);
-                    self.skip(depth + 1)?;
+                    self.skip(depth + 1, allow_large)?;
                 }
                 Ok(())
             }

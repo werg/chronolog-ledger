@@ -8,7 +8,7 @@ import { aside, capture, hold, setAside, type Lot, type Until } from './terms.js
  * What somebody is to do outside the ledger, such as pay out money in the bank or send a parcel (`crates/contracts/jobs`, Spec 15 §1). Each job is a row that stands until its keeper
  * says it is done. What is paid for it is held for the keeper in an account of its own (`terms.hold`): they take it when they are done, or it is the other's again when its time is up.
  *
- * A keeper lists the jobs with `stateOf` and `openJobs`, and what is held for them with `contracts`, and **does one only once `readFinal` shows it**, and its money too: before, an entry can still fall away.
+ * A keeper lists the jobs with `stateOf` and `openJobs`, and what is held for them with `lots`, and **does one only once `readFinal` shows it**, and its money too: before, an entry can still fall away.
  * One who stops between doing a job and saying so finds it again. So `jobReference` goes along to whatever does it, such as a bank that takes each reference once.
  */
 const { choice, id, list, raw: bytes, record } = codec
@@ -26,7 +26,7 @@ export const MAX_DONE = 15
 /** A list of jobs for `keeper`: a person, or an account that several decide about. */
 export const newDesk = (program: Uint8Array, keeper: Uint8Array): IntentPlan =>
   ({ asks: [newContract(program, DeskOpening.encode({ keeper }))] })
-const at = (desk: Contract, wish: Of<typeof DeskWish>, names: readonly Uint8Array[], more: Partial<Asking>): Asking =>
+const at = (desk: Contract, wish: Of<typeof DeskWish>, more: Partial<Asking>): Asking =>
   ({ ...desk, input: DeskWish.encode(wish), ...more })
 const wordOf = (by: Party): Partial<Asking> => by instanceof Uint8Array ? { signers: [by] } : { after: [by] }
 
@@ -41,7 +41,7 @@ export interface Order {
 }
 /** Have something done by whoever keeps `desk`. */
 export function orderJob(desk: Contract, { keeper }: Desk, { from, what, pays, name = crypto.getRandomValues(new Uint8Array(32)) }: Order): IntentPlan {
-  const ask = at(desk, { kind: 'order', name, what, asker: accountOf(from) }, [name], wordOf(from))
+  const ask = at(desk, { kind: 'order', name, what, asker: accountOf(from) }, wordOf(from))
   if (!pays) return { asks: [ask] }
   const held = setAside(aside(pays.program, hold({ owner: accountOf(from), to: keeper, sum: pays.sum, until: pays.until, reference: name })), from)
   return { ...held, asks: [ask, ...held.asks!] }
@@ -66,5 +66,5 @@ export function paidFor(name: Uint8Array, job: Job, keeper: Uint8Array, lots: re
 export function jobsDone(desk: Contract, keeper: Party, names: readonly Uint8Array[], takes: readonly { readonly held: Lot; readonly amount: bigint }[] = []): IntentPlan {
   if (names.length === 0 || names.length > MAX_DONE) throw new RangeError(`jobs: one to ${MAX_DONE} at a time`)
   const taken = takes.map(t => capture(t.held, t.amount, keeper))
-  return { asks: [at(desk, { kind: 'done', names }, names, wordOf(keeper)), ...taken.flatMap(p => p.asks ?? [])], gives: taken.flatMap(p => p.gives ?? []) }
+  return { asks: [at(desk, { kind: 'done', names }, wordOf(keeper)), ...taken.flatMap(p => p.asks ?? [])], gives: taken.flatMap(p => p.gives ?? []) }
 }

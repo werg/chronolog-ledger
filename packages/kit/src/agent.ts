@@ -206,7 +206,7 @@ export interface SubtaskSpec {
 }
 
 /** Post a proof-gated subtask, encumbering `budget` against economic drawdown and runway conservation. */
-export function postSubtask(it: Contract, _asset: Uint8Array, by: Authority, task: SubtaskSpec): IntentPlan {
+export function postSubtask(it: Contract, by: Authority, task: SubtaskSpec): IntentPlan {
   return {
     asks: [{
       ...it,

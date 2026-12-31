@@ -77,7 +77,7 @@ function shelf(): Scenario {
   s.run('Bob takes one back', taking(shelf, 1n, bob))
   s.on(33).run('once it is over', buy(1n, 5n), NOT_SO)
   s.run('Bob takes the rest', taking(shelf, 2n, bob))
-  s.run('from what is gone', taking(shelf, 1n, bob), 'no:5@4')
+  s.run('from what is gone', taking(shelf, 1n, bob), 'program:other@4')
   return s
 }
 
@@ -140,7 +140,8 @@ function fare(): Scenario {
   s.run('Dave gives a part back', terms.handBack(fare, 5n, D, { signers: [D] }))
   s.run('Dave leaves some with Carol for good', say(dave, 5n, carol))
   s.on(3).run('Dave is late', say(dave, 1n, alice), NOT_SO)
-  s.run('the rest is hers', say(carol, 10n, carol))
+  s.run('once over, anybody hands it back to the owner', { ...terms.handBack(fare, 4n, null, {}), signers: [B] })
+  s.run('the rest is hers', say(carol, 6n, carol))
   return s
 }
 /** What is made can be set aside at once. What lies under terms is destroyed by whoever has taken it. */
@@ -169,7 +170,7 @@ function holds(): Scenario {
   s.run('returned by somebody else', terms.handBack(one, 40n, D, { signers: [D] }), NOT_SO)
   s.run('for somebody else than the payee', part(5n, carol, dave), NOT_SO)
   s.run('captured in part, and the rest goes back', terms.capture(lot(one), 15n, C))
-  s.run('and nothing is left', part(1n, carol), 'no:5@4')
+  s.run('and nothing is left', part(1n, carol), 'program:other@4')
   s.run('what went back is hers again', { gives: [give(alice, w.usd, 45n, bob)] })
   s.on(3).run('captured late', terms.capture(lot(two), 40n, C), NOT_SO)
   s.run('had back by the payer', taking(two, 40n, alice))

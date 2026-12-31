@@ -61,6 +61,8 @@ pub struct Found {
     asked: Vec<Asked>,
     /// What contracts wrote, or dropped, in their own topics.
     wrote: Vec<(Id, Vec<u8>, Option<Vec<u8>>)>,
+    /// Child topics whose program row was reclaimed via `judged.over = true` (C11).
+    ended: Vec<Id>,
 }
 struct Noting<'a>(&'a Suite, RefCell<Vec<[Vec<u8>; 3]>>);
 impl Host for Noting<'_> {
@@ -137,15 +139,16 @@ impl Ledger {
         };
         let entry = kernel::open_entry(payload_bytes);
         if let Some(entry) = &entry {
-            let all = rules::work::rules_fuel(payload_bytes.len(), entry.book_input.deal.shows, entry.own.looked_up()) + u64::from(entry.payload.book.fuel);
-            if all <= config.max_fuel {
+            let own_count = freezing::topic_uses(&entry.own, &entry.book_input).len() + usize::from(entry.own.book);
+            let all = rules::work::rules_fuel(payload_bytes.len(), entry.book_input.deal.shows, entry.own.looked_up()).saturating_add(u64::from(entry.payload.book.fuel));
+            if all <= config.max_fuel && own_count <= book::topics::MAX_NAMED {
                 ran.fuel = all;
                 ran.uses = uses_of(entry, &book_config);
             }
         }
         let ctx = RulesContext { log_id: self.log_id, domain_id: &self.domain_id, module: rules_module, config: &config, config_bytes };
-        let to_book = match kernel::admit(&ctx, payload_bytes, shown) {
-            Ok(to_book) => to_book,
+        let (to_book, own_note) = match kernel::admit_with_note(&ctx, payload_bytes, shown) {
+            Ok(out) => out,
             Err(r) => return refused(ran, &r.code, r.stage),
         };
         let entry = entry?;
@@ -188,9 +191,13 @@ impl Ledger {
                 None => run_contract(&self.modules[&ask.program], &ask.program, &self.log_id, &self.domain_id, at_ms, &fact_id, &encode(&Told { first: ask.first.as_ref().map(|f| f.input.clone()), input: ask.input.clone() }), shown, &all, &mine, ask_fuel(ask.fuel, bytes, input.deal.shows), self.kept_by(me), host.verdict),
             };
             let said = match came {
-                ContractOutcome::Accepted { up, rows } => {
-                    kept.push((*me, rows));
-                    Ok(up)
+                ContractOutcome::Accepted { up, rows, over } => {
+                    if over && !rows.is_empty() {
+                        Err("program:work_limit".into())
+                    } else {
+                        kept.push((*me, rows, over));
+                        Ok(up)
+                    }
                 }
                 ContractOutcome::Refused { code } => Err(code),
                 ContractOutcome::Failed => Err("program:work_limit".into()),
@@ -206,15 +213,16 @@ impl Ledger {
             Ok(settled) => settled,
             Err(r) => return refused(ran, &r.code, r.stage),
         };
-        let frozen = match kernel::settle(&FrozenMap(&self.state.frozen), payload_bytes, &encode(&settled.up), at_ms) {
-            Ok(frozen) => frozen,
+        let (frozen, _) = match kernel::settle_note(&FrozenMap(&self.state.frozen), own_note.as_deref(), &encode(&settled.up), at_ms) {
+            Ok(out) => out,
             Err(r) => return refused(ran, &r.code, r.stage),
         };
 
         // Nobody said no: all of it counts
         let mut dirty = BTreeSet::new();
         self.apply_book_writes(settled.writes, &mut dirty);
-        for (me, rows) in kept {
+        let mut ended = Vec::new();
+        for (me, rows, over) in kept {
             let was = self.kept_by(&me);
             for key in was.keys().filter(|key| !rows.contains_key(*key)) {
                 self.state.book.remove(&(Topic::State(me), Table::State, key.clone()));
@@ -224,10 +232,17 @@ impl Ledger {
                 ran.found.wrote.push((me, key.clone(), Some(row.clone())));
                 self.state.book.insert((Topic::State(me), Table::State, key), row);
             }
+            if over {
+                ended.push(me);
+            }
             dirty.insert(LedgerTopic::Book(Topic::State(me)));
         }
         for (me, ask) in asks.iter().filter(|(_, ask)| ask.first.is_some()) {
             self.state.programs.insert(Some(*me), ProgramRow { config: [].into(), notice: book_config.notice_ms, program: ask.program });
+        }
+        for me in ended {
+            self.state.programs.remove(&Some(me));
+            ran.found.ended.push(me);
         }
         for (id, row) in frozen {
             match row {
@@ -281,7 +296,12 @@ impl Ledger {
 /// All topics of an entry, by name, with what it does there and in which turn.
 fn uses_of(OpenEntry { own, book_input: input, payload, .. }: &OpenEntry, config: &BookConfig) -> Vec<(String, String, u64)> {
     // Each layer comes after all that the one above it uses, as Chronolog's runner has it
-    let mut uses: BTreeMap<String, (String, u64)> = freezing::topic_uses(own, input).into_iter().map(|(id, how)| (freezing::topic_name(&id), (how.into(), 0))).collect();
+    let mut uses: BTreeMap<String, (String, u64)> = own
+        .book
+        .then(|| ("book".to_string(), ("write".to_string(), 0)))
+        .into_iter()
+        .chain(freezing::topic_uses(own, input).into_iter().map(|(id, how)| (freezing::topic_name(&id), (how.into(), 0))))
+        .collect();
     // A deal that the book can't take asks nobody
     if let Some((of_book, _)) = deal::check_bounds(input, payload.book.input.len(), config).filter(|_| book::ask::asks_once(&input.deal)) {
         uses.extend(of_book.told().map(|t| (format!("book/{}", t.name), (t.how.to_string(), 1 + t.turn))));
@@ -414,8 +434,8 @@ fn answer_given(raw: &[u8], modules: &Modules, host: &Suite) -> Option<Vec<u8>> 
     head(&mut out, 4, steps.len() as u64);
     for s in &steps {
         let rules = rules_hash(all.ledger.log_id, &all.ledger.domain_id, all.module, &all.config(s)?);
-        let Found { signed, asked, wrote } = all.run(s, host)?.found;
-        head(&mut out, 4, 4);
+        let Found { signed, asked, wrote, ended } = all.run(s, host)?.found;
+        head(&mut out, 4, 5);
         head(&mut out, 4, signed.len() as u64);
         for parts in &signed {
             head(&mut out, 4, 3);
@@ -444,6 +464,10 @@ fn answer_given(raw: &[u8], modules: &Modules, host: &Suite) -> Option<Vec<u8>> 
             }
         }
         write_bytes(&mut out, &rules);
+        head(&mut out, 4, ended.len() as u64);
+        for id in &ended {
+            write_bytes(&mut out, id);
+        }
     }
     Some(out)
 }

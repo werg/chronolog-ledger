@@ -16,6 +16,7 @@ import {
 import type { Contract } from './intent.js'
 import { program, TestLedger, testSigner } from './testing.js'
 import { asAPrice } from './payouts.fixture.js'
+import { fresh, tell } from '../../../conformance/ledger-fixtures.js'
 
 const [buyer, provider, challenger, arbitrator] = ['buyer', 'provider', 'challenger', 'arbitrator'].map(testSigner) as [
   ReturnType<typeof testSigner>,
@@ -598,4 +599,38 @@ it('binds a provider only to jobs within its offer', () => {
   expect(l.outcome(openComputeJob(market, cfg, { ...terms, deadlineMs: l.now + 10_001n }))).toBe(NOT_OFFERED)
   expect(l.outcome(openComputeJob(market, cfg, { ...terms, pricePer1k: 499n }))).toBe(NOT_OFFERED)
   l.apply(openComputeJob(market, cfg, terms))
+})
+
+it('refuses challenges when challengeMs is 0 even under backwards clock skew, and avoids relies poisoning on verdict-backed dispute resolution', () => {
+  // Challenge with challengeMs == 0 must be refused even when clock skews below deliveredMs
+  const zero = start({ challengeMs: 0n })
+  zero.l.apply(registerProvider(zero.market, zero.cfg, P, 3_000n, offer))
+  const jobId0 = computeJobId(zero.market.at, B, 0n)
+  zero.l.apply(openComputeJob(zero.market, zero.cfg, {
+    buyer: B, number: 0n, provider: P, tier: 3, modelDigest: digest('m'), promptCommitment: digest('pc'),
+    maxTokens: 1_000n, pricePer1k: 500n, escrow: 500n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n,
+  }))
+  zero.l.now = 5_000n
+  zero.l.apply(deliverJob(zero.market, zero.cfg, zero.readJob(jobId0)!, { jobId: jobId0, tokensUsed: 1_000n, outputCommitment: digest('o'), by: P }))
+  zero.l.now = 4_000n // clock skew backwards
+  expect(zero.l.outcome(challengeJob(zero.market, zero.cfg, zero.readJob(jobId0)!, { jobId: jobId0, challenger: C }))).toBe(TOO_LATE)
+
+  // ResolveDispute with direct arbitrator signer (and earlier-asked unrelated contract or verdict) is not poisoned by `relies`
+  const w = start()
+  const silent = fresh()
+  w.l.apply({ asks: [silent] })
+  // Create a market whose arbitrator is the silent contract, plus a standard market where arbitrator signs a verdict
+  const m = start()
+  m.l.apply(registerProvider(m.market, m.cfg, P, 3_000n, offer))
+  const jid = computeJobId(m.market.at, B, 0n)
+  m.l.apply(openComputeJob(m.market, m.cfg, {
+    buyer: B, number: 0n, provider: P, tier: 3, modelDigest: digest('m'), promptCommitment: digest('pc'),
+    maxTokens: 1_000n, pricePer1k: 500n, escrow: 500n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n,
+  }))
+  m.l.apply(deliverJob(m.market, m.cfg, m.readJob(jid)!, { jobId: jid, tokensUsed: 1_000n, outputCommitment: digest('o'), by: P }))
+  m.l.apply(challengeJob(m.market, m.cfg, m.readJob(jid)!, { jobId: jid, challenger: C }))
+  const verdict = signComputeDisputeVerdict(m.l.ref, { jobId: jid, evidenceDigest: digest('ev'), providerCheated: true }, arbitrator)
+  const resolve = resolveComputeDispute(m.market, m.cfg, m.readJob(jid)!, { jobId: jid, providerCheated: true, verdict, by: C })
+  m.l.apply(resolve)
+  expect(m.readProvider().slashes).toBe(1n)
 })

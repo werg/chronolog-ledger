@@ -54,5 +54,16 @@ describe('review before signing', () => {
     const beginning = newAccount(account.id, rules(group(1, a)), { rights: [right(new Uint8Array(32), $(0n).resourceId, b)] })
     const own = review({ asks: [{ ...beginning, signers: [a] }] }, [a, beginning.at])
     expect([own.concerns.map(x => x.kind), own.asks[0]!.opening!.rights.map(x => x.terms.total)]).toEqual([['unlimited-right'], [null]])
+
+    // Recursive `terms.price.as` open form raises `for-anybody`
+    const openForm = terms.form({ until: terms.forDays(1) })
+    const withOpenForm = aside(terms.said({ owner: a, of: $(0n).resourceId, amount: 5n, price: { of: $(0n).resourceId, least: 1n, per: null, as: openForm }, until: terms.forDays(1) }))
+    expect(kinds(withOpenForm)).toContain('for-anybody')
+
+    // Decoy `pays[0]` on a `terms` take raises `ambiguous-terms`
+    const offer = terms.aside(under.id, terms.sale({ owner: b, sum: $(10n), price: $(5n), until: terms.forDays(1) }))
+    const buy = terms.takeAside(offer, 10n, { taker: a, by: { signers: [a] } })
+    const decoy: IntentPlan = { ...buy, asks: [{ ...buy.asks![0]!, pays: [{ of: new Uint8Array(32).fill(9), to: c }, ...buy.asks![0]!.pays ?? []] }] }
+    expect(kinds(decoy)).toContain('ambiguous-terms')
   })
 })

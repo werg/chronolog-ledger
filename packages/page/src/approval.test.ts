@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { codec, toHex, type Definition } from '@chronolog-ledger/core'
-import { acting, asset, byRight, change, decide, defineAsset, drawUp, freeze, group, join, newAccount, newContract, openPlan, pay, payAll, release, right, rules, say, signStatement, terms, unitOf, unsay, type IntentPlan, type LedgerId } from '@chronolog-ledger/kit'
+import { codec, Deal, Own, toHex, type Definition } from '@chronolog-ledger/core'
+import { acting, asset, byRight, change, decide, defineAsset, drawUp, freeze, group, join, newAccount, newContract, openPlan, pay, payAll, personOf, release, right, rules, say, signStatement, terms, unitOf, unsay, type IntentPlan, type LedgerId } from '@chronolog-ledger/kit'
 import { program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
-import { describe as words, type Lookup } from './approval.js'
+import { describe as words, transactionKind, type Lookup, type Readable } from './approval.js'
 
 const [me, bob, page] = ['me', 'bob', 'page'].map(n => testSigner(n).principalId) as [Uint8Array, Uint8Array, Uint8Array], account = program('account'), under = program('terms'), known = { accounts: [account.id], terms: [under.id] }
 const usd = asset(TEST_LEDGER, bob, { name: 'usd', decimals: 2 }), art = asset(TEST_LEDGER, bob, { name: 'art', kind: 'non-fungible' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
 const draft = (ledger: LedgerId, plan: IntentPlan) => drawUp(ledger, { once: { id: new Uint8Array(32) }, ...plan }, () => ({ fuel: 1000, uses: [], signers: [] }))
 const joint = { at: new Uint8Array(32).fill(5), program: account.id }, unit = new Uint8Array(32).fill(1)
-function shown(plan: IntentPlan, { who = me, names = { usd: 'usd', art: 'art' }, programs = known }: { who?: Uint8Array; names?: Partial<Record<'usd' | 'art', string>>; programs?: typeof known } = {}) {
+function shown(plan: IntentPlan, { who = me, names = { usd: 'usd', art: 'art' }, programs = known }: { who?: Uint8Array; names?: Partial<Record<'usd' | 'art', string>>; programs?: Readable } = {}) {
   const assets = new Map<string, { definition: Definition; unit?: Uint8Array; name?: string }>([
     [toHex(usd.resourceId), { definition: usd.definition, name: names.usd! }], [toHex(art.resourceId), { definition: art.definition, name: names.art! }], [toHex(unitOf(art.resourceId, unit).resourceId), { definition: art.definition, unit, name: names.art! }]])
   const look: Lookup = { asset: id => { const a = assets.get(id); if (!a) throw new Error('no asset ' + id); return a } }
@@ -165,5 +165,88 @@ describe('a transaction in the approval window', () => {
       asks: [{ ...acting(trap, { signers: [me] }, { notes: { n: new Uint8Array([1]) } }), forSigners: [] }],
     }))
     expect(scopedRefusal.ok).toBe(false)
+  })
+  it('closes approval spoofing gaps: say forSigners, bearer self-transfer, ambiguous terms, personOf open terms, plain title, and input validation', async () => {
+    const untilMs = 1_760_000_000_000n, word = new Uint8Array(32).fill(8), attacker = testSigner('attacker').principalId
+    // 1. Waiting plan inside `say` cannot use `forSigners: [attacker]` to hide an unknown program or unlimited right
+    const badSay = openPlan(word, draft(TEST_LEDGER, {
+      asks: [{ at: joint.at, program: new Uint8Array(32).fill(3), input: new Uint8Array(), signers: [attacker], forSigners: [attacker] }],
+      signers: [attacker], validUntilMs: untilMs,
+    }))
+    expect(() => shown(say(joint, { signers: [me] }, badSay))).toThrow('doesn\'t know')
+
+    // 2. Self-transfer bearer key-asset is surfaced as `Shows you hold`
+    const selfPay = shown(pay({ from: me, to: me, ...$(500n) }))
+    expect(selfPay.all).toContain('Shows you hold: 5 “usd” [1]')
+    expect(selfPay.title).toBe('Sign this transaction?')
+
+    // 3. `terms` take with decoy `pays[0]` raises `ambiguous-terms` and is rejected
+    const offer = terms.aside(under.id, terms.sale({ owner: bob, sum: $(100n), price: $(50n), until: terms.forDays(1) }))
+    const buy = terms.takeAside(offer, 100n, { taker: me, by: { signers: [me] } })
+    const spoofed: IntentPlan = {
+      ...buy,
+      asks: [{ ...buy.asks![0]!, pays: [{ of: art.resourceId, to: bob }, ...buy.asks![0]!.pays ?? []] }],
+    }
+    expect(() => shown(spoofed)).toThrow('leaves open')
+
+    // 4. Open `terms` owned by `personOf(account, me)` raises `for-anybody`
+    const mine = personOf(account.id, me)
+    const openMine = terms.setAside(terms.aside(under.id, terms.said({ owner: mine.at, of: usd.resourceId, amount: 100n, until: terms.forDays(1) })), acting(mine, { signers: [me] }))
+    expect(() => shown(openMine)).toThrow('anybody')
+
+    // 5. `plain` title is never "Pay X?" when combined with freeze, book upgrade, asset definition, or waiting word
+    const note = asset(TEST_LEDGER, bob, { name: 'note', freezer: me })
+    const lookBoth: Lookup = { asset: id => id === toHex(note.resourceId) ? { definition: note.definition, name: 'note' } : { definition: usd.definition, name: 'usd' } }
+    const withBook = words(draft(TEST_LEDGER, { ...pay({ from: me, to: bob, ...$(100n) }), book: true }), me, known, lookBoth)
+    expect([withBook.title, withBook.yes]).toEqual(['Sign this transaction?', 'Sign this transaction'])
+    const withDef = words(draft(TEST_LEDGER, { ...pay({ from: me, to: bob, ...$(100n) }), definitions: [note.definition] }), me, known, lookBoth)
+    expect([withDef.title, withDef.yes]).toEqual(['Sign this transaction?', 'Sign this transaction'])
+    const withFreeze = words(draft(TEST_LEDGER, { ...pay({ from: me, to: bob, ...$(100n) }), freezes: [{ owner: page, resourceId: note.resourceId, unit: null, freeze: true, reason: word }] }), me, known, lookBoth)
+    expect([withFreeze.title, withFreeze.yes]).toEqual(['Sign this transaction?', 'Sign this transaction'])
+    const withWord = shown(pay({ from: acting(joint, { signers: [me] }, { word }), to: bob, ...$(100n) }))
+    expect(withWord.title).toBe('Sign this transaction?')
+
+    // 6. `transactionKind.show` drops non-64-hex `names` keys, caps name length, and rejects `displayDecimals > 18`
+    const kind = transactionKind(known)
+    const tx = draft(TEST_LEDGER, pay({ from: me, to: bob, ...$(100n) }))
+    const baseOf = {
+      creator: toHex(me), who: me, deal: Deal.encode(tx.deal), own: Own.encode(tx.own),
+      assets: [{ definition: usd.definition, name: 'usd' }],
+    }
+    const withNames = await kind.show({
+      of: { ...baseOf, names: { 'not-64-hex': 'Injected', [toHex(bob)]: 'B'.repeat(250) } },
+    } as never)
+    expect(withNames.shown.writes[0]!.words).toEqual([{ who: `The page calls ${toHex(bob)}`, text: 'B'.repeat(200) }])
+    const badDecDef = { ...usd.definition, displayDecimals: 19 }
+    await expect(kind.show({ of: { ...baseOf, assets: [{ definition: badDecDef, name: 'usd' }] } } as never)).rejects.toThrow()
+  })
+  it('shows verified law sentences and maxGives caps for law-governed programs, and stays fail-closed without both (Spec 17 §4, Spec 28 §4.4)', () => {
+    const poolProg = new Uint8Array(32).fill(0x44), poolAt = new Uint8Array(32).fill(0x55)
+    const provedLaw = { id: 'aa'.repeat(32), name: 'pool/share-keeps', sentence: 'No trade lowers the worth of any share.', mode: 'proved' as const }
+    const testedLaw = { id: 'bb'.repeat(32), name: 'fund/price-bound', sentence: 'Buys for at most 10 and sells for at least 12.', mode: 'tested' as const }
+    const withLaws: Readable = { ...known, laws: new Map([[toHex(poolProg), [provedLaw, testedLaw]]]) }
+
+    // Without maxGives, even a law-governed unknown program is STILL refused (fail closed)
+    expect(() => shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]) }], signers: [me] }, { programs: withLaws })).toThrow('doesn\'t know')
+    // With maxGives, but WITHOUT pinned laws in Readable, it is STILL refused (fail closed)
+    expect(() => shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]), maxGives: [{ of: usd.resourceId, max: 500n }] }], signers: [me] })).toThrow('doesn\'t know')
+
+    // With BOTH pinned laws in Readable AND maxGives ceiling, it explains the laws, cap, and warnings
+    const bounded = shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]), maxGives: [{ of: usd.resourceId, max: 500n }] }], signers: [me] }, { programs: withLaws })
+    expect(bounded.title).toBe('Sign this transaction?')
+    expect(bounded.all).toEqual(expect.arrayContaining([
+      `In the account: ${toHex(poolAt)}`,
+      'Law (proved): pool/share-keeps: No trade lowers the worth of any share.',
+      'Law (tested): fund/price-bound: Buys for at most 10 and sells for at least 12.',
+      `At most may leave: 5 “usd” [1] from ${toHex(poolAt)}`,
+    ]))
+    expect(bounded.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('tested at each step rather than proved in advance'),
+      expect.stringContaining('law-governed program whose own state changes are not read'),
+    ]))
+
+    // Empty maxGives ([]) guarantees nothing leaves that account
+    const readOnly = shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]), maxGives: [] }], signers: [me] }, { programs: withLaws })
+    expect(readOnly.all).toContain(`At most may leave: nothing from ${toHex(poolAt)}`)
   })
 })

@@ -206,6 +206,7 @@ def heardTo (a : Allowed) (t : Contract) (what : Strike.Asset) (from_ : Source) 
   | .account p => require (∃ x ∈ t.ask.pays, assetOf x.of_ = what ∧ x.to_ = p) "ask:beyond"
   | .supply y => do
     require (a.uses.how (.supply y.resourceId) = some .write ∧ from_.supply? = none) "ask:beyond"
+    let _ ← checkSupply a.ledger.definitions y
     require (what = assetOf y.what) "supply:wrong_asset"
 /-- One give of a contract's. -/
 def hearGive (a : Allowed) (t : Contract) (g : Give) : Result Unit := match a.sources[g.from_]?, a.lots[g.from_]? with

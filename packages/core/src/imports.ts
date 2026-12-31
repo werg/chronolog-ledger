@@ -1,5 +1,6 @@
 import { AMOUNT, AMOUNTS, type Path, type Step } from '@chronolog/peer-session/canonical'
-import { choice, domainId, id, list, nullable, raw, record, str, u64, type Of } from './codec.js'
+import { asRecord, record as fieldsOf } from './cbor.js'
+import { amount, choice, Codec, domainId, id, list, nullable, raw, record, str, u64, type Of } from './codec.js'
 import { fromHex } from './ids.js'
 import { balanceKey, stateKey, statePath, type RowKey } from './places.js'
 import type { Bytes32 } from './types.js'
@@ -10,6 +11,8 @@ export const ShownFrom = choice({
   source: { name: str },
   /** A log that introduced itself without a source record. */
   log: { logId: id, domainId },
+  /** Another domain of this very log (`['self', domainId]`). */
+  self: { domainId },
   /** Nobody's word: the contract compares `root` itself (such as a closed vault). */
   none: {},
 })
@@ -42,15 +45,62 @@ export const ShownEntryRow = record({
 })
 export type ShownEntryRow = Of<typeof ShownEntryRow>
 
-/** One checked shown part passed from Chronolog to a ledger fact (`crates/book/src/imports.rs`). */
-export const ShownPart = record({
-  of: ShownFrom,
-  root: id,
-  /** Up to when the source's state has everything; null where `of` is `none`. */
-  throughMs: nullable(u64),
-  rows: list(ShownEntryRow),
+/** Checked metadata of a verified zero-knowledge STARK proof attached to a shown part (`proof: ['zk', ...]`). */
+export const ShownZk = record({
+  verifier: str,
+  shape: str,
+  anchorPath: list(PathStep),
+  depth: u64,
+  listRoot: id,
+  mark: id,
+  scope: id,
+  cohortsMask: u64,
+  validAtMinute: u64,
+  least: amount,
+  msgKind: u64,
+  to: u64,
+  purpose: raw,
+  taken: nullable(list(PathStep)),
 })
-export type ShownPart = Of<typeof ShownPart>
+export type ShownZk = Of<typeof ShownZk>
+
+/** One checked shown part passed from Chronolog to a ledger fact (`crates/book/src/imports.rs`). */
+export interface ShownPart {
+  readonly of: ShownFrom
+  readonly root: Bytes32
+  /** Up to when the source's state has everything; null where `of` is `none`. */
+  readonly throughMs: bigint | null
+  readonly rows: readonly ShownEntryRow[]
+  /** Present when this shown part carried a verified zero-knowledge STARK proof (`proof: ['zk', ...]`). */
+  readonly zk?: ShownZk | undefined
+}
+const nullableU64 = nullable(u64)
+const shownRowsCodec = list(ShownEntryRow)
+export const ShownPart: Codec<ShownPart> = new Codec<ShownPart>(
+  x => fieldsOf({
+    of: ShownFrom.write(x.of),
+    root: id.write(x.root),
+    throughMs: nullableU64.write(x.throughMs),
+    rows: shownRowsCodec.write(x.rows),
+    ...(x.zk !== undefined ? { zk: ShownZk.write(x.zk) } : {}),
+  }),
+  v => {
+    const r = asRecord(v)
+    const keys = Object.keys(r)
+    const hasZk = Object.hasOwn(r, 'zk')
+    if (keys.length !== (hasZk ? 5 : 4)) throw new TypeError('unexpected field count')
+    for (const k of ['of', 'root', 'throughMs', 'rows'] as const) {
+      if (!Object.hasOwn(r, k)) throw new TypeError('missing field ' + k)
+    }
+    const base = {
+      of: ShownFrom.read(r.of!),
+      root: id.read(r.root!),
+      throughMs: nullableU64.read(r.throughMs!),
+      rows: shownRowsCodec.read(r.rows!),
+    }
+    return hasZk ? { ...base, zk: ShownZk.read(r.zk!) } : base
+  },
+)
 
 /** How many bytes a transaction shows: as many as each program that is asked is given of it. It names at least so many (`Deal.shows`). */
 export const shownSize = (parts: readonly ShownPart[]): number => parts.length === 0 ? 0 : list(ShownPart).encode([...parts]).length

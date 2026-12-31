@@ -45,6 +45,9 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let x = shown(q)?;
             b.peer.sees(mine, x)?;
             let d: Deposit = decode(b.peer.said(x, &b.vault, &key)?).map_err(|_| MALFORMED)?;
+            if !d.amount.is_u128() {
+                return Err(MALFORMED);
+            }
             said.pays_out(q.mine(&mine.me, &b.asset)?, d.amount.low(), To::Account { owner: d.to });
             state.set(&key, &1u64)?;
         }
@@ -64,7 +67,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let x = shown(q)?;
             b.peer.sees(mine, x)?;
             b.peer.said(x, &b.vault, &key)?;
-            state.drop(&key);
+            // Shrink the exit body to a 1-byte mark so the name can never be reused on this side either
+            state.set(&key, &1u64)?;
         }
         _ => return Err(MALFORMED),
     }

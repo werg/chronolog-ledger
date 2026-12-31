@@ -17,9 +17,11 @@
     "lean:build": "cd formal/lean && lake build",
     "lean:oracle": "cd formal/lean && lake exe ledger-oracle",
     "wasm:check": "scripts/check-module.sh",
+    "laws:inspect": "node --import tsx scripts/laws.ts",
     "package": "node --import tsx scripts/package.ts",
     "bench:fold": "node --import tsx bench/fold.ts",
     "bench:page": "node --import tsx bench/page.ts",
+    "bench:rust-kernel": "node --import tsx bench/rust-kernel.ts",
     "bench:transfers": "node --import tsx bench/transfers.ts",
     "check:all": "node --import tsx scripts/check-all.ts"
   },

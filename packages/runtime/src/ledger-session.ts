@@ -13,17 +13,17 @@
  * (`status`, `readFinal`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  BATCH_LIMITS, batchConfig, type BatchBindingConfig, proposalIdOf, putGenesis, sequenceBatchDigest,
-  type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type LogApplicationSession, type LogSession, type LogSessionSnapshot, type SignerChange,
+  BATCH_LIMITS, batchConfig, isLawShown, shownId, type BatchBindingConfig, proposalIdOf, putGenesis, sequenceBatchDigest,
+  type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type Law, type LawClaim, type LawPolicy, type LogApplicationSession, type LogSession, type LogSessionSnapshot, type PrincipalId, type ShownRecord, type SignerChange,
 } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import { goesOnFrom, sourceValue, type SourceRule } from '@chronolog/peer-session/shown'
 import { showsOf } from './shows.js'
 import {
-  BOOK_QUESTIONS, BOOK_ROWS, bookOfDigest, bookTopicsAsked, CHECKABLE_FUEL, BookConfig, decodeBookAnswers, decodeRulesAnswers, encodeBookQuestions, encodeGenesis, encodeRulesQuestions, equalBytes, fromHex,
+  accountId, BOOK_QUESTIONS, BOOK_ROWS, bookOfDigest, bookTopicsAsked, CHECKABLE_FUEL, BookConfig, decodeBookAnswers, decodeRulesAnswers, encodeBookQuestions, encodeGenesis, encodeRulesQuestions, equalBytes, fixedBytes, fromHex,
   MAX_PART_BYTES, principalId, RULES_QUESTIONS, rulesConfig, RulesConfig, rulesTopicsAsked, toHex, topicIn,
-  type BookAnswer, type BookLimits, type BookOf, type BookQuestion, type Definition, type Frozen, type GenesisForm, type LedgerRules, type RulesAnswer, type RulesLimits, type RulesQuestion, type SupplyRecord, topicUse,
+  type BookAnswer, type BookLimits, type BookOf, type BookQuestion, type Definition, type First, type Frozen, type GenesisForm, type LedgerRules, type RulesAnswer, type RulesLimits, type RulesQuestion, type SupplyRecord, topicUse,
 } from '@chronolog-ledger/core'
 import { bookAsked, contentOf, entryPayload, idOf, personOf, RULES_KEY, terms, type Asking, type AskBelow, type LedgerTerms, type Needs, type SignedEntry } from '@chronolog-ledger/kit'
 import { LedgerTables, type ContractFilter } from './tables.js'
@@ -107,6 +107,20 @@ export type SourceOfLedger = Omit<Partial<SourceRule>, 'of'> & { readonly logId:
 /** A resource this ledger defines, and how much of it there is. */
 export interface Asset { readonly definition: Definition; readonly supply: SupplyRecord }
 export interface LedgerOptions { readonly domain?: string; readonly accountProgram?: Uint8Array; readonly termsProgram?: Uint8Array }
+/** Filter for listing authority `shown` law rows (`LedgerSession.shownLaws`). */
+export interface ShownLawFilter {
+  readonly program?: Uint8Array | string
+  readonly law?: Uint8Array | string
+  /** Only return rows that currently stand (`isLawShown`, accounting for convictions and transitive lemmas). */
+  readonly standingOnly?: boolean
+}
+/** One phase-1 anti-copying law commitment from `AuthorityRegisters.lawCommits`. */
+export interface LawCommitEntry {
+  readonly shownKey: string
+  readonly checker: string
+  readonly commit: string
+}
+export type { Law, LawClaim, LawPolicy, ShownRecord } from '@chronolog/peer-session'
 
 export class LedgerSession {
   readonly session: LogSession
@@ -135,7 +149,7 @@ export class LedgerSession {
       now: () => session.captureSnapshot(),
       changes: (from, to, take) => session.changes(this.#book, BOOK_ROWS, from, to, take, { below: true }),
       same: (a, b) => a.stateRoot === b.stateRoot,
-      stands: (at, topic) => at.domains.get(this.domain)!.states.has(topic),
+      stands: (at, topic) => at.domains.get(this.domain)?.states.has(topic) ?? false,
     })
   }
 
@@ -211,12 +225,15 @@ export class LedgerSession {
    * make the first state from it on every device, and refuse one that they do not allow. An authority act: the caller needs `bind` (owner or
    * admin). Where a group has the log (`governedBy`) the same act hands it to them, and it is the last the owner does alone. What they change later
    * holds `noticeMs` after they decided it: 14 days if nothing is said here, and 0 for at once.
+   * Optional `laws` pin a monotonic constitution on the ledger's top-level binding (Spec 17 §13): rebinds may add laws and never drop one.
    */
-  async bind({ rules, book, contracts = [] }: LedgerPrograms, genesis: GenesisForm | Uint8Array = {}, config: RulesForm = {}, { noticeMs }: { readonly noticeMs?: number } = {}): Promise<void> {
+  async bind({ rules, book, contracts = [] }: LedgerPrograms, genesis: GenesisForm | Uint8Array = {}, config: RulesForm = {}, { noticeMs, laws }: { readonly noticeMs?: number; readonly laws?: readonly (Uint8Array | string)[] } = {}): Promise<void> {
     const module = await this.putContent(rules), below = await this.putContent(book), initialState = await this.putContent(genesis instanceof Uint8Array ? genesis : encodeGenesis(genesis))
     const others = await Promise.all(contracts.map(bytes => this.putContent(bytes)))
+    const pinnedLaws = laws?.length ? [...new Set(laws.map(idHex))].sort() : undefined
     await this.act('ledger bind', [
       { relation: 'bind', topics: ledgerTopics(this.domain), interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, initialState,
+        ...(pinnedLaws ? { laws: pinnedLaws } : {}),
         config: batchConfig(RulesConfig.encode(this.rulesFrom({ ...config, book: hashOf(below) })), BATCH_LIMITS, this.domain === '/' ? undefined : this.domain, [below, ...others]) },
       ...handToVoters(this.session.authority!.latest().registers, noticeMs),
     ], [module, below, initialState, ...others])
@@ -227,8 +244,9 @@ export class LedgerSession {
    * as it is: a program that cannot take it over does not come into force, and the one before it goes on.
    * Another money book, or another config for it, stands only from `bookFrom` on, and if an entry has announced it by then (`Plan.book`), the ledger's notice earlier. If nobody
    * did, the one before it stays. Unless that time is said, it leaves a day for it, beside what the voters' own notice takes.
+   * Optional `laws` tighten the ledger's top-level constitution (Chronolog monotonically unions with any laws already bound).
    */
-  async change(next: { readonly rules?: Uint8Array; readonly book?: Uint8Array; readonly config?: RulesForm }): Promise<AuthorityAssertion> {
+  async change(next: { readonly rules?: Uint8Array; readonly book?: Uint8Array; readonly config?: RulesForm; readonly laws?: readonly (Uint8Array | string)[] }): Promise<AuthorityAssertion> {
     const now = this.inForce, module = next.rules ? await this.putContent(next.rules) : now.module, below = next.book && await this.putContent(next.book)
     const come = [...next.rules ? [module] : [], ...below ? [below] : []]
     if (this.session.host && come.length) await this.session.publishContent(come.map(ref => ref.slice(REF.length)))
@@ -236,7 +254,106 @@ export class LedgerSession {
     const stays = equalBytes(to.book, is.book) && equalBytes(to.bookConfig, bookConfig), soonest = this.session.nowMs() + this.rulesStand.noticeMs + Number(is.noticeMs) + DAY_MS
     const names = below && [...new Set([...(now.config as BatchBindingConfig).names ?? [], below])]
     const config = next.config || below ? { ...now.config as object, ...names && { names }, program: toHex(RulesConfig.encode(stays ? to : { ...to, bookFrom: next.config?.bookFrom ?? BigInt(soonest) })) } : now.config
-    return { relation: 'rebind', topics: now.topics, interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, config, from: { programHash: now.programHash, revision: now.revision } }
+    const laws = next.laws !== undefined || now.laws?.length
+      ? [...new Set([...(now.laws ?? []), ...(next.laws ?? []).map(idHex)])].sort()
+      : undefined
+    return { relation: 'rebind', topics: now.topics, interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, config, ...(laws?.length ? { laws } : {}), from: { programHash: now.programHash, revision: now.revision } }
+  }
+
+  /**
+   * Compute the binding program identity (`program`, `bound`) that `bind(programs, genesis, config)` produces,
+   * before binding — so laws can be shown of it (`showLaw`) before pinning them in `bind(..., { laws })`.
+   */
+  async bindingProgram({ rules, book, contracts = [] }: LedgerPrograms, genesis: GenesisForm | Uint8Array = {}, config: RulesForm = {}): Promise<{ readonly program: string; readonly bound: Uint8Array }> {
+    const module = await this.putContent(rules), below = await this.putContent(book), initialState = await this.putContent(genesis instanceof Uint8Array ? genesis : encodeGenesis(genesis))
+    const others = await Promise.all(contracts.map(bytes => this.putContent(bytes)))
+    return this.session.programToBind({
+      interpreter: 'batch', module, exportName: 'default', imports: {}, builtins: {}, initialState,
+      config: batchConfig(RulesConfig.encode(this.rulesFrom({ ...config, book: hashOf(below) })), BATCH_LIMITS, this.domain === '/' ? undefined : this.domain, [below, ...others]),
+    })
+  }
+
+  /** Laws monotonically pinned on this ledger's top-level binding (its constitution, Spec 17 §13). */
+  constitution(): readonly string[] { return [...(this.binding?.laws ?? [])] }
+  /** Enrolled law checkers and liar bound `L` (`law_policy`), or null if none. */
+  lawPolicy(): LawPolicy | null { return this.session.lawPolicy() }
+  /** Authority assertion setting or clearing enrolled law checkers and liar bound `L`, for `propose` or `setLawPolicy`. */
+  lawPolicyAct(policy: LawPolicy | null): AuthorityAssertion { return { relation: 'law_policy', policy } }
+  /** Set or clear enrolled law checkers and liar bound `L` (refused with `AUTHORITY_QUORUM_REQUIRED` once voters govern). */
+  async setLawPolicy(policy: LawPolicy | null): Promise<void> { await this.act('law policy', [this.lawPolicyAct(policy)]) }
+  /** The `ShownRecord` for `(program, law)`, or null if never shown. */
+  shownLaw(program: Uint8Array | string, law: Uint8Array | string): ShownRecord | null { return this.session.shownLaw(idHex(program), idHex(law)) }
+  /** Whether `program` is currently shown to keep `law`, accounting for convictions and transitive lemmas. */
+  isLawShown(program: Uint8Array | string, law: Uint8Array | string): boolean { return this.session.isLawShown(idHex(program), idHex(law)) }
+  /** Enumerate authority `shown` law rows, optionally filtered by `program`, `law`, and/or `standingOnly`. */
+  shownLaws(filter: ShownLawFilter = {}): readonly ShownRecord[] {
+    const shown = this.session.authority?.latest().registers.shown
+    if (!shown) return []
+    const program = filter.program !== undefined ? idHex(filter.program) : undefined
+    const law = filter.law !== undefined ? idHex(filter.law) : undefined
+    const out: ShownRecord[] = []
+    for (const record of shown.values()) {
+      if (program !== undefined && record.program !== program) continue
+      if (law !== undefined && record.law !== law) continue
+      if (filter.standingOnly && !isLawShown(shown, record.program, record.law)) continue
+      out.push(record)
+    }
+    return out
+  }
+  /** Enumerate phase-1 anti-copying commitments (`law_commit`), optionally filtered by `(program, law)`. */
+  lawCommits(filter: { readonly program?: Uint8Array | string; readonly law?: Uint8Array | string } = {}): readonly LawCommitEntry[] {
+    const commits = this.session.authority?.latest().registers.lawCommits
+    if (!commits) return []
+    const wantKey = filter.program !== undefined && filter.law !== undefined ? shownId(idHex(filter.program), idHex(filter.law)) : undefined
+    const out: LawCommitEntry[] = []
+    for (const [key, commit] of commits.entries()) {
+      const sep = key.indexOf(':')
+      if (sep < 0) continue
+      const shownKey = key.slice(0, sep), checker = key.slice(sep + 1)
+      if (wantKey !== undefined && shownKey !== wantKey) continue
+      out.push({ shownKey, checker, commit })
+    }
+    return out
+  }
+  /** Phase-1 anti-copying commitment by an enrolled checker for `(program, law)` (`law_commit`). */
+  async commitLawCheck(
+    params: { readonly program: Uint8Array | string; readonly law: Uint8Array | string; readonly proof: Uint8Array | string; readonly marks: Uint8Array | string },
+    options?: { readonly authorTimeMs?: number },
+  ): Promise<void> {
+    const result = await this.session.commitLawCheck(
+      { program: idHex(params.program), law: idHex(params.law), proof: idHex(params.proof), marks: idHex(params.marks) },
+      options,
+    )
+    if (!result.ok) throw Object.assign(new Error(`law commit refused: ${result.code}` + ('reason' in result && result.reason ? `: ${result.reason}` : '')), { code: result.code })
+  }
+  /** Unified letting-in call (`law_show`: `by: 'proof' | 'claims' | 'lemma'`). */
+  async showLaw(
+    params:
+      | { readonly program: Uint8Array | string; readonly law: Uint8Array | string; readonly lawSpec: Law; readonly by: 'proof'; readonly from: Uint8Array | string; readonly bound?: Uint8Array; readonly partition?: 'public' | 'private' }
+      | { readonly program: Uint8Array | string; readonly law: Uint8Array | string; readonly by: 'claims'; readonly from: Uint8Array | string; readonly marks: Uint8Array | string; readonly output?: Uint8Array | string; readonly claims: readonly LawClaim[] }
+      | { readonly program: Uint8Array | string; readonly law: Uint8Array | string; readonly by: 'lemma'; readonly from: Uint8Array | string },
+    options?: { readonly authorTimeMs?: number },
+  ): Promise<ShownRecord> {
+    const program = idHex(params.program), law = idHex(params.law), from = idHex(params.from)
+    if (params.by === 'proof') {
+      return await this.session.showLaw({ program, law, lawSpec: params.lawSpec, by: 'proof', from, ...(params.bound ? { bound: params.bound } : {}), ...(params.partition ? { partition: params.partition } : {}) }, options)
+    }
+    if (params.by === 'claims') {
+      return await this.session.showLaw({ program, law, by: 'claims', from, marks: idHex(params.marks), ...(params.output !== undefined ? { output: idHex(params.output) } : {}), claims: params.claims }, options)
+    }
+    return await this.session.showLaw({ program, law, by: 'lemma', from }, options)
+  }
+  /** Permanently convict a false `shown` record by `L + 1` enrolled checkers (`law_convict`). */
+  async convictLaw(
+    params: { readonly program: Uint8Array | string; readonly law: Uint8Array | string; readonly proof: Uint8Array | string; readonly reason: string; readonly refuters: readonly PrincipalId[]; readonly signatures: readonly string[] },
+    options?: { readonly authorTimeMs?: number },
+  ): Promise<ShownRecord> {
+    return await this.session.convictLaw({ program: idHex(params.program), law: idHex(params.law), proof: idHex(params.proof), reason: params.reason, refuters: params.refuters, signatures: params.signatures }, options)
+  }
+  /** Verify `accountId(first) === at` and return all standing authority `shown` laws for `first.program` (Spec 28 §13.9). */
+  accountLaws(at: Uint8Array, first: First): { readonly program: Uint8Array; readonly standing: readonly ShownRecord[] } {
+    if (!equalBytes(accountId(first), fixedBytes(at))) throw new Error('ACCOUNT_FIRST_MISMATCH: First does not hash to this account id')
+    return { program: first.program, standing: this.shownLaws({ program: first.program, standingOnly: true }) }
   }
 
   /**
@@ -426,8 +543,7 @@ export class LedgerSession {
    * What is set aside in accounts under terms (`terms.ts`) and names `named`: as its owner, as one who may take it, or as where it goes. By default all of it.
    * Empty where this ledger's apps use no such program.
    */
-  async lots(named?: Uint8Array): Promise<terms.Lot[]> {
-    const program = this.termsProgram
+  async lots(named?: Uint8Array, program = this.termsProgram): Promise<terms.Lot[]> {
     if (!program) return []
     void this.inForce
     return this.tables.read(match => {
@@ -451,8 +567,8 @@ export class LedgerSession {
   async personOf(key: Uint8Array): Promise<Asking> {
     const program = this.accountProgram
     if (!program) throw new TypeError('LEDGER_NO_ACCOUNT_PROGRAM')
-    const at = personOf(program, key).at
-    return personOf(program, key, (await this.state(at, RULES_KEY)) !== null)
+    const it = personOf(program, key)
+    return (await this.state(it.at, RULES_KEY)) !== null ? { ...it, first: null } : it
   }
 
   /** A principal's balances as this replica has folded them (provisional), by asset (hex). */
@@ -522,6 +638,14 @@ export class LedgerSession {
 const DAY_MS = 86_400_000
 type Bound = { readonly module: string; readonly config?: unknown }
 const REF = 'cas:sha256-'
+const HEX64 = /^[0-9a-f]{64}$/u
+const idHex = (value: Uint8Array | string): string => {
+  if (typeof value === 'string') {
+    if (!HEX64.test(value)) throw new RangeError('INVALID_ID: expected 64 lowercase hex characters')
+    return value
+  }
+  return toHex(fixedBytes(value))
+}
 const hashOf = (ref: string) => fromHex(ref.slice(REF.length))
 const configBytes = (b: Bound) => fromHex((b.config as { readonly program: string }).program)
 const configOf = (b: Bound) => RulesConfig.decode(configBytes(b))

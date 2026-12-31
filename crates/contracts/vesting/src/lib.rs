@@ -1,7 +1,7 @@
 //! Something that becomes somebody's over time (`rights::unvested` has the proved arithmetic). It takes all of it in when it begins, and counts what it has paid.
 //! What anybody sends it beside that is the beneficiary's at once: whoever claims says how much (`more`), and what isn't paid out yet has to stay.
 use contract::{choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
-use rights::unvested;
+use rights::{cancel_rest, unvested};
 
 record! { Terms {
     end_ms: u64 = "endMs",
@@ -59,6 +59,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         (due.checked_add(more).ok_or(MALFORMED)?, t.beneficiary)
     } else {
         let canceller = t.canceller.filter(|who| q.speaks(who, mine, &mut word)).ok_or(NOT_YOURS)?;
+        // Never take back what was already paid out (even under a slower clock)
+        let rest = cancel_rest(t.total.low(), v.paid.low(), rest);
         // What has vested stays the beneficiary's, all of it from now on
         t.total = Amount::from_u128(t.total.low() - rest);
         (t.start_ms, t.cliff_ms, t.end_ms, t.canceller) = (q.at_ms.min(t.start_ms), q.at_ms.min(t.cliff_ms), q.at_ms.min(t.end_ms), None);

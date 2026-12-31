@@ -193,7 +193,7 @@ const TLC_MODELS: readonly TlcModel[] = [
 ]
 
 /** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */
-const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'rust-parity', 'judge-parity', 'size-parity', 'work'].map(name => `conformance/${name}.test.ts`)
+const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'rust-parity', 'judge-parity', 'size-parity', 'work', 'caps-terms-periods', 'review-parity'].map(name => `conformance/${name}.test.ts`)
 
 const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 
@@ -306,7 +306,7 @@ async function checkLean(): Promise<void> {
   const apps = await run('lake', ['build', '--wfail'], { cwd: join(root, 'formal/pay'), threads: 2 })
   if (apps.status !== 0) fail(`formal/pay\n${apps.out.slice(-4000)}`)
   // It bundles much of the source, so it rests on all of that. The tests read what it leaves
-  await passed.once('apps', { on: [...below('formal/pay', 'crates'), ...files.filter(f => f.startsWith('packages/') && !f.endsWith('.test.ts')), 'package.json', 'tsconfig.json', 'tsconfig.base.json'], also: [CHRONOLOG], leaves: ['formal/pay/out'] }, async () => {
+  await passed.once('apps', { on: [...below('formal/pay', 'formal/lean', 'crates'), ...files.filter(f => f.startsWith('packages/') && !f.endsWith('.test.ts')), 'package.json', 'tsconfig.json', 'tsconfig.base.json'], also: [CHRONOLOG], leaves: ['formal/pay/out'] }, async () => {
     const made = await run('pnpm', ['-s', 'ui', 'all'], { threads: Math.min(2, workers), env: { ...env, UI_WORKERS: String(Math.min(2, workers)) } })
     if (made.status !== 0) fail(`the apps' programs, specs and releases\n${made.out.slice(-4000)}`)
     return 'made'
@@ -408,7 +408,7 @@ async function checkSums(): Promise<void> {
   if (files.length === 0) fail('dafny: no file with `//@ verify`')
   // It reads the types of what a file imports, too
   const on = [...below('formal/dafny'), ...passed.files().filter(f => /^packages\/[^/]+\/src\/.*\.tsx?$/.test(f) && !f.includes('.test.'))]
-  const proved = await Promise.all(files.map(file => passed.once(`dafny ${file}`, { on, also: [dafny, CHRONOLOG] }, async () => {
+  const proved = await Promise.all(files.map(file => passed.once(`dafny ${file}`, { on: [...on, file], also: [dafny, CHRONOLOG] }, async () => {
     const source = readFileSync(join(root, file), 'utf8')
     if (/^.*\/\/@\s*(assume|extern|skip|havoc|autohavoc|impure)\b/m.test(source)) fail(`dafny: ${file} assumes something instead of proving it`)
     const generated = join(root, 'formal/dafny', file.replace(/\.tsx?$/, '.dfy.gen'))
@@ -502,7 +502,7 @@ const code = (): Promise<void>[] => {
   const built = buildModules()
   // The tests of the crates read what the suites write down for them too
   const remember = async (name: string, on: readonly string[], also: readonly string[], check: () => Promise<string>) => { ok(name, await passed.once(name, { on, also }, check)) }
-  const rust = () => remember('rust', [...below('crates', 'conformance', 'formal/lean')], [], checkRust), proofs = () => remember('contracts', below('crates', 'scripts/contracts.sh', 'formal/lean/ChronologLedger/Rows.lean'), [env.AENEAS ?? '', env.AENEAS_LEAN ?? ''], checkContracts)
+  const rust = () => remember('rust', [...below('crates', 'conformance', 'formal/lean')], [], checkRust), proofs = () => remember('contracts', below('crates', 'scripts/contracts.sh', 'formal/lean/ChronologLedger/Strike.lean'), [env.AENEAS ?? '', env.AENEAS_LEAN ?? ''], checkContracts)
   return [remember('typecheck', files.filter(f => /\.[cm]?[jt]sx?$|\.json$/.test(f)), [CHRONOLOG], checkTypes), Promise.all([checkLean(), built]).then(checkTests), remember('wasm', below('crates', 'scripts/check-module.sh'), [], checkWasm), built.then(rust), built.then(proofs), checkSums()]
 }
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])

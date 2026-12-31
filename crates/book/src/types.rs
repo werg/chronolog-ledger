@@ -134,12 +134,20 @@ impl Cbor for TopicUse {
     }
 }
 impl TopicUse {
-    /// In the order of their names, each once.
-    pub fn in_order(uses: &[TopicUse]) -> Vec<&TopicUse> {
-        let mut all: Vec<_> = uses.iter().collect();
-        all.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
-        all.dedup_by(|a, b| a.name == b.name);
-        all
+    /// In the order of their names, merging any duplicates (`"write"` wins when modes differ; maximum `turn`).
+    pub fn in_order(uses: &[TopicUse]) -> Vec<TopicUse> {
+        let mut by: alloc::collections::BTreeMap<Rc<str>, (Rc<str>, u64)> = alloc::collections::BTreeMap::new();
+        for u in uses {
+            by.entry(u.name.clone())
+                .and_modify(|(how, turn)| {
+                    if *how != u.how {
+                        *how = Rc::from("write");
+                    }
+                    *turn = (*turn).max(u.turn);
+                })
+                .or_insert_with(|| (u.how.clone(), u.turn));
+        }
+        by.into_iter().map(|(name, (how, turn))| TopicUse { name, how, turn }).collect()
     }
 }
 record! {

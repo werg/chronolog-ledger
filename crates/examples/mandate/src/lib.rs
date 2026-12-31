@@ -13,7 +13,7 @@ pub struct Pool { pub has: Vec<u64>, pub shares: u64, pub lost: u64 }
 pub enum Kind { Each, List(Vec<u64>), Product, Mandate(Vec<u64>, u64) }
 /// What somebody brings, the shares they give back, and what they'd like. `kind` and `n` mean what the terms say they mean.
 /// If `days` isn't 0, what they bring of asset `pledge` is a pledge: it's the pool's, and until then they alone may have it again for `back` of the first asset.
-/// That is a row of the kernel. The pool isn't asked when they take it, and is told later (`settle`).
+/// That is an account under `terms`. The pool isn't asked when they take it, and is told later (`settle`).
 pub struct Ask { pub signer: usize, pub puts: Vec<u64>, pub burns: u64, pub kind: u64, pub n: u64, pub pledge: usize, pub back: u64, pub days: u64 }
 /// What they get, what the pool's keeper gets, and new shares for them.
 pub struct Answer { pub gets: Vec<u64>, pub keeper: Vec<u64>, pub shares: u64 }
@@ -182,7 +182,7 @@ pub fn close(fund: Pool, mandate: Pool, at: usize) -> Option<(Pool, Pool)> {
 pub struct Rules { pub notice: u64, pub percent: u64 }
 /// Known `since` that day: what goes out, and what comes in for it. For a trip that's nothing, and for a round of trading it's the shares of the mandates.
 pub struct Plan { pub since: u64, pub out: Vec<u64>, pub into: Vec<u64> }
-/// `yes`: the shares whose owners have bound them to this plan. The kernel counts those rows.
+/// `yes`: the shares whose owners have bound them to this plan. The contract counts those accounts.
 pub fn spend(rules: &Rules, day: u64, yes: u64, pool: Pool, plan: &Plan) -> Option<Pool> {
     if day < plan.since || day - plan.since < rules.notice || pool.shares as u128 * rules.percent as u128 >= 100 * yes as u128 { return None }
     if plan.out.len() != pool.has.len() { return None }

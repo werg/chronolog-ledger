@@ -103,6 +103,11 @@ export const BenchmarkWish = choice({
     fuelUsed: u64,
     scorePpm: u64,
   },
+  recordVerifiedZkScore: {
+    subId: id,
+    benchId: id,
+    proofRef: id,
+  },
   revealKey: {
     benchId: id,
     secretKey: raw,
@@ -258,6 +263,36 @@ export function recordZkScore(hub: Contract, config: BenchmarkHubConfig, p: Reco
   return {
     asks: [askHub(hub, wish, payout)],
     statements: [p.statement],
+    signers: [p.caller],
+  }
+}
+
+export interface RecordVerifiedZkScoreParams {
+  readonly subId: Uint8Array
+  readonly benchId: Uint8Array
+  /** CAS SHA-256 digest (32 bytes) of the `HandedProof` JSON bundle stored via `ledger.putContent(JSON.stringify(bundle))`. */
+  readonly proofRef: Uint8Array
+  /** Mode A recipient who may receive immediate payout if the score qualifies; omit/null for Mode B locking. */
+  readonly payoutRecipient?: Uint8Array | null
+  readonly caller: Uint8Array
+}
+
+/**
+ * Trustless on-chain `wasm-native/v1` verification via Chronolog's `state.zk_verify`:
+ * requires no `proofVerifier` signature — every replica verifies the declared proof bundle directly inside Wasm.
+ */
+export function recordVerifiedZkScore(hub: Contract, config: BenchmarkHubConfig, p: RecordVerifiedZkScoreParams): IntentPlan {
+  const wish: BenchmarkWish = {
+    kind: 'recordVerifiedZkScore',
+    subId: p.subId,
+    benchId: p.benchId,
+    proofRef: p.proofRef,
+  }
+  const payout = p.payoutRecipient
+    ? { from: [{ owner: hub.at, resourceId: config.asset }], pays: [{ of: config.asset, to: p.payoutRecipient }] }
+    : {}
+  return {
+    asks: [askHub(hub, wish, { ...payout, content: [p.proofRef] })],
     signers: [p.caller],
   }
 }

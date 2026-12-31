@@ -5,6 +5,7 @@ import { BOOK_KEY, newPool, openPool, PoolBook, trade } from './market.js'
 import { endJob, JOB_KEY, MAX_OFFERS, newJob, offerTo, openOffer, settleJob, SolverJob, turnAt, turnsOf } from './solvers.js'
 import { program, TestLedger, testSigner } from './testing.js'
 import { asAPrice } from './payouts.fixture.js'
+import { fresh, tell } from '../../../conformance/ledger-fixtures.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dan = testSigner('dan')
 const A = alice.principalId, B = bob.principalId, C = carol.principalId, D = dan.principalId
@@ -129,4 +130,19 @@ it('is done through two pools in one transaction', () => {
   expect(pools.map(p => l.balance(p.at, tok))).toEqual([450n, 350n])
   l.apply(endJob(jobAt, job(), A))
   expect(has(A)[1]).toBe(150n)
+})
+
+it('does not poison expired End with relies when job owner is an earlier-asked contract returning No', () => {
+  const { l, tok, usd, bond, terms } = start()
+  const silent = fresh()
+  l.apply({ asks: [silent] })
+  l.apply({ gives: [{ from: { owner: A, resourceId: tok.resourceId }, amount: 100n, to: silent.at }] })
+  const [made] = l.apply(newJob(solvers.id, tell(silent.at, { agrees: { kind: 'deal' } }), terms))
+  const jobAt = { at: made!, program: solvers.id }, job = () => SolverJob.decode(l.state.said(jobAt.at, JOB_KEY)!)
+  // Advance past openEndMs (nobody offered -> job is over)
+  l.now = terms.openEndMs
+  // `silent` (the job owner) is asked earlier returning `Agrees::No`, while D calls `endJob` -> MUST succeed without `relies` poisoning
+  const ending = endJob(jobAt, job(), D)
+  l.apply({ asks: [tell(silent.at, {}), ...ending.asks!], signers: [D] })
+  expect([l.balance(silent.at, tok), l.balance(jobAt.at, tok), l.balance(jobAt.at, usd), l.balance(jobAt.at, bond)]).toEqual([100n, 0n, 0n, 0n])
 })

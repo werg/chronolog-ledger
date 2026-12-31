@@ -15,7 +15,7 @@ function once(command: string, args: readonly string[]): void {
   execFileSync(command, args, { cwd: CRATES, env: { CARGO_BUILD_JOBS: '4', ...process.env, CARGO_TARGET_DIR: CRATES + 'target', PATH: join(homedir(), '.cargo/bin') + ':' + process.env.PATH } })
   done.add(what)
 }
-/** A module of the rules (`rules-module`, `book-module`, `rules-worlds`, `rules-writer`), or a contract; where it is. */
+/** A module of the rules (`rules-module`, `book-module`, `rules-writer`; `rules-worlds` is for `conformance/rust-oracle.ts`), or a contract; where it is. */
 export function buildModule(kind: 'rules' | 'contracts', name: string): string {
   once('./build.sh', [kind])
   return CRATES + `target/wasm32-unknown-unknown/${kind === 'rules' ? 'release' : 'contract'}/${name.replaceAll('-', '_')}.wasm`

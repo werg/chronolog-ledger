@@ -88,7 +88,6 @@ async function load(): Promise<ViewState> {
   const admin = session.can?.('admin') ?? false
   if (!money) return { status, me, people, admin, money: null }
   const everyone = [...new Set([me, ...people.keys()])]
-  const moneyAsset = fromHex(money.resourceId)
   const [balances, lots] = await Promise.all([
     Promise.all(everyone.map(who => activeLedger.balances(fromHex(who)))),
     activeLedger.lots(fromHex(me)),

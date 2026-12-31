@@ -25,7 +25,7 @@ A proof about a contract doesn't help somebody whose page shows one thing and si
 | Rules in Lean | proved (Spec 03 §6.3) |
 | Rules in Rust are those in Lean | compared: both get every request of the suites and have to answer alike |
 | The Wasm is that Rust | compared; the build is repeated and its hash is pinned. The compiler is trusted |
-| Contracts | four bases proved over their Rust source; what stands around them is tested |
+| Contracts | ten contract bases (`rights`, `conditions`, `pool`, `leaving`, `passage`, `dispute`, `runway`, `compute_sla`, `auction`, `offers`) plus `book/strike` and the example `mandate` proved over their Rust source; what stands around them is tested |
 | The window's sum is what the kernel does | **proved about the sum**, whatever programs answer: `no_more_leaves`, `just_what_was_shown`, `nothing_hidden` |
 | The window's code makes that sum | compared with Lean and with the ledger, over generated transactions (`review-parity`) |
 | The window's words say what its lines say | tested by examples |
@@ -50,7 +50,7 @@ A proof about a contract doesn't help somebody whose page shows one thing and si
 
 And, as for every run: the state it begins with is sound, ids don't collide (`NoCollision`), and time doesn't run back.
 
-*What it doesn't say.* It speaks of what a key has free. What lies in an **account** leaves by the word of the account's program, so for that the program has to keep to its wish. It does by reading (`crates/contracts/account`); the proof is the next step. It says nothing of rows that somebody laid earlier, which leave by their own terms (Spec 17 §2). That the lines are drawn as text without a mistake, and that a person reads them, stays outside.
+*What it doesn't say.* It speaks of what a key has free. What lies in an **account** leaves by the word of the account's program, so for that the program has to keep to its wish. It does by reading (`crates/contracts/account`); the proof is the next step. It says nothing of money set aside earlier under `terms`, which leaves by its own terms (Spec 17 §2). That the lines are drawn as text without a mistake, and that a person reads them, stays outside.
 
 ## 4. How the other sentences come about
 
@@ -112,7 +112,7 @@ that keeps it. This takes the place of whole frontends in a proof language for e
 ## 7. In which order
 
 1. *Done:* the window's hole; S1 for keys.
-2. The account's wish; signatures that say for whom they speak; the most an ask may give. **These come first:** they carry S1 from keys to accounts, where people's money lies, and from one program to any.
+2. *Partly done:* signatures that say for whom they speak (`forSigners`) and the most an ask may give (`maxGives`) are built and proved in `Window.lean` (`signature_scope_isolated`, `ask_gives_bounded_run`). Remaining: proving `account`'s full wish-dispatch wrapper so S1 extends to arbitrary accounts without trusting the wrapper.
 3. Namlu's window from the bytes, with the kit's review.
 4. Releases with their derivation, and `tendril verify`. Receipts of the OS.
 5. *Done:* apps with proofs, as releases that a log checks (19), and one that pays from a device's own key.

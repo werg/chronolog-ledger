@@ -27,8 +27,8 @@ function follow(rows: Map<string, string>, rules: LedgerRules, from: LedgerState
     for (const { table, key, value } of parts) { const name = `${topic} ${table} ${toHex(key)}`; if (value) rows.set(name, toHex(value)); else rows.delete(name) }
   })
 }
-/** The book's own topic, of which the runner alone knows that every entry asks it. */
-const isTheBook = ({ name }: { readonly name: string }) => name === 'book'
+/** The book's own topic as a read, of which the runner alone knows that every entry asks it (`own.book` writes it, and all three evaluators emit that). */
+const isTheBook = ({ name, how }: { readonly name: string; readonly how: string }) => name === 'book' && how === 'read'
 /**
  * The modules in the runner of a replica come to what the three layers make of plain rows, step by step: outcome, bound, topics and roots. The money book by itself comes to the same where the
  * rules say yes, and so does whoever is shown its step, accepted or not, from the evidence alone. And whoever follows by what differs has just the rows that somebody gets who begins with the last state.

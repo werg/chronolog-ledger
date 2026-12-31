@@ -17,7 +17,7 @@
 
 And one thing about the past: a **mark** says that something which can happen once has happened (§1.3).
 
-**Money that is somebody's on conditions is an account under the program that says them.** The book knows no conditions: it knows who has what, and whose word a give needs. An offer, a hold, a purse, a deposit, a standing order are accounts under `terms` ([Spec 17 §2](17-LAWS.md)), and an allowance out of money that stays where it is is a right in an `account`.
+**Money that is somebody's on conditions is an account under the program that says them.** The book knows no conditions: it knows who has what, and whose word a give needs. An offer, a hold, an allowance set aside, a deposit, a standing order are accounts under `terms` ([Spec 17 §2](17-LAWS.md)), and an allowance out of money that stays where it is is a right in an `account`.
 
 **Two programs have a say in every entry, and each contract in those that ask it.** The *rules* stand at the ledger's own topic: who may enter what, and freezing. They can say no and move nothing. The *book* stands below them, at `book`: all value and all marks. A contract stands below the book, at `book/state/<id>`. Each has its own state, which no other can write. Why it is cut like this: [Spec 07 §8](07-DISPUTES.md).
 
@@ -389,7 +389,7 @@ However, **general-purpose forkability and preservation of externally redeemable
 | Identity | Normative Definition | Where It Lives | Changes on Unrestricted Fork? |
 | :--- | :--- | :--- | :--- |
 | **1. `ResourceId`** | The hash of all that its definition says, its origin log and domain among it (§1.2) | `asset/<id>` (§1.3) | **No** for copied descriptors; **Yes** (`originLogId = branchId`) for newly minted child assets |
-| **2. `ResourceRepresentation`** | The balances and rows that hold it, committed to by the state root (§1.3) | The state of `(logId, domainId)` | **Yes** — child branch holds a separate representation under `branchId` |
+| **2. `ResourceRepresentation`** | The balances of accounts that hold it, committed to by the state root (§1.3) | The state of `(logId, domainId)` | **Yes** — child branch holds a separate representation under `branchId` |
 | **3. `IssuanceAuthority`** | The asset's issuer, a key or an account with a program, who makes some and signs `MigrationDirective`s | The definition, and the issuer's state | Controlled by the issuer's word, independent of third-party forks |
 | **4. `RedemptionAuthority`** | Off-log custodian, legal issuer, parent settlement vault, or counterparty honoring `ResourceRepresentation` for external value | External policy, parent vault, or what a counterparty accepts | **Never** automatically transfers to a child fork |
 | **5. `RecognizedSettlementHistory`** | Exact `(logId, domainId, genesisHash, domain declaration)` recognized by a `RedemptionAuthority` or verifier | The pins of whoever relies on it ([Spec 01 §3](01-COMPUTATION-AND-EVIDENCE.md)) | Remains pinned to `parentId` unless updated by an **Authorized Migration** |
@@ -422,7 +422,7 @@ interface MigrationDirective {
   toDomainId: string;
   toGenesisHash: Bytes32;                     // Must match a fork origin that commits the cutoff and the carried state below
   carriedState: {
-    stateRoot: Bytes32;                       // The state root at the cutoff (§1.3): balances, rows, contracts' states,
+    stateRoot: Bytes32;                       // The state root at the cutoff (§1.3): balances, contracts' states,
                                               // marks, definitions, supplies
   };
   effectiveAtMs: U64;
@@ -433,7 +433,7 @@ interface MigrationDirective {
 **Continuity Invariant:** A `RedemptionAuthority` accepts `MigrationDirective` ONLY if:
 1. `toGenesisHash` initializes `toDomainId`'s genesis ledger topic state with `carriedState.stateRoot`, equal to `cutoff.stateRoot`;
 2. No redemption marked under `carriedState.stateRoot` can be honored again on `toLogId`;
-3. Rows and contracts at `cutoff` remain live and enforceable on `toLogId`;
+3. Balances and contracts at `cutoff` remain live and enforceable on `toLogId`;
 4. Recognition of any transition on `fromLogId` strictly after `cutoff` is permanently terminated.
 
 ### 4.4 Normative Fork Non-Redemption Rule

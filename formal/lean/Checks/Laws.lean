@@ -372,7 +372,7 @@ applies untouched_balance by fun (w : Whole_) (p : Plays first (script.take 2)) 
 applies fuel_bounded by fun h : (transition drawsIn (at_ 2) draws).stage ≠ 1 => fuel_bounded h
 applies fuel_bounded by fun h : (transition paysIn first forged).stage ≠ 1 => fuel_bounded h
 applies fuel_counted by fuel_counted (c := drawsIn) (s := at_ 2) (e := draws)
-def row_ : ShownPart := ⟨.source "home", coin.resourceId, [⟨[.text "tree", .bytes (whoIs "bob")], none, some (number_ 2)⟩], some 1⟩
+def row_ : ShownPart := ⟨.source "home", coin.resourceId, [⟨[.text "tree", .bytes (whoIs "bob")], none, some (number_ 2)⟩], some 1, none⟩
 def shows_ (n : Nat) : Entry := signedEntry "bob" { draws.deal with shows := n }
 def showsIn : BatchContext := { drawsIn with shown := [row_, row_] }
 applies shown_counted by fun h : (transition showsIn (at_ 2) (shows_ 1000)).stage ≠ 1 => shown_counted h
@@ -486,5 +486,28 @@ applies Places.one_order by Places.one_order (histories := [[⟨5, 0⟩, ⟨7, 0
 applies Places.lucky_draws by Places.lucky_draws seats one (fun _ => 0) (· < 2) 6 2 3
 applies Places.one_period_list by Places.one_period_list comes_one comes_later List.length grown1 grown2 (cut := ⟨5, 0⟩) ⟨⟨5, 0⟩, by simp, by decide⟩ ⟨⟨7, 0⟩, by simp, by decide⟩
 applies Places.bad_group_draws by fun h => Places.bad_group_draws (· < 1) 10 1 h 4 2
+
+/-! ## First-words injectivity and Spec 18 §6 scoping/caps -/
+
+def firstPre1 : ByteArray := done (accountIdPreimage (named "prog1") (named "salt1") ByteArray.empty)
+def firstPre2 : ByteArray := done (accountIdPreimage (named "prog2") (named "salt2") ByteArray.empty)
+applies id_says_its_first by fun (h₁ : accountIdPreimage (named "prog1") (named "salt1") ByteArray.empty = .ok firstPre1)
+  (h₂ : accountIdPreimage (named "prog2") (named "salt2") ByteArray.empty = .ok firstPre2) =>
+  id_says_its_first (pk := named "pk") h₁ h₂
+def scopedAsk : Ask := { at_ := whoIs "bob", program := named "prog1", input := none, fuel := 100, forSigners := some [whoIs "alice"] }
+applies signature_scope_isolated by fun (h : scopedAsk.forSigners = some [whoIs "alice"]) (no : whoIs "bob" ∉ [whoIs "alice"]) =>
+  signature_scope_isolated (d := pays.deal) h no
+def cappedCaps : List GivesCap :=
+  if bytesLT coin.resourceId seat.what then [⟨coin.resourceId, many 5⟩, ⟨seat.what, many 1⟩] else [⟨seat.what, many 1⟩, ⟨coin.resourceId, many 5⟩]
+def cappedDraws : Entry := signedEntry "bob" { draws.deal with
+  asks := draws.deal.asks.map fun a => { a with maxGives := some cappedCaps } }
+def cappedDid : Accepted := ran drawsIn (at_ 2) cappedDraws
+def cappedHeard : Heard := cappedDid.heard.getD 0 nobodyHeard
+#guard (transition drawsIn (at_ 2) cappedDraws).code == "accepted"
+applies Review.ask_gives_bounded_step by fun (h : Goes drawsIn (at_ 2) cappedDraws) (x : cappedHeard ∈ cappedDid.heard) (c : cappedHeard.contract.ask.maxGives = some cappedCaps) =>
+  Review.ask_gives_bounded_step (carried (ran_ok h)) x c (assetOf coin.resourceId)
+applies Window.ask_gives_bounded_run by fun (p : Plays (at_ 2) [(drawsIn, cappedDraws)])
+  (x : cappedHeard ∈ cappedDid.heard) (c : cappedHeard.contract.ask.maxGives = some cappedCaps) =>
+  Window.ask_gives_bounded_run p.run.book ⟨drawsIn, cappedDraws.toBookTx cappedDid.prepared.ownDigest, cappedDid⟩ (List.mem_cons_self ..) cappedHeard x cappedCaps c (assetOf coin.resourceId)
 
 end Checks

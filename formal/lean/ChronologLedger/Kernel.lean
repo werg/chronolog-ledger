@@ -82,7 +82,7 @@ def BatchContext.count (c : BatchContext) (e : Entry) : Nat := rulesFuel c.entry
 /-- What is counted for an entry, whatever becomes of it: where that is more than there may be, only its bytes, as for one that can't be read. -/
 def BatchContext.counted (c : BatchContext) (e : Entry) : Nat := if c.count e ≤ c.maxFuel then c.count e else bytesCost c.entryBytes
 /-- How many topics below `book` an entry touches, that of the book itself among them. -/
-def Entry.bookTopics (e : Entry) : Nat := ((topicsOf e.deal e.own).filter fun x => match x.1 with | .frozen _ => false | _ => true).length + 1
+def Entry.bookTopics (e : Entry) : Nat := ((topicsOf e.deal e.own).filter fun x => match x.1 with | .frozen _ | .book => false | _ => true).length + 1
 
 /-- How many bytes the fact shows: as many as each thing that is asked is given of it. -/
 def BatchContext.shownSize (c : BatchContext) : Nat :=

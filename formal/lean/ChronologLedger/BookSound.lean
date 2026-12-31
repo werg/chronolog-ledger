@@ -125,12 +125,15 @@ private theorem topicsOf_supply (d : Deal) (o : Own) (r : ResourceId) :
     (topicsOf d o).how (.supply r) = (bookTopicsOf d).how (.supply r) := by
   unfold topicsOf
   rw [List.foldl_append]
-  have h1 : ∀ x ∈ (looksFrozen d).map (frozenTopic ·, How.read) ++
+  have h1 : ∀ x ∈ (if o.book then [(Topic.book, How.write)] else []) ++
+      (looksFrozen d).map (frozenTopic ·, How.read) ++
       o.freezes.flatMap (fun f => [(frozenTopic f.key, How.write), (.asset f.of_.resourceId, How.read)]),
       x.1 ≠ Topic.supply r := by
     intro x hx
     rcases List.mem_append.mp hx with h | h
-    · obtain ⟨k, _, rfl⟩ := List.mem_map.mp h; simp [frozenTopic]
+    · rcases List.mem_append.mp h with hb | h
+      · split at hb <;> simp at hb; subst hb; simp
+      · obtain ⟨k, _, rfl⟩ := List.mem_map.mp h; simp [frozenTopic]
     · obtain ⟨f, _, hf⟩ := List.mem_flatMap.mp h
       rcases List.mem_cons.mp hf with rfl | hf
       · simp [frozenTopic]

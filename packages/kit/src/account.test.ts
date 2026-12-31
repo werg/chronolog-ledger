@@ -294,6 +294,55 @@ it('does not poison an owner transaction with spurious relies when a helper or c
   const w = name('open-word'), plan = openPlan(w, s.l.draw({ ...pay({ from: acting(guarded, {}, { word: w }), to: D, ...s.dollars(10n) }), once: { id: onceId(100, name('p').slice(4)) } }))
   s.l.apply({ asks: [tell(silent.at, {}), ...say(guarded, { signers: [A] }, plan).asks!] })
   expect(s.l.state.said(guarded.at, wordKey(w))).not.toBeNull()
+  // `unsay`, `propose`, `stop`, and `finish` all succeed without spurious `relies` poisoning when `silent` is asked earlier
+  s.l.apply({ asks: [tell(silent.at, {}), ...unsay(guarded, { signers: [A] }, w).asks!] })
+  expect(s.l.state.said(guarded.at, wordKey(w))).toBeNull()
+  // Helper-only account where `silent` is the sole `own` member and C is a `helper`: C can propose, stop, and finish even if `silent` is asked earlier returning `Agrees::No`
+  const [helpedId] = s.l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, silent.at), { waitMs: DAY, helpers: group(1, C) })), ...s.dollars(10n) }))
+  const helped = { at: helpedId!, program: account.id }
+  s.l.apply({ asks: [tell(silent.at, {}), ...propose(helped, { signers: [C] }, rules(group(1, B))).asks!] })
+  s.l.apply({ asks: [tell(silent.at, {}), ...stop(helped, { signers: [C] }).asks!] })
+  s.l.apply({ asks: [tell(silent.at, {}), ...propose(helped, { signers: [C] }, rules(group(1, B))).asks!] })
+  s.l.now += DAY
+  s.l.apply({ asks: [tell(silent.at, {}), ...finish(helped, D).asks!] })
+  expect(AccountRules.decode(s.l.state.said(helped.at, RULES_KEY)!)).toEqual(rules(group(1, B)))
+})
+
+it('refuses passing on an already-expired right and enforces forSigners on bearer key-asset membership', () => {
+  const { l, usd, art, dollars, joint } = shared(rules(group(1, A)))
+  const expired = name('expired'), child = name('child')
+  l.now = 1_000n
+  l.apply(decide(joint, { signers: [A] }, { rights: [right(expired, usd.resourceId, B, { total: 50n, depth: 1, untilMs: 2_000n })] }))
+  l.now = 2_000n
+  expect(l.outcome(passOn(joint, { signers: [B] }, expired, right(child, usd.resourceId, C, { total: 10n })))).toBe(NOT_YET)
+
+  // Bearer key-asset membership MUST honor `forSigners` (Spec 18 §6)
+  const [keyedId] = l.apply(pay({ from: A, to: newAccount(account.id, rules(group(1, art.resourceId))), ...dollars(20n) }))
+  const keyed = { at: keyedId!, program: account.id }
+  const viaBearer = acting(keyed, { keys: [{ holder: B, resourceId: art.resourceId, amount: 1n }] })
+  // With `forSigners: []`, Bob's self-transfer of `art` must NOT speak to `keyed`
+  expect(l.outcome({ ...pay({ from: { ...viaBearer, forSigners: [] }, to: D, ...dollars(5n) }) })).toBe(NOT_DECIDED)
+  // Without hiding Bob, it succeeds
+  l.apply(pay({ from: viaBearer, to: D, ...dollars(5n) }))
+  expect(l.balance(dan, usd)).toBe(5n)
+})
+
+it('merges asks for the same account cleanly and rejects conflicting program, first, maxGives, or forSigners', () => {
+  const { l, usd, art, joint } = shared(rules(group(1, A)))
+  // Order-insensitive `maxGives` and `forSigners` merge without throwing
+  const a1 = { ...acting(joint, { signers: [A] }), maxGives: [{ of: usd.resourceId, max: 10n }, { of: art.resourceId, max: 5n }], forSigners: [A, B] }
+  const a2 = { at: joint.at, program: joint.program, input: null, maxGives: [{ of: art.resourceId, max: 5n }, { of: usd.resourceId, max: 10n }], forSigners: [B, A], owes: true }
+  const merged = l.draw({ asks: [a1, a2], gives: [{ from: { owner: a1, resourceId: usd.resourceId }, amount: 1n, to: D }] })
+  expect(merged.deal.asks).toHaveLength(1)
+  // Conflicting `program` throws
+  expect(() => l.draw({ asks: [a1, { at: joint.at, program: under.id, input: null }], signers: [A] })).toThrow('two things')
+  // Conflicting `first` throws
+  const b1 = newAccount(account.id, rules(group(1, A)), { salt: name('s1') })
+  const b2 = { ...b1, first: { salt: name('s2'), input: b1.first!.input } }
+  expect(() => l.draw({ asks: [b1, b2], signers: [A] })).toThrow('two things')
+  // Conflicting `maxGives` or `forSigners` throws
+  expect(() => l.draw({ asks: [a1, { at: joint.at, program: joint.program, input: null, maxGives: [{ of: usd.resourceId, max: 9n }] }], signers: [A] })).toThrow('two things')
+  expect(() => l.draw({ asks: [a1, { at: joint.at, program: joint.program, input: null, forSigners: [A] }], signers: [A] })).toThrow('two things')
 })
 
 it('deduplicates merged reads and rejects cyclic `after` dependencies when drawing a plan', () => {

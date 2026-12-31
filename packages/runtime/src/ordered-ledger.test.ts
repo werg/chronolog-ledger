@@ -121,9 +121,9 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     const checked = checkShown(packed, null)
     expect(checked.given.rows).toHaveLength(1)
     expect(checked.given.rows[0]!.value).toBe(7)
-    // The ledger's program takes rows of another log, and none of another domain of its own
+    // The ledger's program takes rows of another log as well as sibling domains (`['self', domain]`)
     expect(showsOf(shown)).toBeGreaterThan(part!.root.length)
-    expect(() => showsOf({ rows: [{ ...part!, of: ['self', 'elsewhere'] }] })).toThrow('shown:sibling_domain')
+    expect(showsOf({ rows: [{ ...part!, of: ['self', 'elsewhere'] }] })).toBeGreaterThan(part!.root.length)
     // Tampering with the proof fails verification
     const bad = (part!.proof as Uint8Array).slice()
     bad[bad.length - 1]! ^= 1

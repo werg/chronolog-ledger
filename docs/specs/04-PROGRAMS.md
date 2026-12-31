@@ -13,7 +13,7 @@ It owns the ask, the question and the answer. Contracts are ordinary WebAssembly
 
 What it wants to keep it writes into its own state. Or it says no, and the entry has no effect.
 
-It calls nothing: not the book, not another contract, no clock. So nothing happens in the middle of anybody's work, and there is no re-entry to defend against. **The book carries out all answers at once or none.** It checks each take against its row and the one line for everybody (Spec 17 §2). So whatever a program answers, nothing is made or lost, nobody's row leaves against its terms, and the worst a bad program can do is to give away what is its own.
+It calls nothing: not the book, not another contract, no clock. So nothing happens in the middle of anybody's work, and there is no re-entry to defend against. **The book carries out all answers at once or none.** It checks every give against the account that gives it and the one line for everybody (Spec 03 §2.3). So whatever a program answers, nothing is made or lost, nothing leaves any account against its own word, and the worst a bad program can do is to give away what is its own.
 
 - *Programs don't hear each other's answers.* Each says what it must get, and the book sees whether that came. So the order in which they are asked can't matter. A program sees the order, and may go by it: an `account` counts only accounts that are asked before it, so that two can't each go by the other.
 - *The entry doesn't write the result down beforehand.* Two people who use a pool at the same moment both get through, each at the price that holds when it is their turn, or not at all if they get less than they want.
@@ -145,13 +145,13 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 | `market` | A pool of two assets, with shares. Its first owner can choose that only so much of it leaves in a day, and who can stop its trading ([17-LAWS.md](17-LAWS.md) §9). Nobody changes its program: an owner opens another pool, and people move over when they like |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
 | `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |
-| `agent` | A purse that somebody else spends from, within limits that its owner set ([22](22-AGENT-ECONOMY.md)) |
+| `agent` | A treasury that an autonomous agent spends from, within limits that its owner set ([22](22-AGENT-ECONOMY.md)) |
 | `compute` | A market for computation ([23](23-VERIFIED-COMPUTE.md)) |
 | `solver_auction`, `solvers` | Sealed bids for one lot, and for who carries out a swap ([26](26-CONFIDENTIAL-MARKETS-AND-SOLVERS.md)) |
 
 *What is only an example* lies in `crates/examples` and isn't released, such as [a fund](../../examples/fund/README.md) for which somebody's proved strategy trades, and the base of [a fund that many pay into](../../crates/examples/mandate/README.md), which no contract uses yet.
 
-*Escrow is an account:* the buyer's money lies in one of which both are members, with a right for the buyer and the arbiter to send it to the seller until the deadline, one for the seller to send it back, and one for anybody to send it back from the deadline on (`escrow` in `account.ts`). Deposits, holds, allowances and standing offers are rows with terms and need no program at all (`rows.ts`), or accounts of `terms` (`terms.ts`), for which the rows make way ([28 §13](28-WHAT-IS-LEFT-TO-BUILD.md)).
+*Escrow is an account:* the buyer's money lies in one of which both are members, with a right for the buyer and the arbiter to send it to the seller until the deadline, one for the seller to send it back, and one for anybody to send it back from the deadline on (`escrow` in `account.ts`). Deposits, holds, allowances and standing offers are accounts under `terms` (`terms.ts`, [17 §2](17-LAWS.md)).
 
 *What a long computation came to is a note* in the account of its checkers (`recordResult`, `resultAt` in `results.ts`). A program too long for every replica to run is run as a derivation of Chronolog's, whose id names it with all it was given. Each checker runs it again and agrees to what came out; the account says how many of them it takes. Any contract that trusts them reads the note, as it reads any other account's state (`reads` with `at`). To pay for the work is an escrow with the checkers as arbiter. `ResultChecker` (`packages/runtime/src/result-checker.ts`) does it on a checker's device. *Still to come:* checkers drawn from all members who are there, in place of a fixed list.
 
@@ -165,6 +165,10 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 | `leaving` (`market`) | Whoever leaves is through in as many days as was said at the most, whatever others do. No more than the days' parts gets out, whoever asks and with what. What people wait for stays there. Only shares that count by then, and enough of them, stop it. It always answers |
 | `passage` (`vault`) | A vault closes only when nobody showed that the other ledger was alive, and then for good. What lies in it is enough for all it owes, if the other ledger keeps its rules |
 | `dispute` (`watch`) | What was put up is there to the last coin. A post about which somebody asked for a step that can't be shown never stands |
+| `runway` (`agent`) | Ordinary spends and subtasks preserve `minRunwayReserve` and per-tx/per-epoch caps; compute spends never touch encumbered funds; `amend` forgets nothing spent; `killSwitch` returns `max(0, held - encumbered)` |
+| `compute_sla` (`compute`) | Billing, SLA penalty, bond ratchet, slashing split, and reputation math stay overflow-free and conserve escrow and bond bounds |
+| `auction` (`solver_auction`) | Sealed-bid uniform-price clearing matches supply without over-allocation and charges one clearing price to all winners |
+| `offers` (`solvers`) | Turn ordering picks the highest valid opened offer, computes forfeited vs returned bonds, and conserves all posted bonds |
 
 *Not proved:* what stands around a base, which reads the question and writes the answer; it is tested, by itself and through the book. That what is taken by a right counts for the whole line it came from. The programs without a base.
 

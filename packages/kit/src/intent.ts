@@ -128,14 +128,24 @@ const twoQuestions = () => new TypeError('intent: a plan asks one account two th
  * One ask for all that names one account. A name that says no more than where it begins, or whose word is needed, goes with the one that says what is wanted. Two that want
  * something have to want the same: what is made of what moves is compared once that is known (`inputOf`), and bytes are one question only as the very same object.
  */
-const sameCaps = (a: readonly { readonly of: Uint8Array; readonly max: bigint }[], b: readonly { readonly of: Uint8Array; readonly max: bigint }[]): boolean =>
-  a.length === b.length && a.every((x, i) => equalBytes(x.of, b[i]!.of) && x.max === b[i]!.max)
-const sameKeys = (a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean =>
-  a.length === b.length && a.every((x, i) => equalBytes(x, b[i]!))
+const sortCaps = (c: readonly { readonly of: Uint8Array; readonly max: bigint }[]) => [...c].sort((x, y) => { const a = toHex(x.of), b = toHex(y.of); return a < b ? -1 : a > b ? 1 : 0 })
+const sameCaps = (a: readonly { readonly of: Uint8Array; readonly max: bigint }[], b: readonly { readonly of: Uint8Array; readonly max: bigint }[]): boolean => {
+  if (a.length !== b.length) return false
+  const sa = sortCaps(a), sb = sortCaps(b)
+  return sa.every((x, i) => equalBytes(x.of, sb[i]!.of) && x.max === sb[i]!.max)
+}
+const sameKeys = (a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean => {
+  if (a.length !== b.length) return false
+  const sa = a.map(toHex).sort(), sb = b.map(toHex).sort()
+  return sa.every((x, i) => x === sb[i])
+}
 const merged = (all: readonly Asking[]): Asking => {
   const said = all.filter(a => a.input !== null), first = said[0] ?? all[0]!
   if (all.length === 1) return first
+  if (all.some(a => !equalBytes(a.program, first.program))) throw twoQuestions()
   if (said.some(a => a !== first && (typeof a.input !== 'function' || typeof first.input !== 'function'))) throw twoQuestions()
+  const firsts = all.flatMap(a => a.first ? [a.first] : [])
+  if (firsts.some(f => !equalBytes(f.salt, firsts[0]!.salt) || !equalBytes(f.input, firsts[0]!.input))) throw twoQuestions()
   const brings = all.flatMap(a => a.brings != null ? [a.brings] : [])
   if (brings.some(b => !equalBytes(b, brings[0]!))) throw twoQuestions()
   const maxGives = all.flatMap(a => a.maxGives != null ? [a.maxGives] : [])
@@ -144,7 +154,7 @@ const merged = (all: readonly Asking[]): Asking => {
   if (forSigners.some(s => !sameKeys(s, forSigners[0]!))) throw twoQuestions()
   return {
     ...first,
-    first: all.find(a => a.first)?.first ?? null,
+    first: firsts[0] ?? null,
     brings: brings[0] ?? null,
     maxGives: maxGives[0] ?? null,
     forSigners: forSigners[0] ?? null,

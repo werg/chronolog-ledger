@@ -158,8 +158,11 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let (all, least) = (sums(&job), job.terms.least.low());
             let unused = match &job.done {
                 Some(by) => place(&all, job.offers.iter().position(|o| o.solver == *by).ok_or(NO_OFFER)?, least),
-                None if job.offers.is_empty() && q.speaks(&job.owner, mine, &mut said) => 0,
-                None => Some(over(q, &job.terms)?).filter(|n| *n >= turns(&all, least)).ok_or(BAD_PHASE)?,
+                None => match over(q, &job.terms) {
+                    Ok(n) if n >= turns(&all, least) => n,
+                    _ if job.offers.is_empty() && q.speaks(&job.owner, mine, &mut said) => 0,
+                    _ => return Err(BAD_PHASE),
+                },
             };
             // What it has taken in and not let out: the lot or what was paid for it, and the bonds
             let lot = match &job.done {

@@ -2,7 +2,7 @@ import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { contentRef, equalBytes, principalId, rulesHash, toHex, type GenesisForm } from '@chronolog-ledger/core'
 import { idOf, keySigner, Wallet, type AskBelow, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Needs, type Principal, type Signable, type terms } from '@chronolog-ledger/kit'
-import { LedgerSession, type Asset, type Dispute, type LedgerOptions, type LedgerPrograms, type RulesForm, type RulesStand, type SubmitResult, type ContractFilter } from '@chronolog-ledger/runtime/page'
+import { LedgerSession, type Asset, type Dispute, type LawPolicy, type LedgerOptions, type LedgerPrograms, type RulesForm, type RulesStand, type ShownRecord, type SubmitResult, type ContractFilter } from '@chronolog-ledger/runtime/page'
 
 import type { TransactionAsked } from './asked.js'
 
@@ -33,6 +33,12 @@ export interface Proposal { readonly id: string; readonly what: Signable; readon
 export interface Signature { readonly publicKey: Uint8Array; readonly signature: Uint8Array }
 /** What somebody gave for a deal in the approval window: their signature on it. */
 export interface Approved { readonly publicKey: Uint8Array; readonly signature: Uint8Array }
+/** Law policy, monotonic top-level constitution, and shown law records on this log (`LedgerCalls.laws`). */
+export interface LedgerLaws {
+  readonly policy: LawPolicy | null
+  readonly constitution: readonly string[]
+  readonly shown: readonly ShownRecord[]
+}
 
 /**
  * The calls the Worker answers, by name. Values cross by structured clone, so amounts are bigints
@@ -76,11 +82,15 @@ export interface LedgerCalls {
   dispute(): Promise<Dispute | null>
   /** Who can change the rules here, how long everybody sees it before, and what is decided and waits. */
   rules(): Promise<RulesStand & { /** What the rules in force are known by: a plan that names it as its `rules` is good under these alone. */ readonly hash: Uint8Array }>
+  /** Law policy, top-level constitution, and shown law rows on this log. */
+  laws(): Promise<LedgerLaws>
+  /** Whether `program` is currently shown to keep `law`, accounting for convictions and transitive lemmas. */
+  isLawShown(program: Uint8Array | string, law: Uint8Array | string): Promise<boolean>
 }
 export type { AskingMore } from './asking.js'
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
-const ACCESS = { status: 'read', assets: 'read', balances: 'read', contracts: 'read', state: 'read', lots: 'read', fact: 'read', dispute: 'read', rules: 'read',
+const ACCESS = { status: 'read', assets: 'read', balances: 'read', contracts: 'read', state: 'read', lots: 'read', fact: 'read', dispute: 'read', rules: 'read', laws: 'read', isLawShown: 'read',
   needs: 'read', bring: 'write', propose: 'write', approve: 'write', consider: 'write', sign: 'write', asking: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
 /** Proposals nobody answered; the oldest go first. */
 const WAITING = 32
@@ -152,6 +162,8 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null, lasts: ledger.lasts(factId) } },
       async dispute() { return ledger.dispute() },
       async rules() { return { ...ledger.rulesStand, hash: rulesHash(ledger.rules) } },
+      async laws() { return { policy: ledger.lawPolicy(), constitution: ledger.constitution(), shown: ledger.shownLaws() } },
+      async isLawShown(program, law) { return ledger.isLawShown(program, law) },
     }
     const named = <T>(of: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(of).map(([name, x]) => [PREFIX + name, x]))
     return { methods: named({ ...calls }), access: named<string>(ACCESS), close: () => waiting.clear() }

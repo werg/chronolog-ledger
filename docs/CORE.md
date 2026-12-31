@@ -1,6 +1,6 @@
 # The base on one page
 
-Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so. **Built since:** topics with a state tree each, money in accounts that only their own word lets go, gives and wants, accounts with a program, laws that a ledger checks ([03](specs/03-RESOURCES-AND-AUTHORITY.md), [04](specs/04-PROGRAMS.md), [14](specs/14-TOPICS.md), [17](specs/17-LAWS.md)). Not built: writers and readers of a topic as rows, and accounts of persons as programs. Where a spec says otherwise, the spec holds until this is agreed.
+Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so. **Built since:** topics with a state tree each, money in accounts that only their own word lets go, gives and wants, accounts with a program, people's accounts as `account` programs in the kit/wallet/page, laws that a ledger checks ([03](specs/03-RESOURCES-AND-AUTHORITY.md), [04](specs/04-PROGRAMS.md), [14](specs/14-TOPICS.md), [17](specs/17-LAWS.md)). Not built: writers and readers of a topic as rows. Where a spec says otherwise, the spec holds until this is agreed.
 
 **Six ideas, and each knows as little as possible of the others.** Everything else is a program on top. If something can't be said with these six, either an idea is missing or something is entangled.
 
@@ -80,7 +80,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 |---|---|
 | A person's account | a topic with the *stock account program* and its settings |
 | A device, a card | a **writer** of that topic, with what it may do |
-| An agent's purse, a hold, an escrow, a deposit, a loan against a pledge | an account under `terms` |
+| An agent's allowance, a hold, an escrow, a deposit, a loan against a pledge | an account under `terms` |
 | A subscription, an agent's monthly amount | terms with a `period`, or a right with one in my account |
 | A helper for recovery | one of those who together count as that topic's recovery code |
 | A game, a shop, a treasury, a vote among people | a topic with a program |
@@ -102,13 +102,13 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 
 ## My money and my agent
 
-**My agent doesn't write to my topic. It spends from a purse that names it,** an account under `terms`, or by a right with a `period` in an account of mine.
+**My agent doesn't write to my topic. It spends from money set aside that names it,** an account under `terms`, or by a right with a `period` in an account of mine.
 
 - **It stays mine and is shown as mine** until it is taken, and I get it back at any time without the agent. A hold or an escrow comes back on the last day I wrote into it.
 - **The conditions are a few fixed words** (amounts, times, who) in a program whose laws are proved and which nobody can exchange under me. If another program decided when I get my money back, I'd be in its hands again.
 - **A payment counts only if it isn't something that was theirs already,** which the book checks. Otherwise somebody could pay with money they may take back.
 - *An account for a person or for anybody has topics of its own,* so strangers who use it take no place in mine.
-- *What it costs:* a purse that others draw from by the period can hold me up once each period, by 5 to 6 messages, and what is set aside I can't spend elsewhere without taking it back first.
+- *What it costs:* money set aside that others draw from by the period can hold me up once each period, by 5 to 6 messages, and what is set aside I can't spend elsewhere without taking it back first.
 
 **What speaks against it, and the answer:**
 

@@ -95,7 +95,7 @@ describe('a bridge', () => {
     expect(w.home.outcome(payExit(w.vault, w.v, name(2), B, wrong))).toBe('no:8')
     expect(w.home.outcome(payExit(w.vault, w.v, name(2), B))).toBe('no:1')
   })
-  it('drops a row once the other side is shown to have taken it, and never pays it twice', () => {
+  it('shrinks a row to a mark once the other side is shown to have taken it, refuses name reuse, and never pays it twice', () => {
     const w = new World().open(), key = stateKey(w.vault.at, outKey(name(1)))
     w.pays(1, 100n)
     expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)])))).toBe('no:8')
@@ -103,17 +103,19 @@ describe('a bridge', () => {
     w.enters(1, 100n)
     expect(w.home.outcome(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)], null)))).toBe('no:3')
     w.home.apply(arrived(w.vault, w.v, name(1), w.overThere([w.enteredKey(1)])))
-    expect([w.home.state.said(w.vault.at, inKey(name(1))), w.v.latest!.throughMs]).toEqual([null, w.away.now])
-    // The name is used up over there, whatever is shown
+    expect([w.home.state.said(w.vault.at, inKey(name(1))), w.v.latest!.throughMs]).toEqual([new Uint8Array([1]), w.away.now])
+    // The name is used up on both sides, so neither a replay over there nor a fresh deposit under the same name at home is accepted
     expect(w.away.outcome(enterClaims(w.claims, w.b, name(1), B, row))).toBe('no:2')
+    expect(w.home.outcome(deposit(w.vault, w.v, { name: name(1), from: A, to: B, amount: 5n }))).toBe('no:2')
     both(w, 2_000n)
     w.leaves(1, 40n)
     const exit = w.overThere([w.exitKey(1)]), last = w.copy()
     expect(w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))).toBe('no:8')
     w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
     w.away.apply(exitPaid(w.claims, w.b, name(1), w.atHome([key])))
-    expect(w.away.state.said(w.claims.at, outKey(name(1)))).toBeNull()
+    expect(w.away.state.said(w.claims.at, outKey(name(1)))).toEqual(new Uint8Array([1]))
     expect([w.home.outcome(payExit(w.vault, w.v, name(1), B, exit)), w.away.outcome(exitPaid(w.claims, w.b, name(1), w.atHome([key])))]).toEqual(['no:2', 'no:2'])
+    expect(w.away.outcome(leaveClaims(w.claims, w.b, { name: name(1), from: B, to: B, amount: 5n }))).toBe('no:2')
     // And a vault that closes later still has enough for everybody
     w.home.now += DAY
     w.home.apply(closeVault(w.vault, w.v))

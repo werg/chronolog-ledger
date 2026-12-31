@@ -144,6 +144,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
     match wish {
         Wish::Open { .. } => return Err(MALFORMED),
         Wish::Swap { side, least, payee, brings } => {
+            if side > 1 { return Err(MALFORMED); }
             let (i, o) = if side == 0 { (0, 1) } else { (1, 0) };
             let mut puts = vec![0, 0];
             puts[i] = brings;

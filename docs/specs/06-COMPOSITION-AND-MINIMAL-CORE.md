@@ -35,7 +35,7 @@ At *home* a `vault` keeps what people deposit. *Away*, on the other ledger, a `c
 
 * **In.** `deposit` pays into the vault and writes `in/<name>`: to whom, how much, and who gets it back should it never arrive. Shown away, `enter` pays exactly that to exactly that person.
 * **Out.** `leave` gives claims back and writes `out/<name>`. Shown at home, `pay` pays whom it names.
-* **Rows go once they are taken.** Whoever takes one leaves a mark under its name, which stays for good, 32 bytes and a number. Shown to the ledger that wrote the row, the mark lets anybody drop it there (`arrived`, `exitPaid`). So neither side grows by more than a mark for each crossing, and nothing is ever taken twice. A name is used up by that.
+* **Rows shrink to a 1-byte mark once they are taken.** Whoever takes one leaves a mark under its name, which stays for good. Shown to the ledger that wrote the row, the mark lets anybody shrink the row there to a 1-byte tombstone (`arrived`, `exitPaid`) instead of dropping the key. So neither side grows by more than a mark for each crossing, nothing is ever taken twice, and a name can never be reused on either side.
 * **All claims there can ever be are made once,** when `claims` begins, of an asset that nobody can make more of, and lie with it. So more than was let in is never about, and nobody has to be trusted not to make some.
 * **Opening.** Neither ledger has to be new. The vault begins first. Then `claims`, which names the vault. Then the vault's founder says once whose claims it answers for (`answer`). Before that it takes no deposit. Whoever deposits first reads both and compares them (`isBridge`).
 * **The limit** is what the vault holds at most. It bounds what dishonest signers can take.

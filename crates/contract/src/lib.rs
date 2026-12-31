@@ -18,7 +18,7 @@ pub use book::cbor::{decode, encode, ensure, head, whole, write_bytes, write_tex
 pub use book::ids::{account_id, asset_principal, can_freeze, plan_id, prefixed, sha256, statement_type, Amount, DomainId, First, Id};
 pub use book::imports::{
     is_state_row, parse_balance_row, parse_branch_row, parse_tree_row, state_row_at, PathStep, ShownEntryRow,
-    ShownFrom, ShownPart,
+    ShownFrom, ShownPart, ShownZk,
 };
 pub use book::maps::{Fields, Map};
 pub use book::gives::{Give, Source, To, Want};
@@ -107,6 +107,39 @@ impl Needs {
     }
 }
 
+/// One runtime-tested `'answer'` law attached to a child topic on `begins` (C5 part 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestedLaw {
+    /// Optional Chronolog authority law id; when already shown for the child's program, the test is skipped at zero fuel.
+    pub law: Option<Id>,
+    /// Wasm checker module hash (32 bytes) called with CBOR `{ input, answer, given? }`.
+    pub module: Id,
+}
+
+/// What a parent program says when beginning a child topic below it (`bound.asks[].begins`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildBegins {
+    pub config: Vec<u8>,
+    pub notice: u64,
+    /// Authority law ids (`lawId`) that the child's program must keep on `enter` and `change` (C5 part 2).
+    pub laws: Vec<Id>,
+    /// Runtime-tested `'answer'` laws checked on each child answer unless already shown (C5 part 3).
+    pub tested: Vec<TestedLaw>,
+}
+impl ChildBegins {
+    pub fn new(config: Vec<u8>, notice: u64) -> Self {
+        Self { config, notice, laws: Vec::new(), tested: Vec::new() }
+    }
+    pub fn with_laws(mut self, laws: Vec<Id>) -> Self {
+        self.laws = laws;
+        self
+    }
+    pub fn with_tested(mut self, tested: Vec<TestedLaw>) -> Self {
+        self.tested = tested;
+        self
+    }
+}
+
 /// A child part invocation declared by a contract that has parts (§2.7).
 #[derive(Clone, Debug)]
 pub struct ChildAsk {
@@ -114,7 +147,7 @@ pub struct ChildAsk {
     pub program: Id,
     pub fuel: u64,
     pub input: Vec<u8>,
-    pub begins: Option<(Vec<u8>, u64)>,
+    pub begins: Option<ChildBegins>,
 }
 /// Fuel, signers, and child asks for a contract using `program_with_parts!`.
 #[derive(Clone, Debug, Default)]
@@ -139,13 +172,46 @@ pub struct PartAnswer {
     pub up: Option<Vec<u8>>,
 }
 
+/// Verified result of an on-chain `state.zk_verify` call (`wasm-native/v1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedZkRun {
+    pub run: Id,
+    pub place: Id,
+    pub program: Id,
+    pub exit_code: u64,
+    pub fuel_used: u64,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+fn decode_verified_zk(bytes: &[u8]) -> Option<VerifiedZkRun> {
+    let mut f = Fields::open(bytes).ok()?;
+    let run: Id = f.get("run").ok()?;
+    let place: Id = f.get("place").ok()?;
+    let stdout = f.bytes("stdout").ok()?.to_vec();
+    let stderr = f.bytes("stderr").ok()?.to_vec();
+    let program: Id = f.get("program").ok()?;
+    let exit_code: u64 = f.get("exitCode").ok()?;
+    let fuel_used: u64 = f.get("fuelUsed").ok()?;
+    f.end().ok()?;
+    Some(VerifiedZkRun { run, place, program, exit_code, fuel_used, stdout, stderr })
+}
+
 /// Direct access to this contract's own topic state (Chronolog host words).
 pub struct State {
     topic: u32,
+    over: bool,
 }
 impl State {
     pub fn own() -> Self {
-        Self { topic: words::own_topic() }
+        Self { topic: words::own_topic(), over: false }
+    }
+    /// Ask Chronolog's runner to reclaim this child topic's row once the state is empty (`judged.over = true`, C11).
+    pub fn end_topic(&mut self) {
+        self.over = true;
+    }
+    pub fn is_over(&self) -> bool {
+        self.over
     }
     pub fn get_bytes(&self, key: &[u8]) -> Option<Vec<u8>> {
         words::get_raw(self.topic, key)
@@ -177,6 +243,18 @@ impl State {
     pub fn verdict(&self, module: &Id, judge_message: &[u8]) -> Option<Vec<u8>> {
         words::ask_verdict(module, judge_message)
     }
+    /// Ask Chronolog's runner whether `program` is currently shown to keep `law` in this log's authority state (C5 part 2).
+    pub fn law_shown(&self, program: &Id, law: &Id) -> bool {
+        words::law_shown(program, law)
+    }
+    /// Synchronously verify a declared `wasm-native/v1` process proof bundle (`cert_hash`) bound to `place`
+    /// and optionally pinned to `program` (`state.zk_verify`).
+    pub fn zk_verify(&self, cert_hash: &Id, place: &Id, program: Option<&Id>, allow_nonzero: bool) -> Option<VerifiedZkRun> {
+        let prog = program.copied().unwrap_or([0u8; 32]);
+        let flags = u32::from(allow_nonzero);
+        let raw = words::zk_verify_raw(cert_hash, place, &prog, flags)?;
+        decode_verified_zk(&raw)
+    }
 }
 
 /// What a contract is told: what the money book tells all that are asked, and the rows of other logs that Chronolog checked for this entry.
@@ -192,8 +270,15 @@ impl std::ops::Deref for Question {
 }
 
 impl Question {
+    /// Whether `who` can speak for this entry (signed directly or asked earlier), without mutating `word.relies`.
+    pub fn can_speak(&self, who: &Id, mine: &Mine) -> bool {
+        mine.signers.contains(who) || self.asked_before(&mine.me, who)
+    }
     /// Whether somebody agrees to the entry: they sign it (as far as this contract is shown), or they are asked before it, and then the word rests on their
     /// agreement, which the book looks at once all have answered.
+    ///
+    /// Note: calling this on an earlier-asked contract unconditionally records a reliance in `word.relies`; never call it speculatively in a disjunction before
+    /// checking direct signers, signed statements, or expiration.
     pub fn speaks(&self, who: &Id, mine: &Mine, word: &mut Word) -> bool {
         mine.signers.contains(who) || self.asked_before(&mine.me, who) && {
             if let Err(at) = word.relies.binary_search(who) {
@@ -300,7 +385,7 @@ fn handle_changes(interface: &str, at: Option<&[u8]>) -> Vec<u8> {
             None => Map::new().text("table", "state").bytes("key", key).put("labels", |out| head(out, 5, 0)).encode(),
             Some(bytes) => {
                 let mut named = BTreeSet::new();
-                if whole(&bytes, |r| ids_in(r, &mut named)).is_err() {
+                if whole(&bytes, |r| ids_in(r, &mut named, 0)).is_err() {
                     named.clear();
                 }
                 let labels_map = if named.is_empty() {
@@ -325,16 +410,18 @@ fn handle_changes(interface: &str, at: Option<&[u8]>) -> Vec<u8> {
         .encode()
 }
 
-fn ids_in(r: &mut Reader, out: &mut BTreeSet<Id>) -> Read<()> {
+const MAX_IDS_DEPTH: usize = 32;
+fn ids_in(r: &mut Reader, out: &mut BTreeSet<Id>, depth: usize) -> Read<()> {
+    ensure(depth <= MAX_IDS_DEPTH)?;
     match r.kind() {
         Some(2) => {
             out.extend(Id::try_from(r.bytes()?).ok());
             Ok(())
         }
-        Some(4) => (0..r.array()?).try_for_each(|_| ids_in(r, out)),
+        Some(4) => (0..r.array()?).try_for_each(|_| ids_in(r, out, depth + 1)),
         Some(5) => (0..r.map()?).try_for_each(|_| {
             r.text()?;
-            ids_in(r, out)
+            ids_in(r, out, depth + 1)
         }),
         kind => {
             ensure(kind.is_some())?;
@@ -396,14 +483,17 @@ fn said_to<'a>(q: &'a Question, me: &Id) -> Option<&'a ShownAsk> {
     q.asks.iter().find(|a| a.at == *me)
 }
 
-fn encode_outcome(res: Result<Word, No>) -> Vec<u8> {
+fn encode_outcome(res: Result<Word, No>, over: bool) -> Vec<u8> {
     match res {
-        Ok(word) => Map::of("judged")
-            .text("code", "accepted")
-            .text("stage", "done")
-            .bytes("answer", &[])
-            .bytes("up", &encode(&word))
-            .encode(),
+        Ok(word) => {
+            let m = Map::of("judged")
+                .text("code", "accepted")
+                .text("stage", "done")
+                .bytes("answer", &[])
+                .bytes("up", &encode(&word));
+            let m = if over { m.value("over", &true) } else { m };
+            m.encode()
+        }
         Err(No(n)) => Map::of("judged")
             .text("code", &format!("no:{n}"))
             .text("stage", "run")
@@ -426,6 +516,9 @@ pub fn dispatch(
         return Map::of("fault").text("code", "message").encode();
     };
     if kind == "about" {
+        if f.end().is_err() {
+            return Map::of("fault").text("code", "message").encode();
+        }
         return about_msg(&[], &["run"]);
     }
     if skip_place_config(&mut f).is_err() {
@@ -436,7 +529,9 @@ pub fn dispatch(
             let Ok(payload) = f.bytes("payload") else {
                 return Map::of("fault").text("code", "message").encode();
             };
-            let _ = f.bytes("seal");
+            if f.bytes("seal").is_err() || f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             let told = decode::<Told>(payload).unwrap_or(Told { first: None, input: None });
             let mut needs = needs_fn(told.first.as_deref(), told.input.as_deref());
             needs.signers.sort();
@@ -455,21 +550,28 @@ pub fn dispatch(
             let Ok(genesis) = f.bytes("genesis") else {
                 return Map::of("fault").text("code", "message").encode();
             };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             handle_start(genesis)
         }
         "run" => {
             let Ok((q, mine)) = read_question(&mut f) else {
                 return Map::of("fault").text("code", "message").encode();
             };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             let Some(ask) = said_to(&q, &mine.me) else {
                 return Map::of("fault").text("code", "message").encode();
             };
             let mut state = State::own();
             let begun = ask.first.as_ref().map_or_else(|| Ok(yes()), |f| begin_fn(&f.input, &q, &mine, &mut state));
-            encode_outcome(begun.and_then(|said| match &ask.input {
+            let res = begun.and_then(|said| match &ask.input {
                 None => Ok(said),
                 Some(input) => Ok(joined(said, run_fn(input, &q, &mine, &mut state)?)),
-            }))
+            });
+            encode_outcome(res, state.is_over())
         }
         "query" => {
             let Ok(interface) = f.text("interface") else {
@@ -478,14 +580,24 @@ pub fn dispatch(
             let Ok(ask) = f.bytes("ask") else {
                 return Map::of("fault").text("code", "message").encode();
             };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             handle_query(interface, ask)
         }
         "changes" => {
             let Ok(interface) = f.text("interface") else {
                 return Map::of("fault").text("code", "message").encode();
             };
-            let _ = f.text("topic");
-            let at = f.maybe_bytes("at").ok().flatten();
+            if f.text("topic").is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
+            let Ok(at) = f.maybe_bytes("at") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             handle_changes(interface, at)
         }
         _ => Map::of("fault").text("code", "message").encode(),
@@ -508,6 +620,9 @@ pub fn dispatch_with_parts(
         return Map::of("fault").text("code", "message").encode();
     };
     if kind == "about" {
+        if f.end().is_err() {
+            return Map::of("fault").text("code", "message").encode();
+        }
         return about_msg(below, &["admit", "settle"]);
     }
     if skip_place_config(&mut f).is_err() {
@@ -518,7 +633,9 @@ pub fn dispatch_with_parts(
             let Ok(payload) = f.bytes("payload") else {
                 return Map::of("fault").text("code", "message").encode();
             };
-            let _ = f.bytes("seal");
+            if f.bytes("seal").is_err() || f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             let told = decode::<Told>(payload).unwrap_or(Told { first: None, input: None });
             let mut needs = needs_fn(told.first.as_deref(), told.input.as_deref());
             needs.signers.sort();
@@ -539,9 +656,28 @@ pub fn dispatch_with_parts(
                         .bytes("program", &a.program)
                         .number("fuel", a.fuel)
                         .bytes("input", &a.input);
-                    if let Some((cfg, notice)) = &a.begins {
+                    if let Some(begins) = &a.begins {
                         am = am.put("begins", |out| {
-                            Map::new().bytes("config", cfg).number("notice", *notice).write(out);
+                            let mut bm = Map::new().bytes("config", &begins.config).number("notice", begins.notice);
+                            if !begins.laws.is_empty() {
+                                let mut laws = begins.laws.clone();
+                                laws.sort();
+                                laws.dedup();
+                                bm = bm.list("laws", &laws, |id, out| write_bytes(out, id));
+                            }
+                            if !begins.tested.is_empty() {
+                                let mut tested = begins.tested.clone();
+                                tested.sort_by(|x, y| x.module.cmp(&y.module));
+                                tested.dedup_by(|x, y| x.module == y.module);
+                                bm = bm.list("tested", &tested, |t, out| {
+                                    let mut tm = Map::new().bytes("module", &t.module);
+                                    if let Some(law) = &t.law {
+                                        tm = tm.bytes("law", law);
+                                    }
+                                    tm.write(out);
+                                });
+                            }
+                            bm.write(out);
                         });
                     }
                     am.write(out);
@@ -553,12 +689,18 @@ pub fn dispatch_with_parts(
             let Ok(genesis) = f.bytes("genesis") else {
                 return Map::of("fault").text("code", "message").encode();
             };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             handle_start(genesis)
         }
         "admit" => {
             let Ok((q, mine)) = read_question(&mut f) else {
                 return Map::of("fault").text("code", "message").encode();
             };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             let Some(ask) = said_to(&q, &mine.me) else {
                 return Map::of("fault").text("code", "message").encode();
             };
@@ -592,7 +734,10 @@ pub fn dispatch_with_parts(
             let Ok((q, mine)) = read_question(&mut f) else {
                 return Map::of("fault").text("code", "message").encode();
             };
-            let note = f.maybe_bytes("note").ok().flatten().unwrap_or(&[]).to_vec();
+            let Ok(note) = f.maybe_bytes("note") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            let note = note.unwrap_or(&[]).to_vec();
             let below_res: Read<Vec<PartAnswer>> = f.maps("below", |b| {
                 Ok(PartAnswer {
                     topic: b.text("topic")?.to_string(),
@@ -604,15 +749,19 @@ pub fn dispatch_with_parts(
             let Ok(parts) = below_res else {
                 return Map::of("fault").text("code", "message").encode();
             };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             let Some(ask) = said_to(&q, &mine.me) else {
                 return Map::of("fault").text("code", "message").encode();
             };
             let mut state = State::own();
             let begun = ask.first.as_ref().map_or_else(|| Ok(yes()), |f| begin_fn(&f.input, &q, &mine, &mut state));
-            encode_outcome(begun.and_then(|said| match &ask.input {
+            let res = begun.and_then(|said| match &ask.input {
                 None => Ok(said),
                 Some(input) => Ok(joined(said, settle_fn(input, &q, &mine, &note, &parts, &mut state)?)),
-            }))
+            });
+            encode_outcome(res, state.is_over())
         }
         "query" => {
             let Ok(interface) = f.text("interface") else {
@@ -621,14 +770,24 @@ pub fn dispatch_with_parts(
             let Ok(ask) = f.bytes("ask") else {
                 return Map::of("fault").text("code", "message").encode();
             };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             handle_query(interface, ask)
         }
         "changes" => {
             let Ok(interface) = f.text("interface") else {
                 return Map::of("fault").text("code", "message").encode();
             };
-            let _ = f.text("topic");
-            let at = f.maybe_bytes("at").ok().flatten();
+            if f.text("topic").is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
+            let Ok(at) = f.maybe_bytes("at") else {
+                return Map::of("fault").text("code", "message").encode();
+            };
+            if f.end().is_err() {
+                return Map::of("fault").text("code", "message").encode();
+            }
             handle_changes(interface, at)
         }
         _ => Map::of("fault").text("code", "message").encode(),

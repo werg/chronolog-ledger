@@ -1,6 +1,6 @@
 # One way for each thing
 
-Status: design of 2026-12-23. **Built since:** `once`, rows of another ledger shown in Chronolog's one way, and one permission: a right that an `account` gives ([Spec 04 §7](04-PROGRAMS.md)). Objects with versions are gone altogether: value lies in rows, and what several decide about is an account under a program ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)). So are messages between ledgers, whose rows go once they are taken, the two presets, and open jobs. The running number of a device was planned here and is **not needed** (section 2). **Not built:** what section 6 lists, which waits for Chronolog. Where this page differs from another one about those, this one holds.
+Status: design of 2026-12-23. **Built since:** `once`, rows of another ledger shown in Chronolog's one way, and one permission: a right that an `account` gives ([Spec 04 §7](04-PROGRAMS.md)). Objects with versions and kernel rows with terms are gone altogether: value lies in balances of accounts, and conditions or multi-party authority live in accounts under programs such as `terms` and `account` ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)). So are messages between ledgers (whose rows shrink to a 1-byte mark once taken), the two presets, and open jobs. The running number of a device was planned here and is **not needed** (section 2). **Not built:** what section 6 lists, which waits for Chronolog. Where this page differs from another one about those, this one holds.
 
 The ledger and Chronolog have grown several mechanisms for the same job. This page names one for each job, says what goes, and where each of its abilities went. **Nothing anybody can do today may be lost.**
 
@@ -26,7 +26,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 - *Who asks says so themselves,* by their signature or as an account whose members agree, and what they sign names the list. So whoever enters a transaction can't choose where it goes. Before, they did, and the other signers hadn't signed it. A contract that isn't an account can't ask yet: it would have to check in its own answer what the list is asked.
 - *Only if there is something to do outside.* Whoever wants to know what happened inside the ledger reads the history.
 - *It is there until it's done,* without a time limit. A checkpoint carries it and a path shows it, so a service that was off for a week finds it, and `history` need not keep contents for this. If a service stays away for good, its open jobs stand there for all to see, and hold up nobody.
-- *It counts once its entry is accepted and final.* Where topics are settled one by one, that means final in **every** topic the entry writes, and the topic in which the row lies doesn't show this by itself. So a reader looks at the entry's other topics too, or at a closing up to its date. `readFinal` does the latter: it answers from one cut through all topics. Without that, the model at once finds a service that acts on an entry which is out in the other topic (`TopicPlaces.tla`, not on this branch yet). *The same goes for every row that somebody adds to another one's topic,* a payment too.
+- *It counts once its entry is accepted and final.* Where topics are settled one by one, that means final in **every** topic the entry writes, and the topic in which the row lies doesn't show this by itself. So a reader looks at the entry's other topics too, or at a closing up to its date. `readFinal` does the latter: it answers from one cut through all topics. Without that, the model at once finds a service that acts on an entry which is out in the other topic (`formal/tla/TopicPlaces.tla`). *The same goes for every row that somebody adds to another one's topic,* a payment too.
 - *It is an add* under a random name, so no two of them conflict. The row says which entry wrote it, and name and entry together never come back (`jobReference`).
 - *Whoever causes it pays for the row,* and its size has a limit.
 - *Twice outside:* a service that stops between paying and saying "done" finds the job again. So it hands that reference on to whatever it calls, or looks there first. No ledger can take that off its hands.
@@ -110,7 +110,7 @@ Specs 03 and 13 had eighteen tables together. The four for messages and points a
 
 Gone are `objects`, `grants`, `consumed`, `receipts`, `requests` and `imports` as tables of their own, `intentions`, `numbers`, `charges0`, `charges1`, and the lists of assets, accounts and devices by number.
 
-**What is somebody's own is a balance or a row; what a program decides about is an account under that program.** Nothing is both.
+**What is somebody's own is an account balance; what a program decides about is an account under that program.** Nothing is both.
 
 ## 6. What goes from the code
 
@@ -122,12 +122,11 @@ Gone are `objects`, `grants`, `consumed`, `receipts`, `requests` and `imports` a
 
 ## 7. What the review settled, and what is open
 
-Settled by reasoning with those who build the rules and the proofs, none of it built:
+Settled by reasoning with those who build the rules and the proofs:
 
-- *A card shares only the form and the check of a limit with a permission.* As a permission it would make each payment at least 167 bytes longer.
-- *A unique thing leaves a mark* where its supply lies, so that no seat 14 is issued twice. Who has it is a balance of 1.
-- *The ledger's id of a transaction is the entry's id.* A plain payment then takes about 10 steps of hashing in place of 4 (calculated).
-
-- *A balance is a plain value of 16 bytes*, the lowest first. It needs no fixed record of its own, also not for hidden proofs of "at least so much" (Spec 14 §3).
+- *Built:* a unique thing leaves a mark where its supply lies (`book/supply/<id>`), so that no seat 14 is issued twice. Who has it has a balance of 1.
+- *Built:* a balance is a plain value below 2^128 (encoded as canonical CBOR integer / 16-byte range), needing no fixed record of its own.
+- *Settled otherwise:* the ledger's id of a transaction is `txId` (`chronolog-ledger/tx/v3` over the deal hash and own hash, [Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)), independent of the log carrier so a vault can judge it without the log.
+- *Unbuilt:* a card sharing only the form and check of a limit with a permission.
 
 Open: whether the root a vault's post names can be that of a vote.

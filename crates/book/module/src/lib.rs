@@ -189,16 +189,16 @@ fn bound(config: &BookConfig, payload: &[u8]) -> Vec<u8> {
     };
     let own_fuel = work::book_fuel(&input, payload.len());
 
-    struct AskOut<'a> {
+    struct AskOut {
         topic: String,
         program: Id,
         fuel: u64,
         input: Vec<u8>,
-        uses: Vec<&'a TopicUse>,
+        uses: Vec<TopicUse>,
         signers: Vec<Id>,
         begins: bool,
     }
-    let mut asks: Vec<AskOut<'_>> = Vec::with_capacity(input.deal.asks.len());
+    let mut asks: Vec<AskOut> = Vec::with_capacity(input.deal.asks.len());
     for (ask, below) in input.deal.asks.iter().zip(&input.needs) {
         let me = ask.at;
         let mut child_signers = below.signers.clone();

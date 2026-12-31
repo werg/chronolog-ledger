@@ -68,6 +68,8 @@ structure Step where
   /-- What the contracts wrote in their own topics. -/
   writes : List (PrincipalId × ByteArray × Option ByteArray)
   rules : Digest32
+  /-- Child topics whose program row was reclaimed via `judged.over = true` (C11). -/
+  ended : List PrincipalId := []
   home : Option Home := none
 
 structure Request where
@@ -120,6 +122,9 @@ def readShownFrom (v : CborVal) : Result ShownFrom := do
   | "log" =>
     let [_, l, d] ← Read.record ["kind", "logId", "domainId"] v | throw Read.invalid
     return .log (← Read.digest l) (← Read.domainId d)
+  | "self" =>
+    let [_, d] ← Read.record ["kind", "domainId"] v | throw Read.invalid
+    return .self (← Read.domainId d)
   | "none" =>
     let _ ← Read.record ["kind"] v
     return .none
@@ -154,9 +159,34 @@ def readShownEntryRow (v : CborVal) : Result ShownEntryRow := do
   let [p, t, val] ← Read.record ["path", "taken", "value"] v | throw Read.invalid
   return ⟨← Read.list readPathStep p, ← Read.opt (Read.list readPathStep) t, ← Read.opt Read.bytes val⟩
 
+def readShownZk (v : CborVal) : Result ShownZk := do
+  let [to_, mark, depth, least, scope, shape, taken, msgKind, purpose, listRoot, verifier, anchorPath, cohortsMask, validAtMinute] ←
+    Read.record ["to", "mark", "depth", "least", "scope", "shape", "taken", "msgKind", "purpose", "listRoot", "verifier", "anchorPath", "cohortsMask", "validAtMinute"] v
+    | throw Read.invalid
+  return {
+    verifier := ← Read.text verifier
+    shape := ← Read.text shape
+    anchorPath := ← Read.list readPathStep anchorPath
+    depth := ← Read.u64 depth
+    listRoot := ← Read.digest listRoot
+    mark := ← Read.digest mark
+    scope := ← Read.digest scope
+    cohortsMask := ← Read.u64 cohortsMask
+    validAtMinute := ← Read.u64 validAtMinute
+    least := ← Read.amount least
+    msgKind := ← Read.u64 msgKind
+    to := ← Read.u64 to_
+    purpose := ← Read.bytes purpose
+    taken := ← Read.opt (Read.list readPathStep) taken
+  }
+
 def readShownPart (v : CborVal) : Result ShownPart := do
-  let [of_, root, rows, through] ← Read.record ["of", "root", "rows", "throughMs"] v | throw Read.invalid
-  return ⟨← readShownFrom of_, ← Read.digest root, ← Read.list readShownEntryRow rows, ← Read.opt Read.u64 through⟩
+  match Read.record ["of", "root", "rows", "throughMs"] v with
+  | .ok [of_, root, rows, through] =>
+    return ⟨← readShownFrom of_, ← Read.digest root, ← Read.list readShownEntryRow rows, ← Read.opt Read.u64 through, none⟩
+  | _ =>
+    let [of_, zk, root, rows, through] ← Read.record ["of", "zk", "root", "rows", "throughMs"] v | throw Read.invalid
+    return ⟨← readShownFrom of_, ← Read.digest root, ← Read.list readShownEntryRow rows, ← Read.opt Read.u64 through, some (← readShownZk zk)⟩
 
 def readSigned (v : CborVal) : Result (ByteArray × ByteArray × ByteArray) := do
   let .array [by_, message, signature] := v | throw "oracle:signed"
@@ -175,11 +205,11 @@ def readWrite (v : CborVal) : Result (PrincipalId × ByteArray × Option ByteArr
 
 def readStep (x : CborVal × CborVal) : Result Step := do
   let .array [payload, author, at_, _fact, fuel, from_, shown] := x.1 | throw "oracle:step"
-  let .array [signed, asked, writes, rules] := x.2 | throw "oracle:step"
+  let .array [signed, asked, writes, rules, ended] := x.2 | throw "oracle:step"
   return {
     payload := ← Read.bytes payload, author := ← Read.opt Read.digest author, atMs := ← Read.u64 at_, maxFuel := ← Read.u64 fuel, bookFrom := ← Read.opt Read.u64 from_,
     shown := ← Read.list readShownPart shown, signed := ← Read.list readSigned signed, asked := ← Read.list readAsked asked,
-    writes := ← Read.list readWrite writes, rules := ← Read.digest rules }
+    writes := ← Read.list readWrite writes, rules := ← Read.digest rules, ended := ← Read.list Read.digest ended }
 
 def readRequest (raw : ByteArray) : Result Request := do
   let .array [logId, domainId, _module, checkable, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
@@ -214,6 +244,8 @@ structure Brought where
   /-- What the book is told that the rules' part is, and whether it is that. -/
   ownDigest : Digest32
   matched : Bool
+  changesEmpty : Bool
+  freezeAssetsOk : Bool
 
 /-- The entry, read as the rules and the book read it. What the deal says of a contract's topics, and what the book's part of itself, is Chronolog's runner's to hold them to. -/
 def readPayload (payload : ByteArray) : Result Brought := do
@@ -227,14 +259,22 @@ def readPayload (payload : ByteArray) : Result Brought := do
     | some bytes => do
       if sha256 bytes = nothing then throw Read.invalid
       pure (← decodePart Read.own bytes, sha256 bytes)
-  let [ownDigest, deal, needs, brings, _changes, statements, _freezeAssets] ←
+  let [ownDigest, deal, needs, brings, changesVal, statements, freezeAssetsVal] ←
     Read.record ["own", "deal", "needs", "brings", "changes", "statements", "freezeAssets"] (← recode Read.invalid (decodeLedgerCbor bookBytes)) | throw Read.invalid
+  let changesEmpty ← match changesVal with
+    | .array xs => pure xs.isEmpty
+    | _ => throw Read.invalid
+  let freezeAssets ← Read.list Read.digest freezeAssetsVal
+  let expectedFreezeAssets := ((own.freezes.map (·.of_.resourceId)).mergeSort fun a b => !bytesLT b a).eraseDups
   let below (v : CborVal) : Result (List PrincipalId) := do
     let [_uses, signers] ← Read.record ["uses", "signers"] v | throw Read.invalid
     Read.list Read.digest signers
   let entry : Entry := ⟨← Read.deal deal, own, ← Read.list (Read.opt Read.signature) places, ← Read.list Read.bytes brings, ← Read.u32 may⟩
   let ownDigest := (← Read.opt Read.digest ownDigest).getD nothing
-  return { entry, statements := ← Read.list Read.statement statements, needs := ← Read.list below needs, bookBytes := bookBytes.size, ownDigest, matched := told = ownDigest }
+  return {
+    entry, statements := ← Read.list Read.statement statements, needs := ← Read.list below needs,
+    bookBytes := bookBytes.size, ownDigest, matched := told = ownDigest,
+    changesEmpty, freezeAssetsOk := freezeAssets == expectedFreezeAssets }
 
 def Step.answers (x : Step) : Answers := fun program fuel question mine =>
   match x.asked.find? fun a => a.program == program && a.fuel == fuel && a.question == question && a.mine == mine with
@@ -261,20 +301,37 @@ def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
     let some book := s.programs.lookup none | throw "oracle:no_book"
     let (bookMaxFuel, noticeMs) ← bookConfig book
     let ctx := x.context b bookMaxFuel
-    let o := if b.matched then transition ctx s b.entry else .rejected "intent:malformed_inputs" 1 (ctx.counted b.entry)
     let d := b.entry.deal
+    let ownTopics := ownTopicsOf d b.entry.own
+    let ownOk := ownTopics.length ≤ maxNamed
+    let baseFuel := if ownOk then ctx.counted b.entry else bytesCost x.payload.size
+    let raw : Outcome := if b.matched then transition ctx s b.entry else .rejected "intent:malformed_inputs" 1 baseFuel
+    let o : Outcome := match raw with
+      | .rejected code 1 _ =>
+        -- Keep earlier stage-1 refusals (`other_rules`, `bounds`, `import:not_checkable`, `book:stays`) ahead of `changes`/`freezeAssets`
+        if code ∈ ["intent:other_rules", "bounds:exceeded", "import:not_checkable", "book:stays"] then .rejected code 1 baseFuel
+        else if !b.changesEmpty then .rejected "intent:malformed_inputs" 1 baseFuel
+        else if !b.freezeAssetsOk then .rejected "freeze:malformed" 1 baseFuel
+        else .rejected code 1 baseFuel
+      | _ =>
+        if !b.changesEmpty then .rejected "intent:malformed_inputs" 1 baseFuel
+        else if !b.freezeAssetsOk then .rejected "freeze:malformed" 1 baseFuel
+        else match raw with
+          | .accepted a => .accepted { a with fuel := baseFuel }
+          | .rejected code stage _ => .rejected code stage baseFuel
     let uses := match txId d b.ownDigest with
       | .ok _ =>
-        if ctx.count b.entry > ctx.maxFuel then []
+        if ctx.count b.entry > ctx.maxFuel || !ownOk then []
         else if withinBounds ctx b.entry ∧ canBeShown ctx b.entry ∧ (d.asks.map (·.at_)).Nodup then toldUses (ctx.uses d b.entry.own) d
         -- A deal that the book can't take asks nobody
-        else toldUses (ownTopicsOf d b.entry.own) { d with asks := [] }
+        else toldUses ownTopics { d with asks := [] }
       | .error _ => []
-    -- What begins has its program from Chronolog's runner, and what a contract keeps it wrote itself
+    -- What begins has its program from Chronolog's runner, what ends drops its row, and what a contract keeps it wrote itself
     let next := match o with
       | .accepted a =>
         let begun := d.asks.filterMap fun (ask : Ask) => ask.first.map fun _ => (some ask.at_, (⟨ask.program, .empty, noticeMs⟩ : ProgramRow))
-        { a.next with states := applyWrites a.next.states x.writes, programs := begun ++ a.next.programs }
+        let programs := (begun ++ a.next.programs).filter fun (id, _) => match id with | some p => !x.ended.contains p | none => true
+        { a.next with states := applyWrites a.next.states x.writes, programs }
       | .rejected .. => s
     row next o.code o.stage o.fuel (lasts o.code o.stage) uses
 

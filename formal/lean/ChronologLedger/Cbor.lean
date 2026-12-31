@@ -198,11 +198,6 @@ theorem canFreeze_marked (id : Digest32) (b : Bool) (whole : id.size = 32) : can
 /-- The account that begins with this: the hash of its program, a salt and what it is told at its beginning (Spec 28 §13.4). -/
 def accountId (program salt : Digest32) (input : ByteArray) : Digest32 :=
   (prefixedCbor "chronolog-ledger/account" (fields [("salt", .bytes salt), ("input", .bytes input), ("program", .bytes program)])).toOption.getD ByteArray.empty
-/-- The row that lies at place `index` among those a transition lays. -/
-def rowId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-ledger/row/v1" (tx ++ uint32be index)
-/-- Lane `lane` of the row that lies at place `index` among those a transition lays (`lanes = some k`). -/
-def laneRowId (tx : Digest32) (index lane : Nat) : Digest32 :=
-  prefixedHash "chronolog-ledger/lane-row/v1" (tx ++ uint32be index ++ uint32be lane)
 /-- Who an asset is where it gives and takes back what there is of it. It is never the id of a key. -/
 def assetPrincipal (resourceId : Digest32) : Digest32 := prefixedHash "chronolog-ledger/asset-principal/v2" resourceId
 /-- What a unit of a collection is called in rows: an asset of which there is one. -/

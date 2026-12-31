@@ -9,7 +9,7 @@ import { approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@
 import {
   assetId, Deal, DealPlan, equalBytes, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8,
 } from '@chronolog-ledger/core'
-import { formatAmount, keySigner, OpenBody, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
+import { formatAmount, keySigner, OpenBody, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type LawDescription, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
 import { TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
@@ -17,10 +17,12 @@ import type { Approved } from './worker.js'
 export interface Lookup {
   asset(id: string): AssetNamed
 }
-/** The programs whose words a window can read, by their ids: accounts that several decide about (`account.wasm`), and accounts for something set aside (`terms.wasm`). */
+/** The programs whose words a window can read, by their ids: accounts that several decide about (`account.wasm`), accounts for something set aside (`terms.wasm`), and optional verified laws pinned by this window (never supplied by an untrusted page). */
 export interface Readable {
   readonly accounts: readonly Uint8Array[]
   readonly terms: readonly Uint8Array[]
+  /** Verified laws known to this approval window for a program (keyed by 64-hex program id, or a lookup function). */
+  readonly laws?: ReadonlyMap<string, readonly LawDescription[]> | ((program: Uint8Array) => readonly LawDescription[])
 }
 const MAX_NAME = 200
 /** An issuer may name an asset what they like. A name with the marks that names stand in here, or with something nobody sees, is shown as words. */
@@ -36,6 +38,7 @@ const WHY_NOT: Record<Concern['kind'], string> = {
   'unknown-program': 'It asks a program that this window doesn\'t know.',
   'for-anybody': 'It would let anybody have something of yours for nothing.',
   'unlimited-right': 'It would let somebody take from an account of yours without any limit.',
+  'ambiguous-terms': 'It leaves open which asset or recipient this account pays.',
 }
 
 /** What signing this does to `who`, in words. It throws `NotShown` for whatever it can't explain. */
@@ -44,7 +47,12 @@ export function describe(what: Signable, who: Uint8Array, programs: Readable, lo
 }
 function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable, look: Lookup, depth: number): ShownWrite & { readonly yes: string } {
   const seen = new Map<string, AssetNamed>(), isItsName = ({ name, definition: d }: AssetNamed) => name !== undefined && !LOOKS_LIKE_OURS.test(name) && equalBytes(sha256(utf8(name)), d.metadataDigest)
-  const asset = (id: Uint8Array): AssetNamed => { const key = toHex(id), a = seen.get(key) ?? look.asset(key); seen.set(key, a); return a }
+  const asset = (id: Uint8Array): AssetNamed => {
+    const key = toHex(id), a = seen.get(key) ?? look.asset(key)
+    if (!Number.isSafeInteger(a.definition.displayDecimals) || a.definition.displayDecimals < 0 || a.definition.displayDecimals > 18) throw unreadable()
+    seen.set(key, a)
+    return a
+  }
   // Two assets can have one name, so each gets a number that its own lines below have too
   const label = (id: Uint8Array): string => { const a = asset(id), n = [...seen.keys()].indexOf(toHex(id)) + 1; return `${isItsName(a) ? `“${a.name!.slice(0, MAX_NAME)}”` : 'of asset'} [${n}]` }
   const some = (amount: bigint, of: Uint8Array): string => { const { definition: d, unit } = asset(of); return unit ? `one unit of ${label(of)}` : `${formatAmount(amount, d.displayDecimals)} ${label(of)}` }
@@ -66,23 +74,34 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   if (statements.length > 0 || deal.asks.some(a => a.brings !== null)) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
   const among = (known: readonly Uint8Array[]) => (program: Uint8Array) => known.some(p => equalBytes(p, program))
   const isAccount = among(programs.accounts), isTerms = among(programs.terms)
-  for (const ask of deal.asks) {
-    // The same for each part of an ask. What it may do at most (`fuel`, `reads`, `pays`, `maxGives`) only holds its program back
-    const { at: _at, program, first: _first, input: _input, brings: _brings, fuel: _fuel, reads: _reads, pays: _pays, maxGives: _maxGives, forSigners, ...more } = ask
-    more satisfies Record<string, never>
-    const speaksHere = forSigners === null || forSigners.some(s => equalBytes(s, who))
-    if (!speaksHere) continue
-    if (!isAccount(program) && !isTerms(program)) throw new NotShown(WHY_NOT['unknown-program'])
+  const lawsOf = (program: Uint8Array): readonly LawDescription[] => {
+    if (!programs.laws) return []
+    return typeof programs.laws === 'function' ? programs.laws(program) : (programs.laws.get(toHex(program)) ?? [])
   }
-  // Every account to which this signature speaks may act on it, whether or not the page says it is theirs.
-  // Asks whose `forSigners` explicitly excludes `who` never see `who` in `Question.signers` (`signature_scope_isolated`).
-  const accounts = deal.asks.flatMap(a => a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)) ? [a.at] : [])
-  const review = reviewIntent({ deal, own }, [who, ...accounts], { isAccount, isTerms })
   // Their own account is them: its id says that their key is its only member and that it began with nothing else
   const me = [who, ...programs.accounts.map(p => personOf(p, who).at)], isMe = (p: Uint8Array | null) => p !== null && me.some(m => equalBytes(m, p))
+  for (const ask of deal.asks) {
+    // The same for each part of an ask. What it may do at most (`fuel`, `reads`, `pays`, `maxGives`) only holds its program back
+    const { at, program, first: _first, input: _input, brings: _brings, fuel: _fuel, reads: _reads, pays: _pays, maxGives, forSigners, ...more } = ask
+    more satisfies Record<string, never>
+    const speaksHere = depth > 0 || isMe(at) || forSigners === null || forSigners.some(s => equalBytes(s, who))
+    if (!speaksHere) continue
+    if (!isAccount(program) && !isTerms(program) && !(lawsOf(program).length > 0 && maxGives !== null)) {
+      throw new NotShown(WHY_NOT['unknown-program'])
+    }
+  }
+  // Every account to which this signature speaks may act on it, whether or not the page says it is theirs.
+  // Asks whose `forSigners` explicitly excludes `who` never see `who` in `Question.signers` (`signature_scope_isolated`),
+  // except inside a waiting plan (`depth > 0`) where `who`'s recorded word speaks regardless of `forSigners`, or on `who`'s own account.
+  const accounts = deal.asks.flatMap(a => depth > 0 || isMe(a.at) || a.forSigners === null || a.forSigners.some(s => equalBytes(s, who)) ? [a.at] : [])
+  const review = reviewIntent({ deal, own }, [...me, ...accounts], { isAccount, isTerms, lawsOf })
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
-  if (review.asks.some((a, i) => a.speaksToMe && (deal.asks[i]!.input !== null && a.wish === null && a.takes === null || a.begins && a.opening === null && a.terms === null))) throw new NotShown(WHY_NOT['unknown-program'])
+  if (review.asks.some((a, i) => {
+    const active = a.speaksToMe || depth > 0 || isMe(a.at)
+    const boundedByLaw = !isAccount(a.program) && !isTerms(a.program) && a.laws.length > 0 && a.maxGives !== null
+    return active && !boundedByLaw && (deal.asks[i]!.input !== null && a.wish === null && a.takes === null || a.begins && a.opening === null && a.terms === null)
+  })) throw new NotShown(WHY_NOT['unknown-program'])
   // Somebody's key is no contract (`no_more_leaves` asks for that)
   if (review.asks.some(a => equalBytes(a.at, who))) throw unreadable()
 
@@ -114,21 +133,29 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
     for (const m of members) if (!equalBytes(m.who, who) && (threshold === null || m.weight >= threshold)) warnings.push(`${threshold === null ? 'Together with others or alone, ' : ''}${person(m.who)} can empty this account without asking you here. Is that a device or a person you trust with all of it?`)
   }
   const ruled = (r: AccountRules) => {
-    fact('Who decides about it', group(r.own))
-    if (r.waitMs > 0n) fact('Changes wait', span(r.waitMs))
-    if (r.helpers !== null) fact('Who helps to change that', group(r.helpers))
-    alone(r.own.members, r.own.threshold)
-    if (!r.own.members.some(m => equalBytes(m.who, who))) warnings.push('You aren\'t one of those who decide about it.')
+    const { own: ownGroup, waitMs, helpers, ...more } = r
+    more satisfies Record<string, never>
+    fact('Who decides about it', group(ownGroup))
+    if (waitMs > 0n) fact('Changes wait', span(waitMs))
+    if (helpers !== null) fact('Who helps to change that', group(helpers))
+    alone(ownGroup.members, ownGroup.threshold)
+    if (!ownGroup.members.some(m => equalBytes(m.who, who))) warnings.push('You aren\'t one of those who decide about it.')
   }
   const right = (t: RightTerms): string => {
-    const limits = [...t.once === null ? [] : [`${some(t.once, t.of)} at a time`], ...t.period === null ? [] : [`${some(t.period.amount, t.of)} ${every(t.period.ms)}`], ...t.total === null ? [] : [`${some(t.total, t.of)} in all`]]
-    return [`${t.holder === null ? 'anybody' : person(t.holder)} may ${t.mints ? 'make' : 'take'} ${limits.length > 0 ? `at most ${limits.join(' and ')}` : `as much ${label(t.of)} as they like`}`, ...t.to === null ? [] : [`only for ${person(t.to)}`], ...t.buys ? ['also to pay for things'] : [],
-      ...t.holds === null ? [] : [`and may reserve it for ${t.to === null ? 'somebody' : 'them'} for up to ${span(t.holds.ms)}`],
-      ...t.fromMs > 0n ? [`from ${timeText(t.fromMs)}`] : [], t.untilMs === null ? 'until you end it' : `until ${timeText(t.untilMs)}`, ...t.depth > 0 ? [`and pass it on ${t.depth} times`] : []].join(', ')
+    const { of, holder, to, mints, buys, holds, total, once, period, fromMs, untilMs, depth: passDepth, ...more } = t
+    more satisfies Record<string, never>
+    const limits = [...once === null ? [] : [`${some(once, of)} at a time`], ...period === null ? [] : [`${some(period.amount, of)} ${every(period.ms)}`], ...total === null ? [] : [`${some(total, of)} in all`]]
+    return [`${holder === null ? 'anybody' : person(holder)} may ${mints ? 'make' : 'take'} ${limits.length > 0 ? `at most ${limits.join(' and ')}` : `as much ${label(of)} as they like`}`, ...to === null ? [] : [`only for ${person(to)}`], ...buys ? ['also to pay for things'] : [],
+      ...holds === null ? [] : [`and may reserve it for ${to === null ? 'somebody' : 'them'} for up to ${span(holds.ms)}`],
+      ...fromMs > 0n ? [`from ${timeText(fromMs)}`] : [], untilMs === null ? 'until you end it' : `until ${timeText(untilMs)}`, ...passDepth > 0 ? [`and pass it on ${passDepth} times`] : []].join(', ')
   }
   const granted = (rights: AccountOpening['rights']) => { for (const r of rights) fact('New right', right(r.terms)) }
   const noted = (notes: AccountOpening['notes']) => { for (const n of notes) words.push({ who: `Kept in the account as ${textOf(n.key)}`, text: n.value === null ? '(taken away)' : textOf(n.value) }) }
-  const opened = (o: AccountOpening) => { ruled(o.rules); granted(o.rights); noted(o.notes) }
+  const opened = (o: AccountOpening) => {
+    const { rules, rights, notes, ...more } = o
+    more satisfies Record<string, never>
+    ruled(rules); granted(rights); noted(notes)
+  }
   const wished = (w: AccountWish) => {
     if ('rules' in w && w.kind !== 'propose') ruled(w.rules)
     if ('rights' in w) granted(w.rights)
@@ -150,7 +177,9 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
         let inner: Signable
         try {
           const { own: innerOwn, plan: innerPlan } = OpenBody.decode(w.plan)
-          inner = { deal: { ...DealPlan.decode(innerPlan), signers: [who], statements: [], shows: 0 }, own: Own.decode(innerOwn) }
+          const plan = DealPlan.decode(innerPlan)
+          // Inside a waiting plan, `who`'s recorded word can speak regardless of `forSigners`, so inspect every ask in full
+          inner = { deal: { ...plan, asks: plan.asks.map(a => ({ ...a, forSigners: null })), signers: [who], statements: [], shows: 0 }, own: Own.decode(innerOwn) }
         } catch { throw unreadable() }
         const shown = describeAt(inner, who, programs, look, depth + 1)
         fact('Agrees to a waiting plan', `${toHex(w.word)}, until ${timeText(w.untilMs)}`)
@@ -172,6 +201,13 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   const { lines, wants, pays, makes, destroys, asks } = review, mine = sheet(lines, me)
   for (const s of mine.gives) fact('You give', sum(s))
   for (const s of mine.receives) fact('You get', sum(s))
+  // Self-transfers net to zero in `sheet`, yet can prove bearer key-asset membership to `account.wasm`, so show them explicitly
+  for (const g of deal.gives) {
+    const s = deal.from[g.from]
+    if (s?.kind === 'account' && isMe(s.owner) && g.to.kind === 'account' && equalBytes(g.to.owner, s.owner)) {
+      fact('Shows you hold', some(g.amount, s.resourceId))
+    }
+  }
   for (const { at } of asks) {
     if (isMe(at)) continue
     const its = sheet(lines, [at])
@@ -190,17 +226,41 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   for (const s of makes) fact('Makes', sum(s))
   for (const s of destroys) fact('Destroys', sum(s))
   for (const d of deal.definitions) {
+    const { originLogId: _ol, originDomainId: _od, kind: _k, salt: _salt, issuerPrincipalId: _iss, freezer: _frz, maxSupply, mintedBy, metadataDigest: _md, displayDecimals, ...more } = d
+    more satisfies Record<string, never>
     const id = assetId(d)
-    fact('Defines', `${label(id)}, ${d.mintedBy === 'nobody' ? 'never more than is made here' : 'its issuer can make more'}${d.maxSupply === null ? '' : `, at most ${formatAmount(d.maxSupply, d.displayDecimals)}`}`)
+    fact('Defines', `${label(id)}, ${mintedBy === 'nobody' ? 'never more than is made here' : 'its issuer can make more'}${maxSupply === null ? '' : `, at most ${formatAmount(maxSupply, displayDecimals)}`}`)
   }
-  for (const f of review.freezes) fact(f.freeze ? 'Freezes' : 'Releases', `what ${person(f.owner)} ${isMe(f.owner) ? 'have' : 'has'} of ${label(f.unit ? unitAsset(f.resourceId, f.unit) : f.resourceId)}. The reason is the text with the hash ${toHex(f.reason)}`)
-  for (const { at, begins, opening, wish, takes, speaksToMe } of asks) {
-    if (!speaksToMe) { fact('Other account (not signed by you)', toHex(at)); continue }
-    if (takes?.kind === 'back') fact('Hands back to its owner', `from the account ${toHex(at)}`)
+  for (const f of review.freezes) {
+    const { owner, resourceId, unit, freeze: isFreeze, reason, ...more } = f
+    more satisfies Record<string, never>
+    fact(isFreeze ? 'Freezes' : 'Releases', `what ${person(owner)} ${isMe(owner) ? 'have' : 'has'} of ${label(unit ? unitAsset(resourceId, unit) : resourceId)}. The reason is the text with the hash ${toHex(reason)}`)
+  }
+  for (const { at, program, begins, opening, wish, takes, maxGives, speaksToMe, laws } of asks) {
+    if (!speaksToMe && depth === 0 && !isMe(at)) { fact('Other account (not signed by you)', toHex(at)); continue }
+    if (takes) {
+      if (takes.kind === 'back') {
+        const { kind: _k, taker: _t, amount: _a, ...more } = takes
+        more satisfies Record<string, never>
+        fact('Hands back to its owner', `from the account ${toHex(at)}`)
+      } else {
+        const { kind: _k, taker: _t, parts: _p, ...more } = takes
+        more satisfies Record<string, never>
+      }
+    }
     if (isMe(at)) fact(begins ? 'Begins your account' : 'In your account', toHex(at))
     else {
       fact(begins ? 'Begins the account' : 'In the account', toHex(at))
       if (opening) opened(opening)
+    }
+    for (const law of laws) {
+      fact(law.mode === 'proved' ? 'Law (proved)' : 'Law (tested)', `${law.name}: ${law.sentence}`)
+      if (law.mode === 'tested') warnings.push(`Law “${law.name}” on ${toHex(at)} is tested at each step rather than proved in advance.`)
+    }
+    if (!isAccount(program) && !isTerms(program) && maxGives !== null) {
+      if (maxGives.length === 0) fact('At most may leave', `nothing from ${toHex(at)}`)
+      else for (const cap of maxGives) fact('At most may leave', `${some(cap.max, cap.of)} from ${toHex(at)}`)
+      warnings.push(`The account ${toHex(at)} runs a law-governed program whose own state changes are not read by this window; at most the capped amounts above may leave it.`)
     }
     if (wish) wished(wish)
   }
@@ -213,11 +273,11 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   ends(person)
 
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
-  const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
+  const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.word === null && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
   // Their own account's first payment begins it, with nothing in it that its id doesn't say
-  const plain = only && lines.length === 1 && !asks.some(a => a.terms) && (asks.length === 0 ? isMe(only.from)
-    : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.at) && (!asks[0]!.begins || isMe(asks[0]!.at)) && justPays(asks[0]!.wish))
-  const yes = plain ? `Pay ${sum(only)}` : lines.length + review.freezes.length > 0 || review.book ? 'Sign this transaction' : 'Change the account'
+  const plain = only && lines.length === 1 && review.freezes.length === 0 && !review.book && deal.definitions.length === 0 && deal.wants.length === 0 && !isMe(only.to) && !asks.some(a => a.terms || !isAccount(a.program) && !isTerms(a.program)) && (asks.length === 0 ? isMe(only.from)
+    : asks.length === 1 && asks[0]!.speaksToMe && only.from !== null && equalBytes(only.from, asks[0]!.at) && (!asks[0]!.begins || isMe(asks[0]!.at)) && justPays(asks[0]!.wish))
+  const yes = plain ? `Pay ${sum(only)}` : lines.length + review.freezes.length + deal.definitions.length > 0 || review.book || asks.some(a => !isAccount(a.program) && !isTerms(a.program)) ? 'Sign this transaction' : 'Change the account'
   return { title: `${yes}?`, yes, facts, words, warnings }
 }
 function textOf(bytes: Uint8Array): string {
@@ -241,6 +301,7 @@ export const transactionKind = (programs: Readable): ApprovalKind => ({
       what = { deal: Deal.decode(Uint8Array.from(dealBytes)), own: Own.decode(Uint8Array.from(ownBytes)) }
       assets = new Map((structuredClone(given) as AssetNamed[]).map(a => {
         if (a.name !== undefined && typeof a.name !== 'string') throw unreadable()
+        if (!Number.isSafeInteger(a.definition.displayDecimals) || a.definition.displayDecimals < 0 || a.definition.displayDecimals > 18) throw unreadable()
         return [idOf(a), a]
       }))
     } catch { throw unreadable() }
@@ -251,9 +312,11 @@ export const transactionKind = (programs: Readable): ApprovalKind => ({
         return a
       },
     })
-    // Their own key and account are "you", whatever a page calls them
+    // Their own key and account are "you", whatever a page calls them; only valid 32-byte hex IDs may be named
     const inIt = shown.facts.map(([, value]) => value).join(' '), own = new Set([who, ...programs.accounts.map(p => personOf(p, who).at)].map(toHex))
-    const called = Object.entries(names).filter(([id, name]) => typeof name === 'string' && !assets.has(id) && !own.has(id) && inIt.includes(id)).map(([id, name]) => ({ who: `The page calls ${id}`, text: name }))
+    const called = Object.entries(names)
+      .filter(([id, name]) => /^[0-9a-f]{64}$/u.test(id) && typeof name === 'string' && !assets.has(id) && !own.has(id) && inIt.includes(id))
+      .map(([id, name]) => ({ who: `The page calls ${id}`, text: name.slice(0, MAX_NAME) }))
     return {
       shown: { writes: [{ ...shown, words: [...shown.words ?? [], ...called] }], yes: shown.yes },
       async yes(secret) {

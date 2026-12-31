@@ -1,6 +1,6 @@
 /**
  * Assemble the demo into a directory Tendriller can use as a page's sources:
- * `pnpm --filter page-demo build <directory>`, default `examples/page-demo/dist`.
+ * `pnpm --filter @chronolog-ledger/page-demo build <directory>`, default `examples/page-demo/dist`.
  */
 import { stripTypeScriptTypes } from 'node:module'
 import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'

@@ -83,13 +83,17 @@ pub extern "C" fn open() -> i32 {
 }
 #[no_mangle]
 pub extern "C" fn close(ledger: u32) {
-    HELD.with_borrow_mut(|h| h.ledgers[ledger as usize] = None);
+    HELD.with_borrow_mut(|h| {
+        if let Some(slot) = h.ledgers.get_mut(ledger as usize) {
+            *slot = None;
+        }
+    });
 }
 #[no_mangle]
 pub extern "C" fn step(ledger: u32) -> u64 {
     HELD.with_borrow_mut(|h| {
         let input = std::mem::take(&mut h.input);
-        let row = h.ledgers[ledger as usize].as_mut().and_then(|s| s.step(&input, &SUITE));
+        let row = h.ledgers.get_mut(ledger as usize).and_then(|s| s.as_mut()).and_then(|s| s.step(&input, &SUITE));
         h.give(row.map(String::into_bytes))
     })
 }
@@ -97,7 +101,7 @@ pub extern "C" fn step(ledger: u32) -> u64 {
 pub extern "C" fn row(ledger: u32) -> u64 {
     HELD.with_borrow_mut(|h| {
         let input = std::mem::take(&mut h.input);
-        let row = h.ledgers[ledger as usize].as_ref().and_then(|s| s.row(&input));
+        let row = h.ledgers.get(ledger as usize).and_then(|s| s.as_ref()).and_then(|s| s.row(&input));
         h.give(row)
     })
 }

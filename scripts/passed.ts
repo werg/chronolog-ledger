@@ -95,7 +95,7 @@ const withoutComments = (code: string): string => code.replace(/("(?:[^"\\\n]|\\
  * tell nothing, unless it is `known` to read no other source. What no suite reads is left out: papers, models, and proofs about TypeScript.
  */
 export async function restsOf(root: string, suite: string, files: readonly string[], known: ReadonlySet<string> = new Set()): Promise<{ readonly on: readonly string[]; readonly whole: boolean }> {
-  const read = files.filter(f => !/^formal\/(tla|dafny)\//.test(f) && !(f.startsWith('docs/') && f.endsWith('.md')))
+  const read = files.filter(f => !/^formal\/tla\/.*\.(tla|cfg)$/.test(f) && !/^formal\/dafny\//.test(f) && !(f.startsWith('docs/') && f.endsWith('.md')))
   const made = await build({
     absWorkingDir: root, entryPoints: [suite], bundle: true, write: false, metafile: true, packages: 'external', platform: 'node', format: 'esm', tsconfig: join(root, 'tsconfig.json'),
     outdir: join(root, 'nowhere'), logLevel: 'silent',

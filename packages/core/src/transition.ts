@@ -329,6 +329,7 @@ export const suppliedAsset = (s: SupplyOf): Bytes32 => (s.unit ? unitAsset(s.res
 
 const PERIOD_MINUTES = 32 * 24 * 60
 export function onceUntil(value: Bytes32): number | null {
+  fixedBytes(value)
   const n = new DataView(value.buffer, value.byteOffset).getUint32(0)
   return n === 0xffffffff ? null : n
 }

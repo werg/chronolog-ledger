@@ -16,6 +16,8 @@ mod raw {
         pub fn drop(topic: u32, path: *const u8, size: usize);
         pub fn offer(topic: u32, path: *const u8, size: usize, value: *const u8, value_size: usize);
         pub fn verdict(module: *const u8, message: *const u8, size: usize) -> i32;
+        pub fn law_shown(program: *const u8, law: *const u8) -> u32;
+        pub fn zk_verify(cert_hash: *const u8, place: *const u8, program: *const u8, flags: u32) -> i32;
     }
 }
 
@@ -120,4 +122,12 @@ pub fn differ_keys(most: u32, after: &[u8]) -> Vec<Vec<u8>> {
 
 pub fn ask_verdict(module: &Id, message: &[u8]) -> Option<Vec<u8>> {
     read_answer(unsafe { raw::verdict(module.as_ptr(), message.as_ptr(), message.len()) })
+}
+
+pub fn law_shown(program: &Id, law: &Id) -> bool {
+    unsafe { raw::law_shown(program.as_ptr(), law.as_ptr()) != 0 }
+}
+
+pub fn zk_verify_raw(cert_hash: &Id, place: &Id, program: &Id, flags: u32) -> Option<Vec<u8>> {
+    read_answer(unsafe { raw::zk_verify(cert_hash.as_ptr(), place.as_ptr(), program.as_ptr(), flags) })
 }

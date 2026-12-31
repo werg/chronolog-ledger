@@ -64,3 +64,23 @@ it('has room for any amount, and refuses terms that make no sense', () => {
   expect(l.balance(bob, usd)).toBe(most * 7_999n / 10_003n)
   for (const bad of [{ cliffMs: 1_999n }, { cliffMs: 12_004n }]) expect(l.outcome(vest(vesting.id, A, { ...terms, ...bad }))).toBe('no:2')
 })
+it('caps cancel return to total - paid under slow clock skew, protecting extra gifts and avoiding underflow', () => {
+  const { l, usd, terms, locked } = start()
+  // Beneficiary receives an extra gift directly to the vesting account, then claims at t=7_000 (500 vested)
+  l.apply(pay({ from: A, to: locked.at, resourceId: usd.resourceId, amount: 300n }))
+  l.now = 7_000n
+  l.apply(claimVested(locked, terms, B))
+  expect(l.balance(bob, usd)).toBe(500n)
+  // Clock skews backwards to t=3_000 (before cliff: naive unvested would be 1_000 > total - paid = 500)
+  l.now = 3_000n
+  // Cancel must only return total - paid = 500 (never stealing the 300 gift or driving total < paid)
+  const back = cancelVesting(locked, terms, { signers: [A] })
+  const aliceBefore = l.balance(alice, usd)
+  l.apply(back)
+  expect(l.balance(alice, usd) - aliceBefore).toBe(500n)
+  expect(l.balance(locked.at, usd)).toBe(300n)
+  expect(Vesting.decode(l.state.said(locked.at, VESTING_KEY)!)).toMatchObject({ paid: 500n, terms: { total: 500n, canceller: null } })
+  // Beneficiary can still claim the 300 extra gift cleanly without underflow
+  l.apply(claimVested(locked, terms, B, 300n))
+  expect([l.balance(bob, usd), l.balance(locked.at, usd)]).toEqual([800n, 0n])
+})

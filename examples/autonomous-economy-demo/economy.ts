@@ -63,7 +63,7 @@ import {
 /**
  * Five contracts of this repository in one story, run by the ledger's rules on a `TestLedger`:
  * - `account.wasm`: a person's account that two devices decide about together
- * - `agent.wasm`: an agent's purse with a reserve, a list of compute providers and a stop for its owner
+ * - `agent.wasm`: an agent's treasury with a reserve, a list of compute providers and a stop for its owner
  * - `compute.wasm`: a market for compute with bonds, disputes, audits and suspension
  * - `benchmark.wasm`: a benchmark on private tasks, whose prize is paid against the key
  * - `solver_auction.wasm`: an auction with sealed bids and one price for all
@@ -133,9 +133,8 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     'civ-curator',
     'civ-auction-seller',
     'civ-rival-bidder',
-    'civ-web-notary',
   ].map(testSigner) as [
-    Person, Person, Person, Person, Person, Person, Person, Person, Person, Person, Person,
+    Person, Person, Person, Person, Person, Person, Person, Person, Person, Person,
   ]
 
   const D1 = devicePhone.principalId

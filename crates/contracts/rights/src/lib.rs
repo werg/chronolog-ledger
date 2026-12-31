@@ -36,3 +36,20 @@ pub fn unvested(total: u128, start: u64, cliff: u64, end: u64, now: u64) -> u128
     let (gone, span) = ((now - start) as u128, (end - start) as u128);
     total - (total / span * gone + total % span * gone / span)
 }
+
+/// How much of `total` may return to the canceller when `paid` has already been paid out:
+/// never more than what has not been paid, even if a later clock is slower than an earlier claim.
+pub fn cancel_rest(total: u128, paid: u128, rest: u128) -> u128 {
+    let unpaid = if paid <= total { total - paid } else { 0 };
+    if rest < unpaid { rest } else { unpaid }
+}
+
+/// Whether a right allows a give: without `buys`, nothing it gives may count as a price (`owed`, reserved aside, or burned).
+pub fn may_give(buys: bool, owed: bool, aside: bool, burns: bool) -> bool {
+    buys || owed || aside || burns
+}
+
+/// A child right may never widen `buys` or keep the same depth as its parent.
+pub fn pass_allowed(parent_buys: bool, child_buys: bool, parent_depth: u32, child_depth: u32) -> bool {
+    (!child_buys || parent_buys) && child_depth < parent_depth
+}

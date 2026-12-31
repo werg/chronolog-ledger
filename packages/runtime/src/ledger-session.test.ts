@@ -179,6 +179,8 @@ describe('the ledger on a page log', () => {
       expect((await l.assets()).sort((x, y) => Number(x.supply.circulating - y.supply.circulating))).toMatchObject([{ definition: points.definition, supply: { circulating: 7n } }, { definition: p.usd.definition, supply: { circulating: 200n } }])
       expect((await l.lots()).map(x => [x.aside.terms.of, x.has])).toEqual([[points.resourceId, 5n]])
     }
+    const termsTopic = `${LEDGER_DOMAIN}/book/state/${toHex(purse.at)}`
+    expect((await a.session.held(termsTopic, a.session.nowMs()))?.program).toBe(toHex(under.id))
     const [lot] = await b.lots(bob.principalId)
     expect((await run(terms.takeAside(lot!.aside, 5n, { taker: bob.principalId, by: terms.speaking(bob.principalId) }), b)).outcome).toBe('accepted')
     expect((await b.balances(bob.principalId)).get(toHex(points.resourceId))).toBe(5n)
@@ -186,6 +188,11 @@ describe('the ledger on a page log', () => {
     expect((await a.balances(bob.principalId)).size).toBe(0)
     await sync()
     expect((await a.balances(bob.principalId)).get(toHex(points.resourceId))).toBe(5n)
+    // C11: once a terms account is fully spent, its child topic row is completely reclaimed (`over: true`)
+    for (const l of [a, b]) {
+      expect(await l.session.held(termsTopic, l.session.nowMs())).toBeNull()
+      expect(await l.lots()).toEqual([])
+    }
   })
 
   it('pays one invoice once, whichever device pays it', async () => {

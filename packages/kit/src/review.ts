@@ -2,6 +2,7 @@ import { equalBytes, fromHex, suppliedAsset, toHex, type Freeze, type Give, type
 import { AccountOpening, AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
 import type { Signable } from './intent.js'
+import type { LawDescription } from './laws.js'
 import { assetsOf, net, type Move } from './sums.js'
 import { Terms, TermsAsk } from './terms.js'
 
@@ -24,6 +25,8 @@ export type Concern =
   | { readonly kind: 'for-anybody'; readonly ask: number }
   /** Somebody gets to take from an account of this person without a limit on how much. */
   | { readonly kind: 'unlimited-right'; readonly ask: number; readonly right: string }
+  /** An ask to a `terms` account leaves ambiguous which asset or recipient it may pay. */
+  | { readonly kind: 'ambiguous-terms'; readonly ask: number }
 /** Where something comes from: somebody's account, or nowhere, since it is made here. */
 export type Origin = { readonly kind: 'account'; readonly owner: Uint8Array } | { readonly kind: 'made' }
 /** So much of it goes from there to there. */
@@ -54,6 +57,8 @@ export interface AskedPart {
   readonly forSigners: readonly Uint8Array[] | null
   /** Whether any of `who`'s signatures speak to this ask. */
   readonly speaksToMe: boolean
+  /** Verified laws known for this ask's program (`Known.lawsOf`, Spec 17 §4 & Spec 28 §13.9). */
+  readonly laws: readonly LawDescription[]
 }
 export interface IntentReview {
   /** All that moves, as far as the deal and the words of accounts say. */
@@ -89,6 +94,8 @@ export interface Known {
   isAccount(program: Uint8Array): boolean
   /** Whether it is that of accounts for something set aside (`terms.ts`), whose first words say how it may leave. */
   isTerms(program: Uint8Array): boolean
+  /** Optional lookup of verified laws pinned for a program (Spec 17 §4, Spec 28 §13.9). */
+  lawsOf?(program: Uint8Array): readonly LawDescription[]
 }
 
 const same = (a: Uint8Array | null, b: Uint8Array | null) => a === b || !!a && !!b && equalBytes(a, b)
@@ -118,7 +125,9 @@ export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly
     const account = find.isAccount(a.program)
     const opening = reads(account, AccountOpening, a.first?.input), wish = reads(account, AccountWish, a.input)
     const aside = find.isTerms(a.program), terms = reads(aside, Terms, a.first?.input), takes = reads(aside, TermsAsk, a.input)
-    if ((a.first && !opening && !terms || a.input !== null && !wish && !takes) && me(a.at) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
+    const laws = find.lawsOf ? find.lawsOf(a.program) : []
+    const boundedByLaw = !account && !aside && laws.length > 0 && a.maxGives !== null
+    if (!boundedByLaw && (a.first && !opening && !terms || a.input !== null && !wish && !takes) && me(a.at) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
     const given = wish && 'rights' in wish ? wish.rights : wish?.kind === 'pass' ? [wish.right] : []
     const rights = !me(a.at) || !speaksToMe ? [] : [...opening?.rights ?? [], ...given]
     for (const { id, terms: t } of rights) {
@@ -126,8 +135,24 @@ export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly
       // Whatever it reserves into has what was reserved
       if (t.holds && !find.isTerms(t.holds.program)) concerns.push({ kind: 'unknown-program', ask: i })
     }
-    if (terms && me(terms.owner) && !terms.takers && !terms.to && !terms.price) concerns.push({ kind: 'for-anybody', ask: i })
-    return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, terms, takes, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe }
+    if (terms && me(terms.owner)) {
+      const open = !terms.takers && !terms.to && !terms.price
+      let openAs = false
+      for (let f = terms.price?.as ?? null; f !== null; f = f.price?.as ?? null) {
+        if (!f.payer && !f.takers && !f.to && !f.price) { openAs = true; break }
+      }
+      if (open || openAs) concerns.push({ kind: 'for-anybody', ask: i })
+    }
+    if (takes) {
+      const to = a.pays
+      const fromIts = deal.from.filter(s => s.kind === 'account' && equalBytes(s.owner, a.at))
+      const oneAsset = to.length > 0 && to.every(p => equalBytes(p.of, to[0]!.of)) && fromIts.every(s => equalBytes(s.resourceId, to[0]!.of))
+      const toOk = takes.kind === 'back'
+        ? to.every(p => equalBytes(p.to, to[0]!.to))
+        : takes.parts.every(part => to.some(p => equalBytes(p.to, part.to)))
+      if (!oneAsset || !toOk) concerns.push({ kind: 'ambiguous-terms', ask: i })
+    }
+    return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, terms, takes, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe, laws }
   })
   const lineOf = (g: Give): Line[] => {
     const source = sources[g.from]

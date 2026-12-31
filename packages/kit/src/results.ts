@@ -1,4 +1,4 @@
-import { concatBytes, onceId, sha256 } from '@chronolog-ledger/core'
+import { concatBytes, fixedBytes, onceId, sha256 } from '@chronolog-ledger/core'
 import { decide, noteKey, type Speaking } from './account.js'
 import type { IntentPlan, Contract } from './intent.js'
 
@@ -7,7 +7,7 @@ import type { IntentPlan, Contract } from './intent.js'
  * account, which says how many of them it takes and keeps the result as a note. Any contract that trusts them reads it there. `run` is the id of the derivation in
  * Chronolog, which names the program with all it was given and its limits, so there is one right answer.
  */
-const noteOf = (run: Uint8Array): string => 'result/' + btoa(String.fromCharCode(...run)) // In hex it would be longer than a key may be
+const noteOf = (run: Uint8Array): string => 'result/' + btoa(String.fromCharCode(...fixedBytes(run, 32))) // In hex it would be longer than a key may be
 /**
  * The checkers record a result. Everybody who found the same makes this very plan, so each can agree to it alone (`approve`), and the last one enters it. Whoever
  * found another one agrees to nothing here.

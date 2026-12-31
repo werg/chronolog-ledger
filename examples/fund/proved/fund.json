@@ -1,8 +1,8 @@
 {
- "shell": "2af5e6c313077f3494f2ef2085312263b0a353655032e4e2095f39bc8e444131",
+ "shell": "60aea624817ab564050b674fd227af09dc92ad2ea6f5c619e81b47f58c61c05f",
  "law": {
   "exit": null,
-  "shell": "57dbf09195210ac6b018d29fd235a4fdb7c3b0bbe682dd84f12ebcd23a08bf79",
+  "shell": "88f4c3c1d75d6587c70113ba925a6745391d2910fa6ec8a2b91f5b8d7f9585a0",
   "checker": "afefde3132501e5402e39488b6a498d14dc50d3d8d5a89687cd9e495097a8a17",
   "statement": "\"Kept.program\" : \"Wasm.Promise.FileKeeps\" \"Rattle-strategy-specs.Promise.Passes\" ({file})",
   "maxFuel": "1000000000000",
@@ -13,18 +13,18 @@
    "verdict": "passed",
    "status": 0,
    "reason": "",
-   "module": "c3e598473ac0889aed014dcec23b57b14be1b4f12c4303632df56b72cf3ae258",
+   "module": "52c577ecffc72987ececdc7926d7b89a6559f09618b6fe923b77de8d890e4045",
    "proof": "409ba378f2d400baa0dc3d99dd967d17fc70c5b7adbff0fe930b71f2e0efe5ed",
-   "marks": "ec61c7fc91ec818f268d5daf0e5524ddcabf69e396d420c6326dfafbf3b9ee79",
+   "marks": "85819163b84f46d1c823dd4c0116b18b57d1686bae01ed087a19c5465ce199dd",
    "fuel": "36504149565"
   },
   "strategy": {
    "verdict": "passed",
    "status": 0,
    "reason": "",
-   "module": "fe60b3581113f34abfd7e31aa40d84ef3594773907f72d6fe37974dad6337a9d",
+   "module": "4f4fc110dcb89365451d3f480993e1277d7d1d7123a6ba9165d44b22c24f3861",
    "proof": "fc789fb964de7d0c3ed4d80a4daaa9408323b558d6f2a44445c5636539fd569b",
-   "marks": "41987cfa3ab784df93271f1df6d13686d8dc77828def2f3ac737eab13a7e2887",
+   "marks": "4ab73f15447115fe02b29734536036f5e195774eeefb6a67b715bf5ee180d1d7",
    "fuel": "18320335659"
   }
  }

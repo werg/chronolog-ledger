@@ -1,6 +1,6 @@
 # Accounts and contracts are topics
 
-Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset and supply, each with a state tree of its own, and with a program of its own for the money book and each contract, `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)), and freezes ([Spec 13 §6](13-people.md)). What becomes final by account (§6) is Chronolog's `lasts`, which `LedgerSession.lasts` passes on. Devices are members of an `account` ([Spec 13 §1](13-people.md)), and work costs nothing ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)).
+Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, asset and supply, each with a state tree of its own, and with a program of its own for the money book and each contract, `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)), and freezes ([Spec 13 §6](13-people.md)). What becomes final by account (§6) is Chronolog's `lasts`, which `LedgerSession.lasts` passes on. Devices are members of an `account` ([Spec 13 §1](13-people.md)), and work costs nothing ([Spec 20 §2.5](20-FOUNDATION-COMPLETENESS.md)).
 
 > Which mechanisms went, and why these stayed: [15-ONE-WAY-FOR-EACH-THING.md](15-ONE-WAY-FOR-EACH-THING.md). The signed form of an entry is Chronolog's (its `ENTRY_FORMAT.md`).
 
@@ -49,7 +49,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 **Where members settle each topic by itself, two of these are told apart further** (`Uses::told`, `toldUses` in Lean), so that nobody waits for what makes no difference to them:
 
-- **spend** is a write that more money coming in cannot make fail. It is so for whoever only pays from their own account, for a row and for a supply. It is not so for a contract, which may answer anything once it has more, nor for an account whose state the entry looks at.
+- **spend** is a write that more money coming in cannot make fail. It is so for whoever only pays from their own account and for a supply. It is not so for a contract, which may answer anything once it has more, nor for an account whose state the entry looks at.
 - **fixed** is a read of what never changes once it is there: an asset's definition.
 - **Turns:** an entry is settled first in the accounts of its signers, then in the contracts it asks, one after the other by their ids, and then in all else together (Spec 10 §3, item 5).
 
@@ -58,16 +58,16 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 **The topics follow from the signed entry alone**, with what is done to each. No state is needed for that, so every device has the same list, also one that is behind.
 
 - **Each program has a second function for it** (`bound`): the bytes of what it is asked in, its topics and what it asks below out. It sees no state, has a small limit of its own, and goes by the program and the ledger's rules in force at the entry's place. An entry signed for others is refused free of charge and never run under the old ones. So is one where the function fails, on every device alike.
-- For a general transaction it gives what follows from the bytes: signers, asks and what they read, rows, payees. For a payment that is payer and payee.
+- For a general transaction it gives what follows from the bytes: signers, asks and what they read, payees, supplies and definitions. For a payment that is payer and payee.
 - So there is no second list that a carrier could get wrong. A host that only passes entries on and does not have the program can be told the topics, but nobody relies on that.
 
-- What only follows from the *content* of something, such as which row holds an offer or what a contract has to look at, the author's device looks up and names. The payer signs that, so no carrier can change it.
+- What only follows from the *content* of something, such as which account holds an offer or what a contract has to look at, the author's device looks up and names. The payer signs that, so no carrier can change it.
 - **Using a topic that is not named refuses the transaction** (`topic:not_named`), with nothing changed, on every device alike. It is a refusal like any other, also towards a vault (Spec 07 §7.1): otherwise somebody could request a transaction that leaves out a topic, and no honest post could answer it. A client checks its own list before it signs. It is not a fault of the device: then one odd entry would stop everybody for good.
 - *A topic whose content a device does not have is asked for.* That is never a refusal.
 - *No rule goes through all topics or all rows of a table*, or asks for the next free number.
 - A refused transaction has its list too. Money that comes late can make it possible, so it has to run again like any other.
 
-**What only this entry can create is an add too:** a new row. So two people who send somebody something do not conflict with each other. A new row's id follows from the transaction, so the entry cannot name it by that: it isn't named at all. A contract's id is known before it begins ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)), so an entry names it like any account, and where an ask begins it, its `state/<id>` is written.
+**A contract's id is known before it begins** ([03 §1.2](03-RESOURCES-AND-AUTHORITY.md)), so an entry names it like any account: paying into it is an add on `account/<id>`, and where an ask begins it, its `state/<id>` is written.
 
 **Something that arrives does conflict with the payments of whoever gets it**, since those write the same topic. If it comes late, their later payments run again. That does no harm:
 
@@ -90,7 +90,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - **An add never fails.** What circulates of an asset stays below 2^128, so no balance grows too large. That is to be proved for every way in which money comes in, the genesis included. In the module, a balance that is too large is a fault and not a refusal.
 - **An add needs no right in the payee's topic.** Chronolog checks once whether the author may write under names like `account/*` at all. Everything else the accounting decides.
 - A freeze concerns only whoever something is taken from, and only where the asset's id says that somebody can freeze it. Then the topic that says it is read. Somebody who is frozen can still be paid (Spec 13 §6).
-- **A contract sees the balance** only of those that money leaves. If it saw every balance touched, each deposit would be a read.
+- **A contract is told no balances.** If it saw balances, deposits would become reads and more money could break a deal. Instead it tracks what it has counted in its own state, and uses `wants` and `keeps` ([04 §3](04-PROGRAMS.md)).
 - **Of its own money it sees what it has counted, and not what has merely arrived.** An act takes in a named amount, and is refused if less has arrived ([17-LAWS.md](17-LAWS.md) §4). Otherwise the price of a share would depend on payments that have no place in the contract's history, and nothing would be final there before the whole ledger is closed. Paying out takes from what is counted.
 
 **What has been carried out** (`once`)

@@ -3,7 +3,7 @@
 use contract::account::{From, Group, Holds, Note, OpenBody, OpenWord, Opening, Pending, Right, Rules, Taken, Terms, Wish};
 use contract::terms::{Kind, Terms as Reserved};
 use contract::{decode, record, statement_type, yes, Agrees, Amount, Give, Id, Mine, Needs, No, Question, Source, State, To, Word, MALFORMED};
-use rights::{decided, take, Limit, Used};
+use rights::{decided, may_give, pass_allowed, take, Limit, Used};
 use std::cell::RefCell;
 
 const NOT_DECIDED: No = No(3);
@@ -49,7 +49,7 @@ impl<'a> Voices<'a> {
         self.mine.signers.contains(who)
             || q.statements.iter().any(|s| s.core.type_id == self.approval && s.core.signers.contains(who) && approves(&s.core.payload))
             || self.word.iter().any(|(_, w)| w.said.contains(who))
-            || q.gives.iter().any(|g| matches!(q.from.get(g.from as usize), Some(Source::Account { resource_id, .. }) if resource_id == who))
+            || q.gives.iter().any(|g| matches!(q.from.get(g.from as usize), Some(Source::Account { owner, resource_id }) if resource_id == who && self.mine.signers.contains(owner)))
     }
     fn asked(&self, who: &Id) -> bool {
         self.q.asked_before(&self.mine.me, who)
@@ -65,6 +65,14 @@ impl<'a> Voices<'a> {
             self.rely(who);
             true
         }
+    }
+    fn group_direct(&self, g: &Group) -> bool {
+        let weights: Vec<u64> = g.members.iter().map(|m| m.weight).collect();
+        let direct: Vec<bool> = g.members.iter().map(|m| self.direct(&m.who)).collect();
+        decided(&weights, &direct, g.threshold)
+    }
+    fn helpers_direct(&self, r: &Rules) -> bool {
+        r.helpers.as_ref().is_some_and(|g| self.group_direct(g))
     }
     fn group(&self, g: &Group) -> bool {
         let weights: Vec<u64> = g.members.iter().map(|m| m.weight).collect();
@@ -192,7 +200,7 @@ impl Account<'_> {
                 // Just the one give goes there: a second one of the same sum would lie there for good
                 let aside = t.holds.as_ref().is_some_and(|h| self.reserves(h, t.to, of, g)) && gives.iter().filter(|x| x.to == g.to).count() == 1;
                 // Without `buys`, what is taken pays for nothing. What is reserved is taken in for the payee, and buys nothing by that
-                let counts = t.buys || g.owed || aside || matches!(g.to, To::Supply { .. });
+                let counts = may_give(t.buys, g.owed, aside, matches!(g.to, To::Supply { .. }));
                 is_it && counts && (aside || t.to.is_none_or(|to| g.to == To::Account { owner: to }))
             };
             if t.of != *of || !gives.iter().all(fits) {
@@ -235,8 +243,11 @@ pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result
             let line = a.line(&from)?;
             let (_, id, parent) = &line[0];
             a.need(parent.terms.holder.is_some_and(|who| a.said.by(&who)))?;
+            if line.iter().any(|(_, _, r)| r.terms.until_ms.is_some_and(|end| end <= a.q.at_ms)) {
+                return Err(NOT_YET);
+            }
             let (t, p) = (&right.terms, &parent.terms);
-            if t.of != p.of || t.mints != p.mints || t.buys && !p.buys || t.depth >= p.depth || line.len() >= MAX_LINE {
+            if t.of != p.of || t.mints != p.mints || !pass_allowed(p.buys, t.buys, p.depth, t.depth) || line.len() >= MAX_LINE {
                 return Err(NO_RIGHT);
             }
             let from = Some(From { id: *id, tx: parent.tx });
@@ -264,18 +275,43 @@ fn everybody(r: &Rules) -> Vec<Id> {
     all
 }
 
+/// Check whether `own` members decided for the account; if so, emit `Agrees::Deal` and consume any open word.
+fn own_decides(a: &mut Account, rules: &Rules) -> bool {
+    if !a.said.group(&rules.own) {
+        return false;
+    }
+    a.out.agrees = Agrees::Deal {};
+    if let Some((key, _)) = &a.said.word {
+        a.state.drop(key);
+    }
+    true
+}
+
+/// Check whether `own` or `helpers` decided, preferring direct signers so an earlier-asked contract member
+/// returning `Agrees::No` cannot poison a directly-signed helper (or owner) call.
+fn own_or_helpers(a: &mut Account, rules: &Rules) -> Result<(), No> {
+    if a.said.group_direct(&rules.own) {
+        a.out.agrees = Agrees::Deal {};
+        return Ok(());
+    }
+    if a.said.helpers_direct(rules) {
+        return Ok(());
+    }
+    if own_decides(a, rules) {
+        return Ok(());
+    }
+    a.need(a.said.helpers(rules))
+}
+
 fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
     let rules = a.state.get::<Rules>(b"rules")?.ok_or(MALFORMED)?;
-    let own = a.said.group(&rules.own);
     // Only the account's own members decide for it in the rest of the deal; recovery helpers can only propose/stop changes (and co-sign immediate changes).
-    a.out.agrees = if own { Agrees::Deal {} } else { Agrees::No {} };
-    if own {
-        if let Some((key, _)) = &a.said.word {
-            a.state.drop(key);
-        }
-    }
+    // Evaluate `own` lazily per wish so wishes that don't require `own` (Finish, Say, Unsay, helper Propose/Stop) are never poisoned by an earlier-asked contract member.
     match wish {
         Wish::Say { plan: body, word, until_ms } => {
+            if a.said.group_direct(&rules.own) {
+                a.out.agrees = Agrees::Deal {};
+            }
             let key = word_key(&word);
             let there = a.state.get::<OpenWord>(&key)?;
             if until_ms <= a.q.at_ms || body.len() > MAX_PLAN || decode::<OpenBody>(&body).is_err() {
@@ -299,6 +335,9 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             a.state.set(&key, &w)
         }
         Wish::Unsay { word } => {
+            if a.said.group_direct(&rules.own) {
+                a.out.agrees = Agrees::Deal {};
+            }
             let key = word_key(&word);
             let mut w = a.state.get::<OpenWord>(&key)?.ok_or(MALFORMED)?;
             let all = everybody(&rules);
@@ -325,7 +364,8 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             Ok(())
         }
         Wish::Act { ends, gives, notes, wants, rights, .. } => {
-            a.need(own)?;
+            let ok = own_decides(a, &rules);
+            a.need(ok)?;
             for id in ends {
                 a.end(&id)?;
             }
@@ -337,13 +377,15 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             a.keep(notes)
         }
         Wish::Join { members } => {
-            a.need(own)?;
+            let ok = own_decides(a, &rules);
+            a.need(ok)?;
             let mut rules = rules;
             rules.own.members.extend(members);
             a.state.set(b"rules", &checked(rules)?)
         }
         Wish::Change { ends, rules: next } => {
-            a.need(own && (rules.wait_ms == 0 || a.said.helpers(&rules)))?;
+            let ok = own_decides(a, &rules) && (rules.wait_ms == 0 || a.said.helpers(&rules));
+            a.need(ok)?;
             for id in ends {
                 a.end(&id)?;
             }
@@ -352,16 +394,19 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             Ok(())
         }
         Wish::Propose { rules: next } => {
-            a.need(own || a.said.helpers(&rules))?;
+            own_or_helpers(a, &rules)?;
             let ready_at_ms = a.q.at_ms.checked_add(rules.wait_ms).ok_or(MALFORMED)?;
             a.state.set(b"change", &Pending { rules: checked(next)?, ready_at_ms })
         }
         Wish::Stop {} => {
-            a.need(own || a.said.helpers(&rules))?;
+            own_or_helpers(a, &rules)?;
             a.state.drop(b"change");
             Ok(())
         }
         Wish::Finish {} => {
+            if a.said.group_direct(&rules.own) {
+                a.out.agrees = Agrees::Deal {};
+            }
             let pending = a.state.get::<Pending>(b"change")?;
             let next = pending.filter(|p| p.ready_at_ms <= a.q.at_ms).ok_or(NOT_YET)?;
             a.state.set(b"rules", &next.rules)?;

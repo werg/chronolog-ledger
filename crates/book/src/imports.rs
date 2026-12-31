@@ -19,6 +19,8 @@ choice! {
         Source = "source" { name: Rc<str> = "name" },
         /// A log that introduced itself without a source record.
         Log = "log" { log_id: Id = "logId", domain_id: DomainId = "domainId" },
+        /// Another domain of this very log (`['self', domainId]`).
+        SelfDomain = "self" { domain_id: DomainId = "domainId" },
         /// Nobody's word: the contract compares `root` itself (such as a closed vault).
         None = "none" {},
     }
@@ -53,13 +55,71 @@ record! {
     }
 }
 record! {
-    /// One checked shown part on a fact.
-    ShownPart {
-        of: ShownFrom = "of",
-        root: Id = "root",
-        rows: Vec<ShownEntryRow> = "rows",
-        /// Up to when the other state has everything; None where `of` is `None`.
-        through_ms: Option<u64> = "throughMs",
+    /// Checked metadata of a verified zero-knowledge STARK proof attached to a shown part (`proof: ['zk', ...]`).
+    ShownZk {
+        to: u64 = "to",
+        mark: Id = "mark",
+        depth: u64 = "depth",
+        least: Amount = "least",
+        scope: Id = "scope",
+        shape: Rc<str> = "shape",
+        taken: Option<Vec<PathStep>> = "taken",
+        msg_kind: u64 = "msgKind",
+        purpose: Rc<[u8]> = "purpose",
+        list_root: Id = "listRoot",
+        verifier: Rc<str> = "verifier",
+        anchor_path: Vec<PathStep> = "anchorPath",
+        cohorts_mask: u64 = "cohortsMask",
+        valid_at_minute: u64 = "validAtMinute",
+    }
+}
+
+/// One checked shown part on a fact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownPart {
+    pub of: ShownFrom,
+    pub root: Id,
+    pub rows: Vec<ShownEntryRow>,
+    /// Up to when the other state has everything; None where `of` is `None`.
+    pub through_ms: Option<u64>,
+    /// Present when this shown part carried a verified zero-knowledge STARK proof (`proof: ['zk', ...]`).
+    pub zk: Option<ShownZk>,
+}
+impl Cbor for ShownPart {
+    fn write(&self, out: &mut Vec<u8>) {
+        // Canonical map key order by (len, lex): "of" (2), ["zk" (2)], "root" (4), "rows" (4), "throughMs" (9)
+        head(out, 5, if self.zk.is_some() { 5 } else { 4 });
+        write_text(out, "of");
+        self.of.write(out);
+        if let Some(zk) = &self.zk {
+            write_text(out, "zk");
+            zk.write(out);
+        }
+        write_text(out, "root");
+        self.root.write(out);
+        write_text(out, "rows");
+        self.rows.write(out);
+        write_text(out, "throughMs");
+        self.through_ms.write(out);
+    }
+    fn read(r: &mut Reader<'_>) -> Read<Self> {
+        let n = r.map()?;
+        ensure(n == 4 || n == 5)?;
+        ensure(r.text()? == "of")?;
+        let of = ShownFrom::read(r)?;
+        let zk = if n == 5 {
+            ensure(r.text()? == "zk")?;
+            Some(ShownZk::read(r)?)
+        } else {
+            None
+        };
+        ensure(r.text()? == "root")?;
+        let root = Id::read(r)?;
+        ensure(r.text()? == "rows")?;
+        let rows = Vec::<ShownEntryRow>::read(r)?;
+        ensure(r.text()? == "throughMs")?;
+        let through_ms = Option::<u64>::read(r)?;
+        Ok(Self { of, root, rows, through_ms, zk })
     }
 }
 
@@ -126,13 +186,47 @@ fn write_path(path: &[PathStep], out: &mut Vec<u8>) {
 pub fn read_shown_parts(f: &mut Fields<'_>) -> Read<Vec<ShownPart>> {
     f.maps("shown", read_part)
 }
+fn read_cbor_amount(r: &mut Reader<'_>) -> Read<Amount> {
+    match r.kind() {
+        Some(0) => Ok(Amount::of(r.uint()?)),
+        Some(6) => {
+            ensure(r.tag()? == 2)?;
+            let b = r.bytes()?;
+            ensure(!b.is_empty() && b[0] != 0 && b.len() <= 32)?;
+            let mut pad = [0u8; 32];
+            pad[32 - b.len()..].copy_from_slice(b);
+            let amt = Amount(pad);
+            ensure(pad[..24] != [0; 24])?;
+            Ok(amt)
+        }
+        _ => Err(Malformed),
+    }
+}
+
+fn write_cbor_amount(a: &Amount, out: &mut Vec<u8>) {
+    if a.0[..24] == [0; 24] {
+        let mut lo = [0u8; 8];
+        lo.copy_from_slice(&a.0[24..]);
+        u64::from_be_bytes(lo).write(out);
+    } else {
+        let start = a.0.iter().position(|&b| b != 0).unwrap_or(32);
+        head(out, 6, 2);
+        write_bytes(out, &a.0[start..]);
+    }
+}
+
 fn read_part(s: &mut Fields<'_>) -> Read<ShownPart> {
     let of_raw = s.raw("of").ok_or(Malformed)?;
     let of = all_of(of_raw, |r| match r.kind() {
         Some(3) => Ok(ShownFrom::Source { name: r.text()?.into() }),
         Some(4) => {
             r.tuple(2)?;
-            Ok(ShownFrom::Log { log_id: Id::read(r)?, domain_id: DomainId::read(r)? })
+            if r.kind() == Some(3) {
+                ensure(r.text()? == "self")?;
+                Ok(ShownFrom::SelfDomain { domain_id: DomainId::read(r)? })
+            } else {
+                Ok(ShownFrom::Log { log_id: Id::read(r)?, domain_id: DomainId::read(r)? })
+            }
         }
         Some(7) => {
             ensure(!r.some())?;
@@ -180,23 +274,53 @@ fn read_part(s: &mut Fields<'_>) -> Read<ShownPart> {
         let taken = all_of(taken_raw, |r| if r.some() { read_path(r).map(Some) } else { Ok(None) })?;
         Ok(ShownEntryRow { path, value, taken })
     })?;
-    Ok(ShownPart { of, root, through_ms, rows })
+    let zk = if s.has("zk") {
+        Some(s.map("zk", |z| {
+            let verifier: Rc<str> = z.text("verifier")?.into();
+            let shape: Rc<str> = z.text("shape")?.into();
+            let anchor_path = all_of(z.raw("anchorPath").ok_or(Malformed)?, read_path)?;
+            let depth: u64 = z.get("depth")?;
+            let list_root: Id = z.get("listRoot")?;
+            let mark: Id = z.get("mark")?;
+            let scope: Id = z.get("scope")?;
+            let cohorts_mask: u64 = z.get("cohortsMask")?;
+            let valid_at_minute: u64 = z.get("validAtMinute")?;
+            let least = all_of(z.raw("least").ok_or(Malformed)?, read_cbor_amount)?;
+            let msg_kind: u64 = z.get("msgKind")?;
+            let to: u64 = z.get("to")?;
+            let purpose: Rc<[u8]> = z.bytes("purpose")?.into();
+            let taken_raw = z.raw("taken").ok_or(Malformed)?;
+            let taken = all_of(taken_raw, |r| if r.some() { read_path(r).map(Some) } else { Ok(None) })?;
+            Ok(ShownZk {
+                verifier, shape, anchor_path, depth, list_root, mark, scope,
+                cohorts_mask, valid_at_minute, least, msg_kind, to, purpose, taken,
+            })
+        })?)
+    } else {
+        None
+    };
+    Ok(ShownPart { of, root, through_ms, rows, zk })
 }
 
 /// Writes `shown` parts in Chronolog's `batch-messages.ts` format.
 pub fn write_shown_parts(parts: &[ShownPart], out: &mut Vec<u8>) {
     head(out, 4, parts.len() as u64);
     for p in parts {
-        write_part(&p.of, &p.root, p.through_ms, &p.rows, out);
+        write_part(&p.of, &p.root, p.through_ms, &p.rows, p.zk.as_ref(), out);
     }
 }
-fn write_part(of: &ShownFrom, root: &Id, through_ms: Option<u64>, rows: &[ShownEntryRow], out: &mut Vec<u8>) {
+fn write_part(of: &ShownFrom, root: &Id, through_ms: Option<u64>, rows: &[ShownEntryRow], zk: Option<&ShownZk>, out: &mut Vec<u8>) {
     let m = Map::new()
         .put("of", |out| match of {
             ShownFrom::Source { name } => write_text(out, name),
             ShownFrom::Log { log_id, domain_id } => {
                 head(out, 4, 2);
                 write_bytes(out, log_id);
+                write_text(out, domain_id);
+            }
+            ShownFrom::SelfDomain { domain_id } => {
+                head(out, 4, 2);
+                write_text(out, "self");
                 write_text(out, domain_id);
             }
             ShownFrom::None {} => out.push(0xf6),
@@ -213,7 +337,7 @@ fn write_part(of: &ShownFrom, root: &Id, through_ms: Option<u64>, rows: &[ShownE
         }),
         None => m,
     };
-    m.list("rows", rows, |row, out| {
+    let m = m.list("rows", rows, |row, out| {
         let rm = Map::new().put("path", |out| write_path(&row.path, out));
         let rm = match &row.value {
             None => rm.value("found", &false).put("value", |out| out.push(0xf6)),
@@ -224,8 +348,32 @@ fn write_part(of: &ShownFrom, root: &Id, through_ms: Option<u64>, rows: &[ShownE
             Some(path) => write_path(path, out),
         })
         .write(out);
-    })
-    .write(out);
+    });
+    let m = match zk {
+        Some(z) => m.put("zk", |out| {
+            Map::new()
+                .text("verifier", &z.verifier)
+                .text("shape", &z.shape)
+                .put("anchorPath", |out| write_path(&z.anchor_path, out))
+                .number("depth", z.depth)
+                .bytes("listRoot", &z.list_root)
+                .bytes("mark", &z.mark)
+                .bytes("scope", &z.scope)
+                .number("cohortsMask", z.cohorts_mask)
+                .number("validAtMinute", z.valid_at_minute)
+                .put("least", |out| write_cbor_amount(&z.least, out))
+                .number("msgKind", z.msg_kind)
+                .number("to", z.to)
+                .bytes("purpose", &z.purpose)
+                .put("taken", |out| match &z.taken {
+                    None => out.push(0xf6),
+                    Some(path) => write_path(path, out),
+                })
+                .write(out);
+        }),
+        None => m,
+    };
+    m.write(out);
 }
 
 /// Parse `[...topic_segments, "", ...table_and_key]` relative to the `book` branch root.

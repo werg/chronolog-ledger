@@ -421,4 +421,56 @@ theorem record_inj {d : Nat} {xs ys : List (String × CborVal)} {r : ByteArray} 
   subst this
   exact e.symm
 
+/-- The exact SHA-256 preimage hashed to produce `accountId program salt input`. -/
+def accountIdPreimage (program salt : Digest32) (input : ByteArray) : Result ByteArray :=
+  (encodeLedgerCbor (fields [("salt", .bytes salt), ("input", .bytes input), ("program", .bytes program)])).map
+    ("chronolog-ledger/account".toUTF8 ++ ·)
+
+/-- The exact SHA-256 preimage hashed to produce a key `principalId` (`chronolog/principal/v2`). -/
+def principalIdPreimage (publicKey : ByteArray) : Result ByteArray :=
+  (encodeLedgerCbor (.array [.text "ml-dsa-65", .bytes publicKey])).map
+    ("chronolog/principal/v2".toUTF8 ++ ·)
+
+/-- **An account id says its first words** (Spec 28 §13.14 #1): two distinct `(program, salt, input)` triples have distinct SHA-256 preimages,
+    and no account id preimage equals a key principal preimage (distinct domain tags). -/
+theorem id_says_its_first {p₁ s₁ i₁ p₂ s₂ i₂ pk pre₁ pre₂ : ByteArray}
+    (h₁ : accountIdPreimage p₁ s₁ i₁ = .ok pre₁) (h₂ : accountIdPreimage p₂ s₂ i₂ = .ok pre₂) :
+    (pre₁ = pre₂ → p₁ = p₂ ∧ s₁ = s₂ ∧ i₁ = i₂) ∧
+    (∀ pkPre, principalIdPreimage pk = .ok pkPre → pre₁ ≠ pkPre) := by
+  unfold accountIdPreimage at h₁ h₂
+  cases e₁ : encodeLedgerCbor (fields [("salt", .bytes s₁), ("input", .bytes i₁), ("program", .bytes p₁)]) with
+  | error err => rw [e₁] at h₁; cases h₁
+  | ok b₁ =>
+    rw [e₁] at h₁; cases h₁
+    cases e₂ : encodeLedgerCbor (fields [("salt", .bytes s₂), ("input", .bytes i₂), ("program", .bytes p₂)]) with
+    | error err => rw [e₂] at h₂; cases h₂
+    | ok b₂ =>
+      rw [e₂] at h₂; cases h₂
+      refine ⟨fun heq => ?_, fun pkPre hpk heq => ?_⟩
+      · have hb : b₁ = b₂ := (split_bytes heq rfl).2
+        subst hb
+        have eqList := record_inj (d := 32)
+          (xs := [("salt", .bytes s₁), ("input", .bytes i₁), ("program", .bytes p₁)])
+          (ys := [("salt", .bytes s₂), ("input", .bytes i₂), ("program", .bytes p₂)])
+          (names := rfl) (once := by simp) (few := by simp)
+          (px := by intro x hx; simp only [List.mem_cons, List.not_mem_nil, or_false] at hx; rcases hx with rfl | rfl | rfl <;> exact .bytes _)
+          (py := by intro x hx; simp only [List.mem_cons, List.not_mem_nil, or_false] at hx; rcases hx with rfl | rfl | rfl <;> exact .bytes _)
+          e₁ e₂
+        simp only [List.cons.injEq, Prod.mk.injEq, CborVal.bytes.injEq, true_and, and_true] at eqList
+        exact ⟨eqList.2.2, eqList.1, eqList.2.1⟩
+      · unfold principalIdPreimage at hpk
+        cases ep : encodeLedgerCbor (.array [.text "ml-dsa-65", .bytes pk]) with
+        | error err => rw [ep] at hpk; cases hpk
+        | ok bp =>
+          rw [ep] at hpk; cases hpk
+          have hbyte := congrArg (fun x : ByteArray => x.data[9]?) heq
+          have h1 : ("chronolog-ledger/account".toUTF8 ++ b₁).data[9]? = some ('-' : Char).toNat.toUInt8 := by
+            have : ("chronolog-ledger/account".toUTF8).data.size = 24 := by decide
+            rw [ByteArray.data_append, Array.getElem?_append_left (by omega)]; decide
+          have h2 : ("chronolog/principal/v2".toUTF8 ++ bp).data[9]? = some ('/' : Char).toNat.toUInt8 := by
+            have : ("chronolog/principal/v2".toUTF8).data.size = 22 := by decide
+            rw [ByteArray.data_append, Array.getElem?_append_left (by omega)]; decide
+          rw [h1, h2] at hbyte
+          cases hbyte
+
 end ChronologLedger

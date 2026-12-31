@@ -331,11 +331,45 @@ theorem never_back (t s c e : Nat) {n m : Nat} (h : n ≤ m) : rest t s c e m �
     simp only [rest, he, hn, hm, show ¬ e ≤ n by omega, if_false]
     exact Nat.sub_le_sub_left (Nat.div_le_div_right (Nat.mul_le_mul_left t (by omega))) t
 
+theorem cancel_rest_says (total paid unv : U128) :
+    rights.cancel_rest total paid unv ⦃ r =>
+      r.val = min unv.val (total.val - paid.val) ∧ r.val ≤ unv.val ∧ r.val ≤ total.val - paid.val ∧
+      (paid.val ≤ total.val → paid.val ≤ total.val - r.val) ⦄ := by
+  unfold rights.cancel_rest
+  split <;> rename_i h1
+  · have hle : paid.val ≤ total.val := by scalar_tac
+    step as ⟨unpaid, hunpaid⟩
+    split <;> rename_i h2 <;> simp only [WP.spec_ok] <;> refine ⟨?_, ?_, ?_, ?_⟩ <;> scalar_tac
+  · have hgt : total.val < paid.val := by scalar_tac
+    rw [go]
+    split <;> rename_i h2 <;> simp only [WP.spec_ok] <;> refine ⟨?_, ?_, ?_, ?_⟩ <;> scalar_tac
+
+theorem may_give_says (buys owed aside burns : Bool) :
+    rights.may_give buys owed aside burns ⦃ ok => ok = (buys || owed || aside || burns) ⦄ := by
+  unfold rights.may_give
+  cases buys <;> cases owed <;> cases aside <;> cases burns <;> simp
+
+/-- Without `buys`, a non-reserved, non-burn give under a right MUST be marked `owed`. -/
+theorem no_buys_is_owed (owed : Bool) :
+    rights.may_give false owed false false ⦃ ok => ok = true ↔ owed = true ⦄ := by
+  refine WP.spec_mono (may_give_says false owed false false) fun ok h => ?_
+  cases owed <;> simp [h]
+
+theorem pass_allowed_says (parentBuys childBuys : Bool) (parentDepth childDepth : U32) :
+    rights.pass_allowed parentBuys childBuys parentDepth childDepth ⦃ ok =>
+      ok = true ↔ (childBuys = true → parentBuys = true) ∧ childDepth.val < parentDepth.val ⦄ := by
+  unfold rights.pass_allowed
+  cases childBuys <;> cases parentBuys <;> simp [WP.spec_ok, UScalar.lt_equiv]
+
 #print axioms unvested_says
 #print axioms rest_le
 #print axioms locked_before
 #print axioms all_at_the_end
 #print axioms never_back
+#print axioms cancel_rest_says
+#print axioms may_give_says
+#print axioms no_buys_is_owed
+#print axioms pass_allowed_says
 #print axioms decided_says
 #print axioms nobody_decides_nothing
 #print axioms take_says

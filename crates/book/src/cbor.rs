@@ -127,7 +127,7 @@ impl<T: Cbor> Cbor for Vec<T> {
 pub struct Canonical(Rc<[u8]>);
 impl Canonical {
     pub fn new(bytes: Rc<[u8]>) -> Read<Self> {
-        whole(&bytes, |r| r.any().map(|_| ()))?;
+        whole(&bytes, |r| r.any_canonical().map(|_| ()))?;
         Ok(Self(bytes))
     }
 }

@@ -128,7 +128,7 @@ export function deposit(it: Contract, v: VaultBook, d: { readonly name?: Uint8Ar
 /** Pay what somebody left with over there (`exitRowPath`), to whom it names. */
 export const payExit = (it: Contract, v: VaultBook, name: Uint8Array, to: Uint8Array, shown?: ShownPart): IntentPlan =>
   withShown(vaultAsk(it, v, { kind: 'pay', name }, { ...paying(it, v, to) }), shown)
-/** A deposit arrived over there (`enteredRowPath`), so its row goes. Anybody can do that. What stays for good is the mark over there, so its name is used up. */
+/** A deposit arrived over there (`enteredRowPath`), so its row shrinks to a 1-byte mark. Anybody can do that; the mark stays on both sides so its name can never be reused. */
 export const arrived = (it: Contract, v: VaultBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(vaultAsk(it, v, { kind: 'arrived', name }), shown)
 /** Start closing it. Anybody can, and anybody can show that the other ledger is alive. */
 export const closeVault = (it: Contract, v: VaultBook): IntentPlan => ({ asks: [vaultAsk(it, v, { kind: 'close' })] })
@@ -169,7 +169,7 @@ export function leaveClaims(it: Contract, b: ClaimsBook, e: { readonly name?: Ui
   return { asks: [claimsAsk(it, b, { kind: 'leave', name, payee: e.to, amount: e.amount })], gives: [{ from: { owner: e.from, resourceId: b.asset }, amount: e.amount, to: it.at }] }
 }
 
-/** The vault has paid what somebody left with (`paidRowPath`), so its row goes. Anybody can do that. The mark at home stays, so its name is used up. */
+/** The vault has paid what somebody left with (`paidRowPath`), so its row shrinks to a 1-byte mark. Anybody can do that; the mark stays on both sides so its name can never be reused. */
 export const exitPaid = (it: Contract, b: ClaimsBook, name: Uint8Array, shown?: ShownPart): IntentPlan => withShown(claimsAsk(it, b, { kind: 'paid', name }), shown)
 
 /** Whether these two are the ends of one bridge. Whose word each takes is for whoever asks to look at. */

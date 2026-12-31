@@ -18,6 +18,8 @@ inductive Topic where
   | asset (id : ResourceId)
   /-- Whether somebody is frozen in an asset (`frozenId`), owned by the rules. -/
   | frozen (id : Digest32)
+  /-- The money book's own topic (`book`), written by rules when announcing the next book (`own.book`). -/
+  | book
   | supply (id : ResourceId)
   /-- What an account's program keeps (`book/state/<id>`). -/
   | state (id : PrincipalId)
@@ -28,6 +30,7 @@ def Topic.name : Topic → String
   | .account id => "book/account/" ++ lowerHex id
   | .asset id => "book/asset/" ++ lowerHex id
   | .frozen id => "frozen/" ++ lowerHex id
+  | .book => "book"
   | .supply id => "book/supply/" ++ lowerHex id
   | .state id => "book/state/" ++ lowerHex id
 
@@ -36,6 +39,7 @@ def Topic.segments : Topic → List String
   | .account id => ["book", "account", lowerHex id]
   | .asset id => ["book", "asset", lowerHex id]
   | .frozen id => ["frozen", lowerHex id]
+  | .book => ["book"]
   | .supply id => ["book", "supply", lowerHex id]
   | .state id => ["book", "state", lowerHex id]
 
@@ -98,12 +102,14 @@ def bookTopicsOf (d : Deal) : Uses :=
 /-- All topics of a full ledger entry (`rules` + `book` + `contracts`), from its bytes alone. -/
 def topicsOf (d : Deal) (o : Own) : Uses :=
   let extra : Uses :=
+    (if o.book then [(.book, .write)] else []) ++
     (looksFrozen d).map (frozenTopic ·, .read) ++
     o.freezes.flatMap (fun f => [(frozenTopic f.key, .write), (.asset f.of_.resourceId, .read)])
   (bookTopicsOf d ++ extra).foldl Uses.use []
 /-- Those that the rules use themselves. Of an entry whose deal the book can't take it is all. -/
 def ownTopicsOf (d : Deal) (o : Own) : Uses :=
-  ((looksFrozen d).map (frozenTopic ·, How.read) ++ o.freezes.map (frozenTopic ·.key, How.write)).foldl Uses.use []
+  ((if o.book then [(Topic.book, How.write)] else []) ++
+    (looksFrozen d).map (frozenTopic ·, How.read) ++ o.freezes.map (frozenTopic ·.key, How.write)).foldl Uses.use []
 
 /-- How many topics a transaction may name. What names more is refused. -/
 def maxNamed : Nat := 512
@@ -122,7 +128,7 @@ def toldUses (all : Uses) (d : Deal) : List TopicUse :=
   let asked := (d.asks.map fun a => lowerHex a.at_).eraseDups
   let looked := (d.asks.flatMap (·.reads.map (·.at_))).map lowerHex
   let ofBook : Topic × How → Option Nat
-    | (.frozen _, _) | (.state _, .write) => none
+    | (.frozen _, _) | (.book, _) | (.state _, .write) => none
     | (.account id, .write) => some (if lowerHex id ∈ asked then (asked.filter (· < lowerHex id)).length + 2 else 1)
     | (_, .write) => some (asked.length + 2)
     | _ => some 1
@@ -133,10 +139,10 @@ def toldUses (all : Uses) (d : Deal) : List TopicUse :=
       | .read, .asset _ => "fixed"
       | .read, _ => "read"
       | .write, .account id => if lowerHex id ∈ asked ++ looked then "write" else "spend"
-      | .write, .state _ | .write, .frozen _ => "write"
+      | .write, .state _ | .write, .frozen _ | .write, .book => "write"
       | .write, _ => "spend"
     let turn := match t with
-      | .frozen _ => 0
+      | .frozen _ | .book => 0
       | _ => (ofBook (t, how)).getD contracts
     ⟨t.name, word, turn⟩
   if all.length ≤ maxNamed then (all.map one).mergeSort (·.name ≤ ·.name) else []

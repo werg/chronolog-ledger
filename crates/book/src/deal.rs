@@ -93,6 +93,8 @@ impl<'a> BookCall<'a> {
 
 /// The most keys that Chronolog has ready for an entry.
 const MAX_LOOKED_AT: usize = 64;
+/// Maximum encoded `Word` answer size accepted from a contract (64 KiB, matching Lean `putQuestion`).
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
 /// Check that a `Deal` + `BookInput` meets static bounds before `admit`.
 /// Does not hash `Deal` (`tx_id`) so `bound` avoids redundant CBOR re-encoding and SHA-256.
@@ -277,6 +279,7 @@ fn settle_inner(
         for a in &deal.asks {
             let topic = Topic::State(a.at).name();
             let bytes = by_topic.get(topic.as_str()).and_then(|o| *o).or_refuse("ask:no_answer")?;
+            require(bytes.len() <= MAX_ANSWER_BYTES, "ask:no_answer")?;
             let word: Word = decode(bytes).or_refuse("ask:no_answer")?;
             words.push(word);
         }

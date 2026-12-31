@@ -325,6 +325,7 @@ fn home_rows_hold(q: &Question, mine: &Mine, home_source: Option<&str>, shown: &
         let is_home = match &part.of {
             ShownFrom::Log { log_id, domain_id } => *log_id == q.log && *domain_id == q.domain,
             ShownFrom::Source { name } => home_source == Some(name.as_ref()),
+            ShownFrom::SelfDomain { domain_id } => *domain_id == q.domain,
             ShownFrom::None {} => false,
         };
         if !is_home {
