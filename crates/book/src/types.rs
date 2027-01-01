@@ -107,7 +107,7 @@ record! { SignedStatement { core: StatementCore = "core", signatures: Vec<Signat
 // ---- Spec 03 §2.1: The entry in layers ----
 
 /// What a program below uses, as it said itself: `[name, how]` or `[name, how, turn]`, as the runner writes it (`needs`), and handed on to it like that. Nobody signs
-/// it: the runner checks it.
+/// it: the runner checks it. What the runner can't even read is no use here either. Else this book would hand it on, and would itself be what nobody can read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicUse {
     pub name: Rc<str>,
@@ -115,13 +115,20 @@ pub struct TopicUse {
     /// 0: the first.
     pub turn: u64,
 }
+/// The words of Chronolog's runner for how a topic is used.
+const HOWS: [&str; 5] = ["add", "fixed", "read", "spend", "write"];
+/// Its `MAX_BATCH_NAME_BYTES`, and its `MAX_BATCH_USES`, which no turn is beyond.
+const MAX_NAME: usize = 512;
+const MAX_TURN: u64 = 512;
 impl Cbor for TopicUse {
     fn read(r: &mut Reader) -> Read<Self> {
         let n = r.array()?;
         ensure(n == 2 || n == 3)?;
-        let (name, how) = (Cbor::read(r)?, Cbor::read(r)?);
+        let (name, how): (Rc<str>, Rc<str>) = (Cbor::read(r)?, Cbor::read(r)?);
         let turn = if n == 3 { r.uint()? } else { 0 };
-        ensure((n == 3) == (turn > 0))?;
+        ensure((n == 3) == (turn > 0) && turn <= MAX_TURN && name.len() <= MAX_NAME && HOWS.contains(&&*how))?;
+        // The empty name is the topic where the program stands. Each step of another has to have a place in the tree
+        ensure(name.is_empty() || name.split('/').all(|step| !step.is_empty()))?;
         Ok(Self { name, how, turn })
     }
     fn write(&self, out: &mut Vec<u8>) {

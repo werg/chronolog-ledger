@@ -65,6 +65,11 @@ pub fn of_bytes(bytes: usize) -> u64 {
     fuel(ENTRY.saturating_add(BYTE.saturating_mul(bytes as u64)))
 }
 
+/// The most that a transaction may take up which somebody asks for at the home of a ledger that others check (Spec 07 §5).
+pub const MAX_CARRIED: usize = 64 * 1024;
+/// The most that a step may take so that it can be shown.
+pub const MOST_SHOWN: u64 = MAX_STEP_BYTES / EVIDENCE_PER_FUEL;
+
 /// What a contract may take in all: what it named, and what it takes to be told of a deal of `bytes` and of `shows` bytes of other logs, neither of which it knows when it is asked what it needs.
 pub fn ask_fuel(named: u32, bytes: usize, shows: u32) -> u64 {
     u64::from(named) + fuel(BYTE * (bytes as u64 + u64::from(shows)))

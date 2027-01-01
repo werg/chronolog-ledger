@@ -2,9 +2,9 @@
 //!
 //! Once closed, whoever has claims in the last state leaves with them: a key by its signature, and an account about which several decide (`account`) on that of
 //! as many of its members as it takes, by the rules that its state there shows. Members who are accounts themselves, or units of an asset, can't speak here.
-use bridge::{row_of, shown, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
+use bridge::{row_of, shown, Deposit, Exit, Peer, Shown, Word as Vouches, CAN_BE_FROZEN, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
 use contract::account::{Opening as AccountOpening, Rules};
-use contract::{account_id, choice, decode, record, yes, Amount, Begins, First, To, Id, Look, Mine, Needs, No, Question, ShownPart, State, Word, WordExt, MALFORMED};
+use contract::{account_id, can_freeze, choice, decode, record, yes, Amount, Begins, First, To, Id, Look, Mine, Needs, No, Question, ShownPart, State, Word, WordExt, MALFORMED};
 use passage::{fits, is_closed, show, Clock};
 use rights::decided;
 
@@ -99,6 +99,10 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         (Wish::Answer { claims }, None) => {
             if !q.speaks(&v.founder, mine, &mut said) {
                 return Err(NOT_YOURS);
+            }
+            // A vault that goes by what is checked here promises everybody their exit, whatever the rules over there say (Spec 07 §5). A freezer over there could hold it up
+            if matches!(v.peer.by, Vouches::Account { .. }) && can_freeze(&claims.asset) {
+                return Err(CAN_BE_FROZEN);
             }
             v.claims = Some(claims);
         }

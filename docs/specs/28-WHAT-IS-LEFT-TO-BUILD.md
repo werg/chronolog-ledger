@@ -59,9 +59,11 @@ This page has one design for everything that the other specs still leave open, i
 
 An exit can be asked for at home. A post then has to carry it out, or show that the **book**, or a contract that it asks, says no. That the rules said no is no answer.
 
-*Not built.* **The stock rules have to let it through, whatever they would say otherwise.** If they didn't, no honest post could exist, and *one* frozen person could close a vault for everybody by asking. A ledger that others check names its home in its config, and its rules refuse nothing that is shown to stand there as a request.
+*Built,* and more simply than it stood here: **home takes no request that the stock rules could refuse** ([07 §5](07-DISPUTES.md)). Else no honest post could exist, and *one* frozen person could close a vault for everybody by asking. The only such thing was a freeze, and an asset's id says whether there can be one. So the rules need no exception for what stands at home as a request, and no way to look it up.
 
-- **A freeze away doesn't hold up an exit.** Whoever has to be able to stop money that has its home elsewhere freezes it there: the exit is then paid into a frozen account. This changes [13 §6.4](13-people.md).
+- **A freeze away doesn't hold up an exit,** since a vault that goes by a watch takes no claims that can be frozen. Whoever has to be able to stop money that has its home elsewhere freezes it there: the exit is then paid into a frozen account ([13 §6.4](13-people.md)).
+- **What the book takes the rules can carry.** A ledger that names a home has rules with room for all that its book lets through (`RulesConfig::of`).
+- **Home has the programs that a request names,** so that what became of it can be shown.
 - **The share of §5 must not hold it up either.** Any member can enter it, and `includeMs` is at least three windows.
 - *If the rules refuse it all the same,* the vault closes by the last state that stood, and people are paid by that.
 
@@ -71,16 +73,16 @@ An exit can be asked for at home. A post then has to carry it out, or show that 
 |---|---|
 | The rules, their config, who governs or orders | notices nothing |
 | A contract's program | goes on, if the change stood in the state for the whole notice. Else that step is false |
-| The book | doesn't follow. By default it closes by the last state under the old one, which has to have been posted with its data and no open question. Its terms may name the next module, after a notice of at least `askMs + includeMs` |
+| The book | doesn't follow. By default it closes by the last state under the old one, which has to have been posted with its data and no open question. Its terms may name the next module, after a notice of at least `leastNotice` ([07 §8.3](07-DISPUTES.md)) |
 
 *Built,* but for terms that name the next book: `strandsVault`, `closesVault` and `VAULT_WOULD_CLOSE` ask only whether the book changes, and no claim names the rules.
 
 ### 3.4 Before real money
 
-1. **A model,** `formal/tla/BookAlone.tla`: rules that answer anything, signers who all lie, a book that is exchanged with and without a notice, data that isn't shown, exits that are asked for. What must hold: nobody is paid twice; whoever asks in time is paid or shown the book's no; the vault never pays more than it took in. Each rule of this section has a configuration that leaves it out and has to fail.
-2. **`false_claim`, stated anew** for these steps: a claim with a false end has a step that nobody can show ([07 §11](07-DISPUTES.md)).
-3. **Two attacks from the outside, as tests:** the members vote for rules that pay the vault to them, and for a book that does.
-4. A review by somebody else. That is for the owner to arrange.
+1. *Built:* **a model,** `formal/tla/BookAlone.tla` ([07 §8.3](07-DISPUTES.md)). It showed that the notice has to be longer than was said. An exchange of the book itself isn't in it: a vault takes no state under another book, which the tests show.
+2. *Built:* **`false_claim`** for these steps ([07 §11.1](07-DISPUTES.md)).
+3. *Built:* **two attacks from the outside, as tests:** the members vote for rules that pay the vault to them, and for a book that does (`watch.test.ts`).
+4. *Left:* a review by somebody else. That is for the owner to arrange.
 
 ## 4. Laws go down the tree
 
@@ -329,7 +331,7 @@ Each step lands on main whole, with its specs, proofs and tests, and with what i
 | | Step | Waits for | Done when |
 |---|---|---|---|
 | **1–3** | *Built:* what Chronolog lacked for it, laws part 1, rules, book and contracts | – | – |
-| **4** | **Vaults** (§3) | – | the model, the five theorems, `false_claim`; a vault goes on through a change of the rules on two real logs |
+| **4** | **Vaults** (§3) | – | *Built:* the model, the theorems, `false_claim`. *Left:* a vault goes on through a change of the rules on two real logs |
 | **5** | **The share** (§5) | 0.11.0 | the model and the simulation; the old limits are gone. *Side by side with 1 to 4.* |
 | **6** | Laws, parts 2 and 3; the fund on them, which then no longer counts its checkers itself | – | a strategy that nobody proved runs tested, one that is proved runs without |
 | **7** | Running a log together moves up; one vote an account | 1 | the ledger has no `voters.ts`, `record.ts`, `notice.ts` |
@@ -348,7 +350,7 @@ By its author, by reasoning. Each gets a test or a place in a model with its ste
 |---|---|
 | Rules hand the book a false signature, or a change of the watch's program | It checks signatures itself. A change stands announced for the notice, and vaults see it |
 | Rules leave out an entry that somebody needs to get out | §3.2 |
-| Somebody frozen asks for an exit to close the vault | the rules let it through, so an honest post can carry it |
+| Somebody frozen asks for an exit to close the vault | home takes no request for what can be frozen, and a vault with a watch has no such claims |
 | A contract reads so much that nobody can show the step | it pays 125 instructions for each byte that could be needed (tested, `work.test.ts`) |
 | Somebody claims too few topics in `uses` to slip past an order | the program is held to it and says no |
 | A contract that begins finds rows of an earlier one | a name is never given twice |
@@ -362,9 +364,9 @@ By its author, by reasoning. Each gets a test or a place in a model with its ste
 
 ## 12. What is decided here, for the owner to look at
 
-Only the second is built. Each can still go the other way.
+The first two are built. Each can still go the other way.
 
-1. **A freeze on the other ledger doesn't hold up an exit** (§3.2). *The other way:* freezing moves into the book. Then vaults see it, and the book is larger and has a power over people's money in it.
+1. **A freeze on the other ledger doesn't hold up an exit** (§3.2): a vault that goes by a watch takes no claims that can be frozen there. *What it costs:* whoever wants such claims goes by a source, and so believes its signers. *The other way:* freezing moves into the book. Then vaults see it, and the book is larger and has a power over people's money in it.
 2. **No pool can be given another program,** not even by whoever its owner named ([04 §6](04-PROGRAMS.md)). It follows from the stock rules, which give nobody the right. *The other way:* the members have their rules hand it down.
 3. **Confidential rows and private messages between logs go,** and hidden coins do their work (§6.5).
 4. **No combining of proofs** (§6.3). So a member who checks hidden payments fetches gigabytes a day, as computed, and phones don't check.

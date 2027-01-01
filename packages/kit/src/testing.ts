@@ -100,7 +100,7 @@ export class TestLedger {
     this.config = configOf({ home: { logId: home.place.logId, domainId: home.place.domainId, source } })
     this.state = LedgerState.from(this.rules, startRows(this.start.from))
     if (!this.author) this.entering(this.signers[0]!)
-    this.history = new History(this.rules, this.state, this.now, () => home.state)
+    this.history = new History(this.rules, this.state, () => home.state)
     return this.rules
   }
 

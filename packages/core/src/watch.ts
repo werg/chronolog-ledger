@@ -30,10 +30,10 @@ export const StepInput = record({
 })
 export type StepInput = Of<typeof StepInput>
 
-/** A transaction that home is asked to have carried out: what the book is asked, and the signatures that its rules would hand down (`BookInput`, `RulesToBook`). */
-export const Carried = record({ input: raw, signatures: list(signature) })
+/** A transaction that home is asked to have carried out: what the book is asked, and the signatures that its rules would hand down (`BookInput`, `RulesToBook`), and what its entry declares, without the book itself. */
+export const Carried = record({ content: list(id), input: raw, signatures: list(signature) })
 export type Carried = Of<typeof Carried>
-/** What it is called at home. It covers the signatures, so nobody can show that the book refuses it by bringing bad ones. */
+/** What it is called at home. It covers the signatures and the content, so nobody can show that the book refuses it by bringing bad ones, or by leaving a program out. */
 export const carriedHash = (encoded: Uint8Array): Bytes32 => prefixedHash('chronolog-ledger/carried/v1', encoded)
 export const stepInputHash = (encoded: Uint8Array): Bytes32 => prefixedHash('chronolog-ledger/step-input/v2', encoded)
 
@@ -70,9 +70,9 @@ export function stepPath(leaves: readonly StepLeaf[], index: number): Bytes32[] 
 export const Claim = record({
   book: id,
   from: id,
+  /** Up to when `from` has everything: no step is dated before that. */
   fromMs: u64,
   to: id,
-  toMs: u64,
   throughMs: u64,
   count: u64,
   steps: id,
@@ -115,7 +115,6 @@ export const Evidence = choice({
     bookOf: BookOf,
     above: Above,
     carried: raw,
-    content: list(id),
     witness: raw,
   },
 }).part()

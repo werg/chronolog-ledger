@@ -211,7 +211,7 @@ impl Ledger {
         let fact_id = sha256(&payload);
         let at_ms = self.now;
         self.now += 1_000;
-        self.is.run(RULES_MOD, &self.config, at_ms, fact_id, None, &payload, &[], &DOUBLE).unwrap()
+        self.is.run(RULES_MOD, &self.config, at_ms, fact_id, None, &payload, &[], &[], &DOUBLE).unwrap()
     }
     pub fn has(&self, owner: Id, asset: Id) -> u128 {
         Balance::read(self.row(Topic::Account(owner), Table::Balances, &asset))

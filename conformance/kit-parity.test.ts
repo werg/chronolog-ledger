@@ -15,12 +15,12 @@ import { turn } from './turn.js'
 interface Told { readonly name: string; readonly rows: readonly StateRow[]; readonly ledger: TestLedger; steps: readonly unknown[]; came: readonly object[]; followed: boolean }
 /** What led to each state, for as long as the test that made it runs. A refused step leaves its state, and belongs to it. */
 let past = new WeakMap<LedgerState, Told>(), all: Told[] = []
-suite.ran = (ledger, { payload, id, atMs, author, shown }, r) => {
+suite.ran = (ledger, { payload, id, atMs, author, shown, content }, r) => {
   const { rules, state } = ledger, { maxFuel, bookFrom } = RulesConfig.decode(rules.config), before = past.get(state) ?? (state === ledger.start.state ? { name: expect.getState().currentTestName ?? '', rows: startRows(ledger.start.from), ledger, steps: [], came: [], followed: false } : null)
   // One that a test put together, which nothing leads to; and what only a member who follows both ledgers can tell
   if (!before || r.code === 'import:not_so') return
   if (!past.has(state)) { past.set(state, before); all.push(before) }
-  const steps = [...before.steps, [payload, author ?? null, atMs, id, maxFuel, bookFrom, shown ?? []]], came = [...before.came, { code: r.code, fuel: boundOf(rules, payload).fuel, root: toHex(r.state.root) }]
+  const steps = [...before.steps, [payload, author ?? null, atMs, id, maxFuel, bookFrom, shown ?? [], content]], came = [...before.came, { code: r.code, fuel: boundOf(rules, payload).fuel, root: toHex(r.state.root) }]
   if (!r.ok) { Object.assign(before, { steps, came, followed: false }); return }
   const after: Told = { ...before, steps, came, followed: false }
   before.followed = true

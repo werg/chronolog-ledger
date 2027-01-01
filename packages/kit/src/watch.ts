@@ -11,7 +11,7 @@ import { newContract, bookInput, type Asking, type IntentPlan, type Party, type 
  *
  * A vault that goes by it has to give people enough time (`leastWait`).
  */
-const { amount, choice, flag, id, list, nullable, record, str, u64 } = codec
+const { amount, choice, flag, id, list, nullable, record, str, u32, u64 } = codec
 export const WatchTerms = record({
   /** The Chronolog source name on this domain that vouches for the other ledger's signed roots, and the money book there that is checked (`bookOfDigest`). */
   source: str, book: id,
@@ -27,7 +27,7 @@ export const WatchTerms = record({
   gate: nullable(id),
 })
 export type WatchTerms = Of<typeof WatchTerms>
-export const Tip = record({ post: id, root: id, clockMs: u64, throughMs: u64 })
+export const Tip = record({ post: id, root: id, throughMs: u64 })
 export type Tip = Of<typeof Tip>
 export const WatchBook = record({ tip: Tip, terms: WatchTerms })
 export type WatchBook = Of<typeof WatchBook>
@@ -42,7 +42,7 @@ const at = { name: id, question: id }
 const WatchOpening = record({ terms: WatchTerms, start: Tip })
 const WatchWish = choice({
   post: { name: id, after: nullable(id), claim: Claim, poster: id }, ask: { name: id, asker: id, wants: Asks, question: id },
-  answer: { ...at, signers: list(id) }, strike: at, over: at, stand: { name: id }, withdraw: { name: id }, request: { input: id, signers: list(id) },
+  answer: { ...at, signers: list(id) }, strike: at, over: at, stand: { name: id }, withdraw: { name: id }, request: { input: id, signers: list(id), programs: u32 },
 })
 export const WATCH_KEY = utf8('watch')
 const under = (kind: string) => (name: Uint8Array) => concatBytes(utf8(kind + '/'), name)
@@ -51,6 +51,13 @@ export const WATCH_ERRORS: Readonly<Record<number, string>> = { 1: 'watch:not_na
 
 /** How long a vault that goes by this has to wait at least, so that a state from after closing began can stand in time, even if all its steps are asked for first. */
 export const leastWait = (t: WatchTerms): bigint => t.includeMs + 2n * (t.askMs + t.answerMs)
+
+/**
+ * How long a change of a contract's program must stand announced over there (`BookConfig.noticeMs`, which the watch pins), so that whoever looks after their money is out before it holds,
+ * though all who sign there keep it back as long as they can. `patienceMs`: how long people wait while nothing stands before they ask for their exit and begin to close the vault. They
+ * need it twice: the signers can hide the announcement behind a state from before it, and gain as much again with a post made just before the request is due (`formal/tla/BookAlone.tla`).
+ */
+export const leastNotice = (t: WatchTerms, patienceMs: bigint): bigint => 2n * (leastWait(t) + patienceMs)
 
 /** `start`: a state of the other ledger that everybody can work out, such as its first. */
 export const newWatch = (program: Uint8Array, terms: WatchTerms, start: Omit<Tip, 'post'>): Asking =>
@@ -84,7 +91,7 @@ export const answerQuestion = (on: Contract, w: WatchBook, q: Of2, shown: Eviden
 /** Whose signatures the step rests on, which home looks at itself, the programs that it runs, and the rows of accounts here that it went by. */
 function judged(shown: Evidence): { readonly signers: Uint8Array[]; readonly content: readonly Uint8Array[]; readonly reads: readonly StateKey[] } {
   if (shown.kind === 'data') return { signers: [], content: [], reads: [] }
-  const step = shown.kind === 'step' ? StepInput.decode(shown.input) : { ...Carried.decode(shown.carried), content: shown.content, shown: [] }
+  const step = shown.kind === 'step' ? StepInput.decode(shown.input) : { ...Carried.decode(shown.carried), shown: [] }
   return { signers: signersOf(step.input), content: [shown.bookOf.program, ...step.content],
     // Each row once, though two parts may show it: the book takes an ask that names a row twice for malformed, and the step could then never be answered
     reads: [...new Map(step.shown.flatMap(part => part.of.kind === 'none' ? [] : part.rows.flatMap(row => stateRowOf(fromPathSteps(row.path)) ?? []))
@@ -108,11 +115,15 @@ export const withdraw = (on: Contract, w: WatchBook, name: Uint8Array, p: Posted
   ({ asks: [ask(on, { kind: 'withdraw', name }, { ...settling(on, w, [p.by]), signers: by.signers ?? [], after: by.accounts ?? [] })] })
 /** What a signed entry of the other ledger is called where somebody asks here that it be carried out over there. */
 export const carried = (entry: SignedEntry): Uint8Array => Carried.encode({
-  input: bookInput(entry), signatures: entry.signatures.map(s => { if (!s) throw new TypeError('watch: here nobody sees who wrote the entry over there'); return s }),
+  content: [...entry.content], input: bookInput(entry), signatures: entry.signatures.map(s => { if (!s) throw new TypeError('watch: here nobody sees who wrote the entry over there'); return s }),
 })
 /**
  * Ask here for that. A post made `includeMs` later can be asked what became of it (`omitted`), and falls if its state would still take it. That is a promise only for
- * what nobody but its signers can make refusable, such as leaving with their own, so it must have no time limits, and nothing in it that the rules over there decide.
+ * what nobody but its signers can make refusable, such as leaving with their own. So it must have no time limits, nothing in it that the rules over there decide, and nothing in an
+ * asset that somebody can freeze. This log has to have the programs that it asks, or gets them with this entry, and looks for each: that costs
+ * 200,000 of fuel a program.
  */
-export const request = (on: Contract, what: Uint8Array): IntentPlan =>
-  ({ asks: [{ ...on, input: WatchWish.encode({ kind: 'request', input: carriedHash(what), signers: signersOf(Carried.decode(what).input) }), brings: what }] })
+export function request(on: Contract, what: Uint8Array): IntentPlan {
+  const { input, content } = Carried.decode(what)
+  return { asks: [{ ...on, input: WatchWish.encode({ kind: 'request', input: carriedHash(what), signers: signersOf(input), programs: content.length }), brings: what, content }] }
+}

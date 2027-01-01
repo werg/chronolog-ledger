@@ -100,7 +100,8 @@ const MAX_ANSWER_BYTES: usize = 64 * 1024;
 /// Does not hash `Deal` (`tx_id`) so `bound` avoids redundant CBOR re-encoding and SHA-256.
 pub fn check_bounds(input: &BookInput, input_bytes: usize, config: &BookConfig) -> Option<(Uses, u64)> {
     let deal = &input.deal;
-    if !signed::fits(deal) || deal.asks.len() != input.needs.len() {
+    // The runner reads no longer list of uses
+    if !signed::fits(deal) || deal.asks.len() != input.needs.len() || input.needs.iter().any(|n| n.uses.len() > MAX_NAMED) {
         return None;
     }
     let uses = Uses::of_input(input);

@@ -274,19 +274,17 @@ freezes: [ { owner: Id, resourceId: Id, unit: null | Id, freeze: bool, reason: I
 
 ### 6.4 Vaults
 
-> This is what is built. [28 §3.2](28-WHAT-IS-LEFT-TO-BUILD.md) changes it: a freeze away no longer holds up an exit.
-
 Home's asset and the asset that stands for it away are two assets, each with a `freezer` of its own or none. A freeze in one does nothing in the other.
 
 | | |
 |---|---|
 | Somebody frozen **at home** | Can bring in nothing new. An exit is paid into their frozen account: they receive it and cannot send it on |
 | **The vault itself** frozen at home | It pays nobody until it is released |
-| Somebody frozen **away** | Cannot burn their claim, so cannot leave, and cannot be paid out by a request |
+| Somebody frozen **away** | Cannot give their claim back, so cannot leave. That is only so where the vault believes a source |
 
 - **A freeze is a transaction like any other.** It is a step, it needs the freezer's signature or contract, and a post lists it. So the signers of the other ledger cannot invent one.
-- **`Refused` is then a true answer to somebody's request** (Spec 07 §5): the state has their account frozen, and the transaction is refused.
-- **So a request is no promise against whoever may freeze the asset.** If they work with the other ledger's signers, those hold the exit back until the freeze is in. A client says so where it shows the vault's terms, before a deposit: whether the asset *away* has a freezer, and who it is.
+- **A vault that goes by a `watch` takes no claims that can be frozen away** (`vault`, error 13), and home takes no request for what somebody could freeze ([07 §5](07-DISPUTES.md)). Home runs the book, which knows of no freeze, and not the rules, which do: it would count as left out what the rules had to refuse, and one frozen person could close the vault for all. So with a watch nobody over there can hold up an exit, and whoever has to stop money freezes it at home.
+- **A vault that goes by a source may have such claims.** It believes the signers anyway. A client says so where it shows the vault's terms, before a deposit: whether the asset *away* has a freezer, and who it is.
 - **What is put up in a `watch` is in an asset that nobody can freeze,** or its freezer could keep others from asking until a false post stands. The contract refuses to begin with another one (Spec 07 §6.2), so nobody has to remember to check it.
 
 ### 6.5 Ku

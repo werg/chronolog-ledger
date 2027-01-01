@@ -14,6 +14,11 @@ pub fn rules_fuel(bytes: usize, shows: u32, rows: usize) -> u64 {
     fuel(inst)
 }
 
+/// What the rules take for the largest transaction that somebody can ask for at home, said twice over where the book is being exchanged.
+pub fn most_for_carried() -> u64 {
+    rules_fuel(2 * book::work::MAX_CARRIED, 0, 0)
+}
+
 pub fn of_bytes(bytes: usize) -> u64 {
     fuel(ENTRY.saturating_add(BYTE.saturating_mul(bytes as u64)))
 }

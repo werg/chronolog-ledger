@@ -127,6 +127,7 @@ impl Ledger {
         author: Option<&Id>,
         payload_bytes: &[u8],
         shown: &[ShownPart],
+        declared: &[Id],
         host: &Suite,
     ) -> Option<Ran> {
         let config = RulesConfig::of(config_bytes).ok()?;
@@ -188,7 +189,7 @@ impl Ledger {
             let mine = each.get(&topic).cloned().unwrap_or_default();
             let came = match absent {
                 Some(code) => ContractOutcome::Refused { code: code.into() },
-                None => run_contract(&self.modules[&ask.program], &ask.program, &self.log_id, &self.domain_id, at_ms, &fact_id, &encode(&Told { first: ask.first.as_ref().map(|f| f.input.clone()), input: ask.input.clone() }), shown, &all, &mine, ask_fuel(ask.fuel, bytes, input.deal.shows), self.kept_by(me), host.verdict),
+                None => run_contract(&self.modules[&ask.program], &ask.program, &self.log_id, &self.domain_id, at_ms, &fact_id, &encode(&Told { first: ask.first.as_ref().map(|f| f.input.clone()), input: ask.input.clone() }), shown, &all, &mine, ask_fuel(ask.fuel, bytes, input.deal.shows), self.kept_by(me), declared, host.verdict),
             };
             let said = match came {
                 ContractOutcome::Accepted { up, rows, over } => {
@@ -355,7 +356,7 @@ impl StateRows {
     }
 }
 
-/// `[payload, author, atMs, id, maxFuel, bookFrom, shown]`: an entry, and what the rules' config says at that time beside what the book's own row says.
+/// `[payload, author, atMs, id, maxFuel, bookFrom, shown, declared]`: an entry with the programs that it declares, of which alone a contract can ask a verdict, and what the rules' config says at that time beside what the book's own row says.
 struct Step {
     payload: Rc<[u8]>,
     author: Option<Id>,
@@ -364,9 +365,10 @@ struct Step {
     max_fuel: u64,
     book_from: Option<u64>,
     shown: Vec<ShownPart>,
+    declared: Vec<Id>,
 }
 fn step(r: &mut Reader) -> Read<Step> {
-    r.tuple(7)?;
+    r.tuple(8)?;
     Ok(Step {
         payload: Cbor::read(r)?,
         author: Cbor::read(r)?,
@@ -375,6 +377,7 @@ fn step(r: &mut Reader) -> Read<Step> {
         max_fuel: Cbor::read(r)?,
         book_from: Cbor::read(r)?,
         shown: Cbor::read(r)?,
+        declared: Cbor::read(r)?,
     })
 }
 /// `[log, domain, module, its home if others check it, rows, steps]`
@@ -408,7 +411,7 @@ impl Request {
     }
     fn run(&mut self, s: &Step, host: &Suite) -> Option<Ran> {
         let config = self.config(s)?;
-        self.ledger.run(self.module, &config, s.at_ms, s.id, s.author.as_ref(), &s.payload, &s.shown, host)
+        self.ledger.run(self.module, &config, s.at_ms, s.id, s.author.as_ref(), &s.payload, &s.shown, &s.declared, host)
     }
     fn written(&self, r: &Ran) -> String {
         let uses: Vec<String> = r.uses.iter().map(|(name, how, turn)| format!("[\"{name}\",\"{how}\",{turn}]")).collect();

@@ -111,7 +111,7 @@ impl Entry {
     }
     fn on(&self, l: &mut Ledger) -> Ran {
         let fact_id = sha256(&self.payload);
-        l.is.run(RULES_MOD, &l.config, self.at_ms, fact_id, None, &self.payload, &[], &DOUBLE).unwrap()
+        l.is.run(RULES_MOD, &l.config, self.at_ms, fact_id, None, &self.payload, &[], &[], &DOUBLE).unwrap()
     }
 }
 

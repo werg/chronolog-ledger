@@ -1,7 +1,7 @@
 import { decodeCanonicalCbor, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor } from '@chronolog/peer-session/canonical'
 import { array, expectTag, text, uint } from './cbor.js'
 import { amount, canonical, choice, Codec, domainId, flag, id, list, nullable, oneOf, raw, record, signature, str, u32, u64, where, type Of } from './codec.js'
-import { compareBytes, concatBytes, encodeUtf8LenPrefixed, equalBytes, fixedBytes, prefixedHash, sha256, toHex } from './ids.js'
+import { compareBytes, concatBytes, encodeUtf8LenPrefixed, equalBytes, fixedBytes, prefixedHash, sha256, toHex, utf8 } from './ids.js'
 import type { Bytes32 } from './types.js'
 import type { U256 } from './u256.js'
 
@@ -136,12 +136,18 @@ export interface TopicUse { readonly name: string; readonly how: string; readonl
 /** How Chronolog's runner tells it apart, in one word. */
 export const topicUse = ({ name, how, fixed, spends, turn = 0 }: { readonly name: string; readonly how: 'read' | 'write' | 'add'; readonly fixed?: true; readonly spends?: true; readonly turn?: number }): TopicUse =>
   ({ name, how: spends ? 'spend' : fixed ? 'fixed' : how, ...turn > 0 && { turn } })
+const HOWS: readonly string[] = ['add', 'fixed', 'read', 'spend', 'write']
+/** Chronolog's `MAX_BATCH_NAME_BYTES`, and its `MAX_BATCH_USES`, which no turn is beyond. */
+const MAX_NAME = 512, MAX_TURN = 512
 export const TopicUse = new Codec<TopicUse>(({ name, how, turn = 0 }) => array([text(name), text(how), ...turn > 0 ? [uint(BigInt(turn))] : []]), v => {
   const [name, how, turn, ...more] = expectTag(v, 'array').items
   if (!name || !how || more.length) throw new TypeError('unexpected use of a topic')
   const at = turn && Number(u64.read(turn))
   if (at === 0) throw new TypeError('unexpected use of a topic')
-  return { name: str.read(name), how: str.read(how), ...at && { turn: at } }
+  const use = { name: str.read(name), how: str.read(how), ...at && { turn: at } }
+  // What the runner can't read is no use: a book that handed it on would itself be what nobody can read
+  if (!HOWS.includes(use.how) || (at ?? 0) > MAX_TURN || utf8(use.name).length > MAX_NAME || use.name !== '' && use.name.split('/').includes('')) throw new TypeError('unexpected use of a topic')
+  return use
 })
 
 export const NeedsBelow = record({ uses: list(TopicUse), signers: list(id) })

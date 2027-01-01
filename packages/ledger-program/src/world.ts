@@ -6,7 +6,7 @@ import {
   type BatchFact, type BatchHost, type BatchNode, type BatchOutcome, type BatchProgram, type BatchRun, type BatchTopicState,
 } from '@chronolog/peer-session/testing'
 import {
-  array, balanceKey, BOOK_QUESTIONS, bookOfDigest, bookTopicsAsked, bytes, Carried, carriedHash, codec, contentRef, decodeBalance, decodeBookAnswers, decodeLedgerCbor, decodeRulesAnswers,
+  array, balanceKey, BOOK_QUESTIONS, bookOfDigest, bookTopicsAsked, bytes, Carried, carriedHash, CHECKABLE_FUEL, codec, contentRef, decodeBalance, decodeBookAnswers, decodeLedgerCbor, decodeRulesAnswers,
   encodeBookQuestions, encodeGenesis, encodeLedgerCbor, encodeRulesQuestions, equalBytes, expectTag, fromHex, fromPathSteps, Keys, markKey, MAX_CBOR_BYTES, Payload, RULES_QUESTIONS,
   RulesConfig, rulesTopicsAsked, RulesToBook, stateKey, StepInput, stepInputHash, stepPath, stepsRoot, SupplyRecord, text, toCbor, toHex, topic, topicIn, toPathSteps, treeRowPath, TopicUse,
   type Above, type BookOf, type BookQuestion, type Bytes32, type Claim, type Evidence, type LedgerRules, type NeedsBelow, type RowKey, type RulesQuestion, type ShownPart, type StepLeaf, topicUse,
@@ -57,9 +57,13 @@ export const rulesOf = ({ logId, domainId }: Place, config: RulesConfig, module:
 
 /** What a program says that it needs to be asked this (`LogSession.boundBelow`). */
 export function needsOf(place: Place, { program, config, input }: { readonly program: Bytes32; readonly config: Uint8Array; readonly input: Uint8Array }): { readonly fuel: number } & NeedsBelow {
-  const needs = programOf(program).needs(contextOf({ ...place, config }), input)
+  const needs = needsIfAny(place, { program, config, input })
   if (!needs) throw new RangeError('world: a program that comes to no end with this')
-  return { fuel: needs.fuel, uses: needs.uses.map(topicUse), signers: [...needs.signers] }
+  return needs
+}
+function needsIfAny(place: Place, { program, config, input }: Parameters<typeof needsOf>[1]): ReturnType<typeof needsOf> | null {
+  const needs = programOf(program).needs(contextOf({ ...place, config }), input)
+  return needs && { fuel: needs.fuel, uses: needs.uses.map(topicUse), signers: [...needs.signers] }
 }
 type Bound = NonNullable<BatchRun['bounds'][number]>
 /** What an entry's bytes tell of it. */
@@ -250,7 +254,9 @@ export class LedgerState {
   run(rules: LedgerRules, entry: Entered, shows = false): Outcome { return this.outcome(this.step(programOf(rules.module), contextOf(rules), factOf(entry), shows)) }
   /** What the book does with this, whatever rules there are: `given` is what those would hand down (`RulesToBook`). */
   runBook(book: BookOf, asked: Omit<Entered, 'payload'> & { readonly input: Uint8Array; readonly given: Uint8Array; readonly fuel?: number }, shows = false): Outcome {
-    const { program, config } = book, { input, given } = asked, needs = needsOf(book, { program, config, input })
+    const { program, config } = book, { input, given } = asked
+    // What asks for more than any step may take is refused for that, and whoever has to show so needs the book's own topic alone
+    const needs = needsIfAny(book, { program, config, input }) ?? { fuel: Number(CHECKABLE_FUEL), uses: [], signers: [] }
     const payload = ToldBook.encode({ book: { program, input, ...needs, fuel: asked.fuel ?? needs.fuel }, given })
     return this.outcome(this.step(writer, contextOf({ logId: book.logId, domainId: book.domainId }), factOf({ ...asked, payload, content: [program, ...asked.content] }), shows))
   }
@@ -345,11 +351,10 @@ export class History {
   readonly states: LedgerState[]
   readonly steps: HeldStep[] = []
   private readonly shown: Shows[] = []
-  constructor(readonly rules: LedgerRules, start: LedgerState, readonly startMs: bigint, private readonly here: () => LedgerState) {
+  constructor(readonly rules: LedgerRules, start: LedgerState, private readonly here: () => LedgerState) {
     this.book = bookOfRules(rules)
     this.states = [start]
   }
-  clock(n = this.steps.length): bigint { return n === 0 ? this.startMs : this.steps[n - 1]!.clockMs }
   get state(): LedgerState { return this.states.at(-1)! }
 
   /** One more entry, which is a step if it counts. */
@@ -366,9 +371,10 @@ export class History {
     return r
   }
 
-  claim(first: number, end: number, throughMs: bigint): Claim {
+  /** `fromMs`: up to when the state after `first` steps was said to have everything (`Tip.throughMs`). */
+  claim(first: number, end: number, fromMs: bigint, throughMs: bigint): Claim {
     return {
-      book: bookOfDigest(this.book), from: this.states[first]!.bookRoot, fromMs: this.clock(first), to: this.states[end]!.bookRoot, toMs: this.clock(end), throughMs,
+      book: bookOfDigest(this.book), from: this.states[first]!.bookRoot, fromMs, to: this.states[end]!.bookRoot, throughMs,
       count: BigInt(end - first), steps: stepsRoot(this.steps.slice(first, end).map(stepLeaf)),
     }
   }
@@ -385,11 +391,11 @@ export class History {
     const before = index === 0 ? null : { ...leaves[index - 1]!, path: stepPath(leaves, index - 1) }
     return { kind: 'step', bookOf: this.book, input, after, clockMs, path: stepPath(leaves, index), before, above, witness, editKeys: null, committed: null }
   }
-  /** That the book refuses at the claim's end what home was asked for. Null: it doesn't. `content`: the contracts that it asks. */
-  showRefused(claim: Claim, carried: Uint8Array, content: readonly Bytes32[]): Evidence | null {
-    const { input, signatures } = Carried.decode(carried), at = this.states[this.base(claim) + Number(claim.count)]!
+  /** That the book refuses at the claim's end what home was asked for. Null: it doesn't. */
+  showRefused(claim: Claim, carried: Uint8Array): Evidence | null {
+    const { input, signatures, content } = Carried.decode(carried), at = this.states[this.base(claim) + Number(claim.count)]!
     const r = at.runBook(this.book, { input, given: RulesToBook.encode({ changes: [], signatures, checkFreezes: [] }), id: carriedHash(carried), atMs: claim.throughMs, content }, true)
-    return r.ok || !r.shows ? null : { kind: 'refused', bookOf: this.book, above: r.shows.above, carried, content: [...content], witness: r.shows.witness }
+    return r.ok || !r.shows ? null : { kind: 'refused', bookOf: this.book, above: r.shows.above, carried, witness: r.shows.witness }
   }
 }
 
@@ -402,7 +408,7 @@ export function firstFalseStep(rules: LedgerRules, start: LedgerState, claim: Cl
     try { s = StepInput.decode(input) } catch { return i }
     if (home && !s.shown.every(part => isSo(here, home, part)) || s.atMs < clockMs || s.atMs > claim.throughMs || next !== s.atMs) return i
     const r = state.runBook(book, { input: s.input, fuel: s.fuel, given: s.given, id: stepInputHash(input), atMs: s.atMs, shown: s.shown, content: s.content })
-    if (!r.ok || !equalBytes(r.state.bookRoot, after) || i === steps.length - 1 && (!equalBytes(after, claim.to) || next !== claim.toMs)) return i
+    if (!r.ok || !equalBytes(r.state.bookRoot, after) || i === steps.length - 1 && !equalBytes(after, claim.to)) return i
     state = r.state
     clockMs = next
   }

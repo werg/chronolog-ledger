@@ -22,6 +22,7 @@ fn a_module_with_a_host_import_gets_no_answer() {
         b"",
         10,
         BTreeMap::new(),
+        &[],
         DOUBLE.verdict,
     );
     assert!(matches!(outcome, ContractOutcome::Failed));

@@ -29,6 +29,7 @@ def mainTheorems : List Name := [
   ``id_says_its_first, ``signature_scope_isolated, ``Review.ask_gives_bounded_step, ``Window.ask_gives_bounded_run,
   ``balance_falls_by_leave, ``answered_by_its_program, ``by_the_book, ``rules_only_refuse, ``untouched_balance, ``step_evidence_covers, ``accepted_step_evidence_within_cap,
   ``fuel_bounded, ``fuel_counted, ``shown_counted, ``definition_stays, ``frozen_stays, ``frozen_keeps, ``frozen_by_freezer, ``frozen_is_marked, ``canFreeze_marked, ``issuer_decides_supply, ``issuer_decides_its_definition, ``supply_moved, ``fixed_in_run, ``never_too_much,
+  ``Claims.true_end, ``Claims.false_claim,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.at_built]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
@@ -79,6 +80,10 @@ def lookedAt : List Name := [
   ``Places.one_state, ``Places.one_answer,
   -- That it was not accepted
   ``refused_unchanged,
+  -- That the book doesn't come to the claimed end, which is what it is about. Of the hashes nothing is asked: two things with one hash are its other way out
+  ``Claims.false_claim,
+  -- That each of the claim's steps can be shown, which are as many as its `count`: whoever watches asks about any of them
+  ``Claims.true_end,
   -- What somebody must get is due for some want of the deal, and nothing is due of anything else: `okB` tells it for all by looking at those
   ``Strike.Ok,
   ``StateTree.ChangeOk, ``StateTree.at_built,

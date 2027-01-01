@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  balanceKey, bookOfDigest, Carried, carriedHash, equalBytes, Payload, RulesToBook, sha256, stateKey, StepInput, stepInputHash, stepPath, stepsRoot, toHex, toPathSteps, utf8,
+  balanceKey, BookInput, bookOfDigest, Carried, carriedHash, encodeBalance, equalBytes, fromHex, Payload, RulesToBook, sha256, stateKey, StepInput, stepInputHash, stepPath, stepsRoot, toHex, toPathSteps, utf8,
   type Claim, type Evidence, type ShownPart,
 } from '@chronolog-ledger/core'
 import { firstFalseStep, stepLeaf } from '@chronolog-ledger/ledger-program/world'
@@ -142,7 +142,7 @@ describe('a ledger that is checked', () => {
     // Left out: its state would still take it
     w.home.apply(w.post(2))
     w.home.apply(w.ask(2, 2, wants))
-    const refused = (n: number, by = what) => w.history.showRefused(w.posted(n).claim, by, wish.content)
+    const refused = (n: number, by = what) => w.history.showRefused(w.posted(n).claim, by)
     expect([refused(2), w.code(w.answer(2, 2, null))]).toEqual([null, NOT_FOUND])
     // Its money book refuses it with other signatures, which nobody asked for
     const forged = refused(2, Carried.encode({ ...Carried.decode(what), signatures: wish.signatures.map(() => new Uint8Array(3309)) }))!
@@ -162,12 +162,119 @@ describe('a ledger that is checked', () => {
     // It ends, or it needs something of the ledger's rules, whom home doesn't know
     for (const more of [{ validUntilMs: w.away.now + DAY }, { validFromMs: w.away.now }, { rules: name(1) }]) expect(code({ ...leaves, ...more })).toBe(NOT_FOUND)
   })
+  it('takes no request that an honest ledger could neither carry out nor show to be refused', () => {
+    const at = (n: number, amount = 50n) => (w: World): IntentPlan => leaveClaims(w.claims, w.b, { name: name(n), from: B, to: B, amount })
+    const plain = (more: Partial<IntentPlan>) => (w: World): IntentPlan => ({ ...pay({ from: B, to: A, resourceId: w.claim.resourceId, amount: 1n }), ...more })
+    const own = terms.sale({ owner: B, sum: { resourceId: name(8), amount: 1n }, price: { resourceId: name(8), amount: 1n }, until: terms.untilMs(1_000n * DAY) })
+    const odd: Record<string, (w: World) => IntentPlan> = {
+      'an exit': at(2), 'more than he has': at(3, 5_000n), 'a name that is used, which the contract refuses': at(1), 'an amount of nothing': w => ({ ...at(4)(w), gives: [] }),
+      'a payment': plain({}), 'of an asset that nobody has': () => pay({ from: B, to: A, resourceId: name(8), amount: 1n }), 'to nobody yet': plain({ gives: [] }),
+      'of a contract that isn\'t there': () => ({ asks: [{ at: name(7), program: program('claims').id, input: new Uint8Array([0xa0]) }], signers: [B] }),
+      'of another program than the one there': w => ({ asks: [{ at: w.claims.at, program: vault.id, input: new Uint8Array([0xa0]) }], signers: [B] }),
+      'what a contract can\'t read': w => ({ asks: [{ ...w.claims, input: new Uint8Array([0xa0]) }], signers: [B] }),
+      'an account that begins with it': () => ({ ...pay({ from: B, to: newAccount(account.id, rules(group(1, B))), resourceId: name(8), amount: 1n }) }),
+      'a contract that begins with words it can\'t read': () => ({ asks: [terms.aside(program('terms').id, own)], signers: [B] }),
+    }
+    type Input = ReturnType<typeof BookInput.decode>
+    /** What nobody's kit makes, but somebody can write by hand. */
+    const byHand: Record<string, (x: Input) => Partial<Input>> = {
+      'more fuel than any step may take': x => ({ deal: { ...x.deal, asks: x.deal.asks.map(a => ({ ...a, fuel: 4_000_000_000 })) } }),
+      'no fuel': x => ({ deal: { ...x.deal, asks: x.deal.asks.map(a => ({ ...a, fuel: 0 })) } }),
+      'needs for more asks than there are': x => ({ needs: [...x.needs, { uses: [], signers: [] }] }), 'no needs': () => ({ needs: [] }),
+      'needs that leave out its own topic': x => ({ needs: x.needs.map(n => ({ ...n, uses: [{ name: 'other', how: 'write', turn: 0 }] })) }),
+      'needs that name no use there is': x => ({ needs: x.needs.map(n => ({ ...n, uses: [{ name: '', how: 'eat', turn: 0 }] })) }),
+      'a topic with a name too long': x => ({ needs: x.needs.map(n => ({ ...n, uses: [{ name: 'x'.repeat(2_000), how: 'write' }] })) }),
+      'a turn beyond all': x => ({ needs: x.needs.map(n => ({ ...n, uses: [{ name: '', how: 'write', turn: 2 ** 40 }] })) }),
+      'very many uses': x => ({ needs: x.needs.map(n => ({ ...n, uses: Array.from({ length: 600 }, (_, i) => ({ name: `t${i}`, how: 'read' })) })) }),
+      'very many signers': x => ({ needs: x.needs.map(n => ({ ...n, signers: Array.from({ length: 70 }, (_, i) => name(i)) })) }),
+      'a use without a name to it': x => ({ needs: x.needs.map(n => ({ ...n, uses: [{ name: '//', how: 'write' }] })) }),
+      'a use of all topics there are': x => ({ needs: x.needs.map(n => ({ ...n, uses: [{ name: '*', how: 'add' }, { name: '..', how: 'write' }, { name: 'ä\u0000', how: 'write' }] })) }),
+      'one contract asked twice': x => ({ deal: { ...x.deal, asks: [...x.deal.asks, ...x.deal.asks] }, needs: [...x.needs, ...x.needs] }),
+      'a deal of another ledger': x => ({ deal: { ...x.deal, logId: name(9) } }), 'a deal that nobody signs': x => ({ deal: { ...x.deal, signers: [] } }),
+      'one signer twice': x => ({ deal: { ...x.deal, signers: [...x.deal.signers, ...x.deal.signers] } }), 'something brought for nobody': () => ({ brings: [new Uint8Array(9)] }),
+      'a statement that isn\'t there': x => ({ deal: { ...x.deal, statements: [name(3)] } }), 'a give from nowhere': x => ({ deal: { ...x.deal, gives: x.deal.gives.map(g => ({ ...g, from: 9 })) } }),
+      'the word of rules': () => ({ own: name(4) }), 'a program exchanged': () => ({ changes: [name(4)] }), 'a freeze looked at': () => ({ freezeAssets: [name(4)] }), 'rows of others': x => ({ deal: { ...x.deal, shows: 9 } }),
+    }
+    const became: Record<string, string> = {}, all = { ...odd, ...Object.fromEntries(Object.keys(byHand).map(what => [what, at(2)])) }
+    for (const [what, plan] of Object.entries(all)) {
+      const w = new World()
+      const entry = w.away.sign(plan(w)), plain = Carried.decode(carried(entry)), asked = BookInput.decode(plain.input)
+      const it = Carried.encode({ ...plain, input: BookInput.encode({ ...asked, ...byHand[what]?.(asked) }) })
+      // The kit writes none that it can't read, so this is one for the plain exit with the other in its place
+      const [asks] = request(w.watch, carried(entry)).asks!, [was, is] = [carriedHash(carried(entry)), carriedHash(it)].map(toHex) as [string, string]
+      const byThem: IntentPlan = { asks: [{ ...asks!, input: fromHex(toHex(asks!.input as Uint8Array).replace(was, is)), brings: it }], signers: [B] }, taken = w.code(byThem)
+      if (taken !== 'accepted') { became[what] = `not taken: ${taken}`; continue }
+      w.home.apply(byThem)
+      w.wait(DAY)
+      const does = byHand[what] ? { code: 'by hand' } : w.away.run(w.away.entry(entry), true)
+      w.home.apply(w.post(1))
+      w.home.apply(w.ask(1, 1, { kind: 'omitted', input: carriedHash(it) }))
+      const shown = w.history.showRefused(w.posted(1).claim, it)
+      became[what] = `${does.code}, ${shown && w.code(w.answer(1, 1, shown))}`
+    }
+    // What home can't run, or what only the rules over there could decide about, it takes no request for. Of all else somebody can say what became of it
+    const notTaken = Object.entries(became).filter(([, x]) => x.startsWith('not taken'))
+    expect(notTaken.map(([what, x]) => [what, x]).sort()).toEqual([
+      'a freeze looked at', 'a program exchanged', 'a topic with a name too long', 'a turn beyond all', 'a use without a name to it', 'needs that name no use there is', 'rows of others', 'the word of rules', 'very many signers',
+    ].map(what => [what, `not taken: ${NOT_FOUND}`]))
+    expect(Object.entries(became).filter(([, x]) => !x.startsWith('not taken') && !x.endsWith(', accepted'))).toEqual([])
+    expect([became['an exit'], became['a name that is used, which the contract refuses']]).toEqual(['accepted, accepted', 'no:2, accepted'])
+  })
+  it('hears no refusal that only came about because a program was left out', () => {
+    const w = new World(), wish = w.away.sign(leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount: 50n })), what = carried(wish)
+    w.home.apply({ ...request(w.watch, what), signers: [B] })
+    w.wait(DAY)
+    w.home.apply(w.post(1))
+    w.home.apply(w.ask(1, 1, { kind: 'omitted', input: carriedHash(what) }))
+    expect(w.history.showRefused(w.posted(1).claim, what)).toBe(null)
+    for (const content of [[], [account.id]]) {
+      const lie = w.history.showRefused(w.posted(1).claim, Carried.encode({ ...Carried.decode(what), content }))
+      expect(lie).not.toBe(null)
+      expect(w.code(w.answer(1, 1, lie))).toBe(NOT_FOUND)
+    }
+  })
+  it('takes no request that names a program this log does not have, for then nobody could answer, and whoever asked would get each honest post\'s bond', () => {
+    const w = new World(), what = Carried.decode(carried(w.away.sign(leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount: 50n }))))
+    const takes = (content: readonly Uint8Array[], declared = content) => w.code({ ...request(w.watch, Carried.encode({ ...what, content: [...content] })), signers: [B], ...(declared === content ? {} : { asks: [{ ...request(w.watch, Carried.encode({ ...what, content: [...content] })).asks![0]!, content: declared }] }) })
+    expect(what.content.length).toBe(1)
+    expect([takes(what.content), takes([...what.content, account.id]), takes([])]).toEqual(['accepted', 'accepted', 'accepted'])
+    // One that isn't there, beside one that is too, and one that the entry keeps quiet about. Each costs a verdict, so many are too much for the entry
+    expect([takes([name(7)]), takes([...what.content, name(7)]), takes(what.content, []), takes(Array.from({ length: 9 }, () => account.id))]).toEqual([NOT_FOUND, NOT_FOUND, NOT_FOUND, 'bounds:exceeded'])
+  })
+  it('takes no request to give what somebody could freeze over there, and no vault that goes by it has such claims', () => {
+    const w = new World(), note = w.away.asset(carol, 'note', { freezer: C })
+    expect(w.code({ ...request(w.watch, carried(w.away.sign(pay({ from: B, to: A, resourceId: note.resourceId, amount: 1n })))), signers: [B] })).toBe('no:13')
+    const open = (by: Parameters<typeof peerOf>[1]) => {
+      const [at] = w.home.apply({ asks: [newVault(vault.id, { peer: peerOf(w.away.ref, by), asset: w.usd.resourceId, limit: 900n, waitMs: leastWait(w.w.terms), founder: C, accounts: account.id, })], signers: [C] }), on = { at: at!, program: vault.id }
+      return w.code(answerFor(on, VaultBook.decode(w.home.state.said(at!, VAULT_KEY)!), { asset: note.resourceId, at: name(5) }, { signers: [C] }))
+    }
+    // Where a vault takes its signers' word anyway, whether they can freeze is theirs to say
+    expect([open({ kind: 'account', account: w.watch.at }), open(sourceBy('away'))]).toEqual(['no:13', 'accepted'])
+  })
+  it.each([[-1n, NOT_FOUND], [1n, 'accepted']])('takes no step that is dated before the state it goes on from was complete: %s', (late, code) => {
+    const w = new World()
+    w.home.apply(w.post(1))
+    w.wait(3n * DAY)
+    w.home.apply(w.stand(1))
+    w.from = w.history.steps.length
+    // Nothing happened, says the next one, which stands too
+    w.home.apply(w.post(2))
+    w.wait(3n * DAY)
+    w.home.apply(w.stand(2))
+    const now = w.away.now
+    w.away.now = w.stands.throughMs + late
+    w.leaves(7, 1n)
+    w.away.now = now
+    w.home.apply(w.post(3))
+    w.home.apply(w.ask(3, 3, { kind: 'step', index: 0n }))
+    expect(w.code(w.answer(3, 3, w.step(3, 0n)))).toBe(code)
+  })
   it('lets posts rest on posts, and what rests on a fallen one never stands', () => {
     const w = new World()
     w.home.apply(w.post(1))
     const middle = w.history.steps.length
     w.leaves(2, 10n)
-    const claim = w.claimed(middle)
+    const after = (n: number) => ({ fromMs: w.posted(n).claim.throughMs }), claim = w.claimed(middle, after(1))
     expect(w.code(w.post(2, claim))).toBe(BAD)
     w.home.apply(w.post(2, claim, { after: 1 }))
     w.home.apply(w.ask(1, 1, { kind: 'step', index: 0n }))
@@ -179,8 +286,8 @@ describe('a ledger that is checked', () => {
     w.home.apply(withdraw(w.watch, w.w, name(2), w.posted(2), { signers: [P] }))
     expect([w.has(P), w.has(w.watch.at)]).toEqual([1_000n - 2n * BOND, 0n])
     // With both sound, one after the other
-    w.home.apply(w.post(3, { ...w.history.claim(0, middle, w.away.now) }))
-    w.home.apply(w.post(4, w.claimed(middle), { after: 3 }))
+    w.home.apply(w.post(3, w.history.claim(0, middle, w.w.tip.throughMs, w.away.now)))
+    w.home.apply(w.post(4, w.claimed(middle, after(3)), { after: 3 }))
     w.wait(3n * DAY)
     w.home.apply(w.stand(3))
     w.home.apply(w.stand(4))
@@ -245,6 +352,60 @@ describe('a ledger that is checked', () => {
   })
 })
 
+describe('members who vote the vault to themselves', () => {
+  /** A step as the signers over there would post it: their rules hand the book `given`, and the state after it is what they would like it to be. */
+  function posted(w: World, given: Partial<RulesToBook>, book = w.history.book, atMs = w.away.now) {
+    const plan = pay({ from: B, to: P, resourceId: w.claim.resourceId, amount: 199n }), entry = w.away.sign(plan), { fuel, input: asked } = Payload.decode(entry.payload).book, { state } = w.history
+    const content = contentOf(w.away.ref, entry).filter(x => !equalBytes(x, book.program)), told = RulesToBook.encode({ changes: [], signatures: [...entry.signatures], checkFreezes: [], ...given })
+    const input = StepInput.encode({ atMs, fuel, given: told, input: asked, shown: [], content }), did = state.runBook(w.history.book, { input: asked, given: told, fuel, id: stepInputHash(input), atMs, content }, true)
+    const stolen = state.with([...balanceKey(B, w.claim.resourceId), encodeBalance(1n)], [...balanceKey(P, w.claim.resourceId), encodeBalance(199n)])
+    const step = { input, after: stolen.bookRoot, clockMs: atMs, keysHash: null }, leaves = [stepLeaf(step)]
+    const claim: Claim = { book: bookOfDigest(book), from: state.bookRoot, fromMs: w.w.tip.throughMs, to: step.after, throughMs: atMs, count: 1n, steps: stepsRoot(leaves) }
+    const evidence: Evidence = { kind: 'step', bookOf: book, input, after: step.after, clockMs: atMs, path: stepPath(leaves, 0), before: null, above: did.shows!.above, witness: did.shows!.witness, editKeys: null, committed: null }
+    return { code: did.code, claim, evidence }
+  }
+  /** Nobody posts anything true any more. What was Bob's in the last state is paid to him here. */
+  function leaves(w: World) {
+    w.home.apply(closeVault(w.vault, w.v))
+    w.home.apply(showState(w.vault, w.v, w.shows([])))
+    w.wait(leastWait(w.w.terms))
+    w.home.apply(takeClaim(w.vault, w.v, B, B, { signers: [B] }, w.shows([balanceKey(B, w.claim.resourceId)])))
+    w.home.apply(payExit(w.vault, w.v, name(1), B, w.shows([w.exitKey(1)])))
+    expect([w.has(B), w.has(w.vault.at)]).toEqual([1_300n, 0n])
+  }
+  const stood = () => { const w = new World(); w.home.apply(w.post(1)); w.wait(3n * DAY); w.home.apply(w.stand(1)); return w }
+
+  it('get nothing by rules of their own', () => {
+    const nobodys = new Uint8Array(3309), change = (w: World) => ({ kind: 'next', topic: `state/${toHex(w.claims.at)}`, fromMs: 0n, program: account.id, config: null, notice: 0n, stops: null }) as const
+    const says: Record<string, (w: World) => Partial<RulesToBook>> = {
+      'that Bob signed': () => ({ signatures: [nobodys] }), 'that Bob wrote the entry': () => ({ signatures: [null] }), 'that nobody has to': () => ({ signatures: [] }),
+      // He did sign here, but not that the claims get another program
+      'that a program is exchanged': w => ({ changes: [change(w)] }),
+    }
+    for (const [what, given] of Object.entries(says)) {
+      const w = stood(), { code, claim, evidence } = posted(w, given(w))
+      expect(code, what).not.toBe('accepted')
+      w.home.apply(w.post(2, claim))
+      w.home.apply(w.ask(2, 2, { kind: 'step', index: 0n }))
+      expect(w.code(w.answer(2, 2, evidence)), what).toBe(NOT_FOUND)
+      w.wait(DAY)
+      w.home.apply(w.strike(2, 2))
+      leaves(w)
+    }
+  })
+  it('get nothing by another money book, which a watch does not follow', () => {
+    const w = stood(), theirs = { ...w.history.book, program: account.id }, { claim, evidence } = posted(w, {}, theirs)
+    expect(w.code(w.post(2, claim))).toBe(BAD)
+    // Nor if the claim names the old one and the step is shown under theirs
+    w.home.apply(w.post(2, { ...claim, book: bookOfDigest(w.history.book) }))
+    w.home.apply(w.ask(2, 2, { kind: 'step', index: 0n }))
+    expect(w.code(w.answer(2, 2, evidence))).toBe(NOT_FOUND)
+    w.wait(DAY)
+    w.home.apply(w.strike(2, 2))
+    leaves(w)
+  })
+})
+
 describe('what a step was shown of other ledgers', () => {
   /** One step that the signers over there put through the money book without asking their rules, which refuse it, as they would post it. */
   function unruled(w: World, plan: IntentPlan): { readonly claim: Claim; readonly evidence: Evidence; readonly falseStep: number | null } {
@@ -255,7 +416,7 @@ describe('what a step was shown of other ledgers', () => {
     // The book itself takes it: only who looks at what was shown can tell
     expect(did.code).toBe('accepted')
     const step = { input, after: did.state.bookRoot, clockMs: atMs, keysHash: null }, leaves = [stepLeaf(step)]
-    const claim: Claim = { book: bookOfDigest(book), from: state.bookRoot, fromMs: w.history.clock(), to: step.after, toMs: atMs, throughMs: atMs, count: 1n, steps: stepsRoot(leaves) }
+    const claim: Claim = { book: bookOfDigest(book), from: state.bookRoot, fromMs: w.w.tip.throughMs, to: step.after, throughMs: atMs, count: 1n, steps: stepsRoot(leaves) }
     const { above, witness } = did.shows!
     return {
       claim, falseStep: firstFalseStep(w.away.rules, state, claim, [step], w.home.state),

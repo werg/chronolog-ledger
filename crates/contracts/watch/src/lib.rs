@@ -1,7 +1,7 @@
 //! Lets anybody check what another ledger's money book did, step by step, via Chronolog's `verdict` word (Spec 07 §3).
 mod judge;
 
-use bridge::{row_of, shown, Shown, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
+use bridge::{row_of, shown, Shown, CAN_BE_FROZEN, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
 use contract::{can_freeze, choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, ShownFrom, State, MALFORMED};
 use dispute::{answer as answered, ask, passed, shares, stands, End, Post as Course, Times};
 pub use judge::{carried_hash, is_step, step_input_hash, step_keys_hash, steps_root, Above, Before, BookOf, Claim, Evidence, ShownStep, StepInput, StepLeaf, TopicRoot};
@@ -19,7 +19,7 @@ record! { Terms {
     include_ms: u64 = "includeMs",
     home_source: Option<Rc<str>> = "homeSource",
 } }
-record! { Tip { post: Id = "post", root: Id = "root", clock_ms: u64 = "clockMs", through_ms: u64 = "throughMs", } }
+record! { Tip { post: Id = "post", root: Id = "root", through_ms: u64 = "throughMs", } }
 record! { Watch { tip: Tip = "tip", terms: Terms = "terms", } }
 record! { Post {
     by: Id = "by",
@@ -50,14 +50,14 @@ choice! { Wish {
     Over = "over" { name: Id = "name", question: Id = "question" },
     Stand = "stand" { name: Id = "name" },
     Withdraw = "withdraw" { name: Id = "name" },
-    Request = "request" { input: Id = "input", signers: Vec<Id> = "signers" },
+    /// `programs`: how many it names, since each is looked for (`judge::is_carried`). With fewer it comes to no end.
+    Request = "request" { input: Id = "input", signers: Vec<Id> = "signers", programs: u32 = "programs" },
 } }
 
 const BAD_POST: No = No(9);
 const TOO_LATE: No = No(10);
 const TOO_EARLY: No = No(11);
 const NOT_FOUND: No = No(12);
-const CAN_BE_FROZEN: No = No(13);
 
 const MOST: u128 = 1 << 120;
 
@@ -89,11 +89,13 @@ impl Terms {
 }
 
 contract::program!(needs, begin, run);
+/// What a verdict costs: `judgeFuel` of Chronolog's `BATCH_LIMITS`.
+const VERDICT: u64 = 200_000;
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     match input.map_or(Err(contract::Malformed), decode::<Wish>) {
-        Ok(Wish::Answer { signers, .. }) => Needs::of(250_000, first, input).signed_by(signers),
+        Ok(Wish::Answer { signers, .. }) => Needs::of(VERDICT + 50_000, first, input).signed_by(signers),
         // This log has their keys from then on, so that whoever has to can show why it was refused
-        Ok(Wish::Request { signers, .. }) => Needs::of(1_300, first, input).signed_by(signers),
+        Ok(Wish::Request { signers, programs, .. }) => Needs::of(1_300 + VERDICT * u64::from(programs), first, input).signed_by(signers),
         _ => Needs::of(1_300, first, input),
     }
 }
@@ -101,7 +103,7 @@ fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
 fn begin(first: &[u8], q: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     let Opening { terms, start } = decode(first).map_err(|_| MALFORMED)?;
     let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0 && terms.include_ms > 0;
-    if !sound || start.through_ms > q.at_ms || start.clock_ms > start.through_ms {
+    if !sound || start.through_ms > q.at_ms {
         return Err(MALFORMED);
     }
     if can_freeze(&terms.asset) {
@@ -114,15 +116,13 @@ fn begin(first: &[u8], q: &Question, _: &Mine, state: &mut State) -> Result<Word
 fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let mut said = yes();
-    if let Wish::Request { input, signers } = wish {
+    if let Wish::Request { input, signers, .. } = wish {
         let wk = row_of(b"want/", &input);
         if state.has(&wk) {
             return Err(MALFORMED);
         }
         let brings = mine.brings.as_deref().ok_or(NOT_FOUND)?;
-        if !judge::is_carried(&input, brings, &signers) {
-            return Err(NOT_FOUND);
-        }
+        judge::is_carried(q, state, &input, brings, &signers)?;
         state.set(&wk, &q.at_ms)?;
         return Ok(said);
     }
@@ -135,11 +135,11 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 None => w.tip.clone(),
                 Some(after_name) => {
                     let p = state.get::<Post>(&row_of(b"post/", &after_name))?.ok_or(NOT_OPEN)?;
-                    Tip { post: p.tx, root: p.claim.to, clock_ms: p.claim.to_ms, through_ms: p.claim.through_ms }
+                    Tip { post: p.tx, root: p.claim.to, through_ms: p.claim.through_ms }
                 }
             };
-            let follows = c.book == w.terms.book && c.from == from.root && c.from_ms == from.clock_ms && c.through_ms >= from.through_ms;
-            let formed = (c.count > 0 || c.from == c.to && c.from_ms == c.to_ms) && c.through_ms <= q.at_ms && !passed(c.through_ms, w.terms.include_ms, q.at_ms);
+            let follows = c.book == w.terms.book && c.from == from.root && c.from_ms == from.through_ms && c.through_ms >= from.through_ms;
+            let formed = (c.count > 0 || c.from == c.to) && c.through_ms <= q.at_ms && !passed(c.through_ms, w.terms.include_ms, q.at_ms);
             if !follows || !formed { return Err(BAD_POST); }
             let x = shown(q).map_err(|_| NOT_FOUND)?;
             let vouched = matches!(&x.of, ShownFrom::Source { name } if *name == w.terms.source) && x.root == c.to && x.through_ms == Some(c.through_ms);
@@ -221,7 +221,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             if !stands(&p.course(), &w.terms.times(), q.at_ms) { return Err(TOO_EARLY); }
             if p.base != w.tip.post { return Err(NOT_KNOWN); }
             w.terms.pay(q, &mine.me, &mut said, End::Kept, &p.by, &p.by)?;
-            w.tip = Tip { post: p.tx, root: p.claim.to, clock_ms: p.claim.to_ms, through_ms: p.claim.through_ms };
+            w.tip = Tip { post: p.tx, root: p.claim.to, through_ms: p.claim.through_ms };
             state.set(STANDS, &Shown { root: w.tip.root, through_ms: w.tip.through_ms })?;
             state.drop(&pk);
             state.set(b"watch", &w)?;

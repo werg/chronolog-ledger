@@ -68,7 +68,7 @@ A question is answered with evidence that lies beside the deal and that the watc
 | `step` | step `index` of the claim is what the away ledger's book makes of its input, from the state after the step before to the state the claim says comes after it | the two leaves and their paths, the step's input, a witness |
 | `data` | all the claim's steps | every step's input, and the state and clock after it |
 | `refused` | that book refuses, in the state the claim leads to and at that state's time, the transaction that was asked for | the transaction, a witness |
-| `Carried` (for a request, §5) | what the transaction is that home is asked to have carried out: it names no rules, tells them nothing and has no time limits | the book's input, and all signatures |
+| `Carried` (for a request, §5) | what the transaction is that home is asked to have carried out: what the book alone decides about, at any time | the book's input, the programs that the entry declares, and all signatures |
 
 * **The away ledger's own book judges.** The runner takes the module that the claim names, by its hash, runs it on the witness with the contracts below it, and says what comes of it and the roots after it (Chronolog's `judge` for one layer). The watch takes the roots of all topics from the state before, puts those after in their place, and compares the root that gives.
 * **What a shown step rests on at home.** If the step brings a row of home's state, such as a deposit, the watch looks at that row itself. The entry names it among its `reads`, or there is no answer. A step that was shown anything else of any other ledger doesn't hold, since home has only the poster's word for it (§7).
@@ -106,7 +106,7 @@ interface StepInput {
 
 Its *clock* is `atMs`. Time never goes back from one step to the next. What the book refused is no step, since it changed nothing, and nor is what the rules refused. What a committee wrongly refused is a thing left out (§5).
 
-The **steps tree** is a binary Merkle tree of the leaves `(hash of the input, root after, clock, hash of the keys)`, padded with empty leaves to a power of two; only a private ledger has keys to show. A **claim** is `{ book, from, fromMs, to, toMs, throughMs, count, steps }`; `fromMs` and `toMs` are the clocks at either end. *All roots in it are those of the topic `book` with everything below it.* So what else changes on the log or in the rules doesn't show in a claim.
+The **steps tree** is a binary Merkle tree of the leaves `(hash of the input, root after, clock, hash of the keys)`, padded with empty leaves to a power of two; only a private ledger has keys to show. A **claim** is `{ book, from, fromMs, to, throughMs, count, steps }`. Each end is a state with the time up to which it has everything: `fromMs` is the `throughMs` of the state it goes on from, and the watch refuses a post that says another. *All roots in it are those of the topic `book` with everything below it.* So what else changes on the log or in the rules doesn't show in a claim.
 
 A step holds when all of this does:
 
@@ -114,9 +114,9 @@ A step holds when all of this does:
 * leaf `index` is in the tree and `index < count`; the state and clock before it are leaf `index − 1`'s, or `claim.from` and `claim.fromMs` for the first;
 * the input is dated no earlier than the clock before it and no later than `claim.throughMs`, and the leaf's clock is its date;
 * all that it was shown is rows of home's contracts, and each says at home now what the step says;
-* the book accepts it there and arrives at the leaf's root. For the last step that is `claim.to`, and its clock `claim.toMs`.
+* the book accepts it there and arrives at the leaf's root. For the last step that is `claim.to`.
 
-If every step of a claim holds, `claim.to` is reachable from `claim.from` by the book. So if it is not, some step does not hold, and asking about that one is asking what cannot be answered. That is the whole argument.
+If every step of a claim holds, `claim.to` is reachable from `claim.from` by the book. So if it is not, some step does not hold, and asking about that one is asking what cannot be answered. That is the whole argument, and it is proved (`Claims.false_claim`, §11.1). A claim of no steps has to end where it began.
 
 **A step shows no entry.** On a ledger that others check, everybody signs the deal itself, whoever enters it too ([Spec 03 §2.1](03-RESOURCES-AND-AUTHORITY.md)). So the book checks all signatures from the input and what it was given, and the watch needs to know nothing about how entries are written.
 
@@ -137,13 +137,13 @@ A claim is about the money book and names its module. The rules above the book a
 | Anything else about home (a balance, a row that isn't there, who took one, a proof without rows) | it counts as not so, since it changes, and home could not look it up later | nothing |
 | The root and the time that a part of home names | nothing: home doesn't keep its old roots | any root and any time, beside true rows. So a contract on a checkable ledger must not decide about money by them |
 | Something of a third ledger, of the away log's other domains, or on nobody's word | the step doesn't hold. Home sees no votes of those signers, and the name of a source is only what the poster wrote | nothing |
-| Time | not before the step ahead of it, and not after the state's own time, which is not after home's | moving a transaction within those bounds: a row could be taken after its day, if a party to it helps. Who depends on time needs a margin of one posting interval |
+| Time | not before the step ahead of it, nor before the time up to which the state it goes on from has everything; and not after the new state's own time, which is not after home's | moving a transaction within those bounds: a row could be taken after its day, if a party to it helps. Who depends on time needs a margin of one posting interval |
 | Which entry it was | nothing, and it makes no difference: ids follow from the deal | nothing. One that is entered twice counts once, by its `once` |
 | Order | nothing | any order of transactions people signed (§5) |
 
 **So a contract whose rows steps elsewhere rest on must leave them as they are.** A vault never changes or removes a deposit while the other ledger may still show a step that let it in; it removes one only when it is closed.
 
-The clock counts the steps and not the state's own time, because a committee can sign a state long after its last step. Counting from there would shut out what people did meanwhile.
+**A state that stood has everything that is dated up to its time.** So no step of a later claim is dated before that. The time of the last step is not enough as a bound: a committee could then have a state stand, and afterwards date a step back to before it, such as the exchange of a contract's program whose notice has to be over (§8.3). Nobody honest loses by it, since Chronolog's signed state says just that: nothing dated up to then is still to come.
 
 ## 5. Order, omission and the way out
 
@@ -154,7 +154,9 @@ A dispute shows that a state follows from *some* transactions its people signed,
 * **Leaving someone's exit out** is answered by a **request**. Someone puts the signed away transaction on home (`request`, with all of it beside, so nobody can say they never saw it). Home's log takes that in only with the keys of all who signed it (Spec 11 §5), so a request can't name a signer who doesn't exist, and whoever has to show why it was refused always can. A post *made* `includeMs` or more after that can be asked about it, and must show that it is refused: the book, in the state that the post brings, says no to that transaction as of the state's own time. That the *rules* said no is no answer. That is so if the transaction was carried out, since a repeat is refused, and if it never was valid. So a poster never has to find where in history it happened. If the committee keeps leaving it out, none of its posts stand.
   * The committee must run the requests that are due against a state before signing it. Anyone can carry a request to the away log.
   * What counts is when the post was made at home, not a time the committee wrote. And a post's state may be at most `includeMs` old when it is posted.
-* **For which transactions a request is a promise.** Only for those which nobody but their signers can make refusable: a payment or an exit from one's own account. If a transaction depends on something others can change, such as an order somebody else may take first, the committee can have it changed and then show truthfully that it is refused. And it must have no time limits, since waiting would make it void, nor name rules or tell them anything, since home can't know what they would say.
+* **For which transactions a request is a promise.** Only for those which nobody but their signers can make refusable: a payment or an exit from one's own account. If a transaction depends on something others can change, such as an order somebody else may take first, the committee can have it changed and then show truthfully that it is refused. So home takes a request only for what the book alone decides about, whenever it is entered: one with no time limits, that shows no row of another ledger, names no rules, tells them nothing, and takes nothing of an asset that somebody can freeze, which its id says (`watch:can_be_frozen`). Of the last the book would say yes and the rules no, so that *one* frozen person could close a vault for everybody. A vault that goes by a watch therefore takes no claims that can be frozen, and money that has to be stoppable is frozen at home ([13 §6.4](13-people.md)).
+  * **Every request that home takes can be answered.** Either the transaction is carried out, or the book says no and home finds the same. So its shape is checked when it is made: its size, what each contract asked says that it uses, and the programs that the entry declares, which its hash covers. Else a poster could leave a program out and call the book's "no such program" a refusal.
+  * **Home has every program that a request names,** or takes none. Otherwise nobody could show what became of it, and whoever asked would get the bond of each honest post and close the vault besides. The watch asks Chronolog's runner for a verdict on a step that uses no topic: of that any program there is says "none", without being run, and one that isn't there says nothing. Each costs a verdict (200,000 of fuel), at most eight, and whoever asks pays.
 * **When no post stands any more**, for silence or for this, `stands` keeps the last tip, and anybody can close the vaults that go by it ([Spec 06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). They pay by that state: every balance people hold in it, the exits in it, and deposits it had not let in. A post that stands meanwhile, with a state from after closing began, opens a vault again once that is shown.
 * **How long a vault has to wait.** At least `includeMs + 2·(askMs + answerMs)` (`leastWait`), so that a state from after closing began can stand in time, even if all its steps are asked for first. Otherwise a living ledger could be closed. No program compares the two. Whoever opens a vault does, and whoever deposits.
 * **Loss on the way out:** what happened away after the tip is undone. Claims that lie with contracts away cannot be taken out this way, but for those of an `account` ([06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
@@ -262,7 +264,7 @@ What is then left is what §4 once claimed: whatever the third ledger's own sign
 
 ## 8. The money book: what a vault checks, and what may change without it
 
-> **Decided by the owner on 2026-12-27, and built:** rules, book and contracts are programs of their own, and a watch goes by the book alone. *Not there yet:* the model with rules that answer anything, `false_claim` for these steps, and a request that the away ledger's rules let through whatever they would say otherwise ([28 §3](28-WHAT-IS-LEFT-TO-BUILD.md)). It replaces a design in which a vault followed any change of all rules, with a reader module for each release, eight checks on every step and a conversion in pieces. Even that would have left out all money in contracts, and accounts of several devices or people are contracts.
+> **Decided by the owner on 2026-12-27, and built:** rules, book and contracts are programs of their own, and a watch goes by the book alone. *Not there yet:* a review by somebody else ([28 §3](28-WHAT-IS-LEFT-TO-BUILD.md)). It replaces a design in which a vault followed any change of all rules, with a reader module for each release, eight checks on every step and a conversion in pieces. Even that would have left out all money in contracts, and accounts of several devices or people are contracts.
 
 ### 8.1 Three layers
 
@@ -298,7 +300,7 @@ They are to be theorems about the book, with the rules as an unknown that may an
 |---|---|
 | New rules pay somebody else's money to a thief | They have no message for it |
 | They tell a contract of a deal that isn't so | Contracts are asked by the book alone |
-| They put another program into a contract, or write in its state | Each state has one author. Which program a topic has stands in the state, and so does one that is to take its place, with its time. Home takes a step for false if the exchange wasn't announced long enough. The notice for what is below the book is at least `askMs` + `includeMs`, the time that an exit can take at worst |
+| They put another program into a contract, or write in its state | Each state has one author. Which program a topic has stands in the state, and so does one that is to take its place, with its time. Home takes a step for false if the exchange wasn't announced long enough. The notice for what is below the book has to be at least `leastNotice`, which is `2·(leastWait + patienceMs)`: see below |
 | The committee carries out an entry that the rules refused | It harms nobody who didn't sign it. What the rules protect is the away ledger's own order, and home doesn't vouch for that |
 | It leaves out that a contract was asked, or what it said | The entry names whom it asks, and the book does not go through without each answer |
 | It brings one entry twice, or one meant for another ledger | The mark of `once`, and the log and domain in what was signed |
@@ -307,12 +309,17 @@ They are to be theorems about the book, with the rules as an unknown that may an
 | It dates an entry to its liking | As in §4: within the bounds of the step before and the state's own time |
 | **New rules let nobody leave** | *An exit is asked for at home, and the book alone decides about it.* A post has to carry it out or show that the **book** refuses it. That the rules said no is no answer |
 | A step is made too large to be shown | The size rule (§7.2) goes by the entry alone |
+| It dates an exchange back, to before the state that stood | No step is dated before the time up to which the state ahead of it has everything (§4) |
 | A program that a contract would never have let in is put below it | What a contract demands of those below it has to be checked where home sees it. A contract checks that itself, in its own program, which home runs too. Laws of Chronolog's for this: [17 §13](17-LAWS.md) |
+
+**How long the notice has to be.** People need to see an announcement, ask for their exit, and if nothing stands close the vault, all before the exchange holds. Whoever signs over there can keep the announcement back behind a state from before it, and gain as much again with a post made just before the request is due. So people need the way out twice, and `patienceMs` each time: how long they wait while nothing stands. `askMs + includeMs`, which stood here before, is too short, and the model shows how everything is taken then (`BookAlone-soon`). *No program compares these,* as with `leastWait`: whoever opens a vault does, and whoever deposits. The notice stands in the book's config, which the watch pins. **The default of four days is enough for no watch whose questions take a day or more.**
+
+**The model** is `formal/tla/BookAlone.tla`: rules that answer anything, signers who all work together against one person, data they keep back, and a program they exchange. What they can't do is rob her, keep her from leaving in time, be paid more than was theirs, or close the vault with a request that nobody can answer. Eight configurations each leave out one rule or shorten the notice, and each fails.
 
 ### 8.4 What follows
 
 - **A change of the rules never reaches a vault.** No notice, no conversion, no reader, and nothing for anybody to do. `LedgerSession.propose` and `endorse` refuse only what exchanges the *book* or its config (`VAULT_WOULD_CLOSE`), unless the caller passes `closesVault`.
-- **A change of the book** is rare, and a vault doesn't follow it by itself. The new book stands beside the old one, and people move over by an exit and a deposit whenever they like, or the vault's own terms name the new module after a notice of at least `askMs + includeMs`, four days by default. The tables of a book are never converted under a vault.
+- **A change of the book** is rare, and a vault doesn't follow it by itself. The new book stands beside the old one, and people move over by an exit and a deposit whenever they like, or the vault's own terms name the new module after a notice of at least `leastNotice` (§8.3). The tables of a book are never converted under a vault.
 - **"Take me out before the rules change"** is no longer needed for safety. Whoever wants it can still give a contract that right.
 - **Money in contracts is under the same protection as all other,** as far as the contract's own program goes. A client no longer has to warn of it, but it still has to say when a contract is one that nobody has proved anything about.
 - **What is left as a risk:** a fault in the book, or in a contract. The book is small, runs in Rust, is written once more in Lean from this page, and is where proofs are worth most.
@@ -382,6 +389,13 @@ Striking is no longer a duty with a deadline: an open question is enough to keep
 
 ### 11.1 Proved
 
+About what a claim is (`Claims.lean`), for any book, and with two things of one hash as the only other way out:
+
+| Theorem | Says |
+|---|---|
+| `true_end` | If each step of a claim can be shown, the book does come to its end, by steps dated from the claim's beginning on and not after its time |
+| `false_claim` | A claim with a false end has a step that nobody can show |
+
 About the Rust that decides (`dispute`, `proof/DisputeProof.lean`), for whatever happens to a post and its questions, in whatever order and at whatever times:
 
 | Theorem | Says |
@@ -395,9 +409,8 @@ About the kernel (Lean's model, whatever programs there are): a contract's state
 
 **Not proved:**
 
-* **That a claim with a false end has a step nobody can show.** The reason is short (§3.1): if every step holds, the end can be reached. The theorem of December about it (`false_claim`) was about the old steps, and has to be stated anew for these. Until then `never_stands` says it of a question that can't be answered, and takes for given that there is one.
 * That the program around `dispute` reads and writes the right rows, and pays whom `shares` names. `watch.test.ts` tests it, and Lean's kernel comes to the same on each step.
-* That the watch checks what is shown to it as §3 says. It is part of its program, and `judge-parity.test.ts` and `watch.test.ts` test it with real steps, each changed in one place.
+* That the watch checks what is shown to it as §3 says, which `Claims.lean` states rule by rule. It is part of its program, and `judge-parity.test.ts` and `watch.test.ts` test it with real steps, each changed in one place.
 * Anything about whoever watches.
 
 ### 11.2 When two things happen in one entry
@@ -446,3 +459,7 @@ There used to be a table of all pairs, since each object had a guard that judged
 | 33 | Hand over to a committee of one's own: as an administrator of the other log, as a single member, or as half of the committee | The source follows only steps that the other log's own signers made, and stops at a stronger one (§6). Whom home goes by takes home's voters, not its owner alone | Review |
 | 34 | Use a post's name again, so that a question about the old one strikes the new | A question remembers which transaction made its post | Design |
 | 35 | Close a vault while the other ledger lives, since its next state can't stand in time | The vault waits at least `leastWait` (§5) | Design |
+| 36 | Request what nobody can show the outcome of: an exit under a name already used, a use or a name that the runner can't read, a list too long for it. Every later post falls, and the vault closes for all | The watch hears each answer the runner gives, and takes only requests that the book can read and bound, and whose programs home has. `watch.test.ts` goes through 35 odd ones | Review |
+| 37 | Answer a request with a refusal that came about because the answer left out a program | The programs are under the request's hash | Review |
+| 38 | Have a state stand, then date an exchange of a program back to before it | `fromMs` is the time of the state before, not of its last step | Review |
+| 39 | Ask for an exit of frozen claims, which the book lets go and the rules don't | Home takes no such request, and a vault with a watch no such claims | Review |

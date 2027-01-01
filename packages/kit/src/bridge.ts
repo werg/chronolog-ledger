@@ -59,7 +59,7 @@ export const outKey = (name: Uint8Array) => concatBytes(utf8('out/'), name)
 export const leftKey = (principal: Uint8Array) => concatBytes(utf8('left/'), principal)
 /** Where the rules of an account stand, which a vault is shown of one that leaves (`takeClaim`). */
 export const rulesRowPath = (domain: string, account: Uint8Array) => stateRowPath(domain, account, RULES_KEY)
-export const BRIDGE_ERRORS: Readonly<Record<number, string>> = { 1: 'bridge:not_named', 2: 'bridge:malformed', 3: 'bridge:not_known', 4: 'bridge:not_open', 5: 'bridge:not_closed', 6: 'bridge:too_much', 7: 'bridge:not_yours', 8: 'bridge:other_row' }
+export const BRIDGE_ERRORS: Readonly<Record<number, string>> = { 1: 'bridge:not_named', 2: 'bridge:malformed', 3: 'bridge:not_known', 4: 'bridge:not_open', 5: 'bridge:not_closed', 6: 'bridge:too_much', 7: 'bridge:not_yours', 8: 'bridge:other_row', 13: 'bridge:can_be_frozen' }
 
 /**
  * 32 random bytes naming one deposit or exit. A name counts once, and both ends keep it: nobody can guess one and use it up first.

@@ -44,7 +44,9 @@ impl RulesConfig {
     pub fn of(bytes: &[u8]) -> Read<Self> {
         let c: Self = decode(bytes)?;
         let bc = BookConfig::of(&c.book_config)?;
-        ensure(c.max_fuel >= 1 && bc.checkable == c.home.is_some())?;
+        // Else the book would take a transaction that these rules find too large. Whoever asked for it at home would close the vault there, since nobody could carry it out
+        let room = bc.max_fuel.min(book::work::MOST_SHOWN).saturating_add(crate::work::most_for_carried());
+        ensure(c.max_fuel >= 1 && bc.checkable == c.home.is_some() && (c.home.is_none() || c.max_fuel >= room))?;
         Ok(c)
     }
 }

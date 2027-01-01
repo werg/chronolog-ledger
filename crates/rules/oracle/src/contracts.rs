@@ -21,6 +21,8 @@ struct ContractHost {
     limits: StoreLimits,
     rows: BTreeMap<Vec<u8>, Vec<u8>>,
     last_answer: Vec<u8>,
+    /// The programs that the entry declares. Of any other there is no verdict, as in Chronolog's runner.
+    declared: Vec<Id>,
     verdict: fn(&Id, &[u8]) -> Option<Vec<u8>>,
 }
 
@@ -124,6 +126,7 @@ fn link_state(linker: &mut Linker<ContractHost>) {
         |mut caller: Caller<'_, ContractHost>, mptr: u32, ptr: u32, len: u32| -> i32 {
             let (Some(mb), Some(msg)) = (read_mem(&caller, mptr, 32), read_mem(&caller, ptr, len)) else { return -1 };
             let Ok(module): Result<Id, _> = mb.try_into() else { return -1 };
+            if !caller.data().declared.contains(&module) { return -1 }
             let Some(ans) = (caller.data().verdict)(&module, &msg) else { return -1 };
             let n = ans.len() as i32;
             caller.data_mut().last_answer = ans;
@@ -155,6 +158,7 @@ pub fn run_contract(
     each: &[u8],
     units: u64,
     initial_rows: BTreeMap<Vec<u8>, Vec<u8>>,
+    declared: &[Id],
     verdict: fn(&Id, &[u8]) -> Option<Vec<u8>>,
 ) -> ContractOutcome {
     let (engine, module) = MODULES.with_borrow_mut(|(engine, known)| {
@@ -166,6 +170,7 @@ pub fn run_contract(
         limits: StoreLimitsBuilder::new().memory_size(MEMORY).build(),
         rows: initial_rows,
         last_answer: Vec::new(),
+        declared: declared.to_vec(),
         verdict,
     };
     let mut store = Store::new(&engine, host);

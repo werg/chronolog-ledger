@@ -2,12 +2,15 @@
 use book::imports::write_shown_parts;
 use book::ids::Signature;
 use book::types::{BookInput, RulesToBook};
+use book::gives::Source;
+use bridge::CAN_BE_FROZEN;
 use book::work::MAX_STEP_BYTES;
 use chronolog_tree::{layout, Edit, EditKeys, Keys, Limits, Store, What};
 use contract::{
-    choice, decode, encode, ensure, prefixed, record, state_row_at, DomainId, Fields, Id, Malformed, Map, Mine,
-    MineLook, Question, Read, ShownFrom, ShownPart, State,
+    can_freeze, choice, decode, encode, ensure, prefixed, record, state_row_at, DomainId, Fields, Id, Malformed, Map, Mine,
+    MineLook, No, Question, Read, ShownFrom, ShownPart, State,
 };
+use crate::NOT_FOUND;
 use std::rc::Rc;
 
 const NOTHING: Id = [0; 32];
@@ -34,9 +37,9 @@ record! {
         to: Id = "to",
         book: Id = "book",
         from: Id = "from",
-        to_ms: u64 = "toMs",
         count: u64 = "count",
         steps: Id = "steps",
+        /// Up to when the state it goes on from has everything. So no step is dated before that.
         from_ms: u64 = "fromMs",
         through_ms: u64 = "throughMs",
     }
@@ -57,9 +60,11 @@ record! {
 
 record! {
     /// A transaction that home was asked to have carried out: what the book is asked, and the signatures that its rules would hand down. Without them in its name,
-    /// whoever has to show that the book refuses it could bring bad ones.
+    /// whoever has to show that the book refuses it could bring bad ones, and without the programs that its entry declares they could leave one out, which the book
+    /// can't ask then.
     Carried {
         input: Rc<[u8]> = "input",
+        content: Vec<Id> = "content",
         signatures: Vec<Signature> = "signatures",
     }
 }
@@ -137,7 +142,6 @@ choice! {
             above: Above = "above",
             book: BookOf = "bookOf",
             carried: Rc<[u8]> = "carried",
-            content: Vec<Id> = "content",
             witness: Rc<[u8]> = "witness"
         },
     }
@@ -156,6 +160,8 @@ fn read_verdict(bytes: &[u8]) -> Read<Verdict> {
         "outcome" => {
             let code = f.text("code")?.to_string();
             let _stage = f.text("stage")?;
+            // Who said no, where that was a contract. It is a refusal whoever said it
+            let _at = f.raw("at");
             let _fuel: u64 = f.get("fuel")?;
             let answer = f.bytes("answer")?;
             ensure(answer.len() <= MAX_ANSWER)?;
@@ -338,20 +344,41 @@ fn all_so_at_home(q: &Question, mine: &Mine, home_source: Option<&str>, shown: &
 }
 
 /// The most that can be asked for so. Whoever shows that it was refused brings it again, beside what stood there.
-const MAX_CARRIED: usize = 64 * 1024;
+const MAX_CARRIED: usize = book::work::MAX_CARRIED;
+/// The most programs and other content that it may name.
+const MAX_CONTENT: usize = 8;
 
 /// Whether `brings` is this transaction, and one that any honest ledger can enter whenever it likes: else a request nobody can carry out would strike every honest post.
-/// What only its rules decide about, or change with it, nobody can ask for here. One that is badly signed the book itself refuses.
+/// What only its rules decide about, or change with it, nobody can ask for here: nor what leaves an account in an asset that somebody can freeze, which the book lets go and
+/// the rules don't.
+/// One that is badly signed the book itself refuses, so that can be shown.
+/// Its programs this log has to have itself (`is_here`), since it runs them once it is asked what became of it.
 /// `signers`: all whose signatures it rests on. This log has their keys only if whoever asks names them.
-pub fn is_carried(name: &Id, brings: &[u8], signers: &[Id]) -> bool {
-    let read = || decode::<BookInput>(&decode::<Carried>(brings).ok()?.input).ok();
-    brings.len() <= MAX_CARRIED
-        && carried_hash(brings) == *name
-        && read().is_some_and(|b| {
-            let any_time = b.deal.valid_from_ms.is_none() && b.deal.valid_until_ms.is_none() && b.deal.once.until().is_none();
-            let asked = b.deal.signers.iter().chain(b.statements.iter().flat_map(|s| &s.core.signers)).chain(b.needs.iter().flat_map(|t| &t.signers));
-            any_time && asked.into_iter().all(|who| signers.contains(who)) && b.own.is_none() && b.changes.is_empty() && b.freeze_assets.is_empty()
-        })
+pub fn is_carried(q: &Question, state: &State, name: &Id, brings: &[u8], signers: &[Id]) -> Result<(), No> {
+    let read = || {
+        let c = decode::<Carried>(brings).ok()?;
+        Some((decode::<BookInput>(&c.input).ok()?, c.content))
+    };
+    if brings.len() > MAX_CARRIED || carried_hash(brings) != *name {
+        return Err(NOT_FOUND);
+    }
+    let (b, content) = read().ok_or(NOT_FOUND)?;
+    if b.deal.from.iter().any(|s| matches!(s, Source::Account { resource_id, .. } if can_freeze(resource_id))) {
+        return Err(CAN_BE_FROZEN);
+    }
+    let any_time = b.deal.valid_from_ms.is_none() && b.deal.valid_until_ms.is_none() && b.deal.once.until().is_none();
+    let asked = b.deal.signers.iter().chain(b.statements.iter().flat_map(|s| &s.core.signers)).chain(b.needs.iter().flat_map(|t| &t.signers));
+    let same_for_all = any_time && b.deal.shows == 0 && b.own.is_none() && b.changes.is_empty() && b.freeze_assets.is_empty();
+    let here = content.len() <= MAX_CONTENT && asked.into_iter().all(|who| signers.contains(who));
+    if same_for_all && here && content.iter().all(|program| is_here(q, state, program)) { Ok(()) } else { Err(NOT_FOUND) }
+}
+
+/// Whether this log has the program, and the entry declares it. Chronolog's runner is asked about a step that uses no topic at all: of that any program there is says "none", without being run,
+/// and one that isn't there says nothing. It costs whoever asks as much as any verdict.
+fn is_here(q: &Question, state: &State, program: &Id) -> bool {
+    let nowhere = BookOf { log_id: NOTHING, domain_id: q.domain.clone(), program: *program, config: [].into() };
+    let msg = judge_book_message(&nowhere, &[], 0, &NOTHING, &[], &[], Some(0), &[], &[], &[], None, None);
+    state.verdict(program, &msg).is_some_and(|raw| matches!(read_verdict(&raw), Ok(Verdict::None)))
 }
 
 pub fn check_data(claim: &Claim, brings: &[u8]) -> bool {
@@ -405,7 +432,7 @@ pub fn check_step(
     if !(from_ms <= step.at_ms && step.at_ms <= claim.through_ms) || clock_ms != step.at_ms {
         return false;
     }
-    if last && (after != claim.to || clock_ms != claim.to_ms) {
+    if last && after != claim.to {
         return false;
     }
     if !all_so_at_home(q, mine, home_source, &step.shown) {
@@ -437,8 +464,8 @@ pub fn check_step(
 }
 
 pub fn check_refused(state: &State, claim: &Claim, name: &Id, brings: &[u8]) -> bool {
-    let Ok(Evidence::Refused { book, above, carried, witness, content }) = decode::<Evidence>(brings) else { return false };
-    let Ok(Carried { input, signatures }) = decode(&carried) else { return false };
+    let Ok(Evidence::Refused { book, above, carried, witness }) = decode::<Evidence>(brings) else { return false };
+    let Ok(Carried { input, signatures, content }) = decode(&carried) else { return false };
     if book.digest() != claim.book || carried_hash(&carried) != *name || witness.len().saturating_add(above.witness.len()) as u64 > MAX_STEP_BYTES {
         return false;
     }

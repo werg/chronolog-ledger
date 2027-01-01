@@ -55,7 +55,7 @@ fn the_writers_signature_on_the_entry_is_their_word() {
             payload.signatures = vec![None];
         }
         let payload = encode(&payload);
-        l.is.run(RULES_MOD, &l.config, l.now, sha256(&payload), author.map(who).as_ref(), &payload, &[], &DOUBLE).unwrap().code
+        l.is.run(RULES_MOD, &l.config, l.now, sha256(&payload), author.map(who).as_ref(), &payload, &[], &[], &DOUBLE).unwrap().code
     };
     assert_eq!([code(false, Some(ALICE), false), code(false, Some(BOB), true), code(false, None, true)], ["accepted"; 3]);
     assert_eq!([code(false, Some(BOB), false), code(false, None, false), code(true, Some(ALICE), false)], ["auth:not_signed"; 3]);

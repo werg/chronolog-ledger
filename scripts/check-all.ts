@@ -139,6 +139,17 @@ const TLC_MODELS: readonly TlcModel[] = [
   { spec: 'ClaimWaits', config: 'ClaimWaits-noend', expect: ['OnlyTrue'] },
   { spec: 'ClaimWaits', config: 'ClaimWaits-lateend', expect: ['OnlyTrue'] },
   { spec: 'ClaimWaits', config: 'ClaimWaits-short', expect: ['OnlyTrue'] },
+  // A vault that goes by the money book alone, while all who sign away work against one person (docs/specs/07-DISPUTES.md §8). Each violation leaves one rule out:
+  // a notice that is too short, the rules' no as an answer, any request at all, steps that nobody has to show, a program exchanged at once, steps dated before the state they go on from, exits paid without a mark, two states to be paid by
+  { spec: 'BookAlone', config: 'BookAlone', expect: 'ok' },
+  { spec: 'BookAlone', config: 'BookAlone-soon', expect: ['NotRobbed'] },
+  { spec: 'BookAlone', config: 'BookAlone-saysno', expect: ['InTime'] },
+  { spec: 'BookAlone', config: 'BookAlone-anyrequest', expect: ['CanGoOn'] },
+  { spec: 'BookAlone', config: 'BookAlone-hidden', expect: ['NotRobbed'] },
+  { spec: 'BookAlone', config: 'BookAlone-atonce', expect: ['NotRobbed'] },
+  { spec: 'BookAlone', config: 'BookAlone-backdates', expect: ['NotRobbed'] },
+  { spec: 'BookAlone', config: 'BookAlone-unmarked', expect: ['Solvent', 'Once'] },
+  { spec: 'BookAlone', config: 'BookAlone-twostates', expect: ['Solvent', 'Once'] },
   { spec: 'SeatChange', config: 'SeatChange', expect: 'ok' },
   { spec: 'SeatChange', config: 'SeatChange-present', expect: ['CanGoOn'] },
   { spec: 'SeatChange', config: 'SeatChange-next', expect: ['NoTakeover'] },

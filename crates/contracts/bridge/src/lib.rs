@@ -11,6 +11,8 @@ pub const TOO_MUCH: No = No(6);
 pub const NOT_YOURS: No = No(7);
 /// Another row than the one it takes.
 pub const OTHER_ROW: No = No(8);
+/// Somebody could freeze it, and so keep others from what they have a right to here.
+pub const CAN_BE_FROZEN: No = No(13);
 
 record! { #[derive(Copy)] Shown { root: Id = "root", through_ms: u64 = "throughMs", } }
 choice! {

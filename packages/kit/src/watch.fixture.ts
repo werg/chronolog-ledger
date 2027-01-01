@@ -27,7 +27,7 @@ export class World {
     this.away = new TestLedger(everybody, {}, AWAY)
     this.home.now = this.away.now = 100n * DAY
     const checked = this.away.checkable(this.home, 'home')
-    const start = { root: this.away.state.bookRoot, clockMs: this.away.now, throughMs: this.away.now }
+    const start = { root: this.away.state.bookRoot, throughMs: this.away.now }
     const terms: WatchTerms = {
       source: 'away',
       book: bookOfDigest(bookOfRules(checked)),
@@ -63,7 +63,8 @@ export class World {
   has(who: Uint8Array) { return this.home.balance(who, this.usd) }
   leaves(n: number, amount: bigint) { this.away.apply(leaveClaims(this.claims, this.b, { name: name(n), from: B, to: B, amount })) }
   wait(ms: bigint) { this.home.now += ms; this.away.now += ms }
-  claimed(from = this.from, more: Partial<Claim> = {}): Claim { return { ...this.history.claim(from, this.history.steps.length, this.away.now), ...more } }
+  /** `fromMs`: up to when the state it goes on from has everything; by default the one that stands. */
+  claimed(from = this.from, more: Partial<Claim> = {}): Claim { return { ...this.history.claim(from, this.history.steps.length, this.w.tip.throughMs, this.away.now), ...more } }
   vouched(root: Uint8Array, throughMs: bigint, source: string | null = 'away'): ShownPart {
     return { of: source === null ? { kind: 'none' } : { kind: 'source', name: source }, root, throughMs: source === null ? null : throughMs, rows: [] }
   }

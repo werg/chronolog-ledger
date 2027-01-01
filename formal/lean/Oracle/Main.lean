@@ -204,7 +204,7 @@ def readWrite (v : CborVal) : Result (PrincipalId × ByteArray × Option ByteArr
   return (← Read.digest id, ← Read.bytes k, ← Read.opt Read.bytes val)
 
 def readStep (x : CborVal × CborVal) : Result Step := do
-  let .array [payload, author, at_, _fact, fuel, from_, shown] := x.1 | throw "oracle:step"
+  let .array [payload, author, at_, _fact, fuel, from_, shown, _declared] := x.1 | throw "oracle:step"
   let .array [signed, asked, writes, rules, ended] := x.2 | throw "oracle:step"
   return {
     payload := ← Read.bytes payload, author := ← Read.opt Read.digest author, atMs := ← Read.u64 at_, maxFuel := ← Read.u64 fuel, bookFrom := ← Read.opt Read.u64 from_,

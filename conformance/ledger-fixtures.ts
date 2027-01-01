@@ -2,7 +2,7 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  bookConfig, BookConfig, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, onceId, Payload, principalId, rulesConfig, sha256, SignedStatement, suppliedAsset, toCbor, toHex, toPathSteps, unitAsset, utf8, Word,
+  bookConfig, BookConfig, CHECKABLE_FUEL, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, onceId, Payload, principalId, rulesConfig, sha256, SignedStatement, suppliedAsset, toCbor, toHex, toPathSteps, unitAsset, utf8, Word,
   type Deal, type Once, type Own, type RulesConfig, type ShownPart,
 } from '@chronolog-ledger/core'
 import {
@@ -107,7 +107,9 @@ export interface Binding { readonly maxFuel: bigint; readonly bookMaxFuel: bigin
 const BINDING: Binding = { maxFuel: 800_000n, bookMaxFuel: 800_000n, bookFrom: null }
 /** Home of a ledger that others check, as the oracles have it. */
 export const HOME = { logId: new Uint8Array(32), domainId: LEDGER.domainId, source: null }
-export const configOf = (b: Binding, checkable = false): RulesConfig => rulesConfig({ book: BOOK_MODULE, ...b, home: checkable ? HOME : null })
+/** The rules of a ledger that others check have to take whatever its book takes (`RulesConfig::of`), so one with less room than that gets the usual. */
+const roomOf = ({ maxFuel }: Binding, checkable: boolean) => checkable && maxFuel < CHECKABLE_FUEL ? CHECKABLE_FUEL : maxFuel
+export const configOf = (b: Binding, checkable = false): RulesConfig => rulesConfig({ book: BOOK_MODULE, ...b, maxFuel: roomOf(b, checkable), home: checkable ? HOME : null })
 
 type Mutable<T> = T extends Uint8Array ? T : T extends readonly (infer X)[] ? Mutable<X>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
 /** A deal that a test may change before it is signed. */
@@ -150,7 +152,7 @@ export interface Step {
 }
 export interface Row { code: string; root: string; fuel: bigint }
 
-const stepOf = ({ payload, author, time, factId, binding: { maxFuel, bookFrom }, shown }: Step) => [payload, author, time, factId, maxFuel, bookFrom, shown]
+const stepOf = ({ payload, author, time, factId, binding, shown, content }: Step, checkable = false) => [payload, author, time, factId, roomOf(binding, checkable), binding.bookFrom, shown, content]
 /** `input` with these statements in place of none, whatever they are. */
 function carrying(input: Uint8Array, statements: readonly Uint8Array[]): Uint8Array {
   const hex = toHex(input), none = toHex(encode('statements')) + '80', at = hex.lastIndexOf(none)
@@ -181,7 +183,7 @@ export class Scenario {
     return [bookRow(configOf(this.binding, checkable)), ...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
   }
   /** The ledger with the steps so far; without them, what it starts from. `checkable`: whether others check its steps. */
-  request(steps: readonly Step[] = this.steps, checkable = false): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, MODULE, checkable ? HOME : null, this.rows(checkable), steps.map(stepOf)]) }
+  request(steps: readonly Step[] = this.steps, checkable = false): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, MODULE, checkable ? HOME : null, this.rows(checkable), steps.map(s => stepOf(s, checkable))]) }
   /** The ledger after the steps so far. */
   private state(): Ledger {
     if (!this.ledger) {
