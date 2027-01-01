@@ -1,39 +1,39 @@
 # 30 — Sealed Computation: secret ballots, statistics, auctions that show only the fills, offers in one step
 
-**Status:** design, nothing built. What is said here of existing code was read in it on 2027-01-01, in this repository and in Chronolog, and not run. Numbers marked **[est.]** are estimates.  
+**Status:** design. Of this spec nothing is built. Of Chronolog's side there are only the crate `rust/he`, its reference in Python and three TLA+ models (§2). What is said here of existing code was read in it on 2027-01-01, in this repository and in Chronolog, and not run. Numbers marked **[est.]** are estimates.  
 **Owns:** the contracts `ballot`, `stats` and `curve_auction`; the module `he` of `crates/contract`; the bases `tally`, `cohort` and `auction::curve`; the records of §3 to §7; the tags `chronolog-ledger/{voter,voters,box,box-tag}/v1`.  
-**Imports:** every byte format, hash tag and key of Chronolog's [`docs/HOMOMORPHIC.md`](../../../chronolog/docs/HOMOMORPHIC.md) ("H" here), with the changes of §2.  
+**Imports:** every byte format, hash tag and key of Chronolog's [`docs/HOMOMORPHIC.md`](../../../chronolog/docs/HOMOMORPHIC.md) ("H" here). Where the two differ, H is right.  
 **Depends on:** [01](01-COMPUTATION-AND-EVIDENCE.md), [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md), [06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md), [17](17-LAWS.md), [26](26-CONFIDENTIAL-MARKETS-AND-SOLVERS.md), [28 §13](28-WHAT-IS-LEFT-TO-BUILD.md).
 
 ---
 
 ## 1. Can a contract be shown a result? What the code says
 
-H §10.3 says that a contract reads a result "as it reads rows of another topic", by `reads`. **It can't by `reads`. It can by `shown`.**
+A contract reads a result as a row that the entry shows, as H §12.2 says. **It can't by `reads`. It can by `shown`.** This is why:
 
 | | What the code does | So |
 |---|---|---|
 | `reads` of an ask | Each names `{ at, key }`, and the book looks it up at `book/state/<at>` in its own domain (`Uses::of`, `deal.rs`) | no other domain, and no topic outside the book |
 | A fold of one domain | never reads another one's state (Chronolog's `CROSS_DOMAIN.md` §2) | a direct read would tie two finalities together. Not wanted |
 | `shown` | An entry can show rows of a sibling domain, `of: ['self', <domain>]`. Chronolog checks the votes under that domain's root and the way to each row. The runner hands the parts to **every** program below, and the book already reads the form (`ShownFrom::SelfDomain`, `imports.rs`) | **this is the way. It is there today** |
-| The domain `authority` | its entries "hold statements only" (`applyAuthorityEntry`), it holds no topics (`holdsTopics`, `domain-records.ts`), its settings are "an order and nothing else", and its state is the registers of rights | H §12.1's "small change" is none. **`he` can't live there** |
+| The domain `authority` | its entries "hold statements only" (`applyAuthorityEntry`), it holds no topics (`holdsTopics`, `domain-records.ts`), its settings are "an order and nothing else", and its state is the registers of rights | **`he` can't live there** (H §12.1) |
 | `outbox`, `applyOutbox` | JavaScript reducers only. No batch program sends or takes one | not for contracts |
-| The word of a sibling domain | the votes of the list `roots:<domain>`, or of `roots` where it has none, as many as that list needs (`checkRoot`) | a **second trust beside `f + 1`**, which H doesn't name. §1.2 makes the two one |
+| The word of a sibling domain | the votes of the list `roots:<domain>`, or of `roots` where it has none, as many as that list needs (`checkRoot`) | it would be a **second trust beside `f + 1`**. §1.2 makes the two one |
 
 ### 1.1 `he` is a domain of its own
 
-- The `he` program is bound to the topic `he`, which begins a domain, like the ledger's own. It is an ordinary batch program there. Nothing is changed in the authority domain or in `batch-binding.ts`.
-- **Who may read it is who may read the ledger.** A result stands there in clear. So a log has one such domain for each circle of readers: `he` for what is public, and for a private ledger at `team` the domain `team/he`, which takes its readers from `team`. A scope and its `he` domain with different readers is refused by the keyholders. *H leaves this out: with one public `he`, the tally of a private ledger's ballot would be public.*
-- **The roster stands in the program's config,** as the list of `HeEpoch`, and not in an entry. Governance sets it by a rebind, through the process that every change of a program takes. So there is no right `keyholder` that a batch program couldn't look up anyway: a fact carries its author and no rights. Each seat has `write` in the domain. So has every member, for `HeWant` and `HeUnseal` (§6).
+- The `he` program is bound to the topic `he`, which begins a domain, like the ledger's own. It is to be an ordinary batch program there. Nothing is changed in the authority domain or in `batch-binding.ts`.
+- **Who may read it is who may read the ledger.** A result stands there in clear. So a log has one such domain for each circle of readers: `he` for what is public, and for a private ledger at `team` the domain `team/he`, which takes its readers from `team`. The program can't see who reads what. The seats do, and post no `HeSeen` and no `HeDayRoot` for a domain with other readers (H §12.1). *With one public `he`, the tally of a private ledger's ballot would be public.*
+- **The roster stands in the program's config,** `HeConfig`: the epochs, and the domains that have windows. It is not in an entry. Governance sets it by a rebind, through the process that every change of a program takes. So there is no right `keyholder` that a batch program couldn't look up anyway: a fact carries its author and no rights. Every reader may write there, for `HeWant` and `HeUnseal` (§6). All else counts only from the seat that it names.
 
 ### 1.2 One trust: `f + 1` keyholders, in both directions
 
 **From `he` to the ledger.** The log gets a list `roots:he`: the seats of the epoch in force, a weight of 1 each, `quorum: f + 1`, `liars: f`. An honest seat signs a root only once it has folded the domain itself. So a root with `f + 1` votes has an honest one among them, and is what the program gives. Whoever could forge a root could have posted the false result as well. Nobody is trusted beyond that, and the word takes `f + 1` votes, some 11 KB for `n = 7` **[est.]**, where a list of 100 voters would take 51 of them and go past half of what an entry may show (384 KiB).
 
 - The list and the roster change in one act: the rebind of §1.1, and the step that names the new list. *If Chronolog can't carry both out together, the list goes first and the epoch begins after it.* `HeDomain.health()` in the kit says so where the two differ.
-- A vote counts only under the log's last step. After any step the seats sign the root they have once more. So old results stay showable, by the word of the seats in force.
+- A vote counts only under the log's last step. After any step the seats sign the root they have once more. So old results stay showable, by the word of the seats in force, until the program drops the rows: that is when the tail of their epoch has ended (H §12.3).
 
-**From the ledger to `he`.** A contract writes a request or a job as a row of its own state (§3.2). It sends nothing. Each keyholder is a member who folds the ledger. Once the row is **final**, it posts `HeSeen { kind, domain, topic, path, row }` with the row's bytes. The `he` program takes the request in when **`f + 1` seats posted the same**. That needs no signed root of the ledger, which a ledger of members may not have, and is the rule that everything else of H goes by.
+**From the ledger to `he`.** A contract writes a request or a job as a row of its own state (§3.2). It sends nothing. Each keyholder is a member who folds the ledger. Once the row is **final**, it posts `HeSeen { v, seat, kind, domain, topic, path, row }` with the row's bytes, if the program at that topic is the one that the scope names. The `he` program takes the row in when **`f + 1` seats of its epoch posted the same**. That needs no signed root of the ledger, which a ledger of members may not have, and is the rule that everything else of H goes by.
 
 **What was weighed and left out**
 
@@ -46,11 +46,11 @@ H §10.3 says that a contract reads a result "as it reads rows of another topic"
 
 ### 1.3 What [01](01-COMPUTATION-AND-EVIDENCE.md) has to say about it
 
-A result is **somebody's word**. No replica came to it, and no replica can: whether a share is right only those with the seeds know. What anybody with the content can check is that the evaluated ciphertexts are the right ones (`he-eval`), and that the posted shares add up to the values. *So H §2.2, "anybody with the content can check it afterwards", holds for two of the three steps.* A seat that posted another share leaves a signed contradiction, which the program keeps (`dissent/<jobRef>`).
+A result is **somebody's word**. No replica came to it, and no replica can: whether a share is right only those with the seeds know. What anybody with the content can check is that the evaluated ciphertexts are the right ones (`he-eval`), and that the posted shares add up to the values. H §2.2 says the same. A seat that posted another share leaves a signed contradiction, which the program keeps (`dissent`, under `jobRef` and the seat).
 
 Three rules follow, and every contract here keeps them:
 
-1. **The reader brings the pins.** The contract's own state names the `he` domain, and at the opening of each poll, period or round the epoch (`eid`) too. `eid` has the log and the roster in it, and `kid` has `eid`, the scope and the nonce. So whoever is appointed later can't be passed off as those to whom people sealed something. They can still sign a false root of `he` while they hold `roots:he`; so a contract trusts `f + 1` of the seats at the opening **and** `f + 1` of those at the showing.
+1. **The reader brings the pins.** The contract's own state names the `he` domain, and at the opening of each poll, period or round the epoch (`eid`) too. `eid` has the log, the `he` domain and the roster in it. `kid = H("kid", bytes(KeyRequest))` has all that the key was asked for with: `eid`, set, scope, nonce, `dmax`, `jobs`, `life` and `minContributions`. So whoever is appointed later can't be passed off as those to whom people sealed something. They can still sign a false root of `he` while they hold `roots:he`; so a contract trusts `f + 1` of the seats at the opening **and** `f + 1` of those at the showing.
 2. **A result that isn't there is no verdict.** A missing row, one shown to be absent, or an old state gives `no:NOT_YET`. It is never 0, never "refused", never a bid that didn't open. What ends the waiting is a time in the contract, and then everybody is where they were before.
 3. **Money doesn't rest on it.** Whatever numbers come, the base hands out no more than lies there and takes from nobody more than they put in (§8). What false numbers can do is name the wrong winner.
 
@@ -62,34 +62,30 @@ Text for the same commit as the code:
 
 ### 1.4 A ledger that others check
 
-A watch at home can look up rows of home and nothing else. So on a ledger with `home` set the rules refuse every other part, `SelfDomain` among them (`import:not_checkable`), and the watch takes no step that has one ([07 §7](07-DISPUTES.md)). *Built.* So none of this spec's contracts runs there.
+A watch at home can look up rows of home's contracts and nothing else. So on a ledger with `home` set the rules refuse every other part, `SelfDomain` among them, whatever that domain is called (`import:not_checkable`). The watch checks the same by itself, and no step holds that was shown one ([07 §7](07-DISPUTES.md)). *Built.* So none of this spec's contracts runs there. It would take the votes under `roots:he` in the evidence of a step, as [07 §7.3](07-DISPUTES.md) designs it for a third ledger. That isn't built either.
 
 ---
 
-## 2. What has to change in Chronolog
+## 2. What this spec needs of Chronolog
 
-Each is a change of H or of the runner. **H1 to H8 have to be there before phase 3 of H is frozen.**
+H has all of it in its text now. **Built is only what the crate `rust/he` has,** with its reference in Python (`rust/he/ref`) and the models `specs/tla/Keyholder*`. No log runs any of it.
 
-| | H says | Wrong or missing | Change |
-|---|---|---|---|
-| **H1** | §12.1: `he` in the authority domain | impossible (§1) | a domain of its own for each circle of readers; the roster in the binding's config; the list `roots:he`; `HeSeen` |
-| **H2** | `domain: bstr32`, `domainId[32]` | a domain of Chronolog is a name | `domainId = H("domain", logId ‖ utf8(name))`, a new tag |
-| **H3** | `Job.pred`: one predicate for all inputs | a ballot with weights has `one_hot(k, w)` with each voter's own `w`; a bid has its own `budget` | the predicate stands in the contribution (§3.2), and `Job.pred` goes. Message bounds: `μ` of `sum` is the sum of each input's own; of an `input`, its own |
-| **H4** | outputs are `[register, J]` | one `input` and one output for each of 250 bids makes a job row of some 8 KB **[est.]**, and a row holds 4,096 bytes | a second form, `["each", J]`: those coefficients of every input, in input order |
-| **H5** | one row `he/result/<jobRef>` with all values | 1,536 values are about 4.6 KB | the rows of §3.3: a head, and the values in rows of 1,024 |
-| **H6** | nothing says which inputs were left out | a voter can't see whether their vote counted, and a bidder's 0 may be one that didn't count | the head has a bit for each input. In the text: an index counts **all** inputs, and one that was left out is the ciphertext of zero. The crate does so already (`circuit.rs`) |
-| **H7** | the program names `(ctid, cas, proof cas)` | nobody made sure that the content is there. **One voter who withholds their ciphertext stops the whole ballot:** no keyholder can say that it is invalid, only that they lack it | a log orders an entry only once the content it declares is there. So a contract has to see that it *was* declared. New word **`declared(hash) → 0 \| 1`** in `batch-words.ts`, `PRICE.word` and 32 bytes, answered from `fact.content`; in a judged step from its `content`, as `ask` is |
-| **H8** | a seat that refuses a job says nothing | a contract would wait out its time though everybody knows | `HeRefuse { v, job, seat, why }`, settled at `f + 1`, gives `refused/<jobRef>` with `why` one of `few`, `bound`, `budget`, `scope`, `ended` |
-| **H9** | §13.4: limbs of `15 − ⌈log2 bidders⌉` bits | a sum that is known not to be negative has the range `[0, t)` by H's own §8.4 | `16 − ⌈log2 bidders⌉`. For 256 bidders 8 bits: 256 · 255 = 65,280 < 65,536 |
-| **H10** | `monotone(levels, limbs, bits, most)`; "collateral stated and covered by `most`" | `most` is a quantity, so what one puts in would have to cover the whole quantity at the highest price | fields `first, step, budget: u64`: also `d_p · (first + p·step) ≤ budget · 10^6` for each `p`. Then what was put in covers the bid at whatever price |
-| **H11** | `one_hot` with `abstain` | votes for several of many, as in a fund, need another one | `choose { k, w, least, most }`: each of `k` is 0 or `w`, and between `least` and `most` of them are `w`. `one_hot` is `least = most = 1`, and goes |
-| **H12** | §13.4: the rounding of `clear_uniform_batch` | that function has no shares to round: it serves the higher price first and of two alike the smaller id | the rule of §5.4, in the ledger's base |
-| **H13** | windows belong to a domain that is `sealable` | the ledger wants the windows and not sealed entries (§6.1) | the config names `windows: [{ domain, windowMs }]`, apart from `sealable` |
-| **H14** | seats reveal as windows become final | with a window a minute and 7 seats that is some 10,000 signed entries a day for nothing | a window is revealed once somebody wants it: `HeWant { v, domain, day, window }`, from any member, once for each window |
-| **H15** | each replica opens what is sealed | a contract has no ring arithmetic, and the ledger copies none | `HeUnseal { v, domain, day, window, kems: [LkemCt] }`, from anybody, at most 8. The program opens each (§6.5 of H) and writes `open/<boxId>`. It is the one place in which the `he` program does ring arithmetic: some 500 units to make the window's key and 50 for each box, `n = 7` **[est.]** |
-| **H16** | `path: bstr` in `jobRef` | of what? | canonical CBOR of the row's steps below its topic, as they stand in the state tree after the topic's empty step. `topic` is its whole name |
+| Needed | H | There today |
+|---|---|---|
+| The `he` domain and its program, one for each circle of readers, the roster in its config, the list `roots:<he domain>` | §5, §12 | the ceremony's functions in the crate, and the models. No program, no preset |
+| Names: `domainId`, `eid`, `kid`, `lid`, `jobRef`, `boxId` | §4.2, §5, §10.1, §11.2 | the crate |
+| The predicate's bytes in the contribution, and the kinds `range`, `choose`, `monotone`, `square` | §9.3, §11.1 | the crate |
+| `he-seal` and its proofs | §9 | the crate's function that it is to run. No module, no proof, no measurement |
+| Jobs: `sum`, outputs with `each`, inputs that are left out, a bit for each | §10 | the crate's `eval`. No derivation `he-eval` |
+| Inputs by the beginning of a key: `begins` in `Job.inputs` | §10.1 | no, the crate has `prefix` and `list` alone |
+| `declared(hash) → 0 \| 1` for contracts, `tx.declared(hash)` for reducers | §10.1, §14.1 | no |
+| Windows that are wanted (`HeWant`), and boxes that the program opens (`HeUnseal`) | §6, §7.5 | the cryptography in the crate. No program |
+| Rows for results, refusals and opened boxes | §12.3 | no |
+| `@chronolog/he`, `he-keyholder` | §14.1 | no |
 
-**H17, no change but a number to face.** A vote has a ciphertext of 104 KiB and a proof of up to 2 MiB. H §16.5's ballot of 10,000 votes is 1 GB of ciphertext and **up to 20 GB of proofs**, which every member has to hold before the votes are ordered, and which every keyholder checks. The kit allows 1,000 voters (`BALLOT_MAX_VOTERS`) until it was measured. What would help: proofs folded in groups before the close, or a smaller proof (H §9.4).
+**Why `declared`.** A log orders an entry only once the content it declares is there. Without that word one voter who withholds their ciphertext would stop the whole ballot: no keyholder could say that it is invalid, only that they lack it.
+
+**A number to face.** A vote has a ciphertext of 104 KiB and a proof of up to 2 MiB. So a ballot of 1,000 votes is 0.1 GB of ciphertext and **up to 2 GB of proofs**, which whoever orders the votes has to hold, and which every keyholder checks. The kit allows 1,000 voters (`BALLOT_MAX_VOTERS`) until it was measured. What would help: proofs folded in groups before the close, or a smaller proof (H §9.4).
 
 ---
 
@@ -101,12 +97,14 @@ BLAKE3 comes from the crate that the workspace has (`=1.8.9`). The tags are H's.
 
 ```rust
 pub fn h(tag: &str, x: &[u8]) -> Id;                                     // H §4.2
-pub fn domain_id(log: &Id, name: &str) -> Id;                            // H2
+pub fn domain_id(log: &Id, name: &str) -> Id;                            // H §4.2
 /// `<domain>/book/state/<hex of me>`: the whole name of this contract's topic.
 pub fn my_topic(q: &Question, mine: &Mine) -> String;
 pub fn scope(q: &Question, mine: &Mine, program: Id) -> Scope;
-pub fn kid(eid: &Id, scope: &Scope, nonce: &Id) -> Id;
-pub fn job_ref(q: &Question, mine: &Mine, key: &[u8], row: &[u8]) -> Id; // H16, over the row's very bytes
+pub fn kid(request: &KeyRequest) -> Id;                                  // H("kid", its bytes), H §5.6
+/// The label of the window that ends at `end_ms` (H §5.6). `domain` is this ledger's `domain_id`.
+pub fn window_lid(eid: &Id, domain: &Id, window_ms: u32, end_ms: u64) -> Id;
+pub fn job_ref(q: &Question, mine: &Mine, key: &[u8], row: &[u8]) -> Id; // H §10.1, over the row's very bytes
 /// The rows that the entry shows of the domain `he`, and of no other word.
 pub struct He<'a> { /* parts with of == SelfDomain { he } and through_ms present */ }
 impl<'a> He<'a> {
@@ -125,40 +123,46 @@ impl<'a> He<'a> {
 
 ```rust
 record! { Contribution {                       // one row of an input. Under 400 bytes
-    v: u64 = "v", ctx: Id = "ctx", ctid: Id = "ctid", pred: Id = "pred",
+    v: u64 = "v", ctx: Id = "ctx", ctid: Id = "ctid",
+    pred: Rc<[u8]> = "pred",                               // the canonical bytes of the Predicate, some 110 at most
     cas: Rc<str> = "cas", proof: Rc<str> = "proof",        // "cas:sha256-<hex>", so the runner links them
 } }
 ```
 
-`KeyRequest` and `Job` are H's records, each the whole value of a row under `ask/…` and `job/…`. The contributor is not in the contribution but in its key.
+`KeyRequest`, `Job`, `Predicate` and `Contribution` are H's records (§11.1). The first two are each the whole value of a row under `ask/…` and `job/…`. A `KeyRequest` names the epoch by its `eid`. The contributor is not in the contribution but in its key.
+
+- **The predicate stands there whole and not as a hash.** The seats reckon the message bounds from it (H §8.4), and a hash doesn't give them. The contract works it out itself and writes the bytes, and takes none from whoever contributes.
 
 - `ctx = H("ctx", me ‖ round[32] ‖ contributor)`. The contract works it out itself and writes it. So a copied ciphertext has another `ctx` than its proof, and is left out.
 - `nonce = SHA-256` with the prefix `chronolog-ledger/he-nonce/v1` of `me ‖ round`. So nobody chooses it, and each round has one key.
 - **Each contribution has to be declared:** `state.declared(cas) && state.declared(proof)`, else `NOT_DECLARED`.
-- *The order of inputs* is that of the keys under the prefix, ascending by their bytes.
+- **A bad input is left out, and the job goes on** (H §10.2): a proof that fails, a listed path without a row, a row that is no `Contribution`. It counts as the ciphertext of zero, keeps its index, and its bit is 0.
+- **The rows that a job names stay as they are until its result or its refusal is there,** and nobody adds one that it would take (H §10.1).
+- **A job takes its inputs by the beginning of their keys** (H §10.1). A contract's row has just one step below its topic, its key (Spec 05). So `inputs` is `{ prefix, begins }`: `prefix` the empty list, `begins` the first bytes of the key, such as `cast/<p>/`. What stands before the last separator is of fixed length and no contributor chooses it, so nobody gets a row into another job. All keys that one job takes are of one length here, so their order is that of their bytes.
 - A contract never lists its contributions. It counts them as they come.
 
 ### 3.3 Rows of `he` that contracts read
 
 | Table, key | Value | When |
 |---|---|---|
-| `epoch`, `u64be number` | `{ eid, f, n, startDay, days }` | ready (H §5.4) |
-| `key`, `kid` | `{ pkid, cas, endsMs }` | the public key counts |
+| `epoch`, `u64be number` | `{ eid, f, n, startDay, days, tailDays }` | ready (H §5.4) |
+| `key`, `kid` | `{ pkid, cas, endsMs }` (and `rlk` for B13, which nothing here uses) | the public key counts |
 | `result`, `jobRef` | `{ kid, header, inputs: uint, included: uint, bits: bstr, count: uint }`. `bits`: bit `i mod 8` of byte `⌊i/8⌋` says that input `i` counted. At most 16,384 inputs | `f + 1` the same `HeResult` |
 | `values`, `jobRef ‖ u16be c` | `[int]`, values `1024·c …`, all outputs one after the other | with it |
-| `refused`, `jobRef` | `{ why }` | H8 |
-| `open`, `boxId` | `{ domain, day, window, eid, key: bstr32 \| null }`. `null`: it opens to nothing, for everybody alike | H15, kept for the epoch's `tailDays` |
+| `refused`, `kid` or `jobRef` | `{ why }`: `scope`, `ended`, `bound`, `job`, `few` or `budget` | H §10.3. Seats post `HeRefuse` without a reason, and the row then says `job` |
+| `open`, `boxId` | `{ lid, key: bstr32 \| null }`. `null`: it opens to nothing, for everybody alike | `HeUnseal` (H §7.5) |
 
-In a path: `['tree', …segments of the domain, '', <table>, <key bytes>]`. The program never changes a row of these once it is written.
+In a path: `['tree', …segments of the domain, '', <table>, <key bytes>]`. The program never changes a row of these once it is written. **It drops them when the tail of their epoch has ended.**
 
 ### 3.4 The steps of a job
 
 ```text
-contract writes ask/  → final → HeSeen ×(f+1) → key parts → key/<kid>                      people contribute
-contract writes job/  → final → HeSeen ×(f+1) → he-eval, HeShare → HeResult ×(f+1) → result/ → root signed → shown to the contract
+contract writes ask/  → final → HeSeen ×(f+1) → key parts ×(f+1) → HeConfirm ×(f+1) → key/<kid>                people contribute
+contract writes job/  → final → HeSeen ×(f+1) → he-eval, HeHeader ×(f+1): the job is taken, and its budget
+                      → HeShare ×(f+1) → HeResult ×(f+1) → result/, values/ → root signed → shown to the contract
 ```
 
-One job takes two waits for finality and three exchanges among the seats. That is why §5.3 asks for several points at once.
+One job waits for the ledger's finality, then for four exchanges among the seats, each closed in `he` before the next, and then for the root. That is why §5.3 asks for several points at once.
 
 ---
 
@@ -181,7 +185,7 @@ How it is decided today, and what changes:
 ```rust
 record! { Rules {                             // its first words, and so in its id
     he: DomainId = "he",
-    epoch_days_left: u32 = "epochDaysLeft",  // the epoch has to last this much longer than the poll's close. At least 1
+    epoch_days_left: u32 = "epochDaysLeft",  // the epoch's days have to last this much longer than the poll's close. At least 1
     openers: Group = "openers",               // who may open a poll. Group is `contract::account`'s
     electorate: Electorate = "electorate",
     need: Part = "need", of: Of = "of",       // "all" | "voices", as in Chronolog's deciding.ts
@@ -208,13 +212,13 @@ record! { Poll {
 choice! { Stage {
     Open = "open" {}, Closed = "closed" { job: Id = "job" },
     Counted = "counted" { tally: Vec<u32> = "tally", taken: u32 = "taken", passed: bool = "passed" },
-    Lapsed = "lapsed" { why: u64 = "why" },       // 0: nobody answered in time; else the number of H8's word
+    Lapsed = "lapsed" { why: u64 = "why" },       // 0: nobody answered in time; else the number of §3.3's word, `scope` being 1
 } }
 ```
 
 `Voters` is `{ root, count, total }`. The electorate of an `Opener` is a **tree of sums**: leaf `(SHA-256("…/voter/v1" ‖ who ‖ u64be w), w)`, node `(SHA-256("…/voters/v1" ‖ hl ‖ u64be wl ‖ hr ‖ u64be wr), wl + wr)`, leaves ascending by `who`, padded with zeros to a power of two. So the total is in the root, and nobody can name a smaller one to pass a vote with. Of an `Account` the contract builds the same tree from the members it reads when the poll opens. So later changes of the members don't touch a poll that runs.
 
-`total` is at most 65,535 (H §8.4), and every weight at least 1.
+`total` is at most 65,535 (H §8.4), and every weight from 1 to 32,767, the largest coefficient of a plaintext (H §9.3).
 
 State: `rules`; `poll/<p>` with `p` of 16 bytes, chosen by whoever opens it; `ask/<p>`; `cast/<p>/<who>` (54 bytes, within the 64 of a key); `job/<p>`. `round = p ‖ 0^16`.
 
@@ -222,13 +226,13 @@ State: `rules`; `poll/<p>` with `p` of 16 bytes, chosen by whoever opens it; `as
 
 | Wish | By | Does |
 |---|---|---|
-| `open { poll, body, options, picks, text, voters? }` | the openers, a group by weight and threshold | shows `epoch/<n>`. Checks that the epoch lasts, and that `p` is new. Writes `poll/` and the `KeyRequest`: `B12, dmax = options, jobs = 1, life = voteMs + giveUpMs` (at most 30 days), `minContributions = fewest` |
-| `vote { poll, who, weight, way?, c: { ctid, cas, proof } }` | `who` speaks | open, `atMs < closeMs`, `who` in the tree with that weight. `pred = H("pred", choose { k: options, w: weight, least: 0, most: picks })`, worked out here. Writes the contribution over an earlier one of theirs. `cast` counts people, not votes |
-| `close { poll }` | anybody, `atMs ≥ closeMs` | writes the `Job`: `inputs: { prefix: cast/<p>/ }`, circuit `[["sum", 0]]`, outputs `[[0, [0 … options−1]]]`, and its `jobRef` into the stage. With fewer than `fewest` who cast: `Lapsed` at once |
+| `open { poll, body, options, picks, text, voters? }` | the openers, a group by weight and threshold | shows `epoch/<n>`. Checks that the epoch lasts and that its tail covers the key's life, else H refuses the key (`ended`), and that `p` is new. Writes `poll/` and the `KeyRequest`: `eid, B12, dmax = options, jobs = 1, life = voteMs + giveUpMs` (at most 30 days), `minContributions = fewest` |
+| `vote { poll, who, weight, way?, c: { ctid, cas, proof } }` | `who` speaks | open, `atMs < closeMs`, `who` in the tree with that weight. `pred` is the bytes of `choose { k: options, w: weight, least: 0, most: picks }`, worked out here. Writes the contribution over an earlier one of theirs. `cast` counts people, not votes |
+| `close { poll }` | anybody, `atMs ≥ closeMs` | writes the `Job`: `inputs` that begin with `cast/<p>/`, circuit `[["sum", 0]]`, outputs `[[0, [0 … options−1]]]`, and its `jobRef` into the stage. With fewer than `fewest` who cast: `Lapsed` at once |
 | `count { poll }` | anybody | shows `result/` and `values/`, or `refused/`. The base decides (§4.4) |
 | `lapse { poll }` | anybody, `atMs ≥ closeMs + giveUpMs`, not counted | `Lapsed`. The same question can be put again |
 | `carry { poll }` | anybody | `Counted { passed }`, `q.plan == body.id()`, no later than `closeMs + giveUpMs + holdMs`: **`agrees: to speaksFor`**. Writes nothing. That it happens once is for the deal's own `once` to see to |
-| `clear { poll }` | anybody, once over | drops the rows of `cast/`, 32 at a time. The tally stays |
+| `clear { poll }` | anybody, once counted or refused, or lapsed without a job | drops the rows of `cast/`, 32 at a time. The tally stays. After a lapse with a job that nobody answered the rows stay (§3.2) |
 
 *An empty ballot is an abstention:* it counts for `least` only if it came in, which `included` says.
 
@@ -275,7 +279,7 @@ pub fn carries(stage: u8, passed: bool, same_plan: bool, now: u64, until: u64) -
 The place is there: the quorum's `votes: 'decision'`, where the program at `decision/<vote>` counts and the authority is **shown its outcome** under that domain's final root (Chronolog's `AUTHORITY_MODEL.md`, "How a proposal is decided"). So nothing of the authority changes. **`chronolog/votes` gets a setting `secret: { he, seats }`**, in Chronolog:
 
 - It is a reducer in JavaScript, and it has to be: only the host's `tx.ballot` says who has a voice, and batch programs aren't told. It takes the steps of §4.3, with `decision/<vote>` as its scope's topic. Contributions of a secret vote stand in that one topic and not in `decision/<vote>/<part>`, since a job takes one topic's rows.
-- The config needs the kernel's words `declared` (H7) and `shownRow` for `['self', he]`, of which the second is there.
+- It needs the kernel's words `tx.declared(hash)` (H §14.1) and `shownRow` for `['self', he]`, of which the second is there.
 - `voteMs` is required, and nothing passes early. `{ for: voter }` is refused there: somebody who votes for others would show by their weight who trusts them. Without `secret` all stays as it is.
 - It writes `outcome` only from a result. **Lapsed is neither `passed` nor `refused`:** the proposal stands until its own time is over, and can be put again openly.
 - *Who counts must not decide alone on who counts.* A change of the `he` roster, or of `roots:he`, is decided by **open** voices (`kinds: { … }`). Else keyholders could count themselves into office. The same goes for whoever replaces keyholders that stay away: an open vote never waits for them.
@@ -287,33 +291,33 @@ The place is there: the quorum's `votes: 'decision'`, where the program at `deci
 
 ### 5.1 Which program
 
-H calls it a mode of the contract `auction`. In the code `auction` is the proved base, and `solver_auction` the contract with rounds of 6 bids in one row. This one has up to 256 bids, several jobs, and pays when asked. So it is **a program of its own over the same base**, and the mode is the kit's: `openAuction({ mode: 'sealed_fills' })` begins this one, `mode: 'sealed_bids'` opens a round of `solver_auction` (§6). Each auction is an account of its own, as a job of `solvers` is.
+H §13.4 says what it asks of the scheme and leaves the contract to the ledger. In the code `auction` is the proved base, and `solver_auction` the contract with rounds of 6 bids in one row. This one has up to 256 bids, several jobs, and pays when asked. So it is **a program of its own over the same base**, and the mode is the kit's: `openAuction({ mode: 'sealed_fills' })` begins this one, `mode: 'sealed_bids'` opens a round of `solver_auction` (§6). Each auction is an account of its own, as a job of `solvers` is.
 
 ### 5.2 Records
 
 First words: `{ he, seller, sell, pay, lot: u64, first: u64, step: u64, levels: u32, limbs: u32, bits: u32, places: u32, leastDeposit: u128, probes: u32, closeMs, giveUpMs }`.
 
 - Price of level `p`: `first + p·step`, over `PRICE_SCALE`. `first` is the least price the seller takes. `levels` up to 1,024 and `limbs · levels ≤ 4,096`.
-- `places` is a power of two up to 256, `bits = 16 − log2 places` (H9), and `limbs·bits ≤ 32`.
+- `places` is a power of two up to 256, `bits = min(15, 16 − log2 places)` (H §13.4), and `limbs·bits ≤ 32`. The lot is below `2^(limbs·bits)`, and so below `2^32`, as `most` has to be.
 - `probes ∈ {1, 3, 15}`, the kit's default 15.
 - `rounds = ⌈log_{probes+1}(levels + 1)⌉`.
 - **`dmax = limbs · (probes · rounds + 2 · places)`, `jobs = rounds + 1`.**
 
-With `levels = 255`, `limbs = 3`, `bits = 8`, `places = 256`, `probes = 15`: 2 rounds, `dmax = 3 · (30 + 512) = 1,626`, `κ = 51`. H §8.7 gives 2,764 sums for `κ = 50` and 691 for 52, both above 256.
+With `levels = 255`, `limbs = 3`, `bits = 8`, `places = 256`, `probes = 15`: 2 rounds, `dmax = 3 · (30 + 512) = 1,626`, `κ = 51`. With `n = 7` the key has room for 1,382 sums. **With `n = 10` it has room for 30** (H §13.4), so an auction of 256 needs a roster of 4 or 7.
 
-State: `auction` (the above, `stage`, `count`, `low`, `high`, `job`); `ask`; `bid/<u16be slot>` (a `Contribution`); `who/<u16be slot>` `{ who, deposit, budget, done }`; `slot/<who>`; `job/<u8 n>`.
+State: `auction` (the above, `stage`, `count`, `low`, `high`, `job`); `ask`; `bid/<u16be slot>` (a `Contribution`, which no claim touches); `who/<u16be slot>` `{ who, deposit, budget, done }`; `slot/<who>`; `job/<u8 n>`; once settled `fills`, the fill of every slot in order: 256 numbers below `2^32`, at most 1.3 KB.
 
 ### 5.3 The way it goes
 
-1. **Begin.** The seller pays the lot in. The entry shows the epoch, and the contract writes the `KeyRequest`.
-2. **Bid**, before `closeMs`: `{ who, deposit, budget, c }`. `deposit ≥ budget` and `≥ leastDeposit`, all of it paid in. `pred` is `monotone { levels, limbs, bits, most: lot, first, step, budget }`. A second bid of the same person takes the place of the first, and the deposit is made up or given back. In a full auction a larger deposit takes the place of the smallest, as in Spec 26 §3.2.
-3. **Close.** The first job: `sum`, and its coefficients for the limbs of `probes` levels, evenly spread.
+1. **Begin.** The seller pays the lot in. The entry shows the epoch, and the contract writes the `KeyRequest`, with a `life` that reaches to `closeMs + giveUpMs`. The epoch's tail has to cover it, so the rows of a result last as long as anybody can settle by them.
+2. **Bid**, before `closeMs`: `{ who, deposit, budget, c }`. `deposit ≥ budget` and `≥ leastDeposit`, all of it paid in. `pred` is the bytes of `monotone { levels, limbs, bits, most: lot, first, step, scale: PRICE_SCALE, budget }`, with `PRICE_SCALE` = 10^6. So `d_p · (first + p·step) ≤ budget · 10^6` for each `p`. A second bid of the same person takes the place of the first, and the deposit is made up or given back. In a full auction a larger deposit takes the place of the smallest, as in Spec 26 §3.2.
+3. **Close.** The inputs of every job are the rows that begin with `bid/`, in the order of the slots. Slots are given out one after the other and none becomes empty. The first job: `sum`, and its coefficients for the limbs of `probes` levels, evenly spread.
 4. **Look** `{}`, by anybody, shows a result. `D(p) = Σ_r value_r · 2^(bits·r)`. Kept is `low`, the highest level known to have `D ≥ lot` (−1: none yet), and `high`, the lowest known to have less (`levels`: none yet). The next job asks between them. At `high = low + 1` it is found: `p* = low`.
    - `low = −1`: the lot isn't sold out even at the least price. Then `p* = 0`, everybody gets `d_i(0)`, and the seller gets the rest back.
-5. **Fills**: one job, `["each", J]` with the limbs of `p*` and of `p* + 1`, if there is such a level. Input `i` is slot `i`.
-6. **Settle** `{}`, by anybody, shows the fills' result. The base looks at all of it (§5.4). The contract keeps the totals and the result's `jobRef`.
-7. **Claim** `{ slots }`, by anybody, up to 8 at a time: an answer pays at most 16. It shows the same rows again, and each slot gets its fill and what is left of its deposit. `claimSeller` gives the proceeds and what wasn't sold. All of it is `owed` ([04 §4](04-PROGRAMS.md)).
-8. **Give up**, by anybody, from `closeMs + giveUpMs` on where it isn't settled, or at once where a job was refused: everybody can claim their whole deposit, the seller the lot.
+5. **Fills**: one job, `["each", J]` with the limbs of `p*` and of `p* + 1`, if there is such a level. Input `i` is slot `i`, also where another one was left out.
+6. **Settle** `{}`, by anybody, shows the fills' result. The base looks at all of it (§5.4). **The contract writes down all it needs of it, once:** the totals, and every slot's fill in `fills`. From then on nothing rests on the rows of `he`, which go when the epoch's tail ends. It can be done until the auction is given up, and not after.
+7. **Claim** `{ slots }`, by anybody, up to 8 at a time: an answer pays at most 16. It shows nothing of `he`: the contract goes by its own `fills` and the price, however late somebody comes. Each slot gets its fill and what is left of its deposit. `claimSeller` gives the proceeds and what wasn't sold. All of it is `owed` ([04 §4](04-PROGRAMS.md)).
+8. **Give up**, by anybody, from `closeMs + giveUpMs` on where it isn't settled, or at once where the key or a job was refused: everybody can claim their whole deposit, the seller the lot. So it ends where nobody showed a result in time. An auction is settled or given up, and never both.
 
 *What comes out:* `D` at `probes · rounds` levels at the most, and each bidder's demand at two levels. Their deposit and budget are public from the start, so whoever wants to hide how much they can spend puts in more. `probes = 1` shows the fewest points and takes 8 jobs for 255 levels instead of 2.
 
@@ -359,10 +363,10 @@ pub fn narrow(low: i64, high: i64, at: &[u32], demand: &[u64], lot: u64) -> Opti
 
 ### 6.1 Not as sealed entries
 
-H §7 seals the entry, and H §13.1 wants the ledger's domain `sealable`. **The ledger doesn't declare it**, for four reasons:
+H §7.1 can seal whole entries of a domain that is `sealable`. **The ledger isn't,** and H says so too (§7.1, §14.2): the binding of a batch program and `sealable` refuse each other. It has windows, which are apart from that. Four reasons:
 
 1. **What an entry touches and costs follows from its bytes before it runs:** topics, fuel, signers and content from `bound` ([04 §2](04-PROGRAMS.md), [14](14-TOPICS.md)). Of a sealed one nobody can say any of that. Members who agree topic by topic couldn't give it a place, and nobody could hold it to a limit.
-2. **All money would wait for the keyholders.** H §7.3 makes the domain final only once every window with sealed entries is open. One sealed offer, from anybody, and more than `f` seats away: then no payment in the ledger becomes final.
+2. **All money would wait for the keyholders.** In a sealable domain state is final only once every window with sealed entries is open or void (H §7.3). One sealed offer, from anybody, and more than `f` seats away: then no payment in the ledger becomes final.
 3. A void entry pays in no deposit, so nothing holds off whoever sends thousands.
 4. What has to be hidden is the price, and not that somebody takes part in a round. The deposit shows that anyway.
 
@@ -373,7 +377,8 @@ H §7 seals the entry, and H §13.1 wants the ledger's domain `sealable`. **The 
 ### 6.2 The box
 
 ```text
-kem, K   = Encaps to λ of (ledger domain, window that ends at endMs)          H §6.4
+lid      = H("lid-win", eid ‖ domainId(ledger) ‖ u32le(windowMs) ‖ u64le(day) ‖ u32le(window))     of the window that ends at endMs, H §5.6
+kem, K   = Encaps to lid's key                                                H §6.4
 ctx      = me ‖ round[32] ‖ who
 body     = pt ⊕ SHA-256("chronolog-ledger/box/v1" ‖ K ‖ ctx ‖ u32be 0) ‖ …1 ‖ …          at most 128 bytes
 mac      = SHA-256("chronolog-ledger/box-tag/v1" ‖ K ‖ ctx ‖ body)
@@ -381,7 +386,11 @@ Box      = { kem: bstr (LkemCt), body: bstr, mac: bstr32 }
 boxId    = H("lk-ct", kem)
 ```
 
-`ctx` binds it to the bidder: who copies somebody's box into a bid of their own has one that doesn't open. Contracts need only hashes for all of this (`contract::he::unbox(key, ctx, body, mac)`).
+**A window is a label like any other,** with seeds of its own: to open one opens no other. Its key is the sum of parts that the seats' day roots vouch for (H §6.3).
+
+**The contract looks at `kem` before it takes a box in:** it has to be a canonical `LkemCt` with the round's own `lid`, and every packed value below `q`. That takes whole numbers alone. Else the entry is refused. It has to be so, since `HeUnseal` is refused as a whole where one `kem` is malformed or its label isn't open. Such a box would never get a row, and one stranger could hold up the round.
+
+`ctx` binds it to the bidder: who copies somebody's box into a bid of their own has one that doesn't open. To open one, contracts need only hashes (`contract::he::unbox(key, ctx, body, mac)`).
 
 `pt` is canonical CBOR: `{ quantity: u64, maxPriceNum: u64 }` for `solver_auction`, `{ amount: u128 }` for `solvers`. The salt goes, since `K` is fresh.
 
@@ -391,12 +400,13 @@ boxId    = H("lk-ct", kem)
 
 | | `solver_auction` | `solvers` |
 |---|---|---|
-| Time | `endMs` in place of `commitEndMs` and `revealEndMs`; a multiple of `windowMs` | the same for `offersEndMs`, `openEndMs` |
-| At the opening | shows `epoch/<n>` of the day that `endMs − 1` falls on, and keeps `eid`. Without one `NO_EPOCH` | the same |
+| Time | `endMs` in place of `commitEndMs` and `revealEndMs`; a multiple of `windowMs`, which the round names as the config of `he` has it. With another one nobody finds a key to seal to | the same for `offersEndMs`, `openEndMs` |
+| At the opening | shows `epoch/<n>` of the day that `endMs − 1` falls on, and keeps `eid` and `lid`. Without one `NO_EPOCH` | the same |
 | One enters | `bid { bidder, deposit, round, box }`. A new one before the end takes the place of the old one | `offer { solver, bond, box }` |
 | `RevealBid`, `Open` | **gone** | **gone** |
-| Afterwards | `clearRound`, from `endMs` on, shows `open/<boxId>` for every box. One that is missing: `NOT_YET`, and never "didn't open" | `settle` begins when `unbox` was called, once, with all rows |
-| A box that opens to nothing, was for another window or epoch, or isn't an offer that the contract takes | loses the `forfeit`, as who never opened did (`quantity = 0` in the base). No honest device makes one. Without it a stranger could fill a round with empty boxes and large deposits | loses the bond |
+| Afterwards | `clearRound`, from `endMs` on, shows `open/<boxId>` for every box, each with the round's `lid`. One that is missing: `NOT_YET`, and never "didn't open" | `settle` begins when `unbox` was called, once, with all rows |
+| A box for another window or epoch, or a malformed one | refused when it comes (§6.2) | the same |
+| A box that opens to nothing, or isn't an offer that the contract takes | loses the `forfeit`, as who never opened did (`quantity = 0` in the base). No honest device makes one. Without it a stranger could fill a round with empty boxes and large deposits | loses the bond |
 | No result by `endMs + giveUpMs` | `voidRound`, by anybody: all deposits and the lot go back | `voidJob`, the same |
 | `bid-commit/v1`, `offer/v1` | gone | gone |
 
@@ -404,7 +414,7 @@ boxId    = H("lk-ct", kem)
 
 *What gets better:* nobody has to come back, and nobody can look at the others' offers and then keep their own shut, which today costs the forfeit and is then allowed (Spec 26 §3.2). *What gets worse:* `f + 1` seats together can read offers early, which nobody can today; and with more than `f` away the round ends with everybody's money back.
 
-**The way it goes.** The first bidder's device posts `HeWant` for the window. The seats reveal it once the ledger is final through its end, so nobody can date an offer back to before it. Any device, the seller's as a rule, posts `HeUnseal` with the boxes from the state, and then `clearRound`. `windowMs` is 60,000 for a ledger: a seat then has 1,440 · 15 = 21,600 leaves a day for its `HeDayRoot` (`n = 7`).
+**The way it goes.** The first bidder's device posts `HeWant` for the window. The seats reveal it once the ledger is closed through its end, so nobody can date an offer back to before it. Any device, the seller's as a rule, posts `HeUnseal { v, kems }` with up to 8 `kem`s from the state, and then `clearRound`. `windowMs` is 60,000 for a ledger: a seat then has 1,440 · 15 = 21,600 leaves a day for its `HeDayRoot` (`n = 7`).
 
 ---
 
@@ -413,14 +423,14 @@ boxId    = H("lk-ct", kem)
 **First words:** `{ he, owner, people: Electorate, asks: [Ask], periodMs, fewest, giveUpMs }`, `fewest ≥ 5`.
 
 ```text
-Ask = { kind: "sum",     bits }          a number below 2^bits, bits ≤ 32      predicate monotone { levels: 1, limbs, bits: 8 or less, most }
+Ask = { kind: "sum",     bits }          a number below 2^bits, bits ≤ 32      predicate monotone { levels: 1, limbs, bits: 8 or less, most, first: 0, step: 0, scale: 1, budget: 0 }
     | { kind: "buckets", k, w: 1 }        which of k it is                     predicate choose { k, w: 1, least: 1, most: 1 }
     | { kind: "spread",  bits }           sum and sum of squares, bits ≤ 16     predicate square { bits, limbs }
 ```
 
-*Not `range` for a sum:* a coefficient's sum has to stay below 65,536 (H §8.4), so a number of any size comes in limbs of `16 − ⌈log2 people⌉` bits, as a bid does.
+*Not `range` for a sum:* a coefficient's sum has to stay below 65,536 (H §8.4), so a number of any size comes in limbs of `16 − ⌈log2 people⌉` bits, as a bid does. The same bound holds for the limbs of `square`, which have `⌈bits/limbs⌉` bits. `range` is for numbers that are small by themselves.
 
-One contribution a person, an ask and a period. `period p` is `⌊atMs / periodMs⌋`, and a period is closed in the next one. State: `rules`, `period/<u32be p>` `{ eid, kid, cast, same, stage }`, `ask/<p>`, `in/<u32be p>/<u8 ask>/<who>`, `job/<p>/<ask>`, `out/<p>`. The wishes are `give`, `close`, `count`, `lapse`, `clear`, by the rules of §4.3. One key a period, `jobs` = the number of asks, `dmax` = their coefficients. Other contracts read `out/<p>` by `reads`, such as a joint limit.
+One contribution a person, an ask and a period. `period p` is `⌊atMs / periodMs⌋`, and a period is closed in the next one. State: `rules`, `period/<u32be p>` `{ eid, kid, cast, same, stage }`, `ask/<p>`, `in/<u32be p>/<u8 ask>/<who>`, `job/<p>/<ask>`, `out/<p>`. A job's inputs begin with `in/<p>/<ask>/`. The wishes are `give`, `close`, `count`, `lapse`, `clear`, by the rules of §4.3. One key a period, `jobs` = the number of asks, `dmax` = their coefficients. Other contracts read `out/<p>` by `reads`, such as a joint limit.
 
 **Differences.** Two periods whose people differ by one say what that one gave, if the others gave the same. So the contract counts in `same` who of the last released period gives again, and by `|A △ B| = a + b − 2·same` lets a period close only if that is 0 or at least `fewest`. Else it goes into the next one (`TOO_CLOSE`). That costs no look at any list.
 
@@ -434,7 +444,7 @@ One contribution a person, an ask and a period. `period p` is `⌊atMs / periodM
 
 | Limit | Where it bites | Result |
 |---|---|---|
-| A row, 4,096 bytes | `Contribution` < 400; `Poll` with a body of 1,536 and 256 options of 3 bytes < 2,700; values of 1,024 numbers 3,075; `bits` for 16,384 inputs 2,048; the kem | fits, the kem in two rows. H's job and result rows didn't (H4, H5) |
+| A row, 4,096 bytes | `Contribution` < 400; `Poll` with a body of 1,536 and 256 options of 3 bytes < 2,700; values of 1,024 numbers 3,075; `bits` for 16,384 inputs 2,048; the kem | fits, the kem in two rows. |
 | A key, 64 bytes | `cast/<16>/<32>` 54 | fits. With a poll id of 32 bytes it wouldn't |
 | An ask's input, 16 KiB | bid with a box some 4.5 KB; an electorate's way of 20 levels some 800 bytes; an electorate itself never | fits |
 | Pays 16, gives 32 for an ask | 256 bidders | so they claim, 8 at a time |
@@ -442,7 +452,8 @@ One contribution a person, an ask and a period. `period p` is `⌊atMs / periodM
 | Told 1,000 instructions a byte, by the book and each contract | a bid with a box: some 900 units; fills of 256: some 1,400 **[est.]** | a plain payment counts 2,093. `maxFuel` stands at 800,000 in the suites |
 | `zk_verify`, 64 instructions a byte and the check | 2 MiB: 13,400 units and up to 4,000 more, on every replica, for each vote | allowed, and not done. Keyholders check. **The voter's device checks its own proof before it sends it** |
 | `EVIDENCE` 512 KiB a step | only on a checkable ledger | refused there (§1.4) |
-| Sum of weights 65,535 | §4.2 | a larger group scales its weights, which the kit does not do by itself |
+| Ciphertexts that a key can add up (H §8.7) | `n = 7`, 256 options: 11,059. `n = 10`: 241, and 3,870 with 16 options. 256 bids: §5.2 | the kit looks at the roster's `n` before it opens a poll or an auction |
+| Sum of weights 65,535, one weight 32,767 | §4.2 | a larger group scales its weights, which the kit does not do by itself |
 | A key lives 30 days | `voteMs` ≤ 21 days and `giveUpMs` | 9 days are left to count |
 
 ---
@@ -460,7 +471,7 @@ export interface HeDomain {
   /** Rows of `he` under a root that f + 1 seats signed, ready to go with an entry. Null: not there yet, and never an answer. */
   show(rows: readonly HeRow[]): Promise<Shown | null>
   want(domain: string, endMs: bigint): Promise<void>
-  unseal(domain: string, endMs: bigint, kems: readonly Uint8Array[]): Promise<void>
+  unseal(kems: readonly Uint8Array[]): Promise<void>          // 8 in an entry
   health(): Promise<{ ok: boolean; why: 'no_epoch' | 'roster_differs' | 'seats_away' | null }>
 }
 export const openHe: (ledger: LedgerSession, domain?: string) => HeDomain
@@ -494,7 +505,7 @@ export const newStats, give, closePeriod, countPeriod, released: …            
 - **`HeWorker`** (`packages/runtime/src/he-worker.ts`) does by itself on any member's device what anybody may do: `close`, `HeWant`, `HeUnseal`, `count`, `look`, `settle`, `clearRound`, and the claims of its own accounts. It is the courier's way: first who it is about, others after a while that follows from their id. It looks at the state first, so none goes in twice.
 - **The review** (`review.ts`, and the approval window) says for a vote *"You vote in secret on …. These 7 count: …. Any 3 of them together could read it."* and what was chosen, out of the plaintext that this device sealed. It refuses to ask for a signature on a contribution that it didn't make. The line is not to be left out by an app.
 - `commitAuctionBid`, `revealAuctionBid` and their like for `solvers` go. So do the reveal reminders.
-- **Keyholders** run Chronolog's `he-keyholder`. The ledger adds nothing to it. `packages/runtime/src/profiles.ts` gets `keyholders?: { n: 4 | 7 | 10; seats }` in its presets, which makes the domain, its binding and `roots:he`. Who they are is governance's choice (H §17, R1). *The owner said "never a fixed list of operators" of ku.* Here they decide nothing about money, and can be exchanged by an open vote at each epoch, but a few they are.
+- **Keyholders** run Chronolog's `he-keyholder`. The ledger adds nothing to it. `packages/runtime/src/profiles.ts` gets `keyholders?: { n: 4 | 7 | 10; seats }` in its presets, which makes the domain, its binding and `roots:he`. **Who they are isn't decided** (H §18, R1). This preset is for the case that governance names them. *The owner said "never a fixed list of operators" of ku.* Here they decide nothing about money, and can be exchanged by an open vote at each epoch, but a few they are.
 
 ---
 
@@ -502,17 +513,17 @@ export const newStats, give, closePeriod, countPeriod, released: …            
 
 | Suite | What it shows |
 |---|---|
-| `crates/contract` unit tests of `he.rs` | `kid`, `jobRef`, `domainId`, `boxId` and `unbox` against vectors from H's Python reference |
+| `crates/contract` unit tests of `he.rs` | `kid`, `window_lid`, `jobRef`, `domainId`, `boxId` and the predicates' bytes against vectors from H's Python reference; `unbox` against vectors of its own |
 | `conformance/he-shown.test.ts` | a result counts only as `SelfDomain` of the named domain: not as `Source`, `Log`, `None`, not of a sibling with another name, another table, another job, an older `kid`. Absent: `NOT_YET` in each contract, at each step |
 | `conformance/he-trust.test.ts`, on a real log | a root signed by `f` seats is refused (`shown:word`); one by `f + 1` goes; after a step of the signers the old one is refused and signed anew; a list `roots:he` that differs from the roster shows in `health` |
 | `packages/kit/src/ballot.test.ts` | the table of §4.3, each refusal by its number; a second vote takes the first one's place; a voter with another's weight; a smaller total than the root's; the same plan carried twice, another plan, too late; `lapse` and then the result; a board that pays by `secretBoard`, without a change in `account` |
 | `ballot-attacks.test.ts` | a copied ciphertext and proof (left out, and the tally stays right); content that wasn't declared (`NOT_DECLARED`); a tally that can't be (`INCONSISTENT`); `fewest − 1` votes |
-| `packages/kit/src/curve-auction.test.ts` | every curve of a small grid against a clearing in the clear, in TypeScript; sold out to the unit, not sold out, ties at `p*`, one bidder, the highest level, `probes` 1, 3, 15; claims in each order; one false number of each kind gives everybody's money back |
-| `auction.test.ts`, `solvers.test.ts` | as now, with boxes: one step, a copied box, an empty one, another window, another epoch, more than `f` seats away. The suites for reveals go with them |
+| `packages/kit/src/curve-auction.test.ts` | every curve of a small grid against a clearing in the clear, in TypeScript; sold out to the unit, not sold out, ties at `p*`, one bidder, the highest level, `probes` 1, 3, 15; claims in each order, and after the rows of `he` are gone; nobody settles in time: everybody's money back, and no settling after that; one false number of each kind gives everybody's money back |
+| `auction.test.ts`, `solvers.test.ts` | as now, with boxes: one step, a copied box, an empty one, more than `f` seats away; refused at the entry: another window, another epoch, a value of `q` or more in the `kem`. The suites for reveals go with them |
 | `stats.test.ts` | limbs at their edge; `TOO_CLOSE` with one more and one fewer; two asks in a period |
 | `conformance/deciding-parity.test.ts` | `tally::decide` and Chronolog's `deciding.ts` say the same of every small electorate, and of random large ones |
 | `conformance/changes.test.ts` | a `SelfDomain` part on a ledger with `home` is `import:not_checkable`; the watch refuses a step that has one, also where both domains have one name |
-| `formal/tla/SealedRound.tla` | window, late entries, `HeWant`, reveal, unseal, clear, void. *Never:* a box open while an offer can still be dated before the end; both cleared and voided. *Mutant:* a seat that reveals before it is final has to break it |
+| `formal/tla/SealedRound.tla` | window, late entries, `HeWant`, reveal, unseal, clear, void. *Never:* a box open while an offer can still be dated before the end; both cleared and voided. *Mutant:* a seat that reveals before the window is closed has to break it |
 | `formal/tla/Poll.tla` | with `f` seats lying and `f` away: at most one tally; lapsed is never passed; with `2f + 1` honest ones it is counted, unless given up first |
 | `packages/runtime/src/he.e2e.test.ts` | two logs, 4 seats, real keys: a poll of 5 that changes the board's payee; an auction of 6 with fills alone; a secret vote on a rule of the log; then one of each with a seat that lies |
 
@@ -540,22 +551,22 @@ Read in `/home/werg/namlu` on 2027-01-01.
 
 | | Step | Waits for | Deletes | Done when |
 |---|---|---|---|---|
-| **1** | H1 to H8 in H's text and `rust/he`, `declared` in the runner, `roots:he` | – | the `he` topic in the authority, the right `keyholder`, `Job.pred`, `one_hot` | a made-up result is shown to a contract on a real log |
-| **2** | `he.rs`, the refusal of §1.4 in rules and watch | 1 | – | `he-shown`, `he-trust`, `changes` |
-| **3** | One-step offers | H phase 2, H13 to H15 | both reveal steps, two hash tags, `revealEndMs`, `openEndMs` | `SealedRound`, and the two suites |
-| **4** | `tally`, `ballot`, `secretBoard` | H phase 3b, 3c | – | the laws, and a board that pays by a secret vote |
+| **1** | Chronolog's: the `he` program, `declared`, the preset with `roots:he` (H phase 1c) | the crate, which is there but for `begins` | – | a made-up result is shown to a contract on a real log |
+| **2** | `he.rs`, *the refusal of §1.4 is built* | 1 | – | `he-shown`, `he-trust`, `changes` |
+| **3** | One-step offers | H phase 2 | both reveal steps, two hash tags, `revealEndMs`, `openEndMs` | `SealedRound`, and the two suites |
+| **4** | `tally`, `ballot`, `secretBoard` | H phases 3a to 3c | – | the laws, and a board that pays by a secret vote |
 | **5** | `secret` in `chronolog/votes` | 4 | – | a secret vote on a rule of a real log |
 | **6** | `stats` | 4 | – | its laws |
-| **7** | `auction::curve`, `curve_auction` | 4, H9, H10 | – | its laws, and an auction of 256 |
+| **7** | `auction::curve`, `curve_auction` | 4 | – | its laws, and an auction of 256 |
 | **8** | Namlu's fund | 4, and the measurement | `fund.ballots.entry` | a round on ku's ledger |
 
-Step 3 needs no proof system and no computation key, and comes first for that reason. Nothing of steps 4 to 8 is offered for anything of value before H's phase 0 is answered.
+Step 3 needs no proof system and no computation key, and comes first for that reason. Nothing of steps 4 to 8 is offered for anything of value before H's phase 0 is answered, its attacks (H §16.4) fail and R1 is decided.
 
 Other specs, each in the commit of its step: 01 §2 and `AGENTS.md` (§1.3); 04 §7 (the contracts, their bases and laws); 06 §1 (`ShownPart.of` has the kind `self`, which the code has and the text doesn't); 26 §3.2, §3.4 and §4.2; 27 §2.2, which this answers; 28 §8, the row "Sealed offers in one step"; `scripts/check-all.ts` with the two models.
 
 ## 13. For the owner to look at
 
-1. **A few named keyholders** (§9). The alternative is to wait for a scheme for large groups (H §17, R1).
-2. **The ledger isn't `sealable`** (§6.1), against what H says.
-3. **Secret votes on rules, but open ones on who counts** (§4.6).
-4. *Settled:* rows of third logs on checkable ledgers are refused (§1.4).
+1. **Who the keyholders are** (§9; H §18, R1). Open. Either governance names a few, or there is no fixed list, and then this waits for a scheme for large groups. The contracts here name no seat and would stay.
+2. **Secret votes on rules, but open ones on who counts** (§4.6). Open.
+3. *Settled:* the ledger isn't `sealable` (§6.1). H says the same now.
+4. *Settled:* on checkable ledgers every shown part that isn't home's is refused (§1.4).
