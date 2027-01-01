@@ -71,7 +71,7 @@ A question is answered with evidence that lies beside the deal and that the watc
 | `Carried` (for a request, §5) | what the transaction is that home is asked to have carried out: it names no rules, tells them nothing and has no time limits | the book's input, and all signatures |
 
 * **The away ledger's own book judges.** The runner takes the module that the claim names, by its hash, runs it on the witness with the contracts below it, and says what comes of it and the roots after it (Chronolog's `judge` for one layer). The watch takes the roots of all topics from the state before, puts those after in their place, and compares the root that gives.
-* **What a shown step rests on at home.** If the step brings a row of home's state, such as a deposit, the watch looks at that row itself. The entry names it among its `reads`, or there is no answer.
+* **What a shown step rests on at home.** If the step brings a row of home's state, such as a deposit, the watch looks at that row itself. The entry names it among its `reads`, or there is no answer. A step that was shown anything else of any other ledger doesn't hold, since home has only the poster's word for it (§7).
 * **Default: nothing is shown.** Whatever is missing, malformed, too large or unknown answers no question, on every replica alike: not that a step holds, and not that a transaction was refused either. The witness is never looked up in a replica's own store, where some would have a node and others not. An error that is the host's own fault is thrown on and never taken for an answer.
 * **No answer convicts nobody, for either side.** A step that home could not run to its end shows neither that it holds nor that its poster lied ([Spec 12 §8](12-CHANGING-THE-PROGRAM.md)). What then counts is only who had to show something in time.
 
@@ -99,7 +99,7 @@ interface StepInput {
   fuel: U32                          // what the entry let the book take
   input: Uint8Array                  // BookInput (Spec 03 §2.1)
   given: Uint8Array                  // what the rules handed the book (RulesToBook, §8.2)
-  shown: ShownPart[]                 // rows of other logs that the entry showed, as Chronolog checked them
+  shown: ShownPart[]                 // what the entry was shown: rows of home's contracts, and nothing else (§7)
   content: Bytes32[]                 // the programs that the entry declared
 }
 ```
@@ -113,6 +113,7 @@ A step holds when all of this does:
 * the book given hashes to `claim.book`, and the entry at home declares its module and those of the contracts;
 * leaf `index` is in the tree and `index < count`; the state and clock before it are leaf `index − 1`'s, or `claim.from` and `claim.fromMs` for the first;
 * the input is dated no earlier than the clock before it and no later than `claim.throughMs`, and the leaf's clock is its date;
+* all that it was shown is rows of home's contracts, and each says at home now what the step says;
 * the book accepts it there and arrives at the leaf's root. For the last step that is `claim.to`, and its clock `claim.toMs`.
 
 If every step of a claim holds, `claim.to` is reachable from `claim.from` by the book. So if it is not, some step does not hold, and asking about that one is asking what cannot be answered. That is the whole argument.
@@ -133,8 +134,9 @@ A claim is about the money book and names its module. The rules above the book a
 | What the rules handed down (`given`) | the book believes none of it (§8.2) | that they said no. Then there is no step, and it is a thing left out (§5) |
 | Statements, keys | their own signatures and hashes | nothing |
 | A row of home's state, such as a deposit | home looks at its own state: that contract says exactly that there now. The certificate alone is not enough | nothing. Not even home's own quorum can invent a deposit |
-| Anything else about home (a balance, a row that isn't there) | it counts as not so, since it changes, and home could not look it up later | nothing |
-| Something of a third ledger | the votes of that ledger's signers, and the source that the away ledger set for it | whatever those signers could do anyway |
+| Anything else about home (a balance, a row that isn't there, who took one, a proof without rows) | it counts as not so, since it changes, and home could not look it up later | nothing |
+| The root and the time that a part of home names | nothing: home doesn't keep its old roots | any root and any time, beside true rows. So a contract on a checkable ledger must not decide about money by them |
+| Something of a third ledger, of the away log's other domains, or on nobody's word | the step doesn't hold. Home sees no votes of those signers, and the name of a source is only what the poster wrote | nothing |
 | Time | not before the step ahead of it, and not after the state's own time, which is not after home's | moving a transaction within those bounds: a row could be taken after its day, if a party to it helps. Who depends on time needs a margin of one posting interval |
 | Which entry it was | nothing, and it makes no difference: ids follow from the deal | nothing. One that is entered twice counts once, by its `once` |
 | Order | nothing | any order of transactions people signed (§5) |
@@ -203,11 +205,16 @@ What a freezer can still do is what the asset promises everybody: delay a payout
 
 **What showing one costs.** Whoever is shown a step or a refusal has to run it. Chronolog's runner takes what the module may take at most out of the fuel of the ask that brings it, so an answer names some 250,000 units, and a home needs a `maxFuel` with room for that.
 
-**A ledger that holds vaults cannot be checkable itself.** To run a step that rests on another verdict, somebody would need the evidence inside the evidence. The runner gives a judged program no verdicts, so in a checkable ledger there may be a vault that goes by a committee, and none that goes by a watch.
+**A ledger that holds vaults cannot be checkable itself.** To run a step that rests on another verdict, somebody would need the evidence inside the evidence. The runner gives a judged program no verdicts, so in a checkable ledger there may be no vault that goes by a watch. One that goes by a committee can have only home on its other side, and once it went by some state and is closed it can't give back deposits, since that takes a row which isn't there, or a state on nobody's word: don't open one.
 
 **An entry declares the modules it asks.** Chronolog lets an entry ask only programs that it names as its `content`, and orders it once they are there. Otherwise one entry about a module that nobody has would stop the log. So whoever shows a step declares the away ledger's book and the contracts that the step asks, and without that there is no verdict.
 
-**What of home a step may rest on.** On a checkable ledger an entry can be shown only rows of home that are a contract's state (`import:not_checkable`): those are what a watch at home can look up.
+**What a step may be shown.** On a checkable ledger an entry can be shown rows of home that are a contract's state, and nothing else: those are what a watch at home can look up. The rules refuse all else before it is a step (`import:not_checkable`), so that no honest post has one that can't be shown. The watch checks the same by itself, since a dishonest quorum needn't ask its rules. Refused are:
+
+- a part of any other ledger, of another domain of the same log (`self`, whatever that domain is called), or on nobody's word (`none`), also without rows;
+- a part of home with no rows, with a row that isn't there or isn't a contract's, with a mark of who took a row (`taken`), or with a zero-knowledge proof (`zk`).
+
+**What that costs.** On a checkable ledger nothing can go by a third ledger: no `claims` or vault for its money, and no `syncIdentity` of an agent whose identity is on a log of its own. §7.3 says how that could come back.
 
 `conformance/work.test.ts` checks that no step takes more than it counts, and that each can be shown.
 
@@ -240,6 +247,18 @@ Whether it fits is checked before anything of the state is looked at. It depends
 **Proved in Lean** (`StepSize.lean`, `Bounds.lean`), over the state tree that is there: evidence for so many topics and so many bytes of rows is at most that sum (`step_evidence_covers`), and what a checkable ledger accepts is within 512 KiB (`accepted_step_evidence_within_cap`). That the runner's price covers every byte of what a judge needs is Chronolog's, and tested there. `conformance/size-parity.test.ts` has Lean and Rust refuse each scenario at the same byte.
 
 **What fits.** A plain payment names four topics and may take some 2,000 units, about 200 KB. Three times as much still fits. One that asks an account of several fits as well, one that asks many contracts doesn't: a checkable ledger is for payments, exits and a contract or two in an entry.
+
+### 7.3 Rows of a third ledger, with their proof
+
+*Designed, not built.* A third ledger's row could count again if home sees what Chronolog saw: that ledger's signatures, under a pin that home's own watch has.
+
+1. **The pin is the watch's.** Its terms get `sources`: for each name, the log and domain, the signers it starts from (the hash of an authority step), how many of them it takes, and how old a state may be. They never change, like all its terms, and whoever deposits checks them. Neither the away ledger's settings nor the evidence can name or change one.
+2. **The step names the proof.** `StepInput` holds for each such part the hash of its proof: the signed root, the steps by which the signers changed since the pin, and the way to each row. The proof itself lies in the evidence, and *Data* has to show it too, or a watcher can't tell whether the step holds.
+3. **Chronolog checks it.** The watch asks a new word of the runner, with pin, part, proof and the step's `atMs`. It gives yes only if root, time and every row, also one that isn't there, follow from the proof. The ledger writes no signature check of its own. A missing or a malformed proof, and signers who changed by a stronger step, are no answer.
+4. **The away rules allow just the same.** `Home` in their config gets the same pins, and an entry needs its proof within the size of a step (§7.2), where each ML-DSA-65 signature is 3.3 KB. Else honest posts could be struck. If the away ledger sets a source otherwise, its entries are refused.
+5. **A part on nobody's word** needs only the ways to its rows under its root, since the contract compares the root itself.
+
+What is then left is what §4 once claimed: whatever the third ledger's own signers could do anyway.
 
 ## 8. The money book: what a vault checks, and what may change without it
 
@@ -401,7 +420,7 @@ There used to be a table of all pairs, since each object had a guard that judged
 | 8 | Stall with cheap questions | A post's time does not depend on them, but for one more round after *Data* | Design |
 | 9 | Crash or split home's replicas with a bad witness | "Not found", the same on every replica (§3) | Design |
 | 10 | Use a state that later falls | Nothing is paid but from the tip. A chain falls with the post it rests on | Design |
-| 11 | A false row of another ledger inside a step | Home checks its own rows itself; other ledgers are trusted as the away rules say (§4) | Design |
+| 11 | A false row of another ledger inside a step | Home looks up its own rows itself, and a step that was shown anything else doesn't hold (§7). Until January 2027 the watch passed over such parts, so that a dishonest quorum away could invent a third ledger's row and empty contracts | Design, Audit |
 | 12 | Win the race for a post, so that no question gets in | There is nothing to win: entries about one watch come one after another, and none fails because another was first | Design |
 | 13 | Post on a state nobody knows yet, and let the time run out first | The post it rests on must exist already | Design |
 | 14 | Date a state just before a request was due, for ever | A request is due by the time the *post* was made at home, and a posted state is at most `includeMs` old | Design, Review |

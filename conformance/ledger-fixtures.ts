@@ -181,7 +181,7 @@ export class Scenario {
     return [bookRow(configOf(this.binding, checkable)), ...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
   }
   /** The ledger with the steps so far; without them, what it starts from. `checkable`: whether others check its steps. */
-  request(steps: readonly Step[] = this.steps, checkable = false): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, MODULE, checkable, this.rows(checkable), steps.map(stepOf)]) }
+  request(steps: readonly Step[] = this.steps, checkable = false): Uint8Array { return encode([LEDGER.logId, LEDGER.domainId, MODULE, checkable ? HOME : null, this.rows(checkable), steps.map(stepOf)]) }
   /** The ledger after the steps so far. */
   private state(): Ledger {
     if (!this.ledger) {

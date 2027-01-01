@@ -226,8 +226,8 @@ Rules, going down (crates/rules/src/kernel.rs)
   what the deal's name says of the rules' part is so                  intent:malformed_inputs
   under the only rules it names, if it names any (Spec 12 §6)         intent:other_rules
   no more than maxFuel                                                bounds:exceeded
-  on a ledger that others check, nothing of its home but rows of a
-  contract's state (Spec 07 §7)                                       import:not_checkable
+  on a ledger that others check, it is shown nothing but rows of a
+  contract's state at its home (Spec 07 §7)                           import:not_checkable
   a book is announced only where the config names one                 book:stays
   nobody frozen twice                                                 freeze:malformed
 Book, going down (crates/book/src/deal.rs)

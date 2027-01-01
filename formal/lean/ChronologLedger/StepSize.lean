@@ -46,7 +46,7 @@ theorem step_evidence_covers {topics levels nameLen rowBytes fuel : Nat}
   rw [Nat.mul_comm evidencePerTopic topics]
   exact Nat.add_le_add htopic hrow
 
-/-! ## What a checkable ledger accepts of its home -/
+/-! ## What a checkable ledger accepts of other ledgers -/
 
 /-- The ledger where others check this one's steps, as it is named among what a fact shows. -/
 structure Home where
@@ -80,9 +80,10 @@ def isStatePath (domainId : String) (path : List PathStep) : Bool :=
   | some [.text "state", .text id, .text "", .bytes _] => isLowerHex64 id
   | _ => false
 
-/-- Of its home it takes only contract state rows under `book/state/<id>`, with what they say. -/
+/-- It is shown nothing but contract state rows of its home under `book/state/<id>`, with what they say: home can look up nothing else. -/
 def homeCanLook (h : Home) (shown : List ShownPart) : Prop :=
-  ∀ p ∈ shown, h.isOf p.of_ = true → ∀ r ∈ p.rows, r.value.isSome ∧ isStatePath h.domainId r.path = true
+  ∀ p ∈ shown, h.isOf p.of_ = true ∧ p.zk.isNone = true ∧ p.rows.isEmpty = false ∧
+    ∀ r ∈ p.rows, r.value.isSome = true ∧ r.taken.isNone = true ∧ isStatePath h.domainId r.path = true
 instance (h : Home) (shown : List ShownPart) : Decidable (homeCanLook h shown) := by unfold homeCanLook; infer_instance
 
 end ChronologLedger

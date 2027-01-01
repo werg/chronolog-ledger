@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { balanceKey, Carried, carriedHash, stateKey, toHex } from '@chronolog-ledger/core'
-import { closeVault, deposit, leaveClaims, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
+import {
+  balanceKey, bookOfDigest, Carried, carriedHash, equalBytes, Payload, RulesToBook, sha256, stateKey, StepInput, stepInputHash, stepPath, stepsRoot, toHex, toPathSteps, utf8,
+  type Claim, type Evidence, type ShownPart,
+} from '@chronolog-ledger/core'
+import { firstFalseStep, stepLeaf } from '@chronolog-ledger/ledger-program/world'
+import { answerFor, closeVault, deposit, Exit, inKey, leaveClaims, newVault, outKey, payExit, peerOf, returnDeposit, showState, sourceBy, takeClaim, VAULT_KEY, VaultBook } from './bridge.js'
 import { askAbout, carried, closeQuestion, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
 import { acting, change, group, newAccount, rules, RULES_KEY } from './account.js'
 import { pay } from './accounts.js'
-import type { Asking, IntentPlan } from './intent.js'
+import { contentOf, type Asking, type IntentPlan } from './intent.js'
 import * as terms from './terms.js'
 import { program, TestLedger } from './testing.js'
-import { A, account, B, bob, BOND, C, carol, DAY, everybody, FEE, name, P, World } from './watch.fixture.js'
+import { A, account, B, bob, BOND, C, carol, DAY, everybody, FEE, name, P, vault, World } from './watch.fixture.js'
 import { asAPrice } from './payouts.fixture.js'
 
 const LATE = 'no:10', EARLY = 'no:11', NOT_FOUND = 'no:12', BAD = 'no:9', NOT_THERE = 'no:4', NOT_KNOWN = 'no:3', NOT_YOURS = 'no:7'
@@ -238,5 +242,71 @@ describe('a ledger that is checked', () => {
     w.home.apply(takes(moved, A))
     w.home.apply(takes(never, B))
     expect([w.has(A), w.has(B)]).toEqual([700n + 100n, 1_000n + 40n])
+  })
+})
+
+describe('what a step was shown of other ledgers', () => {
+  /** One step that the signers over there put through the money book without asking their rules, which refuse it, as they would post it. */
+  function unruled(w: World, plan: IntentPlan): { readonly claim: Claim; readonly evidence: Evidence; readonly falseStep: number | null } {
+    const { book, state } = w.history, entry = w.away.sign(plan), { fuel, input: asked } = Payload.decode(entry.payload).book
+    const given = RulesToBook.encode({ changes: [], signatures: [...entry.signatures], checkFreezes: [] }), content = contentOf(w.away.ref, entry).filter(x => !equalBytes(x, book.program))
+    const atMs = w.away.now, input = StepInput.encode({ atMs, fuel, given, input: asked, shown: [...entry.shown], content })
+    const did = state.runBook(book, { input: asked, given, fuel, id: stepInputHash(input), atMs, shown: entry.shown, content }, true)
+    // The book itself takes it: only who looks at what was shown can tell
+    expect(did.code).toBe('accepted')
+    const step = { input, after: did.state.bookRoot, clockMs: atMs, keysHash: null }, leaves = [stepLeaf(step)]
+    const claim: Claim = { book: bookOfDigest(book), from: state.bookRoot, fromMs: w.history.clock(), to: step.after, toMs: atMs, throughMs: atMs, count: 1n, steps: stepsRoot(leaves) }
+    const { above, witness } = did.shows!
+    return {
+      claim, falseStep: firstFalseStep(w.away.rules, state, claim, [step], w.home.state),
+      evidence: { kind: 'step', bookOf: book, input, after: step.after, clockMs: atMs, path: stepPath(leaves, 0), before: null, above, witness, editKeys: null, committed: null },
+    }
+  }
+  /** What the watch says to that step, in a post that goes on from the true history. */
+  function judged(w: World, plan: IntentPlan): string {
+    const { claim, evidence, falseStep } = unruled(w, plan)
+    w.home.apply(w.post(1))
+    w.home.apply(w.post(2, claim, { after: 1 }))
+    w.home.apply(w.ask(2, 1, { kind: 'step', index: 0n }))
+    const code = w.code(w.answer(2, 1, evidence))
+    // Whoever watches finds the same as the watch
+    expect(falseStep).toBe(code === 'accepted' ? null : 0)
+    return code
+  }
+
+  it('lets no row that a third ledger never had move money', () => {
+    const w = new World(), THIRD = { logId: sha256(utf8('third')), domainId: 'l3' }, third = new TestLedger(everybody, {}, THIRD), far = name(42), asset = w.claim.resourceId
+    // A vault over there that goes by the signers of the third ledger, with 150 of Bob's in it
+    const [at] = w.away.apply({ asks: [newVault(vault.id, { peer: peerOf(THIRD, sourceBy('third')), asset, limit: 900n, waitMs: DAY, founder: C, accounts: account.id })], signers: [C] })
+    const on = { at: at!, program: vault.id }, v = () => VaultBook.decode(w.away.state.said(at!, VAULT_KEY)!)
+    w.away.apply(answerFor(on, v(), { asset, at: far }, { signers: [C] }))
+    w.away.apply(deposit(on, v(), { name: name(8), from: B, to: B, amount: 150n }))
+    const key = stateKey(far, outKey(name(9))), state = third.state.with([...key, Exit.encode({ to: P, amount: 150n })])
+    const takes = payExit(on, v(), name(9), P, third.show([key], { as: 'third', state, throughMs: w.away.now }))
+    expect(w.away.outcome(takes)).toBe('import:not_checkable')
+    expect(judged(w, takes)).toBe(NOT_FOUND)
+  })
+  it('counts only if it is a row of home that home finds', () => {
+    const cases = (w: World): Record<string, readonly ShownPart[]> => {
+      const so = w.home.show([stateKey(w.vault.at, inKey(name(1)))], { as: 'home' }), byName = w.home.show([stateKey(w.vault.at, inKey(name(1)))]), other = { ...so, of: { kind: 'source', name: 'third' } } as const
+      const zk = {
+        verifier: 'any', shape: 'message', anchorPath: [], depth: 1n, listRoot: name(1), mark: name(2), scope: name(3), cohortsMask: 0n, validAtMinute: 0n, least: 0n, msgKind: 0n, to: 0n, purpose: name(4), taken: null,
+      }
+      return {
+        'nothing': [], 'a row of home': [so], 'the same by its log': [byName], 'a row of home shown twice': [so, byName],
+        'another source': [other], 'another source beside home': [so, other], 'another source and no row': [{ ...other, rows: [] }],
+        'another log': [{ ...so, of: { kind: 'log', logId: name(1), domainId: w.home.ref.domainId } }],
+        'nobody\'s word': [{ ...so, of: { kind: 'none' }, throughMs: null }], 'nobody\'s word and no row': [{ ...so, of: { kind: 'none' }, throughMs: null, rows: [] }],
+        // `self` is the log over there, though its domain may be called as home's
+        'a domain of its own log that is called as home\'s': [{ ...so, of: { kind: 'self', domainId: w.home.ref.domainId } }],
+        'home and no row': [{ ...so, rows: [] }], 'a proof said to be of home': [{ ...so, zk }],
+        'who took the row': [{ ...so, rows: so.rows.map(row => ({ ...row, taken: toPathSteps(['taker']) })) }],
+      }
+    }
+    const good = ['nothing', 'a row of home', 'the same by its log', 'a row of home shown twice']
+    for (const which of Object.keys(cases(new World()))) {
+      const w = new World(), plan = { ...pay({ from: B, to: A, resourceId: w.claim.resourceId, amount: 1n }), shown: cases(w)[which]! }
+      expect([w.away.outcome(plan), judged(w, plan)], which).toEqual(good.includes(which) ? ['accepted', 'accepted'] : ['import:not_checkable', NOT_FOUND])
+    }
   })
 })

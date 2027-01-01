@@ -377,20 +377,19 @@ fn step(r: &mut Reader) -> Read<Step> {
         shown: Cbor::read(r)?,
     })
 }
-/// `[log, domain, module, whether others check it, rows, steps]`
+/// `[log, domain, module, its home if others check it, rows, steps]`
 struct Request {
     ledger: Ledger,
     module: Id,
-    /// Where others check its steps, if they do: a ledger that nothing in the suites is shown of.
+    /// Where others check its steps, if they do.
     home: Option<Home>,
     steps: Vec<Step>,
 }
 fn request(r: &mut Reader, modules: &Modules) -> Read<Request> {
     r.tuple(6)?;
-    let (log_id, domain_id, module, checkable): (Id, DomainId, Id, bool) = (Cbor::read(r)?, Cbor::read(r)?, Cbor::read(r)?, Cbor::read(r)?);
+    let (log_id, domain_id, module, home): (Id, DomainId, Id, Option<Home>) = (Cbor::read(r)?, Cbor::read(r)?, Cbor::read(r)?, Cbor::read(r)?);
     let mut state = StateRows::default();
     list(r, |r| state.take(r))?;
-    let home = checkable.then(|| Home { log_id: [0; 32], source: None, domain_id: domain_id.clone() });
     let ledger = Ledger { modules: modules.clone(), ..Ledger::new(log_id, domain_id, state) };
     Ok(Request { ledger, module, home, steps: list(r, step)? })
 }

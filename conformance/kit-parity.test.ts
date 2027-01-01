@@ -31,7 +31,7 @@ const root = fileURLToPath(new URL('..', import.meta.url)), tests = globSync(['p
 expect(tests.length).toBeGreaterThan(6)
 for (const path of tests) await import(root + path)
 
-const request = ({ ledger, rows, steps }: Told) => encodeLedgerCbor(toCbor([ledger.ref.logId, ledger.ref.domainId, ledger.module, ledger.history !== null, [bookRow(RulesConfig.decode(ledger.rules.config)), ...rows], steps]))
+const request = ({ ledger, rows, steps }: Told) => encodeLedgerCbor(toCbor([ledger.ref.logId, ledger.ref.domainId, ledger.module, RulesConfig.decode(ledger.rules.config).home, [bookRow(RulesConfig.decode(ledger.rules.config)), ...rows], steps]))
 let count = 0
 afterEach(async () => {
   const told = all.filter(t => !t.followed)

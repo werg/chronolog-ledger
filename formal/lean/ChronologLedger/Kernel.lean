@@ -184,7 +184,7 @@ def readsBackOwn (o : Own) : Bool := match encodeLedgerCbor o.encode with
     | .error _ => false
   | .error _ => false
 
-/-- What a ledger whose steps others check accepts of its home: only contract state rows under `book/state/<id>`. -/
+/-- What a ledger whose steps others check may be shown: contract state rows of its home under `book/state/<id>`, and nothing of any other ledger. -/
 def forHome (c : BatchContext) : Result Unit := match c.home with
   | none => .ok ()
   | some h => require (homeCanLook h c.shown) "import:not_checkable"

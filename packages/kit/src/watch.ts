@@ -86,7 +86,9 @@ function judged(shown: Evidence): { readonly signers: Uint8Array[]; readonly con
   if (shown.kind === 'data') return { signers: [], content: [], reads: [] }
   const step = shown.kind === 'step' ? StepInput.decode(shown.input) : { ...Carried.decode(shown.carried), content: shown.content, shown: [] }
   return { signers: signersOf(step.input), content: [shown.bookOf.program, ...step.content],
-    reads: step.shown.flatMap(part => part.of.kind === 'none' ? [] : part.rows.flatMap(row => stateRowOf(fromPathSteps(row.path)) ?? [])) }
+    // Each row once, though two parts may show it: the book takes an ask that names a row twice for malformed, and the step could then never be answered
+    reads: [...new Map(step.shown.flatMap(part => part.of.kind === 'none' ? [] : part.rows.flatMap(row => stateRowOf(fromPathSteps(row.path)) ?? []))
+      .map(read => [`${toHex(read.at)}/${toHex(read.key)}`, read])).values()] }
 }
 /** All whose signatures the money book looks at for this. */
 function signersOf(input: Uint8Array): Uint8Array[] {

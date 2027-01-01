@@ -108,7 +108,15 @@ it('takes from home what a contract there has in its state, and nothing else, wh
   s.run('that a contract has nothing there', { ...nothing, shown: [part(stateKey(CHEST, name), null)] })
   s.run('what it has', { ...nothing, shown: [part(stateKey(CHEST, name), encode(1))] })
   s.run('any row of another log', { ...nothing, shown: [shownRows(1, 8)] })
+  const there = part(stateKey(CHEST, name), encode(1)), [row] = there.rows
+  s.run('another log beside it', { ...nothing, shown: [there, shownRows(1, 8)] })
+  s.run('another log, and no row', { ...nothing, shown: [shownRows(0, 0)] })
+  s.run('home, and no row', { ...nothing, shown: [{ ...there, rows: [] }] })
+  s.run('on nobody\'s word', { ...nothing, shown: [{ ...there, of: { kind: 'none' }, throughMs: null }] })
+  s.run('a domain of its own log that is called as home\'s', { ...nothing, shown: [{ ...there, of: { kind: 'self', domainId: home.domainId } }] })
+  s.run('who took it', { ...nothing, shown: [{ ...there, rows: [{ ...row!, taken: toPathSteps(['taker']) }] }] })
   const codes = (checkable: boolean) => { const [rows] = rowsOf(oracle('run', [s.request(s.steps, checkable)])); return rows!.map(r => r.code) }
-  expect([codes(false), codes(true)]).toEqual([s.steps.map(() => 'accepted'), [refused, refused, 'accepted', 'accepted']])
-  expect(runs(s, true).map(r => r.came.code)).toEqual(['import:not_checkable', 'import:not_checkable', 'accepted', 'accepted'])
+  const checked = s.steps.map(({ name }) => name === 'what it has' ? 'accepted' : refused)
+  expect([codes(false), codes(true)]).toEqual([s.steps.map(() => 'accepted'), checked])
+  expect(runs(s, true).map(r => r.came.code)).toEqual(checked.map(code => code.split('@')[0]))
 })

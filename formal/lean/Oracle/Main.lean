@@ -211,14 +211,18 @@ def readStep (x : CborVal × CborVal) : Result Step := do
     shown := ← Read.list readShownPart shown, signed := ← Read.list readSigned signed, asked := ← Read.list readAsked asked,
     writes := ← Read.list readWrite writes, rules := ← Read.digest rules, ended := ← Read.list Read.digest ended }
 
+def readHome (v : CborVal) : Result Home := do
+  let [logId, source, domainId] ← Read.record ["logId", "source", "domainId"] v | throw "oracle:home"
+  return { logId := ← Read.digest logId, domainId := ← Read.domainId domainId, source := ← Read.opt Read.text source }
+
 def readRequest (raw : ByteArray) : Result Request := do
-  let .array [logId, domainId, _module, checkable, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
+  let .array [logId, domainId, _module, home, rows, steps, found] ← decodeLedgerCbor raw | throw "oracle:request"
   let (.array rows, .array steps, .array found) := (rows, steps, found) | throw "oracle:request"
   unless steps.length == found.length do throw "oracle:request"
   let state ← rows.foldlM (fun s row => do
     let .array [topic, table, k, v] := row | throw "oracle:row"
     readRowInto s (← Read.text topic) (← Read.text table) (← Read.bytes k) (← Read.bytes v)) { logId := ← Read.digest logId, domainId := ← Read.domainId domainId }
-  let home := if ← Read.flag checkable then some (Home.mk ⟨Array.replicate 32 0⟩ state.domainId none) else none
+  let home ← Read.opt readHome home
   return ⟨state, ← (steps.zip found).mapM fun x => do return { ← readStep x with home }⟩
 
 def tree : Commitment := StateTree.commitment StateTrees.wide

@@ -325,12 +325,12 @@ export class LedgerState {
   }
 }
 
-/** Whether what a step was shown of `home` is so in `here`. Of what it was shown of others, home says nothing. */
-export function isSo(here: LedgerState, home: Place & { readonly source: string | null }, { of, rows }: ShownPart): boolean {
+/** Whether home can find out that what a step was shown is so, by its state `here` (`all_so_at_home` of the watch). Nothing of any other ledger is: home can't look it up. */
+export function isSo(here: LedgerState, home: Place & { readonly source: string | null }, { of, rows, zk }: ShownPart): boolean {
   const ofHome = of.kind === 'log' ? equalBytes(of.logId, home.logId) && of.domainId === home.domainId : of.kind === 'source' && of.name === home.source
   // Only a contract's own rows: those are what the watch can be shown (`state_row_at`)
   const at = (row: ShownPart['rows'][number]) => here.rows.find(([own, table, key]) => table === 'state' && equalBytes(pathBytes(toPathSteps(treeRowPath(home.domainId, [own, table, key]))), pathBytes(row.path)))
-  return !ofHome || rows.every(row => { const found = row.value && at(row); return !!found && equalBytes(found[3], row.value!) })
+  return ofHome && !zk && rows.length > 0 && rows.every(row => { const found = row.value && !row.taken && at(row); return !!found && equalBytes(found[3], row.value!) })
 }
 const pathBytes = (path: ShownPart['rows'][number]['path']) => encodeLedgerCbor(toCbor(path))
 

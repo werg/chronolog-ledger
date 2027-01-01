@@ -377,6 +377,8 @@ def shows_ (n : Nat) : Entry := signedEntry "bob" { draws.deal with shows := n }
 def showsIn : BatchContext := { drawsIn with shown := [row_, row_] }
 applies shown_counted by fun h : (transition showsIn (at_ 2) (shows_ 1000)).stage ≠ 1 => shown_counted h
 #guard (transition showsIn (at_ 2) (shows_ showsIn.shownSize)).stage == 6 && 200 < showsIn.shownSize
+-- Where others check it, nothing but what its home can look up
+#guard (transition { showsIn with home := some elsewhere } (at_ 2) (shows_ showsIn.shownSize)).code == "import:not_checkable"
 #guard codeOf (transition showsIn (at_ 2) (shows_ (showsIn.shownSize - 1))) == some ("bounds:shown", 1, showsIn.count (shows_ (showsIn.shownSize - 1)))
 
 applies statements_signed by fun h : Goes bringsIn (at_ 3) brings => And.intro trivial (statements_signed (carried (ran_ok h)))

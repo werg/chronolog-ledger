@@ -320,26 +320,21 @@ fn judge_book_message(
     msg.encode()
 }
 
-fn home_rows_hold(q: &Question, mine: &Mine, home_source: Option<&str>, shown: &[ShownPart]) -> bool {
-    for part in shown {
-        let is_home = match &part.of {
+/// Whether all that a step was shown is so here. Home can look up what a contract of its own has in its state, and nothing else: whatever else the step says it was
+/// shown is only the word of those who post it, so a step that has any of it doesn't hold. What a part says of its root and its time isn't looked at.
+fn all_so_at_home(q: &Question, mine: &Mine, home_source: Option<&str>, shown: &[ShownPart]) -> bool {
+    shown.iter().all(|part| {
+        let of_home = match &part.of {
             ShownFrom::Log { log_id, domain_id } => *log_id == q.log && *domain_id == q.domain,
             ShownFrom::Source { name } => home_source == Some(name.as_ref()),
-            ShownFrom::SelfDomain { domain_id } => *domain_id == q.domain,
-            ShownFrom::None {} => false,
+            // `self` is the log of the ledger that is checked, whatever its domain is called
+            ShownFrom::SelfDomain { .. } | ShownFrom::None {} => false,
         };
-        if !is_home {
-            continue;
-        }
-        for row in &part.rows {
-            let Some((thing, key)) = state_row_at(&q.domain, &row.path) else { return false };
-            let Some(expected) = &row.value else { return false };
-            if mine.read_bytes(&thing, &key).ok().flatten() != Some(expected.as_ref()) {
-                return false;
-            }
-        }
-    }
-    true
+        of_home && part.zk.is_none() && !part.rows.is_empty() && part.rows.iter().all(|row| {
+            let (Some((thing, key)), Some(expected), None) = (state_row_at(&q.domain, &row.path), &row.value, &row.taken) else { return false };
+            mine.read_bytes(&thing, &key).ok().flatten() == Some(expected.as_ref())
+        })
+    })
 }
 
 /// The most that can be asked for so. Whoever shows that it was refused brings it again, beside what stood there.
@@ -413,7 +408,7 @@ pub fn check_step(
     if last && (after != claim.to || clock_ms != claim.to_ms) {
         return false;
     }
-    if !home_rows_hold(q, mine, home_source, &step.shown) {
+    if !all_so_at_home(q, mine, home_source, &step.shown) {
         return false;
     }
     let Some(branch) = Branch::open(&from, &above) else { return false };

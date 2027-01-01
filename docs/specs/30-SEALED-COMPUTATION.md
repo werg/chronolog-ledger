@@ -62,10 +62,7 @@ Text for the same commit as the code:
 
 ### 1.4 A ledger that others check
 
-A watch at home can look up rows of home and nothing else. `home_rows_hold` (`watch/src/judge.rs`) passes over every part that isn't home's, and so takes what the poster claims of it. It also takes `['self', d]` for home's where `d` has the name of home's own domain, though in a step of the away ledger `self` is the away log.
-
-- **On a ledger with `home` set, the rules refuse every part that is `SelfDomain`:** `import:not_checkable`, in `admit_inner`. The watch answers `false` to a step that has one. So none of this spec's contracts runs there.
-- *For the owner to look at, and older than this spec:* the same gap seems open for parts of any third log. By my reading a poster could invent a row of a source that only the away ledger knows, and the watch would let the step hold. I haven't made a test of it. The clean rule is the same: nothing but rows of home on a checkable ledger.
+A watch at home can look up rows of home and nothing else. So on a ledger with `home` set the rules refuse every other part, `SelfDomain` among them (`import:not_checkable`), and the watch takes no step that has one ([07 §7](07-DISPUTES.md)). *Built.* So none of this spec's contracts runs there.
 
 ---
 
@@ -561,4 +558,4 @@ Other specs, each in the commit of its step: 01 §2 and `AGENTS.md` (§1.3); 04 
 1. **A few named keyholders** (§9). The alternative is to wait for a scheme for large groups (H §17, R1).
 2. **The ledger isn't `sealable`** (§6.1), against what H says.
 3. **Secret votes on rules, but open ones on who counts** (§4.6).
-4. **Rows of third logs on checkable ledgers** (§1.4), which is there today.
+4. *Settled:* rows of third logs on checkable ledgers are refused (§1.4).

@@ -74,10 +74,11 @@ fn admit_inner(
     let total_fuel = own_fuel.saturating_add(u64::from(entry.payload.book.fuel));
     require(total_fuel <= ctx.config.max_fuel, "bounds:exceeded")?;
 
-    // What home is shown to have it can look up only if it is a row of a contract's state (`watch`)
+    // Home can look up a row of a contract's state there, and nothing else that this is shown (`watch`): a step with more could never be shown to hold
     if let Some(home) = &ctx.config.home {
-        let known = |row: &ShownEntryRow| row.value.is_some() && state_row_at(&home.domain_id, &row.path).is_some();
-        require(shown.iter().filter(|p| home.matches(&p.of)).flat_map(|p| &p.rows).all(known), "import:not_checkable")?;
+        let known = |row: &ShownEntryRow| row.value.is_some() && row.taken.is_none() && state_row_at(&home.domain_id, &row.path).is_some();
+        let checkable = |p: &ShownPart| home.matches(&p.of) && p.zk.is_none() && !p.rows.is_empty() && p.rows.iter().all(known);
+        require(shown.iter().all(checkable), "import:not_checkable")?;
     }
 
     require(!entry.own.book || ctx.config.book_from.is_some(), "book:stays")?;
