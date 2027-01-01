@@ -4,21 +4,21 @@ import { acting, asset, draw, group, idOf, newAccount, newAgent, newOnce, newPoo
 import { LEDGER_DOMAIN, ledgerSettings, LedgerSession } from '@chronolog-ledger/runtime/page'
 import { several } from '@chronolog/ui/device'
 import type { TryWorld } from '@chronolog/ui/try'
-import { ofAccount, ofAgent, ofLedger, ofPool, ofShared, type About, type AgentAbout, type Passkey, type PoolAbout, type SharedAbout } from './app.js'
+import { ofAccount, ofAgent, ofCrossLedger, ofLedger, ofPool, ofShared, type About, type AgentAbout, type Passkey, type PoolAbout, type SharedAbout } from './app.js'
 import type { WorkerContext } from './worker.js'
 
 const SHOP = 'shop'
 /** `rules` and `book`: the ledger's programs (`loadLedgerPrograms`). `accounts`: `account.wasm`, under which what somebody has lies in their account. `contract`: `market.wasm` when trying `Pool`, `agent.wasm` for `AgentControl`, `terms.wasm` for `Account` and `Wallet`. `passkey`: the first person's money is their passkey's, and their device hands it over once it knows the key. `module`: which app it is for. */
 export const over = ({ rules, book, accounts, contract, passkey }: { readonly rules: Uint8Array; readonly book: Uint8Array; readonly accounts: Uint8Array; readonly contract?: Uint8Array; readonly passkey?: Uint8Array }, module: string): TryWorld => ({
-  // `Wallet` is tried over two ledgers of one log
-  settings: order => ({ ...ledgerSettings(order), ...module === 'Wallet' && ledgerSettings(order, { domain: SHOP }) }),
+  // `Wallet` and `CrossLedger` are tried over two ledgers of one log
+  settings: order => ({ ...ledgerSettings(order), ...(module === 'Wallet' || module === 'CrossLedger') && ledgerSettings(order, { domain: SHOP }) }),
   async setUp(app, people) {
     const who = people.map(p => principalId(p.publicKey)), accountProgram = contentRef(accounts), ledger = LedgerSession.on(app, { accountProgram }), ref = { logId: fromHex(app.session.logId), domainId: LEDGER_DOMAIN }
     const points = asset(ref, who[0]!, { name: 'points', decimals: 2, supply: 'fixed' })
     const gold = asset(ref, who[1]!, { name: 'gold', decimals: 2, supply: 'fixed' })
     const resources = [points, gold].map(({ definition: { issuerPrincipalId: issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } }) => ({ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }))
-    const isPool = module === 'Pool', isAgent = module === 'AgentControl', isShared = module === 'Shared'
-    const setsAside = module === 'Account' || module === 'Wallet'
+    const isPool = module === 'Pool', isAgent = module === 'AgentControl', isShared = module === 'Shared', isCross = module === 'CrossLedger'
+    const setsAside = module === 'Account' || module === 'Wallet' || isCross
     if ((isPool || isAgent || setsAside) && !contract) throw new Error(`Trying ${module} needs its contract`)
     const contracts = [accounts, ...contract ? [contract] : []], mine = (i: number) => personOf(accountProgram, who[i]!).at
     await ledger.bind({ rules, book, contracts }, {
@@ -33,9 +33,9 @@ export const over = ({ rules, book, accounts, contract, passkey }: { readonly ru
         : [{ owner: mine(0), resourceId: points.resourceId, amount: 5000n }, { owner: mine(1), resourceId: gold.resourceId, amount: 1000n }],
     })
     const stamps = asset({ ...ref, domainId: SHOP }, who[0]!, { name: 'stamps', decimals: 2, supply: 'fixed' })
-    if (module === 'Wallet') {
+    if (module === 'Wallet' || isCross) {
       const { issuerPrincipalId: issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest } = stamps.definition
-      await LedgerSession.on(app, { domain: SHOP }).bind({ rules, book, contracts }, { resources: [{ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }], accounts: [{ owner: mine(0), resourceId: stamps.resourceId, amount: 900n }] })
+      await LedgerSession.on(app, { domain: SHOP }).bind({ rules, book, contracts }, { resources: [{ issuer, kind, salt, displayDecimals, freezer, mintedBy, maxSupply, metadataDigest }], accounts: [{ owner: mine(0), resourceId: stamps.resourceId, amount: 900n }, { owner: mine(1), resourceId: stamps.resourceId, amount: 2500n }] })
     }
     /** Entered by the device whose key signs it. */
     const does = async (plan: IntentPlan, key: Uint8Array): Promise<void> => {
@@ -82,6 +82,19 @@ export const over = ({ rules, book, accounts, contract, passkey }: { readonly ru
       if (poolAbout) return ofPool(async () => poolAbout, theirs)(context, later)
       if (sharedAbout) return ofShared(async () => sharedAbout, theirs)(context, later)
       if (agentAbout) return ofAgent(async () => agentAbout, theirs)(context, later)
+      if (isCross) {
+        const termsProgram = contentRef(contract!)
+        return ofCrossLedger(async () => ({
+          counterparty: context.app === app ? { key: who[1]!, name: 'Bea' } : { key: who[0]!, name: 'Ada' },
+          meName: context.app === app ? 'Ada' : 'Bea',
+          giveSide: context.app === app
+            ? { label: 'Club', domain: LEDGER_DOMAIN, accountProgram, termsProgram, currency: { name: 'points', asset: points.resourceId } }
+            : { label: 'Shop', domain: SHOP, accountProgram, termsProgram, currency: { name: 'stamps', asset: stamps.resourceId } },
+          getSide: context.app === app
+            ? { label: 'Shop', domain: SHOP, accountProgram, termsProgram, currency: { name: 'stamps', asset: stamps.resourceId } }
+            : { label: 'Club', domain: LEDGER_DOMAIN, accountProgram, termsProgram, currency: { name: 'points', asset: points.resourceId } },
+        }), theirs)(context, later)
+      }
       if (module === 'Wallet') {
         const over = (currency: About['currency']) => ofAccount(async () => ({ ...await about(), currency, quoteCurrency: currency, everyday: 2000n, termsProgram: contentRef(contract!) }), theirs)
         return several<WorkerContext>(async () => [

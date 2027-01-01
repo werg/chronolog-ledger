@@ -24,7 +24,7 @@ export interface CheckProvedRunBase {
 export interface CheckProvedRunStatementOptions extends CheckProvedRunBase {
   readonly mode: 'statement'
   readonly ledger: LedgerId
-  /** Expected program digest to stamp in `ProvedRunStatement`. Defaults to `verify.program`. */
+  /** The program to name in the `ProvedRunStatement`: needed for a hidden one alone. For any other it is the one that was proved, and nothing else can be signed. */
   readonly program?: Uint8Array
   readonly signers: readonly Signer[]
 }
@@ -79,9 +79,12 @@ export async function checkProvedRun(options: CheckProvedRunOptions): Promise<Ch
   }
 
   if (options.mode === 'statement') {
-    const program = options.program ?? options.verify.program
+    const proved = verified.open.program, program = proved ?? options.program
+    if (proved && options.program && !equalBytes(proved, options.program)) {
+      return { status: 'invalid', reason: 'PROVED_RUN_OTHER_PROGRAM: the proof is of another program than the statement would name' }
+    }
     if (!program) {
-      return { status: 'invalid', reason: 'PROVED_RUN_NO_PROGRAM: supply program or verify.program for ProvedRunStatement' }
+      return { status: 'invalid', reason: 'PROVED_RUN_NO_PROGRAM: supply program for the ProvedRunStatement of a hidden program' }
     }
     const statement = provedRunStatement({
       run: verified.run,

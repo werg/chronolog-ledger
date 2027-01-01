@@ -9,11 +9,11 @@ import {
   AgentIdentityRecord,
   AgentState,
   amendAgent,
-  amendAgentLists,
   amendKey,
   AmendmentProposal,
   agentSpend,
   approveAmendment,
+  clearRole,
   authorizeOrder,
   cancelAmendment,
   distributeSurplus,
@@ -39,7 +39,6 @@ import {
   refillCompute,
   retireAgent,
   setAgentFrozen,
-  setBeneficiaries,
   setRole,
   setSuccessor,
   settleSubtask,
@@ -128,6 +127,32 @@ const EPOCH_MS = 10_000n
 const MAX_PAUSE_MS = 5_000n
 const AMEND_DELAY_MS = 10_000n
 
+/** An agent that CR owns, with nobody else in any role. */
+function setupOwned() {
+  const probe = new TestLedger(ALL_SIGNERS)
+  const usd = probe.asset(creator, 'usd')
+  const l = new TestLedger(ALL_SIGNERS, { assets: [usd], accounts: [{ owner: CR, resourceId: usd.resourceId, amount: 5_000n }] })
+  l.now = 10_000n
+  const [made] = l.apply(newAgent(agentProg.id, {
+    owner: CR,
+    agent: AG,
+    asset: usd.resourceId,
+    computeProviders: [P1],
+    verifiers: [V1],
+    minRunwayReserve: 300n,
+    maxPerTx: 200n,
+    maxEpochDrawdown: 500n,
+    maxComputePerEpoch: 250n,
+    epochMs: EPOCH_MS,
+    longestTaskMs: 5_000n,
+    initialFunding: { from: CR, amount: 1_500n },
+  }))
+  const treasury: Contract = { at: made!, program: agentProg.id }
+  const state = () => AgentState.decode(l.state.said(treasury.at, AGENT_KEY)!)
+  const gov = () => GovernanceState.decode(l.state.said(treasury.at, GOVERNANCE_KEY)!)
+  return { l, usd, treasury, state, gov }
+}
+
 function setupSovereign(initial = 2_000n, extraGov: Partial<Parameters<typeof newSovereignAgent>[1]['governance']> = {}) {
   const probe = new TestLedger(ALL_SIGNERS)
   const usd = probe.asset(creator, 'usd')
@@ -168,35 +193,18 @@ function setupSovereign(initial = 2_000n, extraGov: Partial<Parameters<typeof ne
 
 describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2)', () => {
   it('graduates irrevocably from owned to sovereign mode, disabling owner kill-switch and freeze forever', () => {
-    const probe = new TestLedger(ALL_SIGNERS)
-    const usd = probe.asset(creator, 'usd')
-    const l = new TestLedger(ALL_SIGNERS, {
-      assets: [usd],
-      accounts: [{ owner: CR, resourceId: usd.resourceId, amount: 5_000n }],
-    })
-    l.now = 10_000n
-    const [made] = l.apply(newAgent(agentProg.id, {
-      owner: CR,
-      agent: AG,
-      asset: usd.resourceId,
-      computeProviders: [P1],
-      verifiers: [V1],
-      minRunwayReserve: 300n,
-      maxPerTx: 200n,
-      maxEpochDrawdown: 500n,
-      maxComputePerEpoch: 250n,
-      epochMs: EPOCH_MS,
-      longestTaskMs: 5_000n,
-      initialFunding: { from: CR, amount: 1_500n },
-    }))
-    const treasury: Contract = { at: made!, program: agentProg.id }
-    const gov = () => GovernanceState.decode(l.state.said(treasury.at, GOVERNANCE_KEY)!)
-    const state = () => AgentState.decode(l.state.said(treasury.at, AGENT_KEY)!)
+    const { l, usd, treasury, state, gov } = setupOwned()
     expect(gov().sovereign).toBe(false)
 
     // In owned mode, owner can dynamically amend provider/verifier lists (solving the code constraint)
     expect(l.outcome(refillCompute(treasury, usd.resourceId, AG, P2, 50n))).toBe(AGENT_REFUSAL.unknownProvider)
-    l.apply(amendAgentLists(treasury, CR, { computeProviders: [P1, P2], verifiers: [V1, V2] }))
+    l.apply(amendAgent(treasury, CR, { computeProviders: [P1, P2], verifiers: [V1, V2] }))
+    // And everything else that it goes by, at once. Nobody else can
+    expect(l.outcome(amendAgent(treasury, AG, { beneficiaries: [{ who: AG, shareBps: 10_000n }] }))).toBe(AGENT_REFUSAL.notAllowed)
+    l.apply(amendAgent(treasury, CR, { beneficiaries: [{ who: ARC, shareBps: 1_000n }], caretaker: setRole(CT) }))
+    expect([gov().beneficiaries.map(b => b.shareBps), gov().caretaker, state().verifiers]).toEqual([[1_000n], CT, [V1, V2]])
+    expect(l.outcome(amendAgent(treasury, CR, { guardian: setRole(GU) }))).toBe(AGENT_REFUSAL.malformed)
+    l.apply(amendAgent(treasury, CR, { beneficiaries: [], caretaker: clearRole() }))
     l.apply(refillCompute(treasury, usd.resourceId, AG, P2, 50n))
     expect(l.balance(provider2, usd)).toBe(50n)
 
@@ -205,7 +213,9 @@ describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2
     expect(state().frozen).toBe(true)
 
     // Agent cannot graduate itself; owner graduates irrevocably
-    expect(l.outcome(graduateAgent(treasury, AG, { guardian: GU, maxPauseMs: MAX_PAUSE_MS }))).toBe(AGENT_REFUSAL.notAllowed)
+    expect(l.outcome(graduateAgent(treasury, AG, { guardian: GU, maxPauseMs: MAX_PAUSE_MS, windDownTo: ARC }))).toBe(AGENT_REFUSAL.notAllowed)
+    // Who gets what is left has to stand there: nobody could say so for it later
+    expect(l.outcome(graduateAgent(treasury, CR, { guardian: GU, maxPauseMs: MAX_PAUSE_MS } as never))).toBe(AGENT_REFUSAL.malformed)
     l.apply(graduateAgent(treasury, CR, {
       guardian: GU,
       maxPauseMs: MAX_PAUSE_MS,
@@ -217,36 +227,129 @@ describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2
     expect(gov().sovereign).toBe(true)
     expect(state().frozen).toBe(false)
 
-    // After graduation: creator/owner kill-switch, freeze, direct amend, amendLists, and re-graduation are permanently locked!
+    // After graduation: creator/owner kill-switch, freeze, direct amend, and re-graduation are permanently locked!
     expect(l.outcome(killAgent(treasury, usd.resourceId, CR, CR))).toBe(AGENT_REFUSAL.sovereignLocked)
     expect(l.outcome(setAgentFrozen(treasury, CR, true))).toBe(AGENT_REFUSAL.sovereignLocked)
-    expect(l.outcome(amendAgent(treasury, CR, state().constitution))).toBe(AGENT_REFUSAL.sovereignLocked)
-    expect(l.outcome(amendAgentLists(treasury, CR, { computeProviders: [P1], verifiers: [V1] }))).toBe(AGENT_REFUSAL.sovereignLocked)
-    expect(l.outcome(graduateAgent(treasury, CR, { guardian: GU, maxPauseMs: MAX_PAUSE_MS }))).toBe(AGENT_REFUSAL.sovereignLocked)
+    expect(l.outcome(amendAgent(treasury, CR, { constitution: state().constitution }))).toBe(AGENT_REFUSAL.sovereignLocked)
+    expect(l.outcome(amendAgent(treasury, CR, { computeProviders: [P1], verifiers: [V1] }))).toBe(AGENT_REFUSAL.sovereignLocked)
+    expect(l.outcome(graduateAgent(treasury, CR, { guardian: GU, maxPauseMs: MAX_PAUSE_MS, windDownTo: ARC }))).toBe(AGENT_REFUSAL.sovereignLocked)
 
     // Graduated agent keeps spending & reinvesting its own earnings
     l.apply(agentSpend(treasury, usd.resourceId, AG, SUP, 100n))
     expect(l.balance(supplier, usd)).toBe(100n)
   })
 
-  it('enforces the Atlas beneficiary scenario: creator cannot claim surplus, agent later appoints creator on its own terms', () => {
+  it('lets an owned agent neither change its own limits nor keep what is left', () => {
+    const { l, usd, treasury, state, gov } = setupOwned()
+    const wider = { ...state().constitution, maxPerTx: 1_500n, minRunwayReserve: 0n }
+
+    // It may propose, and its word approves nothing
+    l.apply(proposeAmendment(treasury, AG, 0n, { constitution: wider }))
+    expect(AmendmentProposal.decode(l.state.said(treasury.at, amendKey(0n))!)).toMatchObject({ agentApproved: false, readyAtMs: null })
+    expect(l.outcome(approveAmendment(treasury, AG, 0n))).toBe(AGENT_REFUSAL.notAllowed)
+    expect(l.outcome(enactAmendment(treasury, 0n, AG))).toBe(AGENT_REFUSAL.approvalRequired)
+    expect(l.outcome(cancelAmendment(treasury, AG, 0n))).toBe(AGENT_REFUSAL.notAllowed)
+    // Its owner decides, also while it sleeps
+    l.apply(sleepAgent(treasury, AG))
+    l.apply(approveAmendment(treasury, CR, 0n))
+    l.apply(enactAmendment(treasury, 0n, OP))
+    expect(state().constitution.maxPerTx).toBe(1_500n)
+    l.apply(wakeAgent(treasury, AG))
+
+    // A freeze holds up its retirement too, and not its owner's word
+    l.apply(setAgentFrozen(treasury, CR, true))
+    expect(l.outcome(retireAgent(treasury, AG))).toBe(AGENT_REFUSAL.frozen)
+    expect(l.outcome(retireAgent(treasury, CR))).toBe('accepted')
+    l.apply(setAgentFrozen(treasury, CR, false))
+    l.apply(retireAgent(treasury, AG))
+    expect(gov().lifecycle).toBe(AGENT_LIFECYCLE.retired)
+    expect(l.outcome(windDownAgent(treasury, usd.resourceId, [AG], AG))).not.toBe('accepted')
+    l.apply(windDownAgent(treasury, usd.resourceId, [CR], AG))
+    expect([l.balance(agentKey, usd), l.balance(creator, usd), l.balance(treasury.at, usd)]).toEqual([0n, 5_000n, 0n])
+  })
+
+  it('leaves an owner who let it go no proposal to take it back with', () => {
+    const { l, treasury, state } = setupOwned()
+    l.apply(proposeAmendment(treasury, CR, 0n, { agent: CR }))
+    expect(l.outcome(enactAmendment(treasury, 0n, CR))).toBe('accepted')
+    l.apply(graduateAgent(treasury, CR, { guardian: GU, maxPauseMs: MAX_PAUSE_MS, windDownTo: ARC }))
+    expect(l.outcome(enactAmendment(treasury, 0n, CR))).toBe(AGENT_REFUSAL.noProposal)
+    expect(l.outcome(approveAmendment(treasury, AG, 0n))).toBe(AGENT_REFUSAL.noProposal)
+    // What it proposes itself from now on counts
+    l.apply(proposeAmendment(treasury, AG, 1n, { agent: AG2 }))
+    l.apply(enactAmendment(treasury, 1n, OP))
+    expect(state().agent).toEqual(AG2)
+  })
+
+  it('lets a sovereign agent give nobody its money beside its reviewer, and always have somebody for what is left', () => {
+    const { l, usd, treasury, gov } = setupSovereign(1_400n)
+    // To name its own key as beneficiary or heir, and retire, would pay it the reserve too. Alone it can't
+    l.apply(proposeAmendment(treasury, AG, 0n, { beneficiaries: [{ who: AG, shareBps: 10_000n }], windDownTo: setRole(AG) }))
+    l.now += 10n * AMEND_DELAY_MS
+    expect(l.outcome(enactAmendment(treasury, 0n, AG))).toBe(AGENT_REFUSAL.approvalRequired)
+    expect([gov().beneficiaries, gov().windDownTo]).toEqual([[], ARC])
+    // Nobody can leave it without an heir, whoever agrees, neither later nor from the beginning
+    expect(l.outcome(proposeAmendment(treasury, { signers: [AG, REV] }, 1n, { windDownTo: clearRole() }))).toBe(AGENT_REFUSAL.malformed)
+    const { epochMs, longestTaskMs, maxPerTx, maxEpochDrawdown, minRunwayReserve, maxComputePerEpoch } = AgentState.decode(l.state.said(treasury.at, AGENT_KEY)!).constitution
+    expect(l.outcome(newAgent(agentProg.id, {
+      owner: CR, agent: AG2, asset: usd.resourceId, computeProviders: [], verifiers: [], epochMs, longestTaskMs, maxPerTx, maxEpochDrawdown, minRunwayReserve, maxComputePerEpoch,
+      governance: { sovereign: true },
+    }))).toBe(AGENT_REFUSAL.malformed)
+    // Another heir, on both their words and after the delay
+    l.apply(proposeAmendment(treasury, { signers: [AG, REV] }, 1n, { windDownTo: setRole(SUP) }))
+    expect(l.outcome(enactAmendment(treasury, 1n, OP))).toBe(AGENT_REFUSAL.notReady)
+    l.now += AMEND_DELAY_MS
+    l.apply(enactAmendment(treasury, 1n, OP))
+    l.apply(retireAgent(treasury, AG))
+    l.apply(windDownAgent(treasury, usd.resourceId, [SUP], OP))
+    expect([l.balance(supplier, usd), l.balance(agentKey, usd)]).toEqual([1_400n, 0n])
+  })
+
+  it('counts no approval of a key or a reviewer that it has no more', () => {
+    const { l, treasury, state, gov } = setupSovereign()
+    // All of it is approved and ready when the key is replaced
+    l.apply(proposeAmendment(treasury, { signers: [AG, REV] }, 0n, { windDownTo: setRole(AG) }))
+    l.apply(setSuccessor(treasury, AG, { key: SUC, codeHash: null, readyAtMs: l.now }))
+    l.now += AMEND_DELAY_MS
+    expect(l.outcome(enactAmendment(treasury, 0n, OP))).toBe('accepted')
+    l.apply(activateSuccessor(treasury, SUC))
+    expect([state().agent, gov().firstProposal]).toEqual([SUC, 1n])
+    expect(l.outcome(enactAmendment(treasury, 0n, OP))).toBe(AGENT_REFUSAL.noProposal)
+    // So with another reviewer
+    l.apply(proposeAmendment(treasury, { signers: [SUC, REV] }, 1n, { reviewer: setRole(OP) }))
+    l.apply(proposeAmendment(treasury, { signers: [SUC, REV] }, 2n, { amendmentDelayMs: 0n }))
+    l.now += AMEND_DELAY_MS
+    l.apply(enactAmendment(treasury, 1n, GU))
+    expect(l.outcome(enactAmendment(treasury, 2n, GU))).toBe(AGENT_REFUSAL.noProposal)
+    l.apply(proposeAmendment(treasury, SUC, 3n, { maxPauseMs: 1n }))
+    expect(l.outcome(approveAmendment(treasury, REV, 3n))).toBe(AGENT_REFUSAL.notAllowed)
+    l.apply(approveAmendment(treasury, OP, 3n))
+    expect(inspectAgentGovernance({
+      state: state(), governance: gov(), nowMs: l.now,
+      proposals: [2n, 3n].map(proposalId => ({ proposalId, proposal: AmendmentProposal.decode(l.state.said(treasury.at, amendKey(proposalId))!) })),
+    }).pendingAmendments.map(p => p.proposalId)).toEqual([3n])
+  })
+
+  it('enforces the Atlas beneficiary scenario: creator cannot claim surplus, agent and reviewer later appoint creator on their own terms', () => {
     const { l, usd, treasury, gov } = setupSovereign(1_400n)
     // Sovereign from genesis: creator has no kill-switch from day 1
     expect(l.outcome(killAgent(treasury, usd.resourceId, CR, CR))).toBe(AGENT_REFUSAL.sovereignLocked)
 
-    // Creator, guardian, and caretaker all ask for 20% of Atlas's surplus -> refused; creator gets nothing
-    for (const requester of [CR, GU, CT, REV]) {
-      expect(l.outcome(setBeneficiaries(treasury, requester, [{ who: CR, shareBps: 2_000n }]))).toBe(AGENT_REFUSAL.notAllowed)
-    }
+    // Nobody names a beneficiary at once, and creator and caretaker can't even propose one; creator gets nothing
+    const claim = { beneficiaries: [{ who: CR, shareBps: 2_000n }] }
+    for (const requester of [CR, GU, CT, REV, AG]) expect(l.outcome(amendAgent(treasury, requester, claim))).toBe(AGENT_REFUSAL.sovereignLocked)
+    for (const requester of [CR, CT]) expect(l.outcome(proposeAmendment(treasury, requester, 0n, claim))).toBe(AGENT_REFUSAL.notAllowed)
     expect(gov().beneficiaries).toEqual([])
     expect(l.balance(creator, usd)).toBe(8_600n) // only original non-deposited balance
 
-    // A year later, Atlas voluntarily appoints creator as 20% beneficiary (capped at 300) and archive at 30%
+    // A year later, Atlas appoints creator as 20% beneficiary (capped at 300) and archive at 30%: with its reviewer, and after the delay
     l.now += 365n * 86_400_000n
-    l.apply(setBeneficiaries(treasury, AG, [
-      { who: CR, shareBps: 2_000n, cap: 300n },
-      { who: ARC, shareBps: 3_000n },
-    ]))
+    l.apply(proposeAmendment(treasury, AG, 0n, { beneficiaries: [{ who: CR, shareBps: 2_000n, cap: 300n }, { who: ARC, shareBps: 3_000n }] }))
+    expect(l.outcome(enactAmendment(treasury, 0n, AG))).toBe(AGENT_REFUSAL.approvalRequired)
+    l.apply(approveAmendment(treasury, REV, 0n))
+    expect(l.outcome(enactAmendment(treasury, 0n, AG))).toBe(AGENT_REFUSAL.notReady)
+    l.now += AMEND_DELAY_MS
+    l.apply(enactAmendment(treasury, 0n, AG))
     expect(gov().beneficiaries).toHaveLength(2)
 
     // Beneficiary has zero governance/spending veto and cannot force a distribution
@@ -281,6 +384,8 @@ describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2
     // Guardian pauses for 5_000ms
     l.apply(guardianPause(treasury, GU, MAX_PAUSE_MS))
     expect(gov().pausedUntilMs).toBe(l.now + MAX_PAUSE_MS)
+    // Nor can the agent get round it by retiring, which pays everything out
+    expect(l.outcome(retireAgent(treasury, AG))).toBe(AGENT_REFUSAL.frozen)
 
     // During pause: new spends, compute refills, and subtasks are refused
     expect(l.outcome(agentSpend(treasury, usd.resourceId, AG, SUP, 50n))).toBe(AGENT_REFUSAL.frozen)
@@ -335,8 +440,12 @@ describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2
     // Over-max amount refused
     expect(l.outcome(executeOrder(treasury, usd.resourceId, { orderRef: ref1, payee: SUP, amount: 121n, submitter: OP })))
       .toBe(AGENT_REFUSAL.overLimit)
-    // Honest execution pays exclusively SUP
-    l.apply(executeOrder(treasury, usd.resourceId, { orderRef: ref1, payee: SUP, amount: 100n, submitter: OP }))
+    // Nobody else settles it for less than it says: it can be paid once only
+    expect(l.outcome(executeOrder(treasury, usd.resourceId, { orderRef: ref1, payee: SUP, amount: 1n, submitter: OP })))
+      .toBe(AGENT_REFUSAL.notAllowed)
+    // The payee may take less, and anybody may submit all of it
+    expect(l.outcome(executeOrder(treasury, usd.resourceId, { orderRef: ref1, payee: SUP, amount: 120n, submitter: OP }))).toBe('accepted')
+    l.apply(executeOrder(treasury, usd.resourceId, { orderRef: ref1, payee: SUP, amount: 100n, submitter: SUP }))
     expect(l.balance(supplier, usd)).toBe(100n)
     expect(l.balance(operator, usd)).toBe(0n)
     expect(OrderRecord.decode(l.state.said(treasury.at, orderKey(ref1))!).paid).toBe(true)
@@ -358,6 +467,8 @@ describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2
       { ...order2, payee: OP, amount: 80n },
       { authorization: auth2, submitter: OP },
     ))).toBe(AGENT_REFUSAL.notAllowed)
+    // Nor does the agent's statement let anybody else settle it for less
+    expect(l.outcome(payOrder(treasury, usd.resourceId, { ...order2, amount: 1n }, { authorization: auth2, submitter: OP }))).toBe(AGENT_REFUSAL.notAllowed)
     // Valid submission pays compute provider P1
     l.apply(payOrder(
       treasury,
@@ -542,11 +653,16 @@ describe('sovereign and self-governing Chronolog agents (Specs 22 & 29, issue #2
     const wrongSource = identityLedger.show([stateKey(identityAcct.at, noteKey('identity'))], { as: 'other-source' })
     expect(marketLedger.outcome(syncAgentIdentity(treasury, [wrongSource], OP))).toBe(AGENT_REFUSAL.staleIdentity)
 
+    // Whoever has the old key names itself the next one
+    marketLedger.apply(setSuccessor(treasury, AG, { key: SUC, codeHash: null, readyAtMs: marketLedger.now }))
+
     // Trusted Chronolog `shown` row syncs `s.agent` -> AG2 with zero creator involvement!
     const trustedShown = identityLedger.show([stateKey(identityAcct.at, noteKey('identity'))], { as: 'agent-home' })
     marketLedger.apply(syncAgentIdentity(treasury, [trustedShown], OP))
     expect(state().agent).toEqual(AG2)
     expect(gov().identityAnchor!.generation).toBe(2n)
+    expect(gov().successor).toBe(null)
+    expect(marketLedger.outcome(activateSuccessor(treasury, SUC))).toBe(AGENT_REFUSAL.notAllowed)
 
     // Replaying the same generation 2 shown row is refused (strictly monotonic generation)
     expect(marketLedger.outcome(syncAgentIdentity(treasury, [trustedShown], OP))).toBe(AGENT_REFUSAL.staleIdentity)

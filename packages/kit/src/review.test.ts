@@ -31,7 +31,7 @@ describe('review before signing', () => {
     const buy = terms.takeAside(offer, 1n, { taker: a, by: { signers: [a] } })
     expect([review(buy), review(buy, b)]).toMatchObject([{ gives: [$(60n)], receives: [work(1)], concerns: [] }, { gives: [], receives: [$(60n)], concerns: [] }])
     // A device that can't read the terms says what leaves, and promises nothing for it
-    expect(review(buy, a, { ...known, isTerms: () => false })).toMatchObject({ gives: [$(60n)], receives: [], concerns: [] })
+    expect(review(buy, a, { ...known, isTerms: () => false })).toMatchObject({ gives: [$(60n)], receives: [], concerns: [{ kind: 'speaks-to-unknown', ask: 0 }] })
   })
   it('shows what an account does on somebody\'s word, and asks about a program it cannot read', () => {
     const { l, $, review } = world(), own = rules(group(1, a)), begin = newAccount(account.id, own), [id] = l.apply(pay({ from: a, to: begin, ...$(20n) })), joint = { at: id!, program: account.id }
@@ -41,7 +41,9 @@ describe('review before signing', () => {
     // The same where the account is hers, and for Bob
     expect([review(out, [a, id!]).gives, review(out, b).receives]).toEqual([[$(5n)], [$(5n)]])
     const other = { asks: [{ at: id!, program: new Uint8Array(32), input: new Uint8Array(), signers: [a] }] }
-    expect([review(other).concerns, review(other, [a, id!]).concerns]).toEqual([[], [{ kind: 'unknown-program', ask: 0 }]])
+    expect([review(other).concerns, review(other, [a, id!]).concerns]).toEqual([[{ kind: 'speaks-to-unknown', ask: 0 }], [{ kind: 'unknown-program', ask: 0 }]])
+    // Nor to somebody whose signature it doesn't hear, or who doesn't sign
+    expect([review(other, b).concerns, review({ asks: [{ ...other.asks[0]!, forSigners: [] }] }).concerns]).toEqual([[], []])
   })
   it('raises what it cannot vouch for', () => {
     const { $, review } = world(), theirs = new Uint8Array(32).fill(5), kinds = (plan: IntentPlan) => review(plan, [a, theirs]).concerns.map(x => x.kind)

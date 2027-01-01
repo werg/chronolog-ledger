@@ -5,11 +5,12 @@
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, Deal, EMPTY_OWN, EMPTY_OWN_BYTES, equalBytes, fromHex, Own, principalId, toHex, topic, verifyMLDSA65Sync, utf8 } from '@chronolog-ledger/core'
-import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawnFrom, drawUp, formatAmount, goesIn, idOf, isReady, newOnce, openPlan, openPlans, pay, personOf, PoolBook, PoolTicket, Right, rightKey, RULES_KEY, toSign, votesOf, type LedgerTerms, type OpenPlan, type Signable, type SignedEntry, type Contract } from '@chronolog-ledger/kit'
+import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawnFrom, drawUp, formatAmount, GOVERNANCE_KEY, GovernanceState, goesIn, idOf, isReady, newOnce, openPlan, openPlans, pay, personOf, PoolBook, PoolTicket, Right, rightKey, RULES_KEY, toSign, votesOf, type LedgerTerms, type OpenPlan, type Signable, type SignedEntry, type Contract } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LedgerSession, NoticeWatch, type Foretold, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
 import type { MakeWorld } from '@chronolog/ui/device'
 import { TRANSACTION } from './asked.js'
 import { askingFor } from './asking.js'
+import type { AccountWireState, AgentWireState, CrossLedgerWireState, PayWireState, PocketWireState, PoolWireState, SharedWireState, WireCrossHold, WireCrossSide } from './schemas.js'
 import type { Approved, WorkerContext } from './worker.js'
 
 /** What the ledger doesn't know: which asset the app is about, and what it calls people, by their principals. */
@@ -245,11 +246,12 @@ const ofLedgerWith = (about: (app: LogApplicationSession) => Promise<About | nul
       const person = (i: number, called: string) => ({ key: toHex(keys[i]!), id: toHex(keys[i]!), name: called, source: ['directory'] as const, has: nat(has[i]!), final: nat(final?.kind === 'final' ? final.answers[i]! : 0n) })
       // Who shares a name with somebody is told apart here. The promise lets nobody be paid whose name says less than who it is
       const calls = (p: { key: Uint8Array; name: string }) => (others.some(q => q !== p && q.name === p.name) ? `${p.name} (${toHex(p.key).slice(0, 8)})` : p.name)
-      return { me: toHex(me), state: {
+      const state: PayWireState = {
         me: person(0, of.people.find(p => equalBytes(p.key, me))?.name ?? 'You'), others: others.map((p, i) => person(i + 1, calls(p))),
         currency: { name, logId: app.session.logId, domainId: ledger.domain, asset: toHex(asset) },
         own: await ownAccount(ledger, work, of.accountProgram, me), ...await news(),
-      } }
+      }
+      return { me: toHex(me), state }
     },
   }
 }
@@ -276,7 +278,7 @@ export const ofAccount = (about: (app: LogApplicationSession) => Promise<Account
     const is = await world.known(), { quoteCurrency: quote, currency, everyday, termsProgram } = of ?? {}
     if (!is || !quote || !currency || everyday === undefined || !termsProgram) return null
     if (checked !== toHex(quote.asset)) { await hasOurDecimals(ledger, quote); checked = toHex(quote.asset) }
-    const state = is.state as { readonly currency: Readonly<Record<string, string>>; readonly others: readonly { readonly key: string; readonly name: string }[] }
+    const state = is.state as unknown as PayWireState
     const me = fromHex(is.me), mine = accountOf(of!.accountProgram, me)
     const nameOf = (account: Uint8Array) => {
       const name = state.others.find(p => equalBytes(accountOf(of!.accountProgram, fromHex(p.key)), account))?.name
@@ -295,8 +297,9 @@ export const ofAccount = (about: (app: LogApplicationSession) => Promise<Account
       const left = t.total - taken.all
       return left > 0n ? [{ id, account: id, much: nat(left), use: ['allowance', nameOf(t.holder)] as const, until_: dayOf(t.untilMs) }] : []
     })
-    return { me: is.me, state: { ...state, everyday: nat(everyday), quoteCurrency: { ...state.currency, name: quote.name, asset: toHex(quote.asset) }, asides: [...offers, ...allowances],
-      termsProgram: toHex(of!.termsProgram), work: ledger.binding === null ? 0 : await work(of!.termsProgram), today: Math.floor(context.app.session.nowMs() / DAY_MS) } }
+    const next: AccountWireState = { ...state, everyday: nat(everyday), quoteCurrency: { ...state.currency, name: quote.name, asset: toHex(quote.asset) }, asides: [...offers, ...allowances],
+      termsProgram: toHex(of!.termsProgram), work: ledger.binding === null ? 0 : await work(of!.termsProgram), today: Math.floor(context.app.session.nowMs() / DAY_MS) }
+    return { me: is.me, state: next }
   } }
 }
 
@@ -336,7 +339,7 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
       const mine = book.limit ? [...await ledger.stateOf(of.poolId)].filter(([key]) => key.startsWith(out)).map(([key, row]) => ({ ticket: key.slice(out.length), waits: PoolTicket.decode(row) }))
         .filter(x => equalBytes(x.waits.payee, account)).map(x => ({ ...x, ready: isReady(book, x.waits, today) })).sort((a, b) => Number(b.ready) - Number(a.ready) || Number(a.waits.day - b.waits.day)) : []
       const first = mine[0]
-      return { me: toHex(me), state: {
+      const state: PoolWireState = {
         logId: toHex(logId), domainId, meKey: toHex(me), meName,
         waitDays: book.limit && nat(BigInt(book.limit.limit.days)),
         waiting: first ? { ticket: first.ticket, getsA: nat(first.waits.gets[0]!), getsB: nat(first.waits.gets[1]!), by_: new Date(Number(first.waits.day) * 86_400_000).toISOString().slice(0, 10), ready: first.ready } : null,
@@ -345,7 +348,8 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
         assetB: { name: of.assetB.name, asset: toHex(of.assetB.asset), poolHas: nat(book.has[1]!), myHas: nat(has[1]!), myFinal: fin(1) },
         shareAsset: toHex(book.share), totalShares: nat(book.shares), myShares: nat(has[2]!), myFinalShares: fin(2),
         ...await news(),
-      } }
+      }
+      return { me: toHex(me), state }
     },
   }
 }
@@ -363,8 +367,10 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
     async known() {
       const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
       if (!of || !key) return null
-      const me = principalId(key), [raw] = await ledger.read({ kind: 'state', account: of.agentId, rowKey: AGENT_KEY })
+      const me = principalId(key), [raw, rules] = await ledger.read({ kind: 'state', account: of.agentId, rowKey: AGENT_KEY }, { kind: 'state', account: of.agentId, rowKey: GOVERNANCE_KEY })
       if (!raw) return null
+      // Whoever let an agent go (`graduateAgent`) can't stop it any more, nor limit it: the program refuses both
+      const owns = rules === null || !GovernanceState.decode(rules).sovereign
       const is = AgentState.decode(raw), { asset } = of.currency, { logId, domainId } = await ledger.terms()
       if (!equalBytes(is.asset, asset)) throw new Error(`${of.name} has another asset than ${of.currency.name}`)
       if (!checked) { await hasOurDecimals(ledger, of.currency); checked = true }
@@ -373,13 +379,14 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
       // As the program counts: a period that the state doesn't know of yet begins with nothing spent
       const { constitution: { epochMs, maxPerTx, longestTaskMs, maxEpochDrawdown, minRunwayReserve, maxComputePerEpoch } } = is
       const now = epochMs === 0n ? 0n : BigInt(app.session.nowMs()) / epochMs
-      return { me: toHex(me), state: {
-        logId: toHex(logId), domainId, meKey: toHex(me), owner: equalBytes(is.owner, me), agentName: of.name, account: toHex(of.agentId), program: toHex(of.agentProgram), work: await work(of.agentProgram),
+      const state: AgentWireState = {
+        logId: toHex(logId), domainId, meKey: toHex(me), owner: owns && equalBytes(is.owner, me), agentName: of.name, account: toHex(of.agentId), program: toHex(of.agentProgram), work: await work(of.agentProgram),
         asset: toHex(asset), unitName: of.currency.name, frozen: is.frozen, has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n),
         promised: nat(is.encumbered), spent: nat(now > is.epoch ? 0n : is.economicSpent),
         limits: { epochMs: nat(epochMs), maxPerTx: nat(maxPerTx), longestTaskMs: nat(longestTaskMs), maxEpochDrawdown: nat(maxEpochDrawdown), minRunwayReserve: nat(minRunwayReserve), maxComputePerEpoch: nat(maxComputePerEpoch) },
         myHas: nat(mine!), own: await ownAccount(ledger, work, of.accountProgram, me), ...await news(),
-      } }
+      }
+      return { me: toHex(me), state }
     },
   }
 }
@@ -431,13 +438,14 @@ export const ofShared = (about: (app: LogApplicationSession) => Promise<SharedAb
           said: open.said.map(saidBy).join(', '), mine: open.said.some(who => equalBytes(who, me)), lacks: lacks([...open.said, me]), over: open.untilMs <= now,
         }
       )).sort((a, b) => (a.until_ < b.until_ || a.until_ === b.until_ && a.id < b.id ? -1 : 1))
-      return { me: toHex(me), state: {
+      const wire: SharedWireState = {
         logId: toHex(terms.logId), domainId: terms.domainId, meKey: toHex(me), accountName: of.name, account: toHex(of.accountId), program: toHex(of.accountProgram), work: needed, asset: toHex(asset), unitName: of.currency.name,
         has: nat(has!), final: nat(final.kind === 'final' ? final.answers[0]! : 0n), lacks: lacks([me]), waiting, myHas: nat(mine!), own: await ownAccount(ledger, work, of.accountProgram, me),
-        people: of.people.map(p => ({ key: toHex(p.key), id: toHex(p.key), name: calls(p), source: ['directory'] })),
+        people: of.people.map(p => ({ key: toHex(p.key), id: toHex(p.key), name: calls(p), source: ['directory'] as const })),
         // As the last of them would enter it, who is asked here
         ...await news(payments.map(({ open }) => goesIn(open, me))),
-      } }
+      }
+      return { me: toHex(me), state: wire }
     },
   }
 }
@@ -459,7 +467,7 @@ export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | 
     async known() {
       const is = await world.known()
       if (!is) return null
-      const pay = is.state as { readonly currency: { readonly asset: string }; readonly own: { readonly program: string; readonly begun: boolean } }, now = app.session.nowMs(), today = Math.floor(now / DAY_MS)
+      const pay = is.state as unknown as PayWireState, now = app.session.nowMs(), today = Math.floor(now / DAY_MS)
       const asset = fromHex(pay.currency.asset)
       const found = pay.own.begun ? rightsIn(await ledger.stateOf(accountOf(fromHex(pay.own.program), fromHex(is.me)))) : []
       const rights = found.flatMap(({ id, right: { terms: t, taken } }) => {
@@ -470,8 +478,118 @@ export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | 
         const ofToday = taken.period >= BigInt(today) ? t.period.amount - taken.latest : t.period.amount
         return [{ id, key: id, each: nat(t.period.amount), left: nat(ofToday < rest ? ofToday : rest), rest: nat(rest), here: equalBytes(t.holder, device), live: BigInt(now) < t.untilMs, until_: dayOf(t.untilMs) }]
       })
-      return { me: is.me, state: { pay: is.state, device: toHex(device), today, rights } }
+      const pocketState: PocketWireState = { pay, device: toHex(device), today, rights }
+      return { me: is.me, state: pocketState }
     },
     send: async (id, command, sign, ask) => say(await world.send(id, command, sign, ask)),
+  }
+}
+
+/** Configuration for one leg of a coordinated two-ledger deal (`formal/pay/CrossLedger.lean`, Spec 19 §7 #1). */
+export interface CrossLedgerSideAbout {
+  readonly label: string
+  readonly domain: string
+  readonly accountProgram: Uint8Array
+  readonly termsProgram: Uint8Array
+  readonly currency: { readonly name: string; readonly asset: Uint8Array }
+}
+/** Configuration for `ofCrossLedger`: two ledgers on the same log coordinated as one proved UI act. */
+export interface CrossLedgerAbout {
+  readonly counterparty: { readonly key: Uint8Array; readonly name: string }
+  readonly meName?: string
+  readonly giveSide: CrossLedgerSideAbout
+  readonly getSide: CrossLedgerSideAbout
+}
+
+/**
+ * For an app over `CrossLedger.rules` (`formal/pay/CrossLedger.lean`, Spec 19 §7 #1): coordinates two ledgers
+ * (`giveSide` and `getSide`) as one proved screen with timelocked `terms` escape hatches (`always_can_reclaim`).
+ */
+export const ofCrossLedger = (about: (app: LogApplicationSession) => Promise<CrossLedgerAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => (context, later) => {
+  const { app } = context
+  const checked = new Set<string>()
+  const transports = new Map<string, ReturnType<typeof ledgerTransport>>()
+  const forDomain = (domain: string) => {
+    let t = transports.get(domain)
+    if (!t) {
+      t = ledgerTransport({ ...context, domain }, later, passkey, async a => {
+        const of = await about(a)
+        if (!of) return {}
+        const side = of.giveSide.domain === domain ? of.giveSide : of.getSide
+        return {
+          ...named([of.counterparty], side.accountProgram),
+          [toHex(side.currency.asset)]: side.currency.name,
+        }
+      })
+      transports.set(domain, t)
+    }
+    return t
+  }
+  const readSide = async (side: CrossLedgerSideAbout, me: Uint8Array, counterparty: Uint8Array): Promise<{ readonly wire: WireCrossSide; readonly hold: WireCrossHold | null }> => {
+    const { ledger, news, work } = forDomain(side.domain)
+    const hex = `${side.domain}:${toHex(side.currency.asset)}`
+    if (!checked.has(hex)) { await hasOurDecimals(ledger, side.currency); checked.add(hex) }
+    const mine = accountOf(side.accountProgram, me), them = accountOf(side.accountProgram, counterparty)
+    const q = { kind: 'balance' as const, owner: mine, resourceId: side.currency.asset }
+    const [has] = await ledger.read(q), final = await ledger.readFinal(q), nowMs = BigInt(app.session.nowMs())
+    const myLots = await ledger.lots(mine, side.termsProgram), theirLots = await ledger.lots(them, side.termsProgram)
+    const pickHold = (lots: typeof myLots, isMine: boolean): WireCrossHold | null => {
+      const targetOwner = isMine ? mine : them, targetTaker = isMine ? them : mine
+      const found = lots.find(({ aside: { terms: t }, has: h }) =>
+        h > 0n && t.bound && equalBytes(t.owner, targetOwner) && equalBytes(t.of, side.currency.asset)
+        && t.takers !== null && t.takers.length === 1 && equalBytes(t.takers[0]!, targetTaker)
+        && t.to !== null && equalBytes(t.to, targetTaker) && t.price === null && t.period === null)
+      if (!found) return null
+      return {
+        id: toHex(found.aside.at).slice(0, 16), account: toHex(found.aside.at), much: nat(found.has),
+        counterparty: toHex(counterparty), until_: dayOf(found.untilMs),
+        expired: found.untilMs !== null && found.untilMs <= nowMs, mine: isMine,
+      }
+    }
+    const hold = pickHold(myLots, true) ?? pickHold(theirLots, false)
+    const wire: WireCrossSide = {
+      label: side.label,
+      currency: { name: side.currency.name, logId: app.session.logId, domainId: side.domain, asset: toHex(side.currency.asset) },
+      own: await ownAccount(ledger, work, side.accountProgram, me),
+      termsProgram: toHex(side.termsProgram),
+      termsWork: ledger.binding === null ? 0 : await work(side.termsProgram),
+      has: nat(has!),
+      final: nat(final.kind === 'final' ? final.answers[0]! : 0n),
+      ...await news(),
+    }
+    return { wire, hold }
+  }
+  return {
+    concerns: () => true,
+    async known() {
+      const of = await about(app)
+      if (!of) return null
+      const tGive = forDomain(of.giveSide.domain), tGet = forDomain(of.getSide.domain), key = tGive.payer()
+      if (!key || await tGive.ledger.refusal() !== null || await tGet.ledger.refusal() !== null) return null
+      const me = principalId(key)
+      const [give, get] = await Promise.all([readSide(of.giveSide, me, of.counterparty.key), readSide(of.getSide, me, of.counterparty.key)])
+      const state: CrossLedgerWireState = {
+        meKey: toHex(me), meName: of.meName ?? 'You',
+        counterpartyKey: toHex(of.counterparty.key), counterpartyName: of.counterparty.name, counterpartySource: ['directory'],
+        giveSide: give.wire, getSide: get.wire,
+        giveHold: give.hold, getHold: get.hold,
+        today: Math.floor(app.session.nowMs() / DAY_MS),
+      }
+      return { me: toHex(me), state }
+    },
+    async send(id, command, sign, ask) {
+      const of = await about(app)
+      if (!of) return 'Cross-ledger deal is not configured'
+      // Route each command to the exact ledger its signed Deal names (`targets_correct_ledger`)
+      const probe = sign(newOnce(undefined, app.session.nowMs()))
+      if (probe === null) return 'This can\'t be written as a ledger transaction'
+      const domain = Deal.decode(probe).domainId
+      if (domain !== of.giveSide.domain && domain !== of.getSide.domain) return 'Unknown target ledger'
+      return await forDomain(domain).base.send(id, command, sign, ask)
+    },
+    close() {
+      for (const t of transports.values()) t.base.close()
+      transports.clear()
+    },
   }
 }

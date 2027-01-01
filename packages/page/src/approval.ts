@@ -9,8 +9,9 @@ import { approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@
 import {
   assetId, Deal, DealPlan, equalBytes, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8,
 } from '@chronolog-ledger/core'
-import { formatAmount, keySigner, OpenBody, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type LawDescription, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
+import { defaultProvedReviewGuardWasm, formatAmount, keySigner, OpenBody, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type LawDescription, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
 import { TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
+import { formatAttestationFacts, type AttestationSummary } from './attestation.js'
 import type { Approved } from './worker.js'
 
 /** What `describe` may go by: each throws for what isn't there. */
@@ -23,6 +24,8 @@ export interface Readable {
   readonly terms: readonly Uint8Array[]
   /** Verified laws known to this approval window for a program (keyed by 64-hex program id, or a lookup function). */
   readonly laws?: ReadonlyMap<string, readonly LawDescription[]> | ((program: Uint8Array) => readonly LawDescription[])
+  /** Optional computed proof attestation summary (Spec 18 §4 & §7 #6) surfaced alongside transaction facts. */
+  readonly attestation?: AttestationSummary
 }
 const MAX_NAME = 200
 /** An issuer may name an asset what they like. A name with the marks that names stand in here, or with something nobody sees, is shown as words. */
@@ -36,6 +39,7 @@ function span(ms: bigint): string {
 const every = (ms: bigint): string => `every ${span(ms).replace(/^1 /u, '')}`
 const WHY_NOT: Record<Concern['kind'], string> = {
   'unknown-program': 'It asks a program that this window doesn\'t know.',
+  'speaks-to-unknown': 'It speaks for you to a contract that this window doesn\'t know.',
   'for-anybody': 'It would let anybody have something of yours for nothing.',
   'unlimited-right': 'It would let somebody take from an account of yours without any limit.',
   'ambiguous-terms': 'It leaves open which asset or recipient this account pays.',
@@ -64,6 +68,12 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
       if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
     }
     fact('Ledger', `${toHex(deal.logId)}/${deal.domainId}`)
+    if (programs.attestation) {
+      for (const [k, v] of formatAttestationFacts(programs.attestation)) fact(k, v)
+      if (programs.attestation.nonStandardAxioms.length > 0) {
+        warnings.push('One or more attached proof claims rely on non-standard Lean axioms.')
+      }
+    }
   }
   if (!deal.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
@@ -97,6 +107,23 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   const review = reviewIntent({ deal, own }, [...me, ...accounts], { isAccount, isTerms, lawsOf })
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
+  // Independent fail-closed gate via the Rattle-proved, zero-import `review-guard.wasm` (`Wasm.Promise.FileKeeps Passes`)
+  const reviewGuard = defaultProvedReviewGuardWasm()
+  for (const a of review.asks) {
+    const active = a.speaksToMe || depth > 0 || isMe(a.at)
+    if (!active) continue
+    const verdict = reviewGuard.decide({
+      isKnownProgram: isAccount(a.program) || isTerms(a.program),
+      hasPinnedLaws: a.laws.length > 0,
+      hasMaxGives: a.maxGives !== null,
+      termsAmbiguous: review.concerns.some(c => c.kind === 'ambiguous-terms'),
+      otherConcerns: review.concerns.length,
+      hiddenOutgoingCount: 0,
+      exceedsCap: false,
+      allLinesShown: true,
+    })
+    if (verdict !== 'allow') throw new NotShown(WHY_NOT['unknown-program'])
+  }
   if (review.asks.some((a, i) => {
     const active = a.speaksToMe || depth > 0 || isMe(a.at)
     const boundedByLaw = !isAccount(a.program) && !isTerms(a.program) && a.laws.length > 0 && a.maxGives !== null

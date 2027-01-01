@@ -43,7 +43,7 @@ export interface ProvedRun {
 
 /** Options for verifying a `wasm-native/v1` process proof (`provedRun`). */
 export interface ProvedRunOptions {
-  /** Expected public program CAS digest (32 bytes). Omit only when verifying a hidden program listed in `hiddenPrograms`. */
+  /** Expected public program CAS digest (32 bytes). Only a hidden program listed in `hiddenPrograms` goes without: for any other proof it throws `RUN_NO_PROGRAM`. */
   readonly program?: Uint8Array
   /** Expected 32-byte `place` commitment binding this proof to a specific question / ledger / contract. */
   readonly place: Uint8Array
@@ -192,6 +192,8 @@ export async function proveWasiRun(options: ProveWasiRunOptions): Promise<Proved
  * asked for: with the question in it, nobody hands in the answer to another one.
  */
 export async function provedRun({ certificate, blobs }: HandedProof, options: ProvedRunOptions): Promise<ProvedRun> {
+  // Else a proof of any program at all would do
+  if (certificate.proof.engine !== 'hidden-program' && (options.expect?.program ?? options.program) === undefined) throw new TypeError('RUN_NO_PROGRAM: say of which program the proof has to be')
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
   for (const bytes of Object.values(blobs)) await putBlobDag(cas, decodeBase64(bytes), 'public')
   const expect: OpenFields = {

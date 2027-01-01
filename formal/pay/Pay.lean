@@ -1,7 +1,7 @@
 import Ui
+import UiKit
 import Finality
 import Person
-import Std.Data.String.ToNat
 open Ui Finality
 
 /-! # An app over a ledger: somebody's money, and paying others with it (Spec 19) -/
@@ -9,63 +9,15 @@ open Ui Finality
 namespace Pay
 open ChronologLedger
 
-/-- An amount in words, with two places after the point. -/
-def amount (n : Nat) : String := (n / 100).repr ++ "." ++ (n / 10 % 10).repr ++ (n % 10).repr
-
-def digit? (c : UInt8) : Option Nat := if 48 ≤ c.toNat ∧ c.toNat ≤ 57 then some (c.toNat - 48) else none
-/-- Reads an amount that somebody typed: `12`, `12.5` or `12.50`. Nothing else is one. 46 is the point. -/
-def whole : List UInt8 → Nat → Option Nat
-  | [], n => some (n * 100)
-  | [46, a], n => (digit? a).map fun a => n * 100 + a * 10
-  | [46, a, b], n => (digit? a).bind fun a => (digit? b).map fun b => n * 100 + a * 10 + b
-  | c :: cs, n => (digit? c).bind fun d => whole cs (n * 10 + d)
-def typed (s : String) : Option Nat := match s.toByteArray.data.toList with
-  | [] | 46 :: _ => none
-  | cs => whole cs 0
-
--- ---- Words that tell one amount from another
-
-private theorem digit_one : ∀ d : Nat, d < 10 → d.repr.toList.length = 1 := by decide
-/-- Two amounts that look the same are the same. -/
-theorem amount_inj {a b : Nat} (h : amount a = amount b) : a = b := by
-  have h := congrArg String.toList h
-  simp only [amount, String.toList_append] at h
-  obtain ⟨h, last⟩ := List.append_inj' h (by rw [digit_one _ (Nat.mod_lt _ (by decide)), digit_one _ (Nat.mod_lt _ (by decide))])
-  obtain ⟨h, tenth⟩ := List.append_inj' h (by rw [digit_one _ (Nat.mod_lt _ (by decide)), digit_one _ (Nat.mod_lt _ (by decide))])
-  obtain ⟨h, _⟩ := List.append_inj' h rfl
-  have h := Nat.repr_injective (String.toList_injective h)
-  have tenth := Nat.repr_injective (String.toList_injective tenth)
-  have last := Nat.repr_injective (String.toList_injective last)
-  omega
-
-theorem no_space {n : Nat} : ' ' ∉ (amount n).toList := by
-  have digits (n : Nat) : ' ' ∉ n.repr.toList := fun h => by
-    rw [Nat.toList_repr] at h
-    exact absurd (Nat.isDigit_of_mem_toDigits (by decide) (by decide) h) (by decide)
-  simp only [amount, String.toList_append, List.mem_append, not_or]
-  exact ⟨⟨⟨digits _, by decide⟩, digits _⟩, digits _⟩
-
-/-- A text up to its first space, and what comes after that. -/
-theorem cut : ∀ {xs ys r t : List Char}, ' ' ∉ xs → ' ' ∉ ys → xs ++ ' ' :: r = ys ++ ' ' :: t → xs = ys ∧ r = t
-  | [], [], _, _, _, _, h => by simpa using h
-  | [], y :: _, _, _, _, hy, h => by simp only [List.nil_append, List.cons_append, List.cons.injEq] at h; exact absurd (h.1 ▸ List.mem_cons_self) hy
-  | x :: _, [], _, _, hx, _, h => by simp only [List.nil_append, List.cons_append, List.cons.injEq] at h; exact absurd (h.1 ▸ List.mem_cons_self) hx
-  | x :: xs, y :: ys, _, _, hx, hy, h => by
-    simp only [List.cons_append, List.cons.injEq] at h
-    have ⟨e, r⟩ := cut (fun i => hx (List.mem_cons_of_mem _ i)) (fun i => hy (List.mem_cons_of_mem _ i)) h.2
-    exact ⟨by rw [h.1, e], r⟩
-
-/-- An amount, a space and more: both can be told from the whole. -/
-theorem amount_then {a b : Nat} {s t : String} (h : amount a ++ " " ++ s = amount b ++ " " ++ t) : a = b ∧ s = t := by
-  have h := congrArg String.toList h
-  simp only [String.toList_append, List.append_assoc] at h
-  have ⟨e, r⟩ : (amount a).toList = (amount b).toList ∧ s.toList = t.toList := cut no_space no_space (by simpa using h)
-  exact ⟨amount_inj (String.toList_injective e), String.toList_injective r⟩
-
-theorem after {p s t : String} (h : p ++ s = p ++ t) : s = t := by
-  have h := congrArg String.toList h
-  rw [String.toList_append, String.toList_append] at h
-  exact String.toList_injective (List.append_cancel_left h)
+/-- An amount in words, with two places after the point (from shared `UiKit`). -/
+abbrev amount := UiKit.amount
+abbrev digit? := UiKit.digit?
+abbrev typed := UiKit.typed
+abbrev amount_inj := @UiKit.amount_inj
+abbrev no_space := @UiKit.no_space
+abbrev cut := @UiKit.cut
+abbrev amount_then := @UiKit.amount_then
+abbrev after := @UiKit.after
 
 -- ---- What the owner of a log fixes: state, payment bytes, and truthful `means` with name provenance
 
@@ -117,13 +69,13 @@ def Where.entry (at_ : Where) (once : Digest32) (by_ : PrincipalId) (sources : L
 
 /-- What a payment tells their account: give it to that of whom it pays. -/
 def paying (much : Nat) (payee : PrincipalId) : _root_.Person.Act := { gives := [⟨0, much, .account payee, false⟩] }
-/-- The transition that a payment is: their account is asked to give it, and to nothing else. -/
+/-- The transition that a payment is: their account is asked to give it, and to nothing else (with kernel-enforced `maxGives`). -/
 def Payment.deal (at_ : Where) (to : PrincipalId) (much : U256) (once : Digest32) : Option Deal :=
-  (_root_.Person.at_ at_.own.program to).bind fun payee => (_root_.Person.told at_.own at_.me (paying much.val payee) [⟨at_.asset, payee⟩]).map fun (mine, ask) =>
+  (_root_.Person.at_ at_.own.program to).bind fun payee => (_root_.Person.told at_.own at_.me (paying much.val payee) [⟨at_.asset, payee⟩] (_root_.Person.capOf at_.asset much.val)).map fun (mine, ask) =>
     at_.entry once mine [.account (mine, at_.asset)] [ask]
 /-- What a payment's transaction is made of. -/
 theorem deal_parts {at_ : Where} {to : PrincipalId} {much : U256} {once : Digest32} {b : Deal} (h : Payment.deal at_ to much once = some b) :
-    ∃ payee mine ask, _root_.Person.at_ at_.own.program to = some payee ∧ _root_.Person.told at_.own at_.me (paying much.val payee) [⟨at_.asset, payee⟩] = some (mine, ask) ∧
+    ∃ payee mine ask, _root_.Person.at_ at_.own.program to = some payee ∧ _root_.Person.told at_.own at_.me (paying much.val payee) [⟨at_.asset, payee⟩] (_root_.Person.capOf at_.asset much.val) = some (mine, ask) ∧
       b = at_.entry once mine [.account (mine, at_.asset)] [ask] := by
   simp only [Payment.deal, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
   obtain ⟨payee, is, ⟨mine, ask⟩, told, rfl⟩ := h
@@ -322,15 +274,13 @@ theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners
       cases m.step with
       | home =>
         dsimp only; unfold homeView
-        have he : (View.each k.state.others (·.id) fun p =>
-            (<TableRow hover><TableCell><Button size="small" onClick={.go (.much p.id)}>{p.name}</Button></TableCell><TableCell align="right">{k.state.money p.has}</TableCell></TableRow> : V)).hasModal = false := by
-          induction k.state.others with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+        have he := UiKit.hasModal_each_false k.state.others (·.id) (fun p =>
+            (<TableRow hover><TableCell><Button size="small" onClick={.go (.much p.id)}>{p.name}</Button></TableCell><TableCell align="right">{k.state.money p.has}</TableCell></TableRow> : V)) (fun _ _ => rfl)
         simpa [View.hasModal] using he
       | whom =>
         dsimp only; unfold whomView
-        have he : (View.each k.state.others (·.id) fun p =>
-            (<ListItemButton onClick={.go (.much p.id)}><ListItemText primary={p.name ++ " (" ++ p.source.tag ++ ")"} secondary={k.state.money p.has}/></ListItemButton> : V)).hasModal = false := by
-          induction k.state.others with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+        have he := UiKit.hasModal_each_false k.state.others (·.id) (fun p =>
+            (<ListItemButton onClick={.go (.much p.id)}><ListItemText primary={p.name ++ " (" ++ p.source.tag ++ ")"} secondary={k.state.money p.has}/></ListItemButton> : V)) (fun _ _ => rfl)
         simpa [View.hasModal] using he
       | much to =>
         dsimp only; unfold muchView; cases offer k.state to m.typed <;> rfl
@@ -351,9 +301,8 @@ theorem loud_change : LoudChange app (·.change) := by
 theorem truthful_finality_home (s : State) (hne : s.me.has ≠ s.me.final) :
     (homeView s).Says (provisionalText s) ∧ provisionalText s ≠ ALL_FINAL := by
   refine ⟨?_, provisionalText_ne_allFinal s⟩
-  have he : (View.each s.others (·.id) fun p =>
-      (<TableRow hover><TableCell><Button size="small" onClick={.go (.much p.id)}>{p.name}</Button></TableCell><TableCell align="right">{s.money p.has}</TableCell></TableRow> : V)).hasModal = false := by
-    induction s.others with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+  have he := UiKit.hasModal_each_false s.others (·.id) (fun p =>
+      (<TableRow hover><TableCell><Button size="small" onClick={.go (.much p.id)}>{p.name}</Button></TableCell><TableCell align="right">{s.money p.has}</TableCell></TableRow> : V)) (fun _ _ => rfl)
   unfold homeView
   simp [settled, hne, ui, he]
 

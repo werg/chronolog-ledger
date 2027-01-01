@@ -94,14 +94,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 let shown = read_shown_parts(fact)?;
                 Ok((at_ms, author, payload, shown))
             })?;
-            let rules_bytes = if f.has("given") {
-                f.map("given", |g| {
-                    let _ = g.maybe_bytes("all")?;
-                    g.maybe_bytes("each")
-                })?
-            } else {
-                None
-            };
+            let rules_bytes = given(&mut f)?;
             f.end()?;
             admit(&place, &config, at_ms, author, payload, &shown, rules_bytes)
         }
@@ -116,14 +109,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 let _ = fact.raw("shown");
                 Ok((at_ms, author, payload))
             })?;
-            let rules_bytes = if f.has("given") {
-                f.map("given", |g| {
-                    let _ = g.maybe_bytes("all")?;
-                    g.maybe_bytes("each")
-                })?
-            } else {
-                None
-            };
+            let rules_bytes = given(&mut f)?;
             let note = f.maybe_bytes("note")?;
             let below: Vec<(String, Option<Vec<u8>>)> = f.maps("below", |b| {
                 let topic = b.text("topic")?.to_string();
@@ -252,6 +238,21 @@ fn refused_outcome(code: &str, stage: u8) -> Vec<u8> {
     }
 }
 
+/// What the rules give it in particular. What they give to all below them is nothing for it.
+fn given<'a>(f: &mut Fields<'a>) -> Result<Option<&'a [u8]>, Malformed> {
+    if !f.has("given") {
+        return Ok(None);
+    }
+    f.map("given", |g| {
+        let _ = g.maybe_bytes("all")?;
+        g.maybe_bytes("each")
+    })
+}
+/// The entry's part for the book, and what the rules hand down with it.
+fn told(payload: &[u8], rules_bytes: Option<&[u8]>) -> Option<(BookInput, RulesToBook)> {
+    Some((decode(payload).ok()?, decode(rules_bytes?).ok()?))
+}
+
 fn admit(
     place: &Place,
     config: &BookConfig,
@@ -261,13 +262,7 @@ fn admit(
     shown: &[book::imports::ShownPart],
     rules_bytes: Option<&[u8]>,
 ) -> Result<Vec<u8>, No> {
-    let Ok(input) = decode::<BookInput>(payload) else {
-        return Ok(refused_outcome("intent:malformed_inputs", 1));
-    };
-    let Some(rules_bytes) = rules_bytes else {
-        return Ok(refused_outcome("intent:malformed_inputs", 1));
-    };
-    let Ok(rules) = decode::<RulesToBook>(rules_bytes) else {
+    let Some((input, rules)) = told(payload, rules_bytes) else {
         return Ok(refused_outcome("intent:malformed_inputs", 1));
     };
     let topics = Topics::default();
@@ -302,13 +297,7 @@ fn settle(
     note: Option<&[u8]>,
     below: &[(String, Option<Vec<u8>>)],
 ) -> Result<Vec<u8>, No> {
-    let Ok(input) = decode::<BookInput>(payload) else {
-        return Ok(refused_outcome("intent:malformed_inputs", 1));
-    };
-    let Some(rules_bytes) = rules_bytes else {
-        return Ok(refused_outcome("intent:malformed_inputs", 1));
-    };
-    let Ok(rules) = decode::<RulesToBook>(rules_bytes) else {
+    let Some((input, rules)) = told(payload, rules_bytes) else {
         return Ok(refused_outcome("intent:malformed_inputs", 1));
     };
     let topics = Topics::default();

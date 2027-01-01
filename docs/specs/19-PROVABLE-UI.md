@@ -1,6 +1,6 @@
 # 19 · Provable interfaces over the ledger
 
-Status: built, but for §7. The apps are in [`formal/pay`](../../formal/pay/README.md).
+Status: built (including §7). The apps are in [`formal/pay`](../../formal/pay/README.md).
 
 How an app is written in Lean, how the page looks at what somebody saw, how a log or a device takes an app only with its proof, and what all that trusts, is Chronolog's: the package `@chronolog/ui`, with its guide [`PROVABLE_APPS.md`](https://github.com/werg/chronolog/blob/main/docs/PROVABLE_APPS.md). This spec has what is the ledger's.
 
@@ -10,12 +10,13 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 
 | Step | What holds it |
 |---|---|
-| The words on the button are the ledger's, not the app's | `means` of `Pay`, `Account`, `Wallet`, `Pool`, `Shared`, `AgentControl`, filled in by the page |
+| The words on the button are the ledger's, not the app's | `means` of `Pay`, `Account`, `Wallet`, `Pool`, `Shared`, `AgentControl`, `CrossLedger`, filled in by the page |
 | The same words are the same bytes | `same_effect`, proved for each. No spec is made without it |
-| Just these words stood where somebody acted | the Guard of `@chronolog/ui` |
+| Just these words stood where somebody acted | the Guard of `@chronolog/ui` backed by Rattle-proved `guard.wasm` (`Wasm.Promise.FileKeeps Passes`, zero imports, zero axioms) and optional zero-shortcut pure-Lean `CommandGuard` cross-checking (`strictGuard: true`) |
 | The key signs just those bytes | `Signed`: the Guard signs nothing else |
-| Those bytes do on the ledger what the words said | `from_press_to_ledger` (`OnLedger.lean`), over the model of the ledger, for any app and any history |
-| The approval window and the wallet say the same of them | one `reviewIntent` (`packages/kit/src/review.ts`), held to the Lean review by `review-parity` |
+| Those bytes do on the ledger what the words said | `from_press_to_ledger` and `from_press_to_ledger_capped` (`OnLedger.lean`, removing `Obeys` via `Window.took_bounded_by_maxGives`), over the model of the ledger, for any app and any history |
+| The approval window and the wallet say the same of them | one `reviewIntent` (`packages/kit/src/review.ts`), with `sums.ts` and `review-core.ts` proved over TypeScript (LemmaScript+Dafny), fail-closed approval gated by Rattle-proved `review-guard.wasm`, and held to the Lean review by `review-parity` |
+| What is proved vs. what is trusted is computed from the verified artifacts | `packages/page/src/attestation.ts` + `@chronolog/ui` `ReleaseAttestation` (including Rattle-proved `guard.wasm`, `review-guard.wasm`, `account-dispatch.wasm`, plus dynamic TCB narrowing under `fallbackRenderer` & `strictGuard`), surfaced on the approval sheet (`packages/page/src/approval.ts`) |
 
 ## 2. The owner's words over a ledger
 
@@ -37,7 +38,7 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 
 - **What a signature speaks for** ([Spec 18 §6](18-END-TO-END.md)): an ask can name the signers who speak to it (`forSigners`) and the most that it may give (`maxGives`). The kernel holds the program to both.
 - **One review.** `reviewIntent` is called by the approval window, the wallet and the page on the very intent that is signed. It alone also reads what accounts are asked.
-- **From the press to the ledger, proved,** for payments, offers, allowances, pools, shared accounts and an agent's purse (`from_press_to_ledger`). It is about the person's account, and since a program speaks for that, it takes two things for granted. `OnlyMade`: their key signs what the Guard hands it and nothing else. `Obeys`: the account gives no more than the words that it is asked with say, and nothing where it isn't asked. Then what leaves the account over any history is what they pressed, and beside it what left without their key, which is what rights in the account let go (`without`), within the limits that the account's program holds them to.
+- **From the press to the ledger, proved,** for payments, offers, allowances, pools, shared accounts, an agent's purse, and cross-ledger deals (`from_press_to_ledger` and `from_press_to_ledger_capped`). `from_press_to_ledger_capped` drops the `Obeys` assumption about `account.wasm` altogether by relying on the book's kernel-enforced `maxGives` cap (`Window.took_bounded_by_maxGives`, populated by `Person.ask` and `kit`); independently, `crates/contracts/rights` proves `account`'s wish-dispatch core over the Aeneas-translated Rust (`act_obeys_wish`, `only_act_or_take_emits_gives`, `helpers_cannot_spend_or_agree_deal`, `change_respects_timelock`). Only `OnlyMade` (their key signs what the Guard hands it and nothing else) remains as an external signing condition.
 
 ## 5. What these apps prove over whole histories
 
@@ -49,6 +50,7 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 | Rules of the ledger that wait to take effect are seen (`LoudChange`, [Spec 12 §4](12-CHANGING-THE-PROGRAM.md)) | the same |
 | Whoever has a share in a pool can always leave (`always_can_leave`), also on the display without any library | `Pool.lean`, `packages/page/test/fallback.ts` |
 | Whoever agreed to a payment can take that back while it waits (`word_comes_back`) | `Shared.lean` |
+| In a two-ledger deal, each command targets the exact ledger it names (`targets_correct_ledger`) and an expired lock can always be reclaimed (`always_can_reclaim`), even under dispute | `CrossLedger.lean`, `packages/page/src/app.ts` (`ofCrossLedger`) |
 
 What is provisional is shown at once and quietly. Only a dispute, a payment that came back and a change of the rules are loud.
 
@@ -72,10 +74,10 @@ Proved, beside what §5 lists:
 
 An owner can hold any app for this purse to `always_can_stop`, whoever or whatever wrote it: `pnpm ui spec AgentControl always_can_stop` makes the spec, and their device asks for it beside the log's.
 
-## 7. What comes next
+## 7. Built follow-ups (formerly "What comes next")
 
-1. **A deal over two ledgers as one act on the screen** ([Spec 21 §5](21-ON-LOG-PLATFORM.md)). An app over any number of ledgers there is (`Wallet`).
-2. **The rest of `reviewIntent` proved over its own TypeScript.** What an approval adds up is (`packages/kit/src/sums.ts`): for each asset what comes less what leaves over all lines of it (`net`), and that no asset is left out or there twice (`assetsOf`). Which lines an intent has, and whose they are, is held to Lean's by tests.
+1. **A deal over two ledgers as one act on the screen** ([Spec 21 §5](21-ON-LOG-PLATFORM.md)) — *built:* `formal/pay/CrossLedger.lean` + `ofCrossLedger` (`packages/page/src/app.ts`, `try.ts`) coordinate two ledgers (`giveSide`, `getSide`) as one proved UI with timelocked `terms` escape hatches (`always_can_reclaim`, `targets_correct_ledger`, `halted_on_dispute`, `keeps`). `UiKit.lean` factors shared arbitrary-decimal formatting, string injectivity, and UI-tree safety lemmas across `Pay`, `AgentControl`, and `CrossLedger`, paired with typed wire schemas (`packages/page/src/schemas.ts`).
+2. **Core of `reviewIntent` proved over its own TypeScript** — *built:* alongside `packages/kit/src/sums.ts` (`net`, `assetsOf`), `packages/kit/src/review-core.ts` proves line extraction (`extractGiveLines`), outgoing-pay filtering (`filterOutgoingPays` — `nothing_hidden`), fail-closed unknown-program checks (`isUnknownProgramConcern`), and unambiguous terms matching (`isTermsAmbiguous`) directly over TypeScript via LemmaScript+Dafny. Future work (Spec 28 §4.2 part 4): migrate these verified TypeScript modules from the Dafny backend to LemmaScript's Lean backend.
 
 ## 8. What no page can promise
 

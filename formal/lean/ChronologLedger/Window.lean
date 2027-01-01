@@ -197,5 +197,122 @@ theorem ask_gives_bounded_run {s t : LedgerState} {txs : List Step} (run : BookR
     · exact Review.ask_gives_bounded_step accepted hx hc asset
     · exact ih st hst x hx caps hc asset
 
+private theorem sum_nodup_at_most_one {α : Type} (p : α → PrincipalId) (f : α → Nat) (target : PrincipalId) (bound : Nat) :
+    ∀ (xs : List α), (xs.map p).Nodup → (∀ x ∈ xs, p x ≠ target → f x = 0) → (∀ x ∈ xs, p x = target → f x ≤ bound) →
+      (xs.map f).sum ≤ bound
+  | [], _, _, _ => Nat.zero_le _
+  | x :: xs, nd, h0, hle => by
+    simp only [List.map_cons, List.nodup_cons, List.sum_cons] at nd ⊢
+    by_cases heq : p x = target
+    · have restZero : (xs.map f).sum = 0 := sum_zero fun y hy =>
+        h0 y (List.mem_cons_of_mem _ hy) fun eq => nd.1 (List.mem_map.mpr ⟨y, hy, eq.trans heq.symm⟩)
+      have hx := hle x List.mem_cons_self heq
+      omega
+    · have hx := h0 x List.mem_cons_self heq
+      have ih := sum_nodup_at_most_one p f target bound xs nd.2 (fun y hy => h0 y (List.mem_cons_of_mem _ hy)) (fun y hy => hle y (List.mem_cons_of_mem _ hy))
+      omega
+
+private theorem takenOut_flatMap {α : Type} (sources : List Source) (f : α → List Give) (k : AccountKey) :
+    ∀ (xs : List α), takenOut sources (xs.flatMap f) k = (xs.map fun x => takenOut sources (f x) k).sum
+  | [] => rfl
+  | x :: xs => by
+    simp only [List.flatMap_cons, List.map_cons, List.sum_cons]
+    have split_ : takenOut sources (f x ++ xs.flatMap f) k = takenOut sources (f x) k + takenOut sources (xs.flatMap f) k := by
+      simp only [takenOut, List.flatMap_append, paidInto_append]
+    rw [split_, takenOut_flatMap sources f k xs]
+
+private theorem takenOut_le_askMoved {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
+    (mine : PrincipalId) (asset : ResourceId) :
+    ∀ (gs : List Give), takenOut tx.deal.sources gs (mine, asset) ≤ askMoved a.loaded.lots gs (assetOf asset)
+  | [] => Nat.le_refl _
+  | g :: gs => by
+    have ih := takenOut_le_askMoved h mine asset gs
+    have split_ : takenOut tx.deal.sources (g :: gs) (mine, asset) = paidInto (g.drawn tx.deal.sources) (mine, asset) + takenOut tx.deal.sources gs (mine, asset) := by
+      simp only [takenOut, List.flatMap_cons, paidInto_append]
+    rw [split_]
+    unfold askMoved at ih ⊢
+    simp only [List.map_cons, List.sum_cons]
+    suffices paidInto (g.drawn tx.deal.sources) (mine, asset) ≤ (match a.loaded.lots[g.from_]? with | some q => if q.what = assetOf asset then g.amount.val else 0 | none => 0) from Nat.add_le_add this ih
+    unfold Give.drawn
+    cases hs : tx.deal.sources[g.from_]? with
+    | none => simp [paidInto]
+    | some src =>
+      cases src with
+      | supply _ => simp [paidInto]
+      | account k =>
+        simp only [paidInto, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero]
+        by_cases hk : k = (mine, asset)
+        · subst hk
+          obtain ⟨q, hq, load⟩ := (carried_deals h).rests.lot hs
+          simp only [loadSource, Except.ok.injEq] at load
+          subst load
+          simp [hq]
+        · simp [hk]
+
+/-- **Book-enforced account spend bound without trusting the account contract (`Obeys` eliminated for capped asks):**
+    in any accepted step where the deal has no direct key `gives` (`tx.deal.gives = []`) and every ask for `mine`
+    declares `maxGives = some caps` with `capOf caps (assetOf asset) ≤ bound`, the step takes at most `bound`
+    of `(mine, asset)` from `mine`, whatever Wasm program `mine` runs. -/
+theorem took_bounded_by_maxGives {c : BatchContext} {s : LedgerState} {tx : BookTx} {a : Accepted} (h : Carried c s tx a)
+    {mine : PrincipalId} {asset : ResourceId} {bound : Nat} (noDirect : tx.deal.gives = [])
+    (capped : ∀ ask ∈ tx.deal.asks, ask.at_ = mine → ∃ caps, ask.maxGives = some caps ∧ capOf caps (assetOf asset) ≤ bound) :
+    took ⟨c, tx, a⟩ (mine, asset) ≤ bound := by
+  have contract_ask : ∀ (i : Nat) (t : Contract), a.loaded.contracts[i]? = some t → tx.deal.asks[i]? = some t.ask ∧ t.id = t.ask.at_ := by
+    intro i t ht
+    have lenC := collect_length h.reads.contracts
+    have ilt : i < (tx.deal.asks.zip a.prepared.brings).length := lenC ▸ (List.getElem?_eq_some_iff.mp ht).1
+    obtain ⟨ab, hab⟩ : ∃ ab, (tx.deal.asks.zip a.prepared.brings)[i]? = some ab := ⟨_, List.getElem?_eq_getElem ilt⟩
+    obtain ⟨t', ht', ok⟩ := collect_get h.reads.contracts hab
+    cases ht.symm.trans ht'
+    obtain ⟨hask, _⟩ := List.getElem?_zip_eq_some.mp hab
+    simp only [readContract, Except.ok.injEq] at ok
+    subst ok
+    exact ⟨hask, rfl⟩
+  have heard_nodup : (a.heard.map (·.contract.id)).Nodup := by
+    have asks_nd : (tx.deal.asks.map (·.at_)).Nodup := by
+      have shapes := h.opened.asks
+      simp only [checkAskShapes, require_ok] at shapes
+      exact shapes.2.1
+    have eq_map : a.heard.map (·.contract.id) = (tx.deal.asks.take a.heard.length).map (·.at_) := by
+      apply List.ext_getElem?
+      intro i
+      rw [List.getElem?_map, List.getElem?_map, List.getElem?_take]
+      by_cases hi : i < a.heard.length
+      · simp only [hi, ↓reduceIte]
+        obtain ⟨x, hx⟩ : ∃ x, a.heard[i]? = some x := ⟨_, List.getElem?_eq_getElem hi⟩
+        obtain ⟨t, _, ht, _, hears⟩ := (ask_ok h).2 i x hx
+        obtain ⟨hask, hid⟩ := contract_ask i t ht
+        rw [hx, hask, Option.map_some, Option.map_some, hears.contract, hid]
+      · simp [hi]
+    rw [eq_map]
+    exact asks_nd.sublist ((List.take_sublist _ _).map _)
+  unfold took
+  rw [h.gives, noDirect, List.nil_append, takenOut_flatMap]
+  refine sum_nodup_at_most_one (·.contract.id) (fun x => takenOut tx.deal.sources x.said.gives (mine, asset)) mine bound a.heard heard_nodup ?_ ?_
+  · intro x hx hne
+    obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
+    obtain ⟨t, _, _, _, hears⟩ := (ask_ok h).2 i x hi
+    refine sum_zero fun p hp => ite_eq_right fun e => ?_
+    obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
+    unfold Give.drawn at hp
+    split at hp
+    · rename_i j is
+      rw [List.mem_singleton] at hp; subst hp
+      simp only at e; subst e
+      have al := hearGive_ok (hearGives_each hears.gives g hg)
+      obtain ⟨src, at_, own⟩ := al.own
+      cases is.symm.trans at_
+      simp only [heardFrom, require_ok] at own
+      exact hne (by rw [hears.contract]; exact own.symm)
+    · cases hp
+  · intro x hx heq
+    obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
+    obtain ⟨t, _, ht, _, hears⟩ := (ask_ok h).2 i x hi
+    obtain ⟨hask, hid⟩ := contract_ask i t ht
+    have hmem : x.contract.ask ∈ tx.deal.asks := hears.contract ▸ List.mem_of_getElem? hask
+    have hat : x.contract.ask.at_ = mine := by rw [hears.contract, ← hid, ← hears.contract, heq]
+    obtain ⟨caps, hcaps, hbound⟩ := capped x.contract.ask hmem hat
+    exact Nat.le_trans (takenOut_le_askMoved h mine asset x.said.gives) (Nat.le_trans (Review.ask_gives_bounded_step h hx hcaps (assetOf asset)) hbound)
+
 end Window
 end ChronologLedger

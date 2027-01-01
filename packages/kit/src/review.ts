@@ -1,9 +1,10 @@
-import { equalBytes, fromHex, suppliedAsset, toHex, type Freeze, type Give, type GivesCap } from '@chronolog-ledger/core'
+import { equalBytes, fromHex, suppliedAsset, toHex, type Freeze, type GivesCap } from '@chronolog-ledger/core'
 import { AccountOpening, AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
 import type { Signable } from './intent.js'
 import type { LawDescription } from './laws.js'
 import { assetsOf, net, type Move } from './sums.js'
+import { extractGiveLines, filterOutgoingPays, isTermsAmbiguous, isUnknownProgramConcern, type GiveRef, type LineRef, type SourceRef } from './review-core.js'
 import { Terms, TermsAsk } from './terms.js'
 
 /**
@@ -21,6 +22,11 @@ import { Terms, TermsAsk } from './terms.js'
 export type Concern =
   /** An account of this person is asked by a program that this review cannot read, so it may let go whatever lies there. */
   | { readonly kind: 'unknown-program'; readonly ask: number }
+  /**
+   * This person's signature speaks to somebody else's contract, by a program that this review cannot read. Nothing leaves their account by it, and what they agree to
+   * there stands in none of the lines. An ask that isn't meant to hear them says so with `forSigners`.
+   */
+  | { readonly kind: 'speaks-to-unknown'; readonly ask: number }
   /** This person sets something aside that anybody can have for nothing. */
   | { readonly kind: 'for-anybody'; readonly ask: number }
   /** Somebody gets to take from an account of this person without a limit on how much. */
@@ -98,7 +104,6 @@ export interface Known {
   lawsOf?(program: Uint8Array): readonly LawDescription[]
 }
 
-const same = (a: Uint8Array | null, b: Uint8Array | null) => a === b || !!a && !!b && equalBytes(a, b)
 /** Whose it was. */
 export const ownerOf = (l: Line): Uint8Array | null => l.from.kind === 'made' ? null : l.from.owner
 /** What some lines come to for one person, who may have several accounts: what leaves them, and what comes to them. */
@@ -127,7 +132,11 @@ export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly
     const aside = find.isTerms(a.program), terms = reads(aside, Terms, a.first?.input), takes = reads(aside, TermsAsk, a.input)
     const laws = find.lawsOf ? find.lawsOf(a.program) : []
     const boundedByLaw = !account && !aside && laws.length > 0 && a.maxGives !== null
-    if (!boundedByLaw && (a.first && !opening && !terms || a.input !== null && !wish && !takes) && me(a.at) && speaksToMe) concerns.push({ kind: 'unknown-program', ask: i })
+    if (isUnknownProgramConcern(boundedByLaw, a.first !== null, opening !== null, terms !== null, a.input !== null, wish !== null, takes !== null, me(a.at), speaksToMe)) {
+      concerns.push({ kind: 'unknown-program', ask: i })
+    } else if (!me(a.at) && speaksToMe && !boundedByLaw && (a.first !== null && !opening && !terms || a.input !== null && !wish && !takes)) {
+      concerns.push({ kind: 'speaks-to-unknown', ask: i })
+    }
     const given = wish && 'rights' in wish ? wish.rights : wish?.kind === 'pass' ? [wish.right] : []
     const rights = !me(a.at) || !speaksToMe ? [] : [...opening?.rights ?? [], ...given]
     for (const { id, terms: t } of rights) {
@@ -146,33 +155,50 @@ export function reviewIntent({ deal, own }: Signable, who: Uint8Array | readonly
     if (takes) {
       const to = a.pays
       const fromIts = deal.from.filter(s => s.kind === 'account' && equalBytes(s.owner, a.at))
-      const oneAsset = to.length > 0 && to.every(p => equalBytes(p.of, to[0]!.of)) && fromIts.every(s => equalBytes(s.resourceId, to[0]!.of))
-      const toOk = takes.kind === 'back'
-        ? to.every(p => equalBytes(p.to, to[0]!.to))
-        : takes.parts.every(part => to.some(p => equalBytes(p.to, part.to)))
-      if (!oneAsset || !toOk) concerns.push({ kind: 'ambiguous-terms', ask: i })
+      if (isTermsAmbiguous(
+        to.map(p => toHex(p.of)),
+        to.map(p => toHex(p.to)),
+        fromIts.map(s => toHex(s.resourceId)),
+        takes.kind === 'back',
+        takes.kind === 'take' ? takes.parts.map(part => toHex(part.to)) : [],
+      )) concerns.push({ kind: 'ambiguous-terms', ask: i })
     }
     return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, terms, takes, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe, laws }
   })
-  const lineOf = (g: Give): Line[] => {
-    const source = sources[g.from]
-    return source ? [{ ...source, amount: g.amount, to: g.to.kind === 'account' ? g.to.owner : null }] : []
-  }
+  const sourceRefs: SourceRef[] = sources.map(s => ({
+    made: s.from.kind === 'made',
+    owner: s.from.kind === 'made' ? '' : toHex(s.from.owner),
+    asset: toHex(s.resourceId),
+  }))
+  const giveRefs: GiveRef[] = [...deal.gives, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].map((g): GiveRef => ({
+    fromIdx: g.from,
+    amount: g.amount,
+    toAccount: g.to.kind === 'account',
+    toOwner: g.to.kind === 'account' ? toHex(g.to.owner) : '',
+  }))
   // What an account under terms is asked to let go: the parts of a take, or what goes back to its owner, who is whom its ask may pay
-  const letsGo = ({ at, takes }: AskedPart, i: number): Line[] => {
+  const letsGo = ({ at, takes }: AskedPart, i: number): LineRef[] => {
     const to = deal.asks[i]!.pays
     if (!takes || !to[0]) return []
     const parts = takes.kind === 'take' ? takes.parts : [{ to: to[0].to, amount: takes.amount }]
-    return parts.map(p => ({ from: { kind: 'account', owner: at }, resourceId: to[0]!.of, to: p.to, amount: p.amount }))
+    return parts.map(p => ({ made: false, owner: toHex(at), asset: toHex(to[0]!.of), toAccount: true, toOwner: toHex(p.to), amount: p.amount }))
   }
-  // The signers' first, and then what each account is told to let go, as the kernel has them
-  const lines = [...[...deal.gives, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].flatMap(lineOf), ...asks.flatMap(letsGo)]
+  // The signers' first, and then what each account is told to let go, as the kernel has them (proved in `review-core.ts`)
+  const lineRefs: LineRef[] = [...extractGiveLines(sourceRefs, giveRefs), ...asks.flatMap(letsGo)]
+  const toLine = (r: LineRef): Line => ({
+    from: r.made ? { kind: 'made' } : { kind: 'account', owner: fromHex(r.owner) },
+    resourceId: fromHex(r.asset),
+    amount: r.amount,
+    to: r.toAccount ? fromHex(r.toOwner) : null,
+  })
+  const lines = lineRefs.map(toLine)
+  const selfHex = self.map(toHex)
   const sum = ({ resourceId, amount }: Sum): Sum => ({ resourceId, amount })
   const wants = [...deal.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' ? a.wish.wants.filter(w => me(w.to)) : [])]
     .map(w => ({ to: w.to, resourceId: w.of, amount: w.amount }))
   return {
     lines, ...sheet(lines, self), wants,
-    pays: lines.flatMap(l => l.to && !same(ownerOf(l), l.to) && (!me(l.to) || me(ownerOf(l))) ? [{ from: ownerOf(l), to: l.to, ...sum(l) }] : []),
+    pays: filterOutgoingPays(lineRefs, selfHex).map(l => ({ from: l.made ? null : fromHex(l.owner), to: fromHex(l.toOwner), resourceId: fromHex(l.asset), amount: l.amount })),
     asks, makes: lines.filter(l => l.from.kind === 'made').map(sum), destroys: lines.filter(l => !l.to).map(sum), statements: deal.statements.map(toHex), freezes: own.freezes, book: own.book, rules: own.rules, concerns,
   }
 }

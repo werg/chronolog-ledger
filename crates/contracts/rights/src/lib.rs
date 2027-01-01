@@ -53,3 +53,152 @@ pub fn may_give(buys: bool, owed: bool, aside: bool, burns: bool) -> bool {
 pub fn pass_allowed(parent_buys: bool, child_buys: bool, parent_depth: u32, child_depth: u32) -> bool {
     (!child_buys || parent_buys) && child_depth < parent_depth
 }
+
+/// Whether an open waiting word still holds at `at_ms`.
+pub fn word_holds(at_ms: u64, until_ms: u64, body_matches: bool) -> bool {
+    at_ms < until_ms && body_matches
+}
+
+/// Whether a direct voice is present for a member (direct signer, approval statement, open word, or bearer key-asset show).
+pub fn direct_voice(is_signer: bool, has_statement: bool, in_word: bool, has_bearer: bool) -> bool {
+    is_signer || has_statement || in_word || has_bearer
+}
+
+/// Group decision status: `0` = not decided, `1` = decided directly (no upstream reliance), `2` = decided with upstream contract reliance.
+pub fn decide_group(weights: &[u64], direct: &[bool], combined: &[bool], threshold: u64) -> u8 {
+    if decided(weights, direct, threshold) {
+        1
+    } else if decided(weights, combined, threshold) {
+        2
+    } else {
+        0
+    }
+}
+
+/// Whether a right's active time window `[from_ms, until_ms)` contains `at_ms`.
+pub fn right_window_active(from_ms: u64, has_until: bool, until_ms: u64, at_ms: u64) -> bool {
+    if at_ms < from_ms {
+        return false;
+    }
+    if has_until && until_ms <= at_ms {
+        return false;
+    }
+    true
+}
+
+/// Whether a `terms` reservation satisfies a right's `holds` time bound at `now`.
+pub fn reserves_window_ok(now: u64, max_ms: u64, is_at: bool, until_ms: u64, from_ms: u64) -> bool {
+    if from_ms > now {
+        return false;
+    }
+    if is_at {
+        let cap = if u64::MAX - now < max_ms { u64::MAX } else { now + max_ms };
+        until_ms <= cap
+    } else {
+        until_ms <= max_ms
+    }
+}
+
+/// Which wish an `account` contract was asked to carry out.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum WishKind {
+    Act,
+    Take,
+    Pass,
+    End,
+    Join,
+    Change,
+    Propose,
+    Stop,
+    Finish,
+    Say,
+    Unsay,
+}
+
+/// What the account's wish-dispatch gate permits for a single ask.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub struct DispatchDecision {
+    pub allowed: bool,
+    pub agrees_deal: bool,
+    pub emits_wish_gives: bool,
+    pub drops_word: bool,
+}
+
+/// Pure authorization and spend-emission gate for `crates/contracts/account`.
+/// Proved in `RightsProof.lean` so that:
+/// - `Act` emits outgoing gives iff `own_ok` holds (closing `Obeys` for `Wish::Act`);
+/// - Only `Act` (under `own_ok`) or `Take` (under `right_ok`) may ever emit outgoing gives;
+/// - Helpers alone can only `Propose` or `Stop` and never agree to a deal or emit gives;
+/// - `Change` enforces the timelock (`wait_ms == 0 || helpers_ok`) alongside `own_ok`.
+pub fn dispatch_wish(
+    kind: WishKind,
+    own_direct: bool,
+    own_ok: bool,
+    helpers_direct: bool,
+    helpers_ok: bool,
+    wait_ms: u64,
+    pending_ready: bool,
+    right_ok: bool,
+    say_ok: bool,
+) -> DispatchDecision {
+    match kind {
+        WishKind::Act => DispatchDecision {
+            allowed: own_ok,
+            agrees_deal: own_ok,
+            emits_wish_gives: own_ok,
+            drops_word: own_ok,
+        },
+        WishKind::Take => DispatchDecision {
+            allowed: right_ok,
+            agrees_deal: false,
+            emits_wish_gives: right_ok,
+            drops_word: false,
+        },
+        WishKind::Pass | WishKind::End => DispatchDecision {
+            allowed: right_ok,
+            agrees_deal: false,
+            emits_wish_gives: false,
+            drops_word: false,
+        },
+        WishKind::Join => DispatchDecision {
+            allowed: own_ok,
+            agrees_deal: own_ok,
+            emits_wish_gives: false,
+            drops_word: false,
+        },
+        WishKind::Change => {
+            let ok = own_ok && (wait_ms == 0 || helpers_ok);
+            DispatchDecision {
+                allowed: ok,
+                agrees_deal: ok,
+                emits_wish_gives: false,
+                drops_word: false,
+            }
+        }
+        WishKind::Propose | WishKind::Stop => {
+            if own_direct {
+                DispatchDecision { allowed: true, agrees_deal: true, emits_wish_gives: false, drops_word: false }
+            } else if helpers_direct {
+                DispatchDecision { allowed: true, agrees_deal: false, emits_wish_gives: false, drops_word: false }
+            } else if own_ok {
+                DispatchDecision { allowed: true, agrees_deal: true, emits_wish_gives: false, drops_word: false }
+            } else if helpers_ok {
+                DispatchDecision { allowed: true, agrees_deal: false, emits_wish_gives: false, drops_word: false }
+            } else {
+                DispatchDecision { allowed: false, agrees_deal: false, emits_wish_gives: false, drops_word: false }
+            }
+        }
+        WishKind::Finish => DispatchDecision {
+            allowed: pending_ready,
+            agrees_deal: own_direct,
+            emits_wish_gives: false,
+            drops_word: false,
+        },
+        WishKind::Say | WishKind::Unsay => DispatchDecision {
+            allowed: say_ok,
+            agrees_deal: own_direct,
+            emits_wish_gives: false,
+            drops_word: false,
+        },
+    }
+}

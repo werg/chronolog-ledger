@@ -147,7 +147,7 @@ impl Ledger {
             }
         }
         let ctx = RulesContext { log_id: self.log_id, domain_id: &self.domain_id, module: rules_module, config: &config, config_bytes };
-        let (to_book, own_note) = match kernel::admit_with_note(&ctx, payload_bytes, shown) {
+        let (to_book, own_note) = match kernel::admit(&ctx, payload_bytes, shown) {
             Ok(out) => out,
             Err(r) => return refused(ran, &r.code, r.stage),
         };
@@ -213,7 +213,7 @@ impl Ledger {
             Ok(settled) => settled,
             Err(r) => return refused(ran, &r.code, r.stage),
         };
-        let (frozen, _) = match kernel::settle_note(&FrozenMap(&self.state.frozen), own_note.as_deref(), &encode(&settled.up), at_ms) {
+        let (frozen, _) = match kernel::settle(&FrozenMap(&self.state.frozen), own_note.as_deref(), &encode(&settled.up), at_ms) {
             Ok(out) => out,
             Err(r) => return refused(ran, &r.code, r.stage),
         };

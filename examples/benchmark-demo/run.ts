@@ -7,7 +7,7 @@ import { MAX_SCORE_PPM, type ZkScoreStatement } from './benchmark.js'
  * From a proof to a score (Spec 25 §4). The tasks of a benchmark are private: the curator runs the evaluator over them as a hidden run of Chronolog's
  * (its docs/WASI_PROCESS_PROOFS.md) and hands over a proof. Whoever signs scores checks it here, with nothing of the curator's but that proof.
  */
-const { id, nullable, record, u64 } = codec
+const { id, list, nullable, record, u64 } = codec
 
 /** What a score is asked for: a candidate that somebody handed in, and how it is to be judged. */
 export const ScoreQuestion = record({
@@ -35,50 +35,43 @@ export const MEMORY = 16 * 1024 * 1024
  */
 export async function provedScore(ledger: LedgerId, question: ScoreQuestion, proof: HandedProof): Promise<ZkScoreStatement> {
   const { stdout, fuelUsed } = await provedRun(proof, { program: question.evaluatorRef, place: runPlace(ledger, question), maxFuel: question.maxFuel })
+  const { maxFuel: _, ...of } = question
+  return { ...of, fuelUsed, scorePpm: scoreIn(stdout, question) }
+}
+
+/** The score that the evaluator printed, if it is that of this candidate, opened with this key, on these tasks. */
+function scoreIn(stdout: string, { suiteRoot, candidateRef, keyCommitment }: ScoreQuestion): bigint {
   const said = JSON.parse(stdout) as { readonly candidateRefHex: string; readonly keyCommitmentHex: string | null; readonly scorePpm: number; readonly suiteRootHex: string }
   if (!Number.isSafeInteger(said.scorePpm) || said.scorePpm < 0 || BigInt(said.scorePpm) > MAX_SCORE_PPM) throw new RangeError('benchmark: no score between 0 and a million')
-  if (!equalBytes(fromHex(said.suiteRootHex), question.suiteRoot)) throw new Error('benchmark: it was scored on other tasks')
-  if (!equalBytes(fromHex(said.candidateRefHex), question.candidateRef)) throw new Error('benchmark: another candidate was scored')
+  if (!equalBytes(fromHex(said.suiteRootHex), suiteRoot)) throw new Error('benchmark: it was scored on other tasks')
+  if (!equalBytes(fromHex(said.candidateRefHex), candidateRef)) throw new Error('benchmark: another candidate was scored')
   const key = said.keyCommitmentHex === null ? null : fromHex(said.keyCommitmentHex)
-  if (key === null || question.keyCommitment === null ? key !== question.keyCommitment : !equalBytes(key, question.keyCommitment)) throw new Error('benchmark: the evaluator opened the candidate with another key')
-  const { maxFuel: _, ...of } = question
-  return { ...of, fuelUsed, scorePpm: BigInt(said.scorePpm) }
+  if (key === null || keyCommitment === null ? key !== keyCommitment : !equalBytes(key, keyCommitment)) throw new Error('benchmark: the evaluator opened the candidate with another key')
+  return BigInt(said.scorePpm)
 }
 
-/** One weighted shard of a multi-shard benchmark evaluation (Spec 25 §5). */
-export interface ScoreShard {
-  readonly proof: HandedProof
-  readonly place: Uint8Array
-  readonly weight: bigint
-  readonly maxFuel?: bigint
-}
+/** A suite in shards (Spec 25 §5): the tasks of each by their root, as the evaluator prints it, and what its score counts. A benchmark's `suiteRoot` stands for all of it. */
+export const SuiteManifest = list(record({ root: id, weight: u64 }))
+export type SuiteManifest = Of<typeof SuiteManifest>
+export const suiteRootOf = (manifest: SuiteManifest): Uint8Array => prefixedHash('chronolog-ledger/benchmark/suite/v1', SuiteManifest.encode(manifest))
+/** What the run of one shard is asked, and so what its proof is made for (`runPlace`). */
+export const shardQuestion = (question: ScoreQuestion, root: Uint8Array): ScoreQuestion => ({ ...question, suiteRoot: root })
 
 /**
- * Verifies an ordered list of weighted evaluation shards via `verifyProvedRuns` (sharing one `verifiedBatches` cache
- * and enforcing aggregate `question.maxFuel`), combining integer shard scores into one canonical `ZkScoreStatement`.
+ * The same of a suite in shards, with a proof for each in the order of the manifest. That and the weights are the benchmark's own: whoever hands in proofs
+ * can neither leave out a shard that went badly nor give one of them twice. All runs together take no more fuel than the benchmark allows.
  */
-export async function provedShardedScore(ledger: LedgerId, question: ScoreQuestion, shards: readonly ScoreShard[]): Promise<ZkScoreStatement> {
-  let totalWeight = 0n
-  for (const s of shards) {
-    if (s.weight <= 0n) throw new RangeError('benchmark: shard weight must be positive')
-    totalWeight += s.weight
-  }
+export async function provedShardedScore(ledger: LedgerId, question: ScoreQuestion, manifest: SuiteManifest, proofs: readonly HandedProof[]): Promise<ZkScoreStatement> {
+  if (!equalBytes(suiteRootOf(manifest), question.suiteRoot)) throw new Error('benchmark: another suite')
+  if (proofs.length !== manifest.length) throw new Error('benchmark: one proof for each shard')
+  const whole = manifest.reduce((sum, s) => sum + s.weight, 0n)
+  if (whole === 0n) throw new RangeError('benchmark: nothing in this suite counts')
+  const asked = manifest.map(s => shardQuestion(question, s.root))
   const { runs, totalFuelUsed } = await verifyProvedRuns(
-    shards.map(s => ({ proof: s.proof, place: s.place, ...(s.maxFuel !== undefined ? { maxFuel: s.maxFuel } : {}) })),
-    { program: question.evaluatorRef, maxTotalFuel: question.maxFuel },
-  )
-  let weightedSum = 0n
-  for (let i = 0; i < runs.length; i++) {
-    const said = JSON.parse(runs[i]!.stdout) as { readonly candidateRefHex: string; readonly keyCommitmentHex: string | null; readonly scorePpm: number; readonly suiteRootHex: string }
-    if (!Number.isSafeInteger(said.scorePpm) || said.scorePpm < 0 || BigInt(said.scorePpm) > MAX_SCORE_PPM) throw new RangeError('benchmark: no score between 0 and a million')
-    if (!equalBytes(fromHex(said.suiteRootHex), question.suiteRoot)) throw new Error('benchmark: shard was scored on other tasks')
-    if (!equalBytes(fromHex(said.candidateRefHex), question.candidateRef)) throw new Error('benchmark: shard scored another candidate')
-    const key = said.keyCommitmentHex === null ? null : fromHex(said.keyCommitmentHex)
-    if (key === null || question.keyCommitment === null ? key !== question.keyCommitment : !equalBytes(key, question.keyCommitment)) throw new Error('benchmark: shard opened the candidate with another key')
-    weightedSum += BigInt(said.scorePpm) * shards[i]!.weight
-  }
+    asked.map((of, i) => ({ proof: proofs[i]!, place: runPlace(ledger, of) })), { program: question.evaluatorRef, maxTotalFuel: question.maxFuel })
+  const sum = runs.reduce((n, run, i) => n + scoreIn(run.stdout, asked[i]!) * manifest[i]!.weight, 0n)
   const { maxFuel: _, ...of } = question
-  return { ...of, fuelUsed: totalFuelUsed, scorePpm: weightedSum / totalWeight }
+  return { ...of, fuelUsed: totalFuelUsed, scorePpm: sum / whole }
 }
 
 /** What the example's evaluator reads (`crates/examples/evaluator`): the tasks, the candidate as it was handed in, and the key that opens it if it is closed. */

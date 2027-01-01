@@ -9,4 +9,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 contract = { path = "../../contract" }
+powers = { path = "../powers" }
 runway = { path = "../runway" }

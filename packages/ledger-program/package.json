@@ -9,6 +9,6 @@
   },
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
-    "@chronolog/peer-session": "0.22.4"
+    "@chronolog/peer-session": "0.22.6"
   }
 }

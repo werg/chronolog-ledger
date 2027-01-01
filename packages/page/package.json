@@ -7,6 +7,7 @@
     ".": "./src/client.ts",
     "./worker": "./src/worker.ts",
     "./approval": "./src/approval.ts",
+    "./attestation": "./src/attestation.ts",
     "./asked": "./src/asked.ts",
     "./tendriller/*": "./src/tendriller/*.ts",
     "./build": "./src/build.ts"
@@ -16,8 +17,8 @@
     "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
     "@chronolog-ledger/runtime": "workspace:*",
-    "@chronolog/peer-session": "0.22.4",
-    "@chronolog/ui": "0.22.4",
+    "@chronolog/peer-session": "0.22.6",
+    "@chronolog/ui": "0.22.6",
     "esbuild": "0.28.2"
   },
   "devDependencies": {

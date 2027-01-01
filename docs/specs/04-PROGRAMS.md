@@ -166,6 +166,7 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 | `passage` (`vault`) | A vault closes only when nobody showed that the other ledger was alive, and then for good. What lies in it is enough for all it owes, if the other ledger keeps its rules |
 | `dispute` (`watch`) | What was put up is there to the last coin. A post about which somebody asked for a step that can't be shown never stands |
 | `runway` (`agent`) | Ordinary spends and subtasks preserve `minRunwayReserve` and per-tx/per-epoch caps; compute spends never touch encumbered funds; `amend` forgets nothing spent; `killSwitch` returns `max(0, held - encumbered)` |
+| `powers` (`agent`) | Who may do what with an agent's purse in which state. An owned agent approves nothing for itself and never gets what is left; a stop stops its retirement too; only the agent or whom it pays settles an order for less; what an old owner, key or reviewer approved binds nothing, whatever comes after |
 | `compute_sla` (`compute`) | Billing, SLA penalty, bond ratchet, slashing split, and reputation math stay overflow-free and conserve escrow and bond bounds |
 | `auction` (`solver_auction`) | Sealed-bid uniform-price clearing matches supply without over-allocation and charges one clearing price to all winners |
 | `offers` (`solvers`) | Turn ordering picks the highest valid opened offer, computes forfeited vs returned bonds, and conserves all posted bonds |

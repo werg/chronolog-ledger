@@ -41,6 +41,8 @@ export interface Asking extends Contract {
   readonly signers?: readonly Uint8Array[]
   /** Optional per-asset spend ceiling (Spec 18 §6): caps the total outgoing gives of this ask per asset. */
   readonly maxGives?: readonly GivesCap[] | null
+  /** When true and `maxGives` is omitted, automatically caps outgoing gives to the exact per-asset totals of this ask's `gives` (when each total < 2^128 and ≤ 16 assets). */
+  readonly capByMoves?: boolean
   /** Optional explicit signer scope (Spec 18 §6): restrict `Mine.signers` for this ask to these signers alone. */
   readonly forSigners?: readonly Uint8Array[] | null
   /** Others that are asked before it, since it goes by their word. */
@@ -124,10 +126,6 @@ const unique = <T>(all: readonly T[], name: (x: T) => string): T[] => [...new Ma
 /** A plan asks an account once, however often it names it. */
 const same = (a: Asking, b: Asking) => equalBytes(a.at, b.at)
 const twoQuestions = () => new TypeError('intent: a plan asks one account two things')
-/**
- * One ask for all that names one account. A name that says no more than where it begins, or whose word is needed, goes with the one that says what is wanted. Two that want
- * something have to want the same: what is made of what moves is compared once that is known (`inputOf`), and bytes are one question only as the very same object.
- */
 const sortCaps = (c: readonly { readonly of: Uint8Array; readonly max: bigint }[]) => [...c].sort((x, y) => { const a = toHex(x.of), b = toHex(y.of); return a < b ? -1 : a > b ? 1 : 0 })
 const sameCaps = (a: readonly { readonly of: Uint8Array; readonly max: bigint }[], b: readonly { readonly of: Uint8Array; readonly max: bigint }[]): boolean => {
   if (a.length !== b.length) return false
@@ -139,6 +137,10 @@ const sameKeys = (a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean =
   const sa = a.map(toHex).sort(), sb = b.map(toHex).sort()
   return sa.every((x, i) => x === sb[i])
 }
+/**
+ * One ask for all that names one account. A name that says no more than where it begins, or whose word is needed, goes with the one that says what is wanted. Two that want
+ * something have to want the same: what is made of what moves is compared once that is known (`inputOf`), and bytes are one question only as the very same object.
+ */
 const merged = (all: readonly Asking[]): Asking => {
   const said = all.filter(a => a.input !== null), first = said[0] ?? all[0]!
   if (all.length === 1) return first
@@ -148,15 +150,16 @@ const merged = (all: readonly Asking[]): Asking => {
   if (firsts.some(f => !equalBytes(f.salt, firsts[0]!.salt) || !equalBytes(f.input, firsts[0]!.input))) throw twoQuestions()
   const brings = all.flatMap(a => a.brings != null ? [a.brings] : [])
   if (brings.some(b => !equalBytes(b, brings[0]!))) throw twoQuestions()
-  const maxGives = all.flatMap(a => a.maxGives != null ? [a.maxGives] : [])
-  if (maxGives.some(m => !sameCaps(m, maxGives[0]!))) throw twoQuestions()
+  const maxGives = all.flatMap(a => a.maxGives !== undefined ? [a.maxGives] : [])
+  if (maxGives.some(m => (m === null) !== (maxGives[0] === null) || (m !== null && maxGives[0] !== null && !sameCaps(m, maxGives[0]!)))) throw twoQuestions()
   const forSigners = all.flatMap(a => a.forSigners != null ? [a.forSigners] : [])
   if (forSigners.some(s => !sameKeys(s, forSigners[0]!))) throw twoQuestions()
   return {
     ...first,
     first: firsts[0] ?? null,
     brings: brings[0] ?? null,
-    maxGives: maxGives[0] ?? null,
+    ...(maxGives.length > 0 ? { maxGives: maxGives[0]! } : {}),
+    capByMoves: all.some(a => a.capByMoves),
     forSigners: forSigners[0] ?? null,
     decides: all.some(a => a.decides),
     owes: all.some(a => a.owes),
@@ -198,8 +201,7 @@ export async function draw(ledger: LedgerId & { readonly author?: Uint8Array | n
   const sketch = sketched(ledger, plan, enters)
   return complete(sketch, await Promise.all(sketch.deal.asks.map(a => needs(belowOf(a)))))
 }
-/** A contract has no config: what it goes by stands in its state. */
-/** What a program is told of an ask that it is asked to say what it needs for. */
+/** What a program is told of an ask that it is asked to say what it needs for. A contract has no config: what it goes by stands in its state. */
 export const belowOf = ({ program, first, input }: Ask): AskBelow => ({ program, input: Told.encode({ first: first?.input ?? null, input }), config: new Uint8Array() })
 const complete = (sketch: Omit<Drawn, 'needs'>, needs: readonly Needs[]): Drawn => ({
   ...sketch,
@@ -269,7 +271,21 @@ function sketched(ledger: LedgerId, plan: IntentPlan, enters: Uint8Array | null 
       const to = goesTo(g.to)
       return to.kind === 'account' ? [{ of: assetOf(fromOf(g)), to: to.owner }] : []
     })
-    const maxGives = a.maxGives == null ? null : [...a.maxGives].sort((x, y) => compareBytes(x.of, y.of))
+    const capsOf = (gs: readonly Giving[]): readonly GivesCap[] | null => {
+      const totals = new Map<string, { of: Uint8Array; max: bigint }>()
+      for (const g of gs) {
+        if (g.amount <= 0n) continue
+        const of = assetOf(fromOf(g)), k = toHex(of), prev = totals.get(k)
+        const next = (prev?.max ?? 0n) + g.amount
+        if (next >= (1n << 128n)) return null
+        totals.set(k, { of, max: next })
+      }
+      if (totals.size > 16) return null
+      return [...totals.values()].sort((x, y) => compareBytes(x.of, y.of))
+    }
+    const maxGives = a.maxGives !== undefined
+      ? (a.maxGives === null ? null : [...a.maxGives].sort((x, y) => compareBytes(x.of, y.of)))
+      : a.capByMoves ? capsOf(mine) : null
     const forSigners = a.forSigners == null ? null : unique(a.forSigners, toHex).sort(compareBytes)
     let bringsHash: Uint8Array | null = null
     if (a.brings != null) {

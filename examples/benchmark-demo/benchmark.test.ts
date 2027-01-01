@@ -12,7 +12,7 @@ import {
   subKey, submitEval,
 } from './benchmark.js'
 import { evaluator, input, question, secretKey } from './proved/question.js'
-import { provedScore, type ScoreQuestion } from './run.js'
+import { provedScore, provedShardedScore, shardQuestion, suiteRootOf, type ScoreQuestion } from './run.js'
 
 /** A real proof, made by `proved/prove.ts`. */
 const PROOF = JSON.parse(readFileSync(new URL('proved/score.json', import.meta.url), 'utf8')) as HandedProof
@@ -103,6 +103,21 @@ describe('Spec 25: ZK-Verified Auto-Research & Private-Task Benchmark Markets', 
     receipt[receipt.length - 9]! ^= 1
     const node = await programRef(receipt)
     await refused({}, TEST_LEDGER, { certificate: { ...certificate, proof: { ...certificate.proof, receiptRef: `cas:sha256-${toHex(node)}` } }, blobs: { ...blobs, changed: receipt.toString('base64') } }).toThrow('WASI_PROCESS_PROOF_INVALID')
+  }, 60_000)
+
+  it('takes the score of a suite in shards only with each of them, as the benchmark weighs them', async () => {
+    const shard = { root: question.suiteRoot, weight: 3n }, other = { root: idOf('hard tasks'), weight: 1n }
+    const of = (...manifest: readonly (typeof shard)[]) => ({ manifest, asked: { ...question, suiteRoot: suiteRootOf(manifest) } })
+    const two = of(shard, other), none = of({ ...shard, weight: 0n })
+    // The run of a shard is asked for its own tasks
+    expect(shardQuestion(two.asked, shard.root)).toEqual(question)
+    const one = of(shard)
+    expect(await provedShardedScore(TEST_LEDGER, one.asked, one.manifest, [PROOF])).toMatchObject({ suiteRoot: suiteRootOf(one.manifest), scorePpm: 833_333n })
+    // Not without the one that went badly, nor with another in its place, nor weighed otherwise
+    await expect(provedShardedScore(TEST_LEDGER, two.asked, two.manifest, [PROOF])).rejects.toThrow('one proof for each shard')
+    await expect(provedShardedScore(TEST_LEDGER, two.asked, two.manifest, [PROOF, PROOF])).rejects.toThrow('WASI_PROCESS_PLACE_MISMATCH')
+    await expect(provedShardedScore(TEST_LEDGER, two.asked, [shard], [PROOF])).rejects.toThrow('another suite')
+    await expect(provedShardedScore(TEST_LEDGER, none.asked, none.manifest, [PROOF])).rejects.toThrow('nothing in this suite counts')
   }, 60_000)
 
   it('describes where a result came from so that it reads back the same', () => {

@@ -81,7 +81,7 @@ def rightOf (s : State) (id : ByteArray) (holder : PrincipalId) (much days : Nat
 def asideAsk (s : State) (at_ : PrincipalId) (first : Option Begins) (pays : List Pays) (input : Option ByteArray) : Ask :=
   { at_, first, program := s.termsProgram, input, fuel := s.work + (first.map (·.input.size)).getD 0 + (input.map (·.size)).getD 0, pays }
 
-abbrev told (s : State) (w : _root_.Person.Act) (pays : List Pays) := _root_.Person.told s.own s.me.key w pays
+abbrev told (s : State) (w : _root_.Person.Act) (pays : List Pays) (maxGives : Option (List GivesCap) := some []) := _root_.Person.told s.own s.me.key w pays maxGives
 def entry (s : State) (once : Digest32) (mine : PrincipalId) (sources : List Source) (asks : List Ask) : Deal := s.payers.at_.entry once mine sources asks
 
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
@@ -89,7 +89,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .offer give least days => if give < 2^256 ∧ least < 2^256 then (_root_.Person.mine s.own s.me.key).bind fun (mine, _) =>
       (written (termsOf s mine give least days)).bind fun terms =>
         let lot := accountId s.termsProgram once terms
-        (told s { gives := [⟨0, give, .account lot, false⟩] } [⟨s.currency.asset, lot⟩]).map fun (mine, own) =>
+        (told s { gives := [⟨0, give, .account lot, false⟩] } [⟨s.currency.asset, lot⟩] (_root_.Person.capOf s.currency.asset give)).map fun (mine, own) =>
           entry s once mine [.account (mine, s.currency.asset)] [asideAsk s lot (some ⟨once, terms⟩) [] none, own]
     else none
   | .allow to much days => if much < 2^256 then (_root_.Person.at_ s.own.program to).bind fun holder =>
@@ -261,18 +261,18 @@ def Tells (s : State) (once : Digest32) : Command → _root_.Person.Act → Prop
 /-- **Their account is told just that, and nothing else in the entry is theirs.** One key signs, the entry carries out once on the account's word, the deal itself
     gives nothing, their account is asked what `Tells` says, and whatever else is asked is an account of something offered. -/
 theorem tells_its_account {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
-    b.signers = [s.me.key] ∧ b.gives = [] ∧ ∃ mine first pays w input, _root_.Person.mine s.own s.me.key = some (mine, first) ∧ b.once.at_ = mine ∧ Tells s once c w ∧
-      _root_.Person.written w.value = some input ∧ _root_.Person.ask s.own mine first pays input ∈ b.asks ∧
-      ∀ a ∈ b.asks, a = _root_.Person.ask s.own mine first pays input ∨ a.program = s.termsProgram := by
+    b.signers = [s.me.key] ∧ b.gives = [] ∧ ∃ mine first pays maxGives w input, _root_.Person.mine s.own s.me.key = some (mine, first) ∧ b.once.at_ = mine ∧ Tells s once c w ∧
+      _root_.Person.written w.value = some input ∧ _root_.Person.ask s.own mine first pays input maxGives ∈ b.asks ∧
+      ∀ a ∈ b.asks, a = _root_.Person.ask s.own mine first pays input maxGives ∨ a.program = s.termsProgram := by
   -- All four come to this
-  have done {w : _root_.Person.Act} {pays : List Pays} {r : PrincipalId × Ask} (is : told s w pays = some r) (says : Tells s once c w) {sources : List Source} {asks : List Ask}
+  have done {w : _root_.Person.Act} {pays : List Pays} {maxGives : Option (List GivesCap)} {r : PrincipalId × Ask} (is : told s w pays maxGives = some r) (says : Tells s once c w) {sources : List Source} {asks : List Ask}
       (b_is : b = entry s once r.1 sources asks) (mem : r.2 ∈ asks) (rest : ∀ a ∈ asks, a = r.2 ∨ a.program = s.termsProgram) :
-      b.signers = [s.me.key] ∧ b.gives = [] ∧ ∃ mine first pays w input, _root_.Person.mine s.own s.me.key = some (mine, first) ∧ b.once.at_ = mine ∧ Tells s once c w ∧
-        _root_.Person.written w.value = some input ∧ _root_.Person.ask s.own mine first pays input ∈ b.asks ∧
-        ∀ a ∈ b.asks, a = _root_.Person.ask s.own mine first pays input ∨ a.program = s.termsProgram := by
+      b.signers = [s.me.key] ∧ b.gives = [] ∧ ∃ mine first pays maxGives w input, _root_.Person.mine s.own s.me.key = some (mine, first) ∧ b.once.at_ = mine ∧ Tells s once c w ∧
+        _root_.Person.written w.value = some input ∧ _root_.Person.ask s.own mine first pays input maxGives ∈ b.asks ∧
+        ∀ a ∈ b.asks, a = _root_.Person.ask s.own mine first pays input maxGives ∨ a.program = s.termsProgram := by
     obtain ⟨first, input, mine_, written_, e⟩ := _root_.Person.told_ok is
     subst b_is
-    exact ⟨rfl, rfl, r.1, first, pays, w, input, mine_, rfl, says, written_, e ▸ mem, e ▸ rest⟩
+    exact ⟨rfl, rfl, r.1, first, pays, maxGives, w, input, mine_, rfl, says, written_, e ▸ mem, e ▸ rest⟩
   cases c with
   | pay to much =>
     simp only [Command.deal] at h

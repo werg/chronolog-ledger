@@ -1,9 +1,12 @@
 //! A purse for an economically autonomous agent, from owner-controlled allowances to sovereign self-governance (Specs 22 & 29).
-//! `runway` holds the formally proved arithmetic (`crates/contracts/runway/proof/RunwayProof.lean`).
+//! How much may go is `runway`'s (`crates/contracts/runway/proof/RunwayProof.lean`), and who may do what in which
+//! state is `powers`' (`crates/contracts/powers/proof/PowersProof.lean`): both are proved. What is decided here is
+//! whose signature there is, and who a verdict or an order is from.
 use contract::{
     choice, decode, is_state_row, record, statement_type, yes, Agrees, Amount, DomainId, Id, Look, Mine, Needs, No,
     Question, ShownFrom, State, To, Word, WordExt, MALFORMED,
 };
+use powers::{after, agreed, barred, counts, may, rest_to, settled, Act, Bar, Life, Role, Stand, Ties, Turn};
 use runway::{
     amended, amendment_ready, amendment_ready_at, check_compute_spend, check_economic_spend, distributable_surplus,
     epoch_of, is_paused, kill_switch_payout, pause_until, share_of, Constitution, Usage,
@@ -149,6 +152,8 @@ record! {
         max_pause_ms: u64 = "maxPauseMs",
         wind_down_to: Option<Id> = "windDownTo",
         beneficiaries: Vec<Beneficiary> = "beneficiaries",
+        /// Proposals before this one count no more: whoever approved them then may not be who approves now.
+        first_proposal: u64 = "firstProposal",
         paused_until_ms: u64 = "pausedUntilMs",
         identity_anchor: Option<IdentityAnchor> = "identityAnchor",
         amendment_delay_ms: u64 = "amendmentDelayMs",
@@ -160,6 +165,7 @@ choice! { RoleChange {
     Clear = "clear" {},
 } }
 record! {
+    /// What is to be another way. An owner does it at once (`amend`), and an agent without one by an amendment.
     AmendmentChange {
         agent: Option<Id> = "agent",
         waker: RoleChange = "waker",
@@ -171,6 +177,7 @@ record! {
         wind_down_to: RoleChange = "windDownTo",
         constitution: Option<AgentConstitution> = "constitution",
         question_hash: Option<Id> = "questionHash",
+        beneficiaries: Option<Vec<BeneficiarySpec>> = "beneficiaries",
         identity_anchor: Option<IdentityAnchor> = "identityAnchor",
         amendment_delay_ms: Option<u64> = "amendmentDelayMs",
         compute_providers: Option<Vec<Id>> = "computeProviders",
@@ -181,7 +188,8 @@ record! {
         change: AmendmentChange = "change",
         ready_at_ms: Option<u64> = "readyAtMs",
         proposed_at_ms: u64 = "proposedAtMs",
-        agent_approved: bool = "agentApproved",
+        /// By whoever the purse belongs to: the agent once it is sovereign, and its owner before.
+        holder_approved: bool = "agentApproved",
         reviewer_approved: bool = "reviewerApproved",
     }
 }
@@ -252,13 +260,11 @@ choice! { Wish {
     SettleSubtask = "settleSubtask" { number: u64 = "subtask", artifact_hash: Id = "artifactHash" },
     ReclaimSubtask = "reclaimSubtask" { number: u64 = "subtask" },
     SetFrozen = "setFrozen" { frozen: bool = "frozen" },
-    Amend = "amend" { constitution: AgentConstitution = "constitution" },
+    Amend = "amend" { change: AmendmentChange = "change" },
     KillSwitch = "killSwitch" { to: Id = "payee" },
-    AmendLists = "amendLists" { verifiers: Vec<Id> = "verifiers", compute_providers: Vec<Id> = "computeProviders" },
     Graduate = "graduate" { governance: GovernanceOpening = "governance" },
     GuardianPause = "guardianPause" { duration_ms: u64 = "durationMs" },
     GuardianUnpause = "guardianUnpause" {},
-    SetBeneficiaries = "setBeneficiaries" { beneficiaries: Vec<BeneficiarySpec> = "beneficiaries" },
     DistributeSurplus = "distributeSurplus" { amount: Amount = "amount" },
     AuthorizeOrder = "authorizeOrder" {
         payee: Id = "payee",
@@ -308,6 +314,23 @@ impl AgentState {
         self.held = self.held.low().checked_sub(n).map(Amount::from_u128).ok_or(OVER_LIMIT)?;
         Ok(())
     }
+    /// Counts `n` against the limits of this epoch: those for computing, or those for everything else.
+    fn counts(&mut self, compute: bool, at_ms: u64, n: u128) -> Result<(), No> {
+        let (limits, usage) = (self.constitution_values(), self.usage());
+        let (held, promised) = (self.held.low(), self.encumbered.low());
+        let next = if compute {
+            check_compute_spend(&limits, &usage, held, promised, at_ms, n)
+        } else {
+            check_economic_spend(&limits, &usage, held, promised, at_ms, n)
+        };
+        self.apply_usage(next.ok_or(OVER_LIMIT)?);
+        Ok(())
+    }
+    /// What pays `n` at once: it counts, and is gone.
+    fn pays(&mut self, compute: bool, at_ms: u64, n: u128) -> Result<(), No> {
+        self.counts(compute, at_ms, n)?;
+        self.leaves(n)
+    }
     fn usage(&self) -> Usage {
         Usage { epoch: self.epoch, economic_spent: self.economic_spent.low(), compute_spent: self.compute_spent.low() }
     }
@@ -332,6 +355,7 @@ impl GovernanceState {
             max_pause_ms: 0,
             wind_down_to: None,
             beneficiaries: Vec::new(),
+            first_proposal: 0,
             paused_until_ms: 0,
             identity_anchor: None,
             amendment_delay_ms: 0,
@@ -341,7 +365,11 @@ impl GovernanceState {
         if o.guardian.is_some() && o.max_pause_ms == 0 {
             return Err(MALFORMED);
         }
-        let beneficiaries = build_beneficiaries(o.beneficiaries, prior)?;
+        // Without an owner nobody else could say later who gets what is left
+        if !settled(o.sovereign, o.wind_down_to.is_some()) {
+            return Err(MALFORMED);
+        }
+        let beneficiaries = build_beneficiaries(&o.beneficiaries, prior)?;
         Ok(Self {
             waker: o.waker,
             guardian: o.guardian,
@@ -354,14 +382,24 @@ impl GovernanceState {
             max_pause_ms: o.max_pause_ms,
             wind_down_to: o.wind_down_to,
             beneficiaries,
+            first_proposal: 0,
             paused_until_ms: 0,
             identity_anchor: o.identity_anchor,
             amendment_delay_ms: o.amendment_delay_ms,
         })
     }
+    /// Whoever approves for it is another from now on, or may be: what was said before binds it no more (`powers::after`).
+    fn turns(&mut self, turn: &Turn) {
+        let ties = Ties { since: self.first_proposal, proposals: self.proposals, successor: self.successor.is_some() };
+        let ties = after(ties, self.sovereign, turn);
+        self.first_proposal = ties.since;
+        if !ties.successor {
+            self.successor = None;
+        }
+    }
 }
 
-fn build_beneficiaries(specs: Vec<BeneficiarySpec>, prior: &[Beneficiary]) -> Result<Vec<Beneficiary>, No> {
+fn build_beneficiaries(specs: &[BeneficiarySpec], prior: &[Beneficiary]) -> Result<Vec<Beneficiary>, No> {
     if specs.len() > MAX_NAMED {
         return Err(MALFORMED);
     }
@@ -392,25 +430,49 @@ fn apply_role(current: Option<Id>, change: &RoleChange) -> Option<Id> {
     }
 }
 
-fn validate_change(g: &GovernanceState, change: &AmendmentChange) -> Result<(), No> {
-    if let Some(c) = &change.constitution {
-        if !c.fits() {
+/// Makes it another way, or refuses all of it. What was spent in this period stays spent, and what somebody was paid of their cap stays paid.
+fn apply_change(s: &mut AgentState, g: &mut GovernanceState, change: AmendmentChange, at_ms: u64) -> Result<(), No> {
+    if let Some(constitution) = change.constitution {
+        if !constitution.fits() {
             return Err(MALFORMED);
         }
+        let spent = amended(s.constitution.epoch_ms, constitution.epoch_ms, &s.usage(), at_ms);
+        s.apply_usage(spent);
+        s.constitution = constitution;
     }
-    if let Some(ps) = &change.compute_providers {
-        if named_twice(ps) {
+    if let Some(providers) = change.compute_providers {
+        if named_twice(&providers) {
             return Err(MALFORMED);
         }
+        s.compute_providers = providers;
     }
-    if let Some(vs) = &change.verifiers {
-        if named_twice(vs) {
+    if let Some(verifiers) = change.verifiers {
+        if named_twice(&verifiers) {
             return Err(MALFORMED);
         }
+        s.verifiers = verifiers;
     }
-    let next_guardian = apply_role(g.guardian, &change.guardian);
-    let next_max_pause = change.max_pause_ms.unwrap_or(g.max_pause_ms);
-    if next_guardian.is_some() && next_max_pause == 0 {
+    if let Some(beneficiaries) = change.beneficiaries {
+        g.beneficiaries = build_beneficiaries(&beneficiaries, &g.beneficiaries)?;
+    }
+    if let Some(agent) = change.agent {
+        s.agent = agent;
+        g.turns(&Turn::Key);
+    }
+    if !matches!(change.reviewer, RoleChange::Keep {}) {
+        g.turns(&Turn::Reviewer);
+    }
+    g.guardian = apply_role(g.guardian, &change.guardian);
+    g.reviewer = apply_role(g.reviewer, &change.reviewer);
+    g.caretaker = apply_role(g.caretaker, &change.caretaker);
+    g.waker = apply_role(g.waker, &change.waker);
+    g.wind_down_to = apply_role(g.wind_down_to, &change.wind_down_to);
+    g.max_pause_ms = change.max_pause_ms.unwrap_or(g.max_pause_ms);
+    g.amendment_delay_ms = change.amendment_delay_ms.unwrap_or(g.amendment_delay_ms);
+    if let Some(anchor) = change.identity_anchor {
+        g.identity_anchor = Some(anchor);
+    }
+    if (g.guardian.is_some() && g.max_pause_ms == 0) || !settled(g.sovereign, g.wind_down_to.is_some()) {
         return Err(MALFORMED);
     }
     Ok(())
@@ -432,17 +494,62 @@ fn any_speaks(q: &Question, mine: &Mine, said: &mut Word, candidates: &[Option<I
     false
 }
 
-fn check_active_unpaused(s: &AgentState, g: &GovernanceState, at_ms: u64) -> Result<(), No> {
-    if g.lifecycle == LIFECYCLE_RETIRED {
-        return Err(RETIRED);
+/// Who speaks for the entry, and for which part of it here. `powers` says what each part may do.
+struct Cast<'a> {
+    q: &'a Question,
+    mine: &'a Mine,
+    stand: Stand,
+    parts: [(Role, Option<Id>); 7],
+}
+impl<'a> Cast<'a> {
+    fn new(q: &'a Question, mine: &'a Mine, s: &AgentState, g: &GovernanceState) -> Self {
+        let life = match g.lifecycle {
+            LIFECYCLE_ACTIVE => Life::Active,
+            LIFECYCLE_RETIRED => Life::Retired,
+            _ => Life::Resting,
+        };
+        let stand = Stand { sovereign: g.sovereign, life, stopped: s.frozen || is_paused(g.paused_until_ms, q.at_ms) };
+        let parts = [
+            (Role::Owner, Some(s.owner)),
+            (Role::Agent, Some(s.agent)),
+            (Role::Guardian, g.guardian),
+            (Role::Reviewer, g.reviewer),
+            (Role::Caretaker, g.caretaker),
+            (Role::Waker, g.waker),
+            (Role::Successor, g.successor.as_ref().map(|next| next.key)),
+        ];
+        Self { q, mine, stand, parts }
     }
-    if g.lifecycle != LIFECYCLE_ACTIVE {
-        return Err(INACTIVE);
+    /// What anybody may do, as far as nothing keeps everybody from it.
+    fn open(&self, act: &Act) -> Result<(), No> {
+        match barred(&self.stand, act) {
+            None => Ok(()),
+            Some(Bar::Sovereign) => Err(SOVEREIGN_LOCKED),
+            Some(Bar::Retired) => Err(RETIRED),
+            Some(Bar::Resting) => Err(INACTIVE),
+            Some(Bar::Stopped) => Err(FROZEN),
+            Some(Bar::Working) => Err(NOT_ALLOWED),
+        }
     }
-    if s.frozen || is_paused(g.paused_until_ms, at_ms) {
-        return Err(FROZEN);
+    /// Whether somebody speaks whose word is enough for it. `payee`: whom the order pays, if it is about one.
+    fn said(&self, act: &Act, payee: Option<Id>, said: &mut Word) -> bool {
+        let mut who = [None; 8];
+        for (slot, (role, id)) in who.iter_mut().zip(&self.parts) {
+            *slot = id.filter(|_| may(&self.stand, act, role));
+        }
+        who[7] = payee.filter(|_| may(&self.stand, act, &Role::Payee));
+        any_speaks(self.q, self.mine, said, &who)
     }
-    Ok(())
+    /// It is done, on the word of somebody who may. Who may not is told so first, unless nobody may any more.
+    fn must(&self, act: &Act, said: &mut Word) -> Result<(), No> {
+        if matches!(barred(&self.stand, act), Some(Bar::Sovereign | Bar::Retired)) {
+            return self.open(act);
+        }
+        if !self.said(act, None, said) {
+            return Err(NOT_ALLOWED);
+        }
+        self.open(act)
+    }
 }
 
 fn verdict_given(q: &Question, mine: &Mine, said: &mut Word, verifier: &Id, subtask: u64, artifact_hash: &Id) -> bool {
@@ -492,6 +599,30 @@ fn order_auth_given(
         return true;
     }
     q.speaks(agent, mine, said)
+}
+
+/// What each beneficiary gets of `of`, up to its cap, and all of it together. It counts as paid.
+fn share_out(beneficiaries: &mut [Beneficiary], of: u128) -> Result<(Vec<(Id, u128)>, u128), No> {
+    let mut payouts = Vec::new();
+    let mut total: u128 = 0;
+    for b in beneficiaries {
+        let raw = share_of(of, b.share_bps).ok_or(MALFORMED)?;
+        let pay = b.cap.map_or(raw, |cap| raw.min(cap.low().saturating_sub(b.paid.low())));
+        if pay > 0 {
+            b.paid = Amount::from_u128(b.paid.low().checked_add(pay).ok_or(OVER_LIMIT)?);
+            total = total.checked_add(pay).ok_or(OVER_LIMIT)?;
+            payouts.push((b.who, pay));
+        }
+    }
+    Ok((payouts, total))
+}
+
+fn load_proposal(state: &State, g: &GovernanceState, proposal_id: u64) -> Result<AmendmentProposal, No> {
+    let ties = Ties { since: g.first_proposal, proposals: g.proposals, successor: g.successor.is_some() };
+    if !counts(&ties, proposal_id) {
+        return Err(NO_PROPOSAL);
+    }
+    state.get(&amend_key(proposal_id))?.ok_or(NO_PROPOSAL)
 }
 
 fn load_governance(state: &State) -> Result<GovernanceState, No> {
@@ -560,6 +691,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
     let mut s = state.get::<AgentState>(AGENT_KEY)?.ok_or(MALFORMED)?;
     let mut g = load_governance(state)?;
     let mut said = yes();
+    let cast = Cast::new(q, mine, &s, &g);
 
     match wish {
         Wish::Fund { amount } => {
@@ -572,33 +704,17 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(AGENT_KEY, &s)?;
         }
         Wish::Spend { to, amount } => {
-            if !q.speaks(&s.agent, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.must(&Act::Work, &mut said)?;
             if amount == Amount::ZERO || !amount.is_u128() {
                 return Err(MALFORMED);
             }
             let row = q.mine(&mine.me, &s.asset)?;
-            let next = check_economic_spend(
-                &s.constitution_values(),
-                &s.usage(),
-                s.held.low(),
-                s.encumbered.low(),
-                q.at_ms,
-                amount.low(),
-            )
-            .ok_or(OVER_LIMIT)?;
-            s.apply_usage(next);
-            s.leaves(amount.low())?;
+            s.pays(false, q.at_ms, amount.low())?;
             said.spends(row, amount.low(), To::Account { owner: to });
             state.set(AGENT_KEY, &s)?;
         }
         Wish::RefillCompute { amount, provider } => {
-            if !q.speaks(&s.agent, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.must(&Act::Work, &mut said)?;
             if !s.compute_providers.contains(&provider) {
                 return Err(UNKNOWN_PROVIDER);
             }
@@ -606,25 +722,12 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 return Err(MALFORMED);
             }
             let row = q.mine(&mine.me, &s.asset)?;
-            let next = check_compute_spend(
-                &s.constitution_values(),
-                &s.usage(),
-                s.held.low(),
-                s.encumbered.low(),
-                q.at_ms,
-                amount.low(),
-            )
-            .ok_or(OVER_LIMIT)?;
-            s.apply_usage(next);
-            s.leaves(amount.low())?;
+            s.pays(true, q.at_ms, amount.low())?;
             said.spends(row, amount.low(), To::Account { owner: provider });
             state.set(AGENT_KEY, &s)?;
         }
         Wish::PostSubtask { budget, worker, number, verifier, deadline_ms } => {
-            if !q.speaks(&s.agent, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.must(&Act::Work, &mut said)?;
             if budget == Amount::ZERO || !budget.is_u128() || deadline_ms <= q.at_ms {
                 return Err(MALFORMED);
             }
@@ -642,17 +745,8 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             if state.has(&key) {
                 return Err(TASK_EXISTS);
             }
-            let next = check_economic_spend(
-                &s.constitution_values(),
-                &s.usage(),
-                s.held.low(),
-                s.encumbered.low(),
-                q.at_ms,
-                budget.low(),
-            )
-            .ok_or(OVER_LIMIT)?;
+            s.counts(false, q.at_ms, budget.low())?;
             let next_encumbered = s.encumbered.low().checked_add(budget.low()).ok_or(OVER_LIMIT)?;
-            s.apply_usage(next);
             s.encumbered = Amount::from_u128(next_encumbered);
             state.set(&key, &Subtask { budget, worker, verifier, deadline_ms })?;
             state.set(AGENT_KEY, &s)?;
@@ -675,15 +769,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         Wish::ReclaimSubtask { number } => {
             let key = task_key(number);
             let task = state.get::<Subtask>(&key)?.ok_or(NO_TASK)?;
-            let allowed = any_speaks(
-                q,
-                mine,
-                &mut said,
-                &[Some(s.agent), (!g.sovereign).then_some(s.owner), g.caretaker],
-            );
-            if !allowed {
-                return Err(NOT_ALLOWED);
-            }
+            cast.must(&Act::Reclaim, &mut said)?;
             if q.at_ms < task.deadline_ms {
                 return Err(NOT_EXPIRED);
             }
@@ -693,57 +779,20 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(AGENT_KEY, &s)?;
         }
         Wish::SetFrozen { frozen } => {
-            if g.sovereign {
-                return Err(SOVEREIGN_LOCKED);
-            }
-            if !q.speaks(&s.owner, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
+            cast.must(&Act::Freeze, &mut said)?;
             s.frozen = frozen;
             said.agrees = Agrees::Deal {};
             state.set(AGENT_KEY, &s)?;
         }
-        Wish::Amend { constitution } => {
-            if g.sovereign {
-                return Err(SOVEREIGN_LOCKED);
-            }
-            if !q.speaks(&s.owner, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            if !constitution.fits() {
-                return Err(MALFORMED);
-            }
-            let spent = amended(s.constitution.epoch_ms, constitution.epoch_ms, &s.usage(), q.at_ms);
-            s.apply_usage(spent);
-            s.constitution = constitution;
+        Wish::Amend { change } => {
+            cast.must(&Act::Amend, &mut said)?;
+            apply_change(&mut s, &mut g, change, q.at_ms)?;
             said.agrees = Agrees::Deal {};
             state.set(AGENT_KEY, &s)?;
-        }
-        Wish::AmendLists { verifiers, compute_providers } => {
-            if g.sovereign {
-                return Err(SOVEREIGN_LOCKED);
-            }
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
-            if !q.speaks(&s.owner, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            if named_twice(&compute_providers) || named_twice(&verifiers) {
-                return Err(MALFORMED);
-            }
-            s.compute_providers = compute_providers;
-            s.verifiers = verifiers;
-            said.agrees = Agrees::Deal {};
-            state.set(AGENT_KEY, &s)?;
+            state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::KillSwitch { to } => {
-            if g.sovereign {
-                return Err(SOVEREIGN_LOCKED);
-            }
-            if !q.speaks(&s.owner, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
+            cast.must(&Act::Kill, &mut said)?;
             let payout = kill_switch_payout(s.held.low(), s.encumbered.low());
             s.leaves(payout)?;
             s.frozen = true;
@@ -754,15 +803,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(AGENT_KEY, &s)?;
         }
         Wish::Graduate { governance } => {
-            if g.sovereign {
-                return Err(SOVEREIGN_LOCKED);
-            }
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
-            if !q.speaks(&s.owner, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
+            cast.must(&Act::Graduate, &mut said)?;
             if !governance.sovereign {
                 return Err(MALFORMED);
             }
@@ -770,6 +811,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             next_gov.proposals = g.proposals;
             next_gov.lifecycle = g.lifecycle;
             next_gov.successor = g.successor;
+            next_gov.turns(&Turn::Graduated);
             // Clear owner freeze upon irrevocable graduation so no orphaned owner freeze can brick a sovereign agent.
             s.frozen = false;
             said.agrees = Agrees::Deal {};
@@ -777,61 +819,29 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(GOVERNANCE_KEY, &next_gov)?;
         }
         Wish::GuardianPause { duration_ms } => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
-            let guardian = g.guardian.ok_or(NOT_ALLOWED)?;
-            if !q.speaks(&guardian, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
+            cast.must(&Act::Pause, &mut said)?;
             let until = pause_until(q.at_ms, duration_ms, g.max_pause_ms).ok_or(OVER_LIMIT)?;
             g.paused_until_ms = until;
             said.agrees = Agrees::Deal {};
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::GuardianUnpause {} => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
-            let guardian_ok = g.guardian.is_some_and(|gu| q.can_speak(&gu, mine));
-            if guardian_ok {
-                let gu = g.guardian.ok_or(NOT_ALLOWED)?;
-                if !q.speaks(&gu, mine, &mut said) {
+            cast.open(&Act::Unpause)?;
+            if !cast.said(&Act::Unpause, None, &mut said) {
+                // Or the agent and its reviewer, both
+                let reviewer = g.reviewer.ok_or(NOT_ALLOWED)?;
+                if !q.can_speak(&s.agent, mine) || !q.can_speak(&reviewer, mine) {
                     return Err(NOT_ALLOWED);
                 }
-            } else if let Some(rev) = g.reviewer {
-                if !q.speaks(&s.agent, mine, &mut said) || !q.speaks(&rev, mine, &mut said) {
-                    return Err(NOT_ALLOWED);
-                }
-            } else {
-                return Err(NOT_ALLOWED);
+                q.speaks(&s.agent, mine, &mut said);
+                q.speaks(&reviewer, mine, &mut said);
             }
             g.paused_until_ms = 0;
             said.agrees = Agrees::Deal {};
             state.set(GOVERNANCE_KEY, &g)?;
         }
-        Wish::SetBeneficiaries { beneficiaries } => {
-            if g.sovereign {
-                if !q.speaks(&s.agent, mine, &mut said) {
-                    return Err(NOT_ALLOWED);
-                }
-                check_active_unpaused(&s, &g, q.at_ms)?;
-            } else {
-                if g.lifecycle == LIFECYCLE_RETIRED {
-                    return Err(RETIRED);
-                }
-                if !q.speaks(&s.owner, mine, &mut said) {
-                    return Err(NOT_ALLOWED);
-                }
-            }
-            g.beneficiaries = build_beneficiaries(beneficiaries, &g.beneficiaries)?;
-            state.set(GOVERNANCE_KEY, &g)?;
-        }
         Wish::DistributeSurplus { amount } => {
-            if !q.speaks(&s.agent, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.must(&Act::Work, &mut said)?;
             if amount == Amount::ZERO || !amount.is_u128() || g.beneficiaries.is_empty() {
                 return Err(MALFORMED);
             }
@@ -844,31 +854,19 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 return Err(OVER_LIMIT);
             }
             let row = q.mine(&mine.me, &s.asset)?;
-            let mut total_paid: u128 = 0;
-            for b in &mut g.beneficiaries {
-                let raw = share_of(amount.low(), b.share_bps).ok_or(MALFORMED)?;
-                let pay = match b.cap {
-                    None => raw,
-                    Some(cap) => raw.min(cap.low().saturating_sub(b.paid.low())),
-                };
-                if pay > 0 {
-                    b.paid = Amount::from_u128(b.paid.low().checked_add(pay).ok_or(OVER_LIMIT)?);
-                    total_paid = total_paid.checked_add(pay).ok_or(OVER_LIMIT)?;
-                    said.pays_out(row, pay, To::Account { owner: b.who });
-                }
-            }
+            let (payouts, total_paid) = share_out(&mut g.beneficiaries, amount.low())?;
             if total_paid == 0 {
                 return Err(OVER_LIMIT);
+            }
+            for (to, pay) in payouts {
+                said.pays_out(row, pay, To::Account { owner: to });
             }
             s.leaves(total_paid)?;
             state.set(AGENT_KEY, &s)?;
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::AuthorizeOrder { payee, compute, order_ref, max_amount, expires_at_ms } => {
-            if !q.speaks(&s.agent, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.must(&Act::Work, &mut said)?;
             if max_amount == Amount::ZERO || !max_amount.is_u128() || expires_at_ms < q.at_ms {
                 return Err(MALFORMED);
             }
@@ -882,7 +880,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(&key, &OrderRecord { paid: false, payee, compute, max_amount, expires_at_ms })?;
         }
         Wish::ExecuteOrder { amount, order_ref } => {
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.open(&Act::Order)?;
             if amount == Amount::ZERO || !amount.is_u128() {
                 return Err(MALFORMED);
             }
@@ -897,32 +895,15 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             if amount.low() > order.max_amount.low() {
                 return Err(OVER_LIMIT);
             }
-            let row = q.mine(&mine.me, &s.asset)?;
-            let next = if order.compute {
-                if !s.compute_providers.contains(&order.payee) {
-                    return Err(UNKNOWN_PROVIDER);
-                }
-                check_compute_spend(
-                    &s.constitution_values(),
-                    &s.usage(),
-                    s.held.low(),
-                    s.encumbered.low(),
-                    q.at_ms,
-                    amount.low(),
-                )
-            } else {
-                check_economic_spend(
-                    &s.constitution_values(),
-                    &s.usage(),
-                    s.held.low(),
-                    s.encumbered.low(),
-                    q.at_ms,
-                    amount.low(),
-                )
+            // Anybody may bring an order, and it is paid once only. So for less than it says only on the word of the agent or of whom it pays
+            if amount != order.max_amount && !cast.said(&Act::PayLess, Some(order.payee), &mut said) {
+                return Err(NOT_ALLOWED);
             }
-            .ok_or(OVER_LIMIT)?;
-            s.apply_usage(next);
-            s.leaves(amount.low())?;
+            let row = q.mine(&mine.me, &s.asset)?;
+            if order.compute && !s.compute_providers.contains(&order.payee) {
+                return Err(UNKNOWN_PROVIDER);
+            }
+            s.pays(order.compute, q.at_ms, amount.low())?;
             order.paid = true;
             // Payee is locked by the agent's authorization: no operator can divert payment to itself.
             said.pays_out(row, amount.low(), To::Account { owner: order.payee });
@@ -930,7 +911,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(AGENT_KEY, &s)?;
         }
         Wish::PayOrder { payee, amount, compute, order_ref, max_amount, expires_at_ms } => {
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.open(&Act::Order)?;
             if amount == Amount::ZERO || !amount.is_u128() || !max_amount.is_u128() {
                 return Err(MALFORMED);
             }
@@ -947,70 +928,32 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             if !order_auth_given(q, mine, &mut said, &s.agent, &order_ref, &payee, max_amount, compute, expires_at_ms) {
                 return Err(NOT_ALLOWED);
             }
-            let row = q.mine(&mine.me, &s.asset)?;
-            let next = if compute {
-                if !s.compute_providers.contains(&payee) {
-                    return Err(UNKNOWN_PROVIDER);
-                }
-                check_compute_spend(
-                    &s.constitution_values(),
-                    &s.usage(),
-                    s.held.low(),
-                    s.encumbered.low(),
-                    q.at_ms,
-                    amount.low(),
-                )
-            } else {
-                check_economic_spend(
-                    &s.constitution_values(),
-                    &s.usage(),
-                    s.held.low(),
-                    s.encumbered.low(),
-                    q.at_ms,
-                    amount.low(),
-                )
+            if amount != max_amount && !cast.said(&Act::PayLess, Some(payee), &mut said) {
+                return Err(NOT_ALLOWED);
             }
-            .ok_or(OVER_LIMIT)?;
-            s.apply_usage(next);
-            s.leaves(amount.low())?;
+            let row = q.mine(&mine.me, &s.asset)?;
+            if compute && !s.compute_providers.contains(&payee) {
+                return Err(UNKNOWN_PROVIDER);
+            }
+            s.pays(compute, q.at_ms, amount.low())?;
             said.pays_out(row, amount.low(), To::Account { owner: payee });
             state.set(&key, &OrderRecord { paid: true, payee, compute, max_amount, expires_at_ms })?;
             state.set(AGENT_KEY, &s)?;
         }
         Wish::ProposeAmendment { change, proposal_id } => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
+            cast.open(&Act::Propose)?;
             if proposal_id != g.proposals {
                 return Err(OUT_OF_TURN);
             }
-            validate_change(&g, &change)?;
-            let agent_can = g.lifecycle == LIFECYCLE_ACTIVE && q.can_speak(&s.agent, mine);
-            let reviewer_can = g.reviewer.is_some_and(|rev| q.can_speak(&rev, mine));
-            let guardian_can = g.guardian.is_some_and(|gu| q.can_speak(&gu, mine));
-            let owner_can = !g.sovereign && q.can_speak(&s.owner, mine);
-            if !agent_can && !reviewer_can && !guardian_can && !owner_can {
+            // What could never be carried out isn't proposed
+            apply_change(&mut s.clone(), &mut g.clone(), change.clone(), q.at_ms)?;
+            let holder_approved = cast.said(&Act::Approve, None, &mut said);
+            let reviewer_approved = cast.said(&Act::Review, None, &mut said);
+            // Others may propose, and it isn't approved by that
+            if !holder_approved && !reviewer_approved && !cast.said(&Act::Propose, None, &mut said) {
                 return Err(NOT_ALLOWED);
             }
-            let agent_approved = agent_can && q.speaks(&s.agent, mine, &mut said);
-            let reviewer_approved = if reviewer_can {
-                let rev = g.reviewer.ok_or(NOT_ALLOWED)?;
-                q.speaks(&rev, mine, &mut said)
-            } else {
-                false
-            };
-            if !agent_approved && !reviewer_approved {
-                if guardian_can {
-                    let gu = g.guardian.ok_or(NOT_ALLOWED)?;
-                    if !q.speaks(&gu, mine, &mut said) {
-                        return Err(NOT_ALLOWED);
-                    }
-                } else if owner_can && !q.speaks(&s.owner, mine, &mut said) {
-                    return Err(NOT_ALLOWED);
-                }
-            }
-            let all_approved = agent_approved && (g.reviewer.is_none() || reviewer_approved);
-            let ready_at_ms = if all_approved {
+            let ready_at_ms = if agreed(holder_approved, g.reviewer.is_some(), reviewer_approved) {
                 Some(amendment_ready_at(q.at_ms, g.amendment_delay_ms).ok_or(OVER_LIMIT)?)
             } else {
                 None
@@ -1022,34 +965,24 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                     change,
                     ready_at_ms,
                     proposed_at_ms: q.at_ms,
-                    agent_approved,
+                    holder_approved,
                     reviewer_approved,
                 },
             )?;
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::ApproveAmendment { proposal_id } => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
+            cast.open(&Act::Approve)?;
             let key = amend_key(proposal_id);
-            let mut prop = state.get::<AmendmentProposal>(&key)?.ok_or(NO_PROPOSAL)?;
-            let mut recorded = false;
-            // Explicit agent approval requires the agent to be Active (never satisfied while hibernating or by caretaker).
-            if g.lifecycle == LIFECYCLE_ACTIVE && q.can_speak(&s.agent, mine) && q.speaks(&s.agent, mine, &mut said) {
-                prop.agent_approved = true;
-                recorded = true;
-            }
-            if let Some(rev) = g.reviewer {
-                if q.can_speak(&rev, mine) && q.speaks(&rev, mine, &mut said) {
-                    prop.reviewer_approved = true;
-                    recorded = true;
-                }
-            }
-            if !recorded {
+            let mut prop = load_proposal(state, &g, proposal_id)?;
+            let by_holder = cast.said(&Act::Approve, None, &mut said);
+            let by_reviewer = cast.said(&Act::Review, None, &mut said);
+            if !by_holder && !by_reviewer {
                 return Err(NOT_ALLOWED);
             }
-            if prop.ready_at_ms.is_none() && prop.agent_approved && (g.reviewer.is_none() || prop.reviewer_approved) {
+            prop.holder_approved |= by_holder;
+            prop.reviewer_approved |= by_reviewer;
+            if prop.ready_at_ms.is_none() && agreed(prop.holder_approved, g.reviewer.is_some(), prop.reviewer_approved) {
                 prop.ready_at_ms = Some(amendment_ready_at(q.at_ms, g.amendment_delay_ms).ok_or(OVER_LIMIT)?);
             }
             state.set(&key, &prop)?;
@@ -1059,97 +992,46 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             if !state.has(&key) {
                 return Err(NO_PROPOSAL);
             }
-            let allowed = any_speaks(
-                q,
-                mine,
-                &mut said,
-                &[Some(s.agent), g.guardian, g.reviewer, (!g.sovereign).then_some(s.owner)],
-            );
-            if !allowed {
-                return Err(NOT_ALLOWED);
-            }
+            cast.must(&Act::Cancel, &mut said)?;
             state.drop(&key);
         }
         Wish::EnactAmendment { proposal_id } => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
+            cast.open(&Act::Enact)?;
             let key = amend_key(proposal_id);
-            let prop = state.get::<AmendmentProposal>(&key)?.ok_or(NO_PROPOSAL)?;
-            if !prop.agent_approved || (g.reviewer.is_some() && !prop.reviewer_approved) {
+            let prop = load_proposal(state, &g, proposal_id)?;
+            if !agreed(prop.holder_approved, g.reviewer.is_some(), prop.reviewer_approved) {
                 return Err(APPROVAL_REQUIRED);
             }
             let ready_at = prop.ready_at_ms.ok_or(APPROVAL_REQUIRED)?;
             if !amendment_ready(ready_at, q.at_ms) {
                 return Err(NOT_READY);
             }
-            validate_change(&g, &prop.change)?;
-            if let Some(constitution) = prop.change.constitution {
-                let spent = amended(s.constitution.epoch_ms, constitution.epoch_ms, &s.usage(), q.at_ms);
-                s.apply_usage(spent);
-                s.constitution = constitution;
-            }
-            if let Some(providers) = prop.change.compute_providers {
-                s.compute_providers = providers;
-            }
-            if let Some(verifiers) = prop.change.verifiers {
-                s.verifiers = verifiers;
-            }
-            if let Some(new_agent) = prop.change.agent {
-                s.agent = new_agent;
-            }
-            g.guardian = apply_role(g.guardian, &prop.change.guardian);
-            g.reviewer = apply_role(g.reviewer, &prop.change.reviewer);
-            g.caretaker = apply_role(g.caretaker, &prop.change.caretaker);
-            g.waker = apply_role(g.waker, &prop.change.waker);
-            g.wind_down_to = apply_role(g.wind_down_to, &prop.change.wind_down_to);
-            if let Some(max_pause) = prop.change.max_pause_ms {
-                g.max_pause_ms = max_pause;
-            }
-            if let Some(delay) = prop.change.amendment_delay_ms {
-                g.amendment_delay_ms = delay;
-            }
-            if let Some(anchor) = prop.change.identity_anchor {
-                g.identity_anchor = Some(anchor);
-            }
-            if g.guardian.is_some() && g.max_pause_ms == 0 {
-                return Err(MALFORMED);
-            }
+            apply_change(&mut s, &mut g, prop.change, q.at_ms)?;
             state.drop(&key);
             state.set(AGENT_KEY, &s)?;
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::SetSuccessor { successor } => {
-            if !q.speaks(&s.agent, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            check_active_unpaused(&s, &g, q.at_ms)?;
+            cast.must(&Act::Work, &mut said)?;
             g.successor = successor;
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::ActivateSuccessor { code_hash } => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
-            let succ = g.successor.as_ref().ok_or(NOT_ALLOWED)?;
-            if !q.speaks(&succ.key, mine, &mut said) {
-                return Err(NOT_ALLOWED);
-            }
-            if q.at_ms < succ.ready_at_ms {
+            cast.must(&Act::Succeed, &mut said)?;
+            let next = g.successor.clone().ok_or(NOT_ALLOWED)?;
+            if q.at_ms < next.ready_at_ms {
                 return Err(NOT_READY);
             }
-            if succ.code_hash != code_hash {
+            if next.code_hash != code_hash {
                 return Err(NOT_ALLOWED);
             }
-            s.agent = succ.key;
-            g.successor = None;
+            s.agent = next.key;
+            g.turns(&Turn::Key);
             state.set(AGENT_KEY, &s)?;
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::SyncIdentity {} => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
+            cast.open(&Act::Sync)?;
             let anchor = g.identity_anchor.as_mut().ok_or(STALE_IDENTITY)?;
             let mut found: Option<AgentIdentityRecord> = None;
             for part in &q.shown {
@@ -1178,67 +1060,46 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             }
             s.agent = rec.agent;
             anchor.generation = rec.generation;
+            g.turns(&Turn::Key);
             state.set(AGENT_KEY, &s)?;
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::SetLifecycle { state: next_state } => {
-            if g.lifecycle == LIFECYCLE_RETIRED {
-                return Err(RETIRED);
-            }
             match next_state {
-                LIFECYCLE_ASLEEP | LIFECYCLE_HIBERNATING => {
-                    if !q.speaks(&s.agent, mine, &mut said) {
-                        return Err(NOT_ALLOWED);
-                    }
-                    g.lifecycle = next_state;
-                }
+                LIFECYCLE_ASLEEP | LIFECYCLE_HIBERNATING => cast.must(&Act::Rest, &mut said)?,
                 LIFECYCLE_ACTIVE => {
                     if g.lifecycle == LIFECYCLE_ACTIVE {
                         return Err(MALFORMED);
                     }
-                    let allowed = any_speaks(q, mine, &mut said, &[Some(s.agent), g.waker]);
-                    if !allowed {
-                        return Err(NOT_ALLOWED);
-                    }
-                    g.lifecycle = LIFECYCLE_ACTIVE;
+                    cast.must(&Act::Wake, &mut said)?;
                 }
                 LIFECYCLE_RETIRED => {
-                    let allowed = any_speaks(q, mine, &mut said, &[Some(s.agent), (!g.sovereign).then_some(s.owner)]);
-                    if !allowed {
-                        return Err(NOT_ALLOWED);
+                    // Its owner ends it, or it does so itself
+                    if cast.open(&Act::Dismiss).is_err() || !cast.said(&Act::Dismiss, None, &mut said) {
+                        cast.must(&Act::Retire, &mut said)?;
                     }
-                    g.lifecycle = LIFECYCLE_RETIRED;
                     s.frozen = true;
                     state.set(AGENT_KEY, &s)?;
                 }
                 _ => return Err(MALFORMED),
             }
+            g.lifecycle = next_state;
             state.set(GOVERNANCE_KEY, &g)?;
         }
         Wish::WindDown {} => {
-            if g.lifecycle != LIFECYCLE_RETIRED {
-                return Err(NOT_ALLOWED);
-            }
+            cast.open(&Act::WindDown)?;
             let payout = kill_switch_payout(s.held.low(), s.encumbered.low());
             if payout > 0 {
                 let row = q.mine(&mine.me, &s.asset)?;
-                let mut payouts: Vec<(Id, u128)> = Vec::new();
-                let mut distributed: u128 = 0;
-                for b in &mut g.beneficiaries {
-                    let raw = share_of(payout, b.share_bps).ok_or(MALFORMED)?;
-                    let pay = match b.cap {
-                        None => raw,
-                        Some(cap) => raw.min(cap.low().saturating_sub(b.paid.low())),
-                    };
-                    if pay > 0 {
-                        b.paid = Amount::from_u128(b.paid.low().checked_add(pay).ok_or(OVER_LIMIT)?);
-                        distributed = distributed.checked_add(pay).ok_or(OVER_LIMIT)?;
-                        payouts.push((b.who, pay));
-                    }
-                }
+                let (mut payouts, distributed) = share_out(&mut g.beneficiaries, payout)?;
                 let remainder = payout.checked_sub(distributed).ok_or(MALFORMED)?;
                 if remainder > 0 {
-                    let dest = g.wind_down_to.unwrap_or(s.agent);
+                    let dest = match rest_to(g.sovereign, g.wind_down_to.is_some()) {
+                        Some(Role::Heir) => g.wind_down_to,
+                        Some(Role::Owner) => Some(s.owner),
+                        _ => None,
+                    };
+                    let dest = dest.ok_or(MALFORMED)?;
                     if let Some((_, existing)) = payouts.iter_mut().find(|(who, _)| *who == dest) {
                         *existing = existing.checked_add(remainder).ok_or(OVER_LIMIT)?;
                     } else {

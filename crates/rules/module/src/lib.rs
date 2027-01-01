@@ -119,7 +119,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 config: &config,
                 config_bytes: &config_bytes,
             };
-            match kernel::admit_with_note(&ctx, payload, &shown) {
+            match kernel::admit(&ctx, payload, &shown) {
                 Err(r) => Ok(Map::of("judged")
                     .text("code", &r.code)
                     .text("stage", "syntax")
@@ -138,16 +138,15 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
             }
         }
         "settle" => {
-            let (at_ms, payload) = f.map("fact", |fact| {
+            let at_ms: u64 = f.map("fact", |fact| {
                 let _: Id = fact.get("id")?;
                 let _: Option<Id> = fact.some("author")?;
-                let at_ms: u64 = fact.get("atMs")?;
-                let payload = fact.bytes("payload")?;
-                let _ = fact.bytes("seal")?;
-                let _ = fact.raw("shown");
-                Ok((at_ms, payload))
+                let at_ms = fact.get("atMs")?;
+                let _ = (fact.bytes("payload")?, fact.bytes("seal")?, fact.raw("shown"));
+                Ok(at_ms)
             })?;
-            let note = f.maybe_bytes("note")?;
+            // What `admit` left: the entry's own part, or nothing
+            let note = f.bytes("note")?;
             let below: Vec<(&str, &[u8], Option<&[u8]>)> = f.maps("below", |b| {
                 let topic = b.text("topic")?;
                 let _: Id = b.get("program")?;
@@ -160,12 +159,7 @@ fn answer(message: &[u8]) -> Result<Vec<u8>, No> {
                 return Ok(Map::of("judged").text("code", "intent:malformed_inputs").text("stage", "deal").bytes("answer", &[]).encode());
             };
             let topics = FrozenTopics::default();
-            let settled = match note {
-                Some([]) => kernel::settle_note(&topics, None, up, at_ms),
-                Some(bytes) => kernel::settle_note(&topics, Some(bytes), up, at_ms),
-                None => kernel::settle(&topics, payload, up, at_ms).map(|u| (u, kernel::open_entry(payload).is_some_and(|e| e.own.book))),
-            };
-            match settled {
+            match kernel::settle(&topics, Some(note).filter(|own| !own.is_empty()), up, at_ms) {
                 Err(r) => Ok(Map::of("judged").text("code", &r.code).text("stage", "deal").bytes("answer", &[]).encode()),
                 Ok((updates, announces_book)) => {
                     topics.write(&updates);

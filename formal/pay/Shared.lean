@@ -108,11 +108,11 @@ def State.plan (s : State) (word : Option ByteArray) (fuel : Option Nat) (once :
     { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.account, once⟩, signers := signers,
       sources := [.account (s.account, s.asset)],
       asks := [{ at_ := s.account, program := s.program, input := some input, fuel := fuel.getD (s.fuel input),
-                 pays := [⟨s.asset, payee⟩] }] }
+                 pays := [⟨s.asset, payee⟩], maxGives := _root_.Person.capOf s.asset much }] }
 /-- What somebody says to the account about a plan that lies there. -/
 def State.tells (s : State) (once : Digest32) (input : ByteArray) : Deal :=
   { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.meKey, once⟩, signers := [s.meKey],
-    asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.fuel input }] }
+    asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.fuel input, maxGives := some [] }] }
 /-- They agree to this plan, and it waits. -/
 def State.says (s : State) (once : Digest32) (word : ByteArray) (fuel : Option Nat) (planOnce : ByteArray) (to : ByteArray) (much : Nat) : Option Deal :=
   (untilMinute planOnce).bind fun minute => (s.plan (some word) fuel planOnce to much []).bind fun p => (encode (encodeDealPlan p)).bind fun plan => (encode ({} : Own).encode).bind fun own => (encode (fields [("own", .bytes own), ("plan", .bytes plan)])).bind fun open_ =>
@@ -124,7 +124,7 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       (if w.lacks = 0 then s.plan (some w.word) (some w.fuel) w.once w.to w.much [s.meKey] else s.says once w.word (some w.fuel) w.once w.to w.much) else none
   | .takeBack id => (s.byId id).bind fun w => (encode (fields [("kind", .text "unsay"), ("word", .bytes w.word)])).map (s.tells once)
   | .putIn much => if much < 2^256 then
-      (_root_.Person.told s.own s.meKey { gives := [⟨0, much, .account s.account, false⟩] } [⟨s.asset, s.account⟩]).map fun (mine, own) =>
+      (_root_.Person.told s.own s.meKey { gives := [⟨0, much, .account s.account, false⟩] } [⟨s.asset, s.account⟩] (_root_.Person.capOf s.asset much)).map fun (mine, own) =>
         { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨mine, once⟩, signers := [s.meKey],
           sources := [.account (mine, s.asset)], asks := [own] }
     else none

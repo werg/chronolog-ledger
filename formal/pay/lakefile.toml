@@ -1,6 +1,6 @@
 name = "pay"
 version = "0.1.0"
-defaultTargets = ["Finality", "Pay", "Account", "Pool", "AgentControl", "Shared", "OnLedger", "PayChecks"]
+defaultTargets = ["UiKit", "Finality", "Pay", "Account", "Pool", "AgentControl", "Shared", "CrossLedger", "OnLedger", "PayChecks"]
 
 [[require]]
 name = "ui"
@@ -9,6 +9,9 @@ path = "../../packages/page/node_modules/@chronolog/ui/lean"
 [[require]]
 name = "chronolog-ledger"
 path = "../lean"
+
+[[lean_lib]]
+name = "UiKit"
 
 [[lean_lib]]
 name = "Finality"
@@ -48,6 +51,9 @@ name = "Shared"
 
 [[lean_lib]]
 name = "Wallet"
+
+[[lean_lib]]
+name = "CrossLedger"
 
 # What a payment, account action, or pool command does once it is sent is said over the model of the ledger
 [[lean_lib]]

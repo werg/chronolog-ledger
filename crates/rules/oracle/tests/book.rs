@@ -33,17 +33,9 @@ fn rules_write_in_their_own_tables_alone() {
         rules: None,
     };
     let own_bytes = encode(&own);
-    let own_hash = sha256(&own_bytes);
-    let d2 = deal(ALICE, 2);
-    let input = BookInput { own: Some(own_hash), deal: d2, needs: vec![], brings: vec![], changes: vec![], statements: vec![], freeze_assets: vec![gold()] };
-    let payload = encode(&Payload {
-        own: Some(own_bytes.into()),
-        book: Below { fuel: 5_000, input: encode(&input).into(), other: None },
-        signatures: vec![],
-    });
     let book_up = encode(&book::types::BookToRules { left: vec![], freezes: bytes(&[book::types::FREEZE_OK]) });
-    let updates = kernel::settle(&EmptyFrozen, &payload, &book_up, 1_000).ok().unwrap();
-    assert_eq!(updates.len(), 1);
+    let (updates, announces) = kernel::settle(&EmptyFrozen, Some(&own_bytes), &book_up, 1_000).ok().unwrap();
+    assert_eq!((updates.len(), announces), (1, false));
     let (fid, frozen) = &updates[0];
     assert_eq!(*fid, book::ids::frozen_id(&who(BOB), &gold()));
     assert_eq!(*frozen, Some(Frozen { at_ms: 1_000, owner: who(BOB), reason: [1; 32], resource_id: gold() }));

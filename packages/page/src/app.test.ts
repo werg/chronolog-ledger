@@ -9,7 +9,7 @@ import { connectLogApplication, createLog, LogApplicationSession, LogService, ty
 import { approvalPurpose } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { Deal, EMPTY_OWN, equalBytes, fromHex, mldsa65PublicKeyFromSeedSync, principalId, sha256, signMLDSA65Sync, Told, toHex, topic } from '@chronolog-ledger/core'
-import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, decide, drawnFrom, drawUp, fundAgent, goesIn, group, idOf, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, personOf, PoolBook, PoolTicket, right, rightKey, rules as accountRules, say, setAgentFrozen, terms, ticketKey, toSign, trade, unsay, USUAL_LIMIT, type IntentPlan, type LedgerId, type Signable } from '@chronolog-ledger/kit'
+import { acting, AGENT_KEY, AgentState, amendAgent, asset, BOOK_KEY, collect, decide, drawnFrom, drawUp, fundAgent, goesIn, graduateAgent, group, idOf, killAgent, leavePool, newAccount, newAgent, newOnce, newPool, openPlan, openPlans, openPool, pay, personOf, PoolBook, PoolTicket, right, rightKey, rules as accountRules, say, setAgentFrozen, terms, ticketKey, toSign, trade, unsay, USUAL_LIMIT, type IntentPlan, type LedgerId, type Signable } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerPrograms, type Foretold } from '@chronolog-ledger/runtime'
 import { enter, genesisOf, signed } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
@@ -21,14 +21,14 @@ import { serveApp } from '@chronolog/ui/serve'
 import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog/ui/testing'
 import type { GuardStepResult } from '@chronolog/ui/workers'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { changeMessage, ofAccount, ofAgent, ofLedger, ofPool, ofShared, type About } from './app.js'
+import { changeMessage, ofAccount, ofAgent, ofCrossLedger, ofLedger, ofPool, ofShared, type About } from './app.js'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 import type { Approved } from './worker.js'
 
-let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule, agentLean: AppModule, sharedLean: AppModule, walletLean: AppModule
+let text: string, lean: AppModule, slow: AppModule, accountLean: AppModule, poolLean: AppModule, agentLean: AppModule, sharedLean: AppModule, walletLean: AppModule, crossLean: AppModule
 beforeAll(async () => {
-  const [pays, account, pool, agent, shared, wallet] = await Promise.all(['Pay', 'Account', 'Pool', 'AgentControl', 'Shared', 'Wallet'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
+  const [pays, account, pool, agent, shared, wallet, cross] = await Promise.all(['Pay', 'Account', 'Pool', 'AgentControl', 'Shared', 'Wallet', 'CrossLedger'].map(name => readFile(new URL(`../../../formal/pay/out/${name}.program`, import.meta.url), 'utf8')))
   text = pays!
   const dir = await mkdtemp(join(tmpdir(), 'pay-'))
   const load = async (quick: boolean, module = 'Pay', of = text): Promise<AppModule> => {
@@ -37,7 +37,7 @@ beforeAll(async () => {
     await writeFile(join(dir, `${module}-${quick}.mjs`), made.device)
     return await import(/* @vite-ignore */ join(dir, `${module}-${quick}.mjs`)) as AppModule
   }
-  try { [lean, slow, accountLean, poolLean, agentLean, sharedLean, walletLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool), await load(true, 'AgentControl', agent), await load(true, 'Shared', shared), await load(true, 'Wallet', wallet)] } finally { await rm(dir, { recursive: true }) }
+  try { [lean, slow, accountLean, poolLean, agentLean, sharedLean, walletLean, crossLean] = [await load(true), await load(false), await load(true, 'Account', account), await load(true, 'Pool', pool), await load(true, 'AgentControl', agent), await load(true, 'Shared', shared), await load(true, 'Wallet', wallet), await load(true, 'CrossLedger', cross)] } finally { await rm(dir, { recursive: true }) }
 }, 60_000)
 
 /** The accounts that people's money lies in, and the account of one of them as the kit has it. */
@@ -467,7 +467,7 @@ describe('on a ledger', () => {
     await press('Put money in', 'Put money in', async () => fundAgent(at, unit, await from(ledger, who[0]), 1000n))
     await it.type('Each payment at most, now 1.50 points', '2')
     await it.type('In each period at most, now 3.00 points', '2.5')
-    await press('Set limits', 'Other limits', amendAgent(at, who[0], { ...limits, maxPerTx: 200n, maxEpochDrawdown: 250n }))
+    await press('Set limits', 'Other limits', amendAgent(at, who[0], { constitution: { ...limits, maxPerTx: 200n, maxEpochDrawdown: 250n } }))
     expect([await purse(), (await state()).constitution]).toEqual([1000n, { ...limits, maxPerTx: 200n, maxEpochDrawdown: 250n }])
     await press('Pause agent', null, setAgentFrozen(at, who[0], true))
     expect([(await state()).frozen, texts().includes('Stopped')]).toEqual([true, true])
@@ -484,6 +484,9 @@ describe('on a ledger', () => {
     expect([texts().includes('Ledger equivocation dispute'), offered(it.places)]).toEqual([true, ['Pause agent', 'Stop agent']])
     await press('Stop agent', 'Stop agent', killAgent(at, unit, who[0], mine(who[0])))
     expect([await purse(), (await state()).frozen, (await ledger.balances(mine(who[0]))).get(toHex(unit))]).toEqual([0n, true, 5000n])
+    // Once let go, it is offered to nobody as theirs to stop: the program would refuse
+    await does(graduateAgent(at, who[0], { windDownTo: who[0] }))
+    expect((await world.known())!.state).toMatchObject({ owner: false })
   }, 60_000)
 
   it('has several people agree to a payment one after the other, each to just what stands on their sheet', async () => {
@@ -628,6 +631,84 @@ describe('on a ledger', () => {
     expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, collect(slow, book, ticket, waits, who[0]), once, work))
     expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBe('The ledger says no:7')
   }, 60_000)
+
+  it('coordinates a two-ledger deal as one screen act with unconditional timelock reclaim (even under dispute)', async () => {
+    const termsMod = loadContract('terms')
+    const ada = createLogIdentity(), bea = createLogIdentity(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
+    const order = committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })
+    const genesis = await createLog(host, { creator: ada, finality: order, initialAuthority: admitAs(bea.id, 'writer'), settings: { ...ledgerSettings(order, { domain: 'ledger-a' }), ...ledgerSettings(order, { domain: 'ledger-b' }) } })
+    const [appA, appB] = await Promise.all([ada, bea].map(async identity => {
+      const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
+      closing.push(() => app.close()); await app.sync()
+      return app
+    })) as [LogApplicationSession, LogApplicationSession]
+    const who = [ada.publicKey, bea.publicKey].map(principalId) as [Uint8Array, Uint8Array]
+    const refA = { logId: fromHex(genesis.logId), domainId: 'ledger-a' }, refB = { logId: fromHex(genesis.logId), domainId: 'ledger-b' }
+    const points = asset(refA, who[0], { name: 'points', decimals: 2, supply: 'fixed' }), gold = asset(refB, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
+    const ledgerA = LedgerSession.on(appA, { domain: 'ledger-a', accountProgram: ACCOUNTS.id })
+    const ledgerB = LedgerSession.on(appA, { domain: 'ledger-b', accountProgram: ACCOUNTS.id })
+    const programs = { ...await loadLedgerPrograms(), contracts: [ACCOUNTS.bytes, termsMod.bytes] }
+    await ledgerA.bind(programs, genesisOf({ assets: [points], accounts: [{ owner: mine(who[0]), resourceId: points.resourceId, amount: 5000n }] }))
+    await ledgerB.bind(programs, genesisOf({ assets: [gold], accounts: [{ owner: mine(who[1]), resourceId: gold.resourceId, amount: 3000n }] }))
+    await appA.sync(); await appB.sync()
+
+    const sideA = { label: 'Ledger A', domain: 'ledger-a', accountProgram: ACCOUNTS.id, termsProgram: termsMod.id, currency: { name: 'points', asset: points.resourceId } }
+    const sideB = { label: 'Ledger B', domain: 'ledger-b', accountProgram: ACCOUNTS.id, termsProgram: termsMod.id, currency: { name: 'gold', asset: gold.resourceId } }
+    const worldAda = await ofCrossLedger(async () => ({ counterparty: { key: who[1], name: 'Bea' }, meName: 'Ada', giveSide: sideA, getSide: sideB }))({ app: appA, identity: ada }, async () => {})
+    const worldBea = await ofCrossLedger(async () => ({ counterparty: { key: who[0], name: 'Ada' }, meName: 'Bea', giveSide: sideB, getSide: sideA }))({ app: appB, identity: bea }, async () => {})
+    closing.push(() => worldAda.close(), () => worldBea.close())
+
+    const itAda = await Trial.of(crossLean, (await worldAda.known())!), workA = await workFor(ledgerA, termsMod.id), termsA = await ledgerA.terms()
+    closing.push(() => itAda.close())
+    const confirmSheet = async (it: Trial, button: string, title: string) => {
+      const step = await it.click(button)
+      expect(step).toMatchObject({ kind: 'sheet', sheet: { sentence: { title } } })
+      const { id, sentence } = it.guard.pendingSheet!
+      const confirmed = await it.guard.confirm('tab', id, ++it.press, ['sheet', onSheet(sentence)])
+      if (confirmed?.kind !== 'send') throw new Error(`Expected send, got ${JSON.stringify(confirmed)}`)
+      return confirmed
+    }
+
+    // 1. Ada locks 10.00 points on Ledger A for Bea (3 days), expecting 5.00 gold on Ledger B — exact kit bytes
+    await itAda.type('Amount to lock (points)', '10')
+    await itAda.type('Expected in return (gold)', '5')
+    await itAda.type('Reclaim timeout (days)', '3')
+    const lockStep = await confirmSheet(itAda, 'Lock cross-ledger deal', 'Lock cross-ledger deal')
+    const onceLock = newOnce(2)
+    const expectedAside = terms.aside(termsMod.id, terms.hold({ owner: mine(who[0]), sum: { resourceId: points.resourceId, amount: 1000n }, to: mine(who[1]), until: terms.forDays(3) }), onceLock)
+    expect(toHex(lockStep.sign(onceLock)!)).toBe(bytesOf(termsA, terms.setAside(expectedAside, await from(ledgerA, who[0])), onceLock, workA))
+    expect(await worldAda.send(toHex(onceLock), lockStep.command, lockStep.sign, async () => { throw new Error('local key') })).toBeNull()
+    itAda.frame = await itAda.guard.answered(lockStep.command, null)
+    await appA.sync(); await appB.sync()
+    expect((await ledgerA.balances(mine(who[0]))).get(toHex(points.resourceId))).toBe(4000n)
+
+    // 2. Bea sees Ada's hold on her receive leg (Ledger A) and settles it — exact kit `takeAside` bytes
+    const ledgerABea = LedgerSession.on(appB, { domain: 'ledger-a', accountProgram: ACCOUNTS.id })
+    const itBea = await Trial.of(crossLean, (await worldBea.known())!), workABea = await workFor(ledgerABea, termsMod.id), termsABea = await ledgerABea.terms()
+    closing.push(() => itBea.close())
+    const settleStep = await confirmSheet(itBea, 'Claim counterparty lock', 'Claim counterparty lock')
+    const onceSettle = newOnce(3)
+    const [lot] = await ledgerABea.lots(mine(who[0]), termsMod.id)
+    expect(toHex(settleStep.sign(onceSettle)!)).toBe(bytesOf(termsABea, terms.takeAside(lot!.aside, 1000n, { taker: mine(who[1]), to: mine(who[1]), by: terms.speaking(await from(ledgerABea, who[1])) }), onceSettle, workABea))
+    expect(await worldBea.send(toHex(onceSettle), settleStep.command, settleStep.sign, async () => { throw new Error('local key') })).toBeNull()
+    await appB.sync(); await appA.sync()
+    expect((await ledgerA.balances(mine(who[1]))).get(toHex(points.resourceId))).toBe(1000n)
+
+    // 3. Under an active equivocation dispute on EITHER ledger, `lock` is halted while `Reclaim expired lock` (`always_can_reclaim`) stays open!
+    const freshAda = (await worldAda.known())!, rawState = freshAda.state as Record<string, unknown>
+    const disputedState = {
+      ...rawState,
+      getSide: { ...(rawState['getSide'] as Record<string, unknown>), dispute: 'Committee equivocation on Ledger B' },
+      giveHold: { id: 'deadbeef01020304', account: toHex(expectedAside.at), much: 400, counterparty: toHex(who[1]), until_: '2026-01-01', expired: true, mine: true },
+    }
+    await itAda.told({ ...freshAda, state: disputedState })
+    expect(offered(itAda.places)).not.toContain('Lock cross-ledger deal')
+    expect(offered(itAda.places)).toContain('Reclaim expired lock')
+    const reclaimStep = await confirmSheet(itAda, 'Reclaim expired lock', 'Reclaim expired lock')
+    const onceReclaim = newOnce(4)
+    const reclaimDeal = Deal.decode(reclaimStep.sign(onceReclaim)!)
+    expect(reclaimDeal.domainId).toBe('ledger-a')
+  }, 60_000)
 })
 
 describe('an app that nobody trusts', () => {
@@ -642,5 +723,13 @@ describe('an app that nobody trusts', () => {
     await expect(held(without, log, own)).rejects.toThrow('missing:AgentControl.always_can_stop')
     await expect(held(release, log, other)).rejects.toThrow()
     await expect(held(release)).rejects.toThrow('Nothing is asked')
-  }, 120_000)
+
+    // CrossLedger release must satisfy both its main spec and `always_can_reclaim`
+    const [crossRel, crossLog, crossReclaim] = await Promise.all([made('CrossLedger.release'), made('CrossLedger.spec.json'), made('CrossLedger.always_can_reclaim.spec.json')])
+    const heldCross = (rel: Uint8Array, ...specs: Uint8Array[]) => verifyAlternativeUi({ module: 'CrossLedger', release: rel, specs, checkers: both })
+    expect((await heldCross(crossRel, crossLog, crossReclaim)).program).toBe(new TextDecoder().decode(await made('CrossLedger.program')))
+    const crossRows = gunzipSync(crossRel).toString().trim().split('\n'), cat = crossRows.findIndex(row => /"str":"always_can_reclaim"/u.test(row)), cid = (JSON.parse(crossRows[cat]!) as { in: number }).in
+    const withoutReclaim = new Uint8Array(gzipSync(crossRows.filter(row => !row.startsWith('{"thm"') || (JSON.parse(row) as { thm: { name: number } }).thm.name !== cid).join('\n') + '\n'))
+    await expect(heldCross(withoutReclaim, crossLog, crossReclaim)).rejects.toThrow('missing:CrossLedger.always_can_reclaim')
+  }, 180_000)
 })

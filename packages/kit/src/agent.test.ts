@@ -358,15 +358,15 @@ describe('agent treasury contract (Spec 22)', () => {
     const { l, usd, treasury, state } = setup(), spend = (much: bigint) => agentSpend(treasury, usd.resourceId, AG, M, much), was = state().constitution
     l.apply(spend(150n))
     const more = { ...was, maxPerTx: 400n, maxEpochDrawdown: 500n }
-    expect(l.outcome(amendAgent(treasury, AG, more))).toBe(AGENT_REFUSAL.notAllowed)
-    expect(l.outcome(amendAgent(treasury, O, { ...more, maxPerTx: 2n ** 128n }))).toBe(AGENT_REFUSAL.malformed)
-    l.apply(amendAgent(treasury, O, more))
+    expect(l.outcome(amendAgent(treasury, AG, { constitution: more }))).toBe(AGENT_REFUSAL.notAllowed)
+    expect(l.outcome(amendAgent(treasury, O, { constitution: { ...more, maxPerTx: 2n ** 128n } }))).toBe(AGENT_REFUSAL.malformed)
+    l.apply(amendAgent(treasury, O, { constitution: more }))
     expect(state()).toMatchObject({ constitution: more, economicSpent: 150n, epoch: 1n })
     // 150 of the 500 are gone
     expect(l.outcome(spend(351n))).toBe(AGENT_REFUSAL.overLimit)
     l.apply(spend(350n))
     // Another length of the period gives nothing back either, and less than was spent is no debt: the next period begins at nothing
-    l.apply(amendAgent(treasury, O, { ...more, maxEpochDrawdown: 100n, epochMs: 5_000n }))
+    l.apply(amendAgent(treasury, O, { constitution: { ...more, maxEpochDrawdown: 100n, epochMs: 5_000n } }))
     expect(state()).toMatchObject({ economicSpent: 500n, epoch: 2n })
     expect(l.outcome(spend(1n))).toBe(AGENT_REFUSAL.overLimit)
     l.now = 15_000n

@@ -3,7 +3,9 @@
 use contract::account::{From, Group, Holds, Note, OpenBody, OpenWord, Opening, Pending, Right, Rules, Taken, Terms, Wish};
 use contract::terms::{Kind, Terms as Reserved};
 use contract::{decode, record, statement_type, yes, Agrees, Amount, Give, Id, Mine, Needs, No, Question, Source, State, To, Word, MALFORMED};
-use rights::{decided, may_give, pass_allowed, take, Limit, Used};
+use rights::{
+    decide_group, decided, direct_voice, dispatch_wish, may_give, pass_allowed, reserves_window_ok, right_window_active, take, word_holds, DispatchDecision, Limit, Used, WishKind,
+};
 use std::cell::RefCell;
 
 const NOT_DECIDED: No = No(3);
@@ -39,17 +41,19 @@ impl<'a> Voices<'a> {
     /// Whoever asks says where the word lies. To look through all that lie there would let one member keep the others from everything.
     fn new(q: &'a Question, mine: &'a Mine, state: &State, word: Option<Id>) -> Self {
         // After its time nobody's word holds any more, whatever time the plan itself names
-        let holds = |w: &OpenWord| q.at_ms < w.until_ms && decode::<OpenBody>(&w.body).is_ok_and(|b| b.id() == q.plan);
+        let holds = |w: &OpenWord| word_holds(q.at_ms, w.until_ms, decode::<OpenBody>(&w.body).is_ok_and(|b| b.id() == q.plan));
         let word = word.map(|id| word_key(&id)).and_then(|key| Some((state.get::<OpenWord>(&key).ok()??, key))).filter(|(w, _)| holds(w)).map(|(w, key)| (key, w));
         Self { q, mine, approval: statement_type("chronolog-ledger/account/approval/v1"), relied: RefCell::new(Vec::new()), word }
     }
     fn direct(&self, who: &Id) -> bool {
         let q = self.q;
         let approves = |payload: &[u8]| decode::<Approval>(payload).is_ok_and(|a| a.plan == q.plan);
-        self.mine.signers.contains(who)
-            || q.statements.iter().any(|s| s.core.type_id == self.approval && s.core.signers.contains(who) && approves(&s.core.payload))
-            || self.word.iter().any(|(_, w)| w.said.contains(who))
-            || q.gives.iter().any(|g| matches!(q.from.get(g.from as usize), Some(Source::Account { owner, resource_id }) if resource_id == who && self.mine.signers.contains(owner)))
+        direct_voice(
+            self.mine.signers.contains(who),
+            q.statements.iter().any(|s| s.core.type_id == self.approval && s.core.signers.contains(who) && approves(&s.core.payload)),
+            self.word.iter().any(|(_, w)| w.said.contains(who)),
+            q.gives.iter().any(|g| matches!(q.from.get(g.from as usize), Some(Source::Account { owner, resource_id }) if resource_id == who && self.mine.signers.contains(owner))),
+        )
     }
     fn asked(&self, who: &Id) -> bool {
         self.q.asked_before(&self.mine.me, who)
@@ -77,19 +81,19 @@ impl<'a> Voices<'a> {
     fn group(&self, g: &Group) -> bool {
         let weights: Vec<u64> = g.members.iter().map(|m| m.weight).collect();
         let direct: Vec<bool> = g.members.iter().map(|m| self.direct(&m.who)).collect();
-        if decided(&weights, &direct, g.threshold) {
-            return true;
-        }
         let said: Vec<bool> = g.members.iter().zip(&direct).map(|(m, &d)| d || self.asked(&m.who)).collect();
-        if !decided(&weights, &said, g.threshold) {
-            return false;
-        }
-        for (m, (&d, &s)) in g.members.iter().zip(direct.iter().zip(&said)) {
-            if !d && s {
-                self.rely(&m.who);
+        match decide_group(&weights, &direct, &said, g.threshold) {
+            1 => true,
+            2 => {
+                for (m, (&d, &s)) in g.members.iter().zip(direct.iter().zip(&said)) {
+                    if !d && s {
+                        self.rely(&m.who);
+                    }
+                }
+                true
             }
+            _ => false,
         }
-        true
     }
     fn helpers(&self, r: &Rules) -> bool {
         r.helpers.as_ref().is_some_and(|g| self.group(g))
@@ -176,19 +180,29 @@ impl Account<'_> {
         let now = self.q.at_ms;
         let ours = |t: Reserved| {
             let one = t.takers.as_deref().is_some_and(|list| list.len() == 1 && t.to == Some(list[0]));
-            let until = t.until.as_ref().is_some_and(|u| match u.kind {
-                Kind::At => u.ms <= now.saturating_add(h.ms),
-                Kind::For => u.ms <= h.ms,
-            });
-            one && until && payee.is_none_or(|p| t.to == Some(p)) && t.owner == self.said.mine.me && t.of == *of && t.amount == g.amount && t.price.is_none() && t.period.is_none() && t.from_ms <= now
+            let window = t.until.as_ref().is_some_and(|u| reserves_window_ok(now, h.ms, matches!(u.kind, Kind::At), u.ms, t.from_ms));
+            one && window && payee.is_none_or(|p| t.to == Some(p)) && t.owner == self.said.mine.me && t.of == *of && t.amount == g.amount && t.price.is_none() && t.period.is_none()
         };
         self.q.asks.iter().any(|a| {
             g.to == To::Account { owner: a.at } && a.program == h.program && a.first.as_ref().is_some_and(|f| decode::<Reserved>(&f.input).is_ok_and(ours))
         })
     }
+    fn apply_decision(&mut self, d: DispatchDecision) -> Result<DispatchDecision, No> {
+        self.need(d.allowed)?;
+        if d.agrees_deal {
+            self.out.agrees = Agrees::Deal {};
+        }
+        if d.drops_word {
+            if let Some((key, _)) = &self.said.word {
+                self.state.drop(key);
+            }
+        }
+        Ok(d)
+    }
     fn take(&mut self, of: &Id, id: &Id, uses: Amount, gives: Vec<Give>) -> Result<(), No> {
         let line = self.line(id)?;
-        self.need(line[0].2.terms.holder.is_none_or(|who| self.said.by(&who)))?;
+        let holder_ok = line[0].2.terms.holder.is_none_or(|who| self.said.by(&who));
+        let d = self.apply_decision(dispatch_wish(WishKind::Take, false, false, false, false, 0, false, holder_ok, false))?;
         let n = gives.iter().try_fold(uses, |sum, g| sum.plus(g.amount)).filter(Amount::is_u128).ok_or(TOO_MUCH)?.low();
         for (key, _, mut right) in line {
             let t = &right.terms;
@@ -206,7 +220,7 @@ impl Account<'_> {
             if t.of != *of || !gives.iter().all(fits) {
                 return Err(NO_RIGHT);
             }
-            if self.q.at_ms < t.from_ms || t.until_ms.is_some_and(|end| end <= self.q.at_ms) {
+            if !right_window_active(t.from_ms, t.until_ms.is_some(), t.until_ms.unwrap_or(0), self.q.at_ms) {
                 return Err(NOT_YET);
             }
             let used = Used { all: right.taken.all.low(), period: right.taken.period, latest: right.taken.latest.low() };
@@ -214,7 +228,9 @@ impl Account<'_> {
             right.taken = Taken { all: Amount::from_u128(used.all), latest: Amount::from_u128(used.latest), period: used.period };
             self.state.set(&key, &right)?;
         }
-        self.out.gives.extend(gives);
+        if d.emits_wish_gives {
+            self.out.gives.extend(gives);
+        }
         Ok(())
     }
 }
@@ -242,8 +258,9 @@ pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result
         Wish::Pass { of: from, right } => {
             let line = a.line(&from)?;
             let (_, id, parent) = &line[0];
-            a.need(parent.terms.holder.is_some_and(|who| a.said.by(&who)))?;
-            if line.iter().any(|(_, _, r)| r.terms.until_ms.is_some_and(|end| end <= a.q.at_ms)) {
+            let holder_ok = parent.terms.holder.is_some_and(|who| a.said.by(&who));
+            a.apply_decision(dispatch_wish(WishKind::Pass, false, false, false, false, 0, false, holder_ok, false))?;
+            if line.iter().any(|(_, _, r)| !right_window_active(0, r.terms.until_ms.is_some(), r.terms.until_ms.unwrap_or(0), a.q.at_ms)) {
                 return Err(NOT_YET);
             }
             let (t, p) = (&right.terms, &parent.terms);
@@ -256,7 +273,8 @@ pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result
         Wish::End { by, id } => {
             let line = a.line(&id)?;
             let above = line.iter().skip(1).find(|(_, id, _)| *id == by).ok_or(NO_RIGHT)?;
-            a.need(above.2.terms.holder.is_some_and(|who| a.said.by(&who)))?;
+            let holder_ok = above.2.terms.holder.is_some_and(|who| a.said.by(&who));
+            a.apply_decision(dispatch_wish(WishKind::End, false, false, false, false, 0, false, holder_ok, false))?;
             a.end(&id)?;
         }
         wish => decide(&mut a, wish)?,
@@ -275,32 +293,15 @@ fn everybody(r: &Rules) -> Vec<Id> {
     all
 }
 
-/// Check whether `own` members decided for the account; if so, emit `Agrees::Deal` and consume any open word.
-fn own_decides(a: &mut Account, rules: &Rules) -> bool {
-    if !a.said.group(&rules.own) {
-        return false;
-    }
-    a.out.agrees = Agrees::Deal {};
-    if let Some((key, _)) = &a.said.word {
-        a.state.drop(key);
-    }
-    true
-}
-
-/// Check whether `own` or `helpers` decided, preferring direct signers so an earlier-asked contract member
-/// returning `Agrees::No` cannot poison a directly-signed helper (or owner) call.
-fn own_or_helpers(a: &mut Account, rules: &Rules) -> Result<(), No> {
-    if a.said.group_direct(&rules.own) {
-        a.out.agrees = Agrees::Deal {};
-        return Ok(());
-    }
-    if a.said.helpers_direct(rules) {
-        return Ok(());
-    }
-    if own_decides(a, rules) {
-        return Ok(());
-    }
-    a.need(a.said.helpers(rules))
+/// Check whether `own` or `helpers` decided via the proved `dispatch_wish` gate, preferring direct signers
+/// so an earlier-asked contract member returning `Agrees::No` cannot poison a directly-signed helper (or owner) call.
+fn own_or_helpers(a: &mut Account, rules: &Rules, kind: WishKind) -> Result<(), No> {
+    let own_direct = a.said.group_direct(&rules.own);
+    let helpers_direct = a.said.helpers_direct(rules);
+    let own_ok = own_direct || (!helpers_direct && a.said.group(&rules.own));
+    let helpers_ok = helpers_direct || (!own_ok && a.said.helpers(rules));
+    a.apply_decision(dispatch_wish(kind, own_direct, own_ok, helpers_direct, helpers_ok, rules.wait_ms, false, false, false))?;
+    Ok(())
 }
 
 fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
@@ -309,9 +310,7 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
     // Evaluate `own` lazily per wish so wishes that don't require `own` (Finish, Say, Unsay, helper Propose/Stop) are never poisoned by an earlier-asked contract member.
     match wish {
         Wish::Say { plan: body, word, until_ms } => {
-            if a.said.group_direct(&rules.own) {
-                a.out.agrees = Agrees::Deal {};
-            }
+            let own_direct = a.said.group_direct(&rules.own);
             let key = word_key(&word);
             let there = a.state.get::<OpenWord>(&key)?;
             if until_ms <= a.q.at_ms || body.len() > MAX_PLAN || decode::<OpenBody>(&body).is_err() {
@@ -330,14 +329,12 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
                     a.said.rely(who);
                 }
             }
-            a.need(!new.is_empty())?;
+            a.apply_decision(dispatch_wish(WishKind::Say, own_direct, false, false, false, rules.wait_ms, false, false, !new.is_empty()))?;
             w.said.extend(new);
             a.state.set(&key, &w)
         }
         Wish::Unsay { word } => {
-            if a.said.group_direct(&rules.own) {
-                a.out.agrees = Agrees::Deal {};
-            }
+            let own_direct = a.said.group_direct(&rules.own);
             let key = word_key(&word);
             let mut w = a.state.get::<OpenWord>(&key)?.ok_or(MALFORMED)?;
             let all = everybody(&rules);
@@ -355,7 +352,8 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             }
             let before = w.said.len();
             w.said.retain(|who| !theirs.contains(who));
-            a.need(w.said.len() < before || over && !theirs.is_empty())?;
+            let ok = w.said.len() < before || over && !theirs.is_empty();
+            a.apply_decision(dispatch_wish(WishKind::Unsay, own_direct, false, false, false, rules.wait_ms, false, false, ok))?;
             if over || w.said.is_empty() {
                 a.state.drop(&key);
             } else {
@@ -364,28 +362,31 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             Ok(())
         }
         Wish::Act { ends, gives, notes, wants, rights, .. } => {
-            let ok = own_decides(a, &rules);
-            a.need(ok)?;
+            let own_ok = a.said.group(&rules.own);
+            let d = a.apply_decision(dispatch_wish(WishKind::Act, own_ok, own_ok, false, false, rules.wait_ms, false, false, false))?;
             for id in ends {
                 a.end(&id)?;
             }
             for r in rights {
                 a.give(&r.id, r.terms, None)?;
             }
-            a.out.gives = gives;
+            if d.emits_wish_gives {
+                a.out.gives = gives;
+            }
             a.out.wants = wants;
             a.keep(notes)
         }
         Wish::Join { members } => {
-            let ok = own_decides(a, &rules);
-            a.need(ok)?;
+            let own_ok = a.said.group(&rules.own);
+            a.apply_decision(dispatch_wish(WishKind::Join, own_ok, own_ok, false, false, rules.wait_ms, false, false, false))?;
             let mut rules = rules;
             rules.own.members.extend(members);
             a.state.set(b"rules", &checked(rules)?)
         }
         Wish::Change { ends, rules: next } => {
-            let ok = own_decides(a, &rules) && (rules.wait_ms == 0 || a.said.helpers(&rules));
-            a.need(ok)?;
+            let own_ok = a.said.group(&rules.own);
+            let helpers_ok = own_ok && rules.wait_ms > 0 && a.said.helpers(&rules);
+            a.apply_decision(dispatch_wish(WishKind::Change, own_ok, own_ok, false, helpers_ok, rules.wait_ms, false, false, false))?;
             for id in ends {
                 a.end(&id)?;
             }
@@ -394,22 +395,25 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             Ok(())
         }
         Wish::Propose { rules: next } => {
-            own_or_helpers(a, &rules)?;
+            own_or_helpers(a, &rules, WishKind::Propose)?;
             let ready_at_ms = a.q.at_ms.checked_add(rules.wait_ms).ok_or(MALFORMED)?;
             a.state.set(b"change", &Pending { rules: checked(next)?, ready_at_ms })
         }
         Wish::Stop {} => {
-            own_or_helpers(a, &rules)?;
+            own_or_helpers(a, &rules, WishKind::Stop)?;
             a.state.drop(b"change");
             Ok(())
         }
         Wish::Finish {} => {
-            if a.said.group_direct(&rules.own) {
-                a.out.agrees = Agrees::Deal {};
-            }
+            let own_direct = a.said.group_direct(&rules.own);
             let pending = a.state.get::<Pending>(b"change")?;
-            let next = pending.filter(|p| p.ready_at_ms <= a.q.at_ms).ok_or(NOT_YET)?;
-            a.state.set(b"rules", &next.rules)?;
+            let next = pending.filter(|p| p.ready_at_ms <= a.q.at_ms);
+            let ready = next.is_some();
+            if !ready {
+                return Err(NOT_YET);
+            }
+            a.apply_decision(dispatch_wish(WishKind::Finish, own_direct, false, false, false, rules.wait_ms, ready, false, false))?;
+            a.state.set(b"rules", &next.unwrap().rules)?;
             a.state.drop(b"change");
             Ok(())
         }

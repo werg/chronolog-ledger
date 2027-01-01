@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { accountId, compareBytes, fromHex, sha256, toHex, utf8, type First } from '@chronolog-ledger/core'
 import { lawOf, provedStrategy } from '../../../examples/fund/strategies.js'
-import { accountProgramLaws, LawCheckerRunner, lawFromRattle, lemmaProgramId, type ProofCheckerVerdict } from './laws.js'
+import { LawCheckerRunner, lawFromRattle, lemmaProgramId, type ProofCheckerVerdict } from './laws.js'
 import { BFT, openLog } from './ordered.fixture.js'
 import { genesisOf } from './testing.js'
 import { loadLedgerPrograms } from './content.js'
@@ -89,7 +89,7 @@ describe('LedgerSession laws, two-phase LawCheckerRunner, lemmas, conviction, an
     const first: First = { program: programHash, salt: new Uint8Array(32).fill(7), input: new Uint8Array([1]) }
     const at = accountId(first)
     expect(a.accountLaws(at, first).standing.map(s => s.law)).toEqual([lawA.idHex])
-    expect(accountProgramLaws(a, at, first).programHex).toBe(toHex(programHash))
+    expect(toHex(a.accountLaws(at, first).program)).toBe(toHex(programHash))
     expect(() => a.accountLaws(new Uint8Array(32), first)).toThrow('ACCOUNT_FIRST_MISMATCH')
 
     // Transitive admission via `by: 'lemma'` (lawA => lawB)

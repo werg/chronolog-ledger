@@ -86,6 +86,12 @@ def encodeWish (kind : String) (more : List (String × CborVal)) : Option ByteAr
 def encodeLimits (l : Limits) : CborVal := fields [
   ("epochMs", .uint l.epochMs), ("maxPerTx", amountBytes l.maxPerTx), ("longestTaskMs", .uint l.longestTaskMs),
   ("maxEpochDrawdown", amountBytes l.maxEpochDrawdown), ("minRunwayReserve", amountBytes l.minRunwayReserve), ("maxComputePerEpoch", amountBytes l.maxComputePerEpoch)]
+/-- Other limits, and all else as it is. -/
+def encodeChange (l : Limits) : CborVal :=
+  let keep := fields [("kind", .text "keep")]
+  fields [("constitution", encodeLimits l), ("computeProviders", .null), ("verifiers", .null), ("agent", .null), ("guardian", keep), ("maxPauseMs", .null),
+    ("reviewer", keep), ("amendmentDelayMs", .null), ("caretaker", keep), ("waker", keep), ("windDownTo", keep), ("questionHash", .null), ("beneficiaries", .null),
+    ("identityAnchor", .null)]
 def State.with_ (s : State) (each period : Nat) : Limits := { s.limits with maxPerTx := each, maxEpochDrawdown := period }
 
 /-- What the owner says to the purse. It says so itself, so the entry counts once there, whichever of its owners sent it. `paid`: what it gives goes to this account. -/
@@ -102,14 +108,14 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .fund much =>
     if much < 2^256 then
       (encodeWish "fund" [("amount", amountBytes much)]).bind fun input =>
-        (_root_.Person.told s.own s.meKey (funding s much) [⟨s.asset, s.account⟩]).map fun (mine, own) =>
+        (_root_.Person.told s.own s.meKey (funding s much) [⟨s.asset, s.account⟩] (_root_.Person.capOf s.asset much)).map fun (mine, own) =>
           { logId := s.logId, domainId := s.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨mine, once⟩, signers := [s.meKey],
             -- The purse counts it in: what it then holds has to be there, so its account is named too
             sources := [.account (mine, s.asset), .account (s.account, s.asset)],
             asks := [{ at_ := s.account, program := s.program, input := some input, fuel := s.work + input.size }, own] }
     else none
   -- More than the program can count is no limit that it takes
-  | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("constitution", encodeLimits (s.with_ each period))]).map (ownerSays s once · none) else none
+  | .limits each period => if each < 2^128 ∧ period < 2^128 then (encodeWish "amend" [("change", encodeChange (s.with_ each period))]).map (ownerSays s once · none) else none
   | .pause => (encodeWish "setFrozen" [("frozen", .bool true)]).map (ownerSays s once · none)
   | .resume => (encodeWish "setFrozen" [("frozen", .bool false)]).map (ownerSays s once · none)
   -- Of a purse with nothing to give back nothing can be taken: then it is only stopped
@@ -120,11 +126,9 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
 def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray :=
   (c.deal s once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption
 
--- ---- Words that can be read
+-- ---- Words that can be read (reusing shared `UiKit` safety combinators)
 
-/-- Use `s` if it contains only safe visible text; otherwise fall back to a guaranteed-safe label. -/
-def safeOrDefault (s fallback : String) : String :=
-  if safeText s then s else fallback
+abbrev safeOrDefault := UiKit.safeOrDefault
 def money (s : State) (n : Nat) : String := amount n ++ " " ++ safeOrDefault s.unitName "units"
 def State.agent (s : State) : String := safeOrDefault s.agentName "agent"
 def several (n : Nat) (what : String) : String := n.repr ++ " " ++ what ++ (if n = 1 then "" else "s")
@@ -135,82 +139,22 @@ def span (ms : Nat) : String :=
   else if ms % 3600000 = 0 then several (ms / 3600000) "hour"
   else ms.repr ++ " ms"
 
-private theorem safeChar_of_digit {c : Char} (h : c.isDigit = true) : safeChar c = true := by
-  simp only [Char.isDigit, Bool.and_eq_true, decide_eq_true_eq] at h
-  have hlo : 48 ≤ c.toNat := h.1
-  have hhi : c.toNat ≤ 57 := h.2
-  simp only [safeChar, Bool.and_eq_true, Bool.not_eq_true', Bool.and_eq_false_iff,
-    decide_eq_true_eq, decide_eq_false_iff_not]
-  omega
-
-private theorem safe_of_forall_safeChar {lines : Bool} {s : String}
-    (h : ∀ c ∈ s.toList, safeChar c = true) : safe lines s = true := by
-  unfold safe
-  rw [List.all_eq_true]
-  intro p hp
-  have hmem : p.1 ∈ s.toList := (List.of_mem_zip hp).1
-  simp [safeAfter, h p.1 hmem]
-
-private theorem safeLines_repr (n : Nat) : safeLines n.repr = true := by
-  refine safe_of_forall_safeChar fun c hc => ?_
-  rw [Nat.toList_repr] at hc
-  exact safeChar_of_digit (Nat.isDigit_of_mem_toDigits (by decide) (by decide) hc)
-
-private theorem safeLines_of_safeText {s : String} (h : safeText s = true) : safeLines s = true := by
-  unfold safeText safe at h
-  unfold safeLines safe
-  rw [List.all_eq_true] at h ⊢
-  intro p hp
-  have hp' := h p hp
-  simp only [safeAfter, Bool.false_and, Bool.or_false, Bool.or_eq_true] at hp'
-  simp only [safeAfter, Bool.true_and, Bool.or_eq_true]
-  rcases hp' with h1 | h2
-  · exact Or.inl (Or.inl h1)
-  · exact Or.inr h2
-
-private theorem safeText_safeOrDefault (s fallback : String) (hf : safeText fallback = true) :
-    safeText (safeOrDefault s fallback) = true := by
-  unfold safeOrDefault
-  split
-  · assumption
-  · exact hf
-
-private theorem zip_all (f : Char × Char → Bool) : ∀ (a b : List Char) (p : Char),
-    ((a ++ b).zip (p :: (a ++ b))).all f = ((a.zip (p :: a)).all f && (b.zip ((a.getLast?.getD p) :: b)).all f)
-  | [], b, p => by simp
-  | c :: a, b, p => by
-    have ih := zip_all f a b c
-    simp only [List.cons_append, List.zip_cons_cons, List.all_cons, ih, Bool.and_assoc]
-    cases a <;> simp [List.getLast?_cons]
-/-- Two texts that can be read are one that can be read. -/
-private theorem safe_append {lines : Bool} {a b : String} (ha : safe lines a = true) (hb : safe lines b = true) : safe lines (a ++ b) = true := by
-  unfold safe at *
-  rw [String.toList_append, zip_all, ha, Bool.true_and]
-  revert hb
-  cases b.toList with
-  | nil => simp
-  | cons c b =>
-    simp only [List.zip_cons_cons, List.all_cons, Bool.and_eq_true]
-    refine fun ⟨h, r⟩ => ⟨?_, r⟩
-    simp only [safeAfter, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
-    rcases h with h | h
-    · exact Or.inl h
-    · exact absurd h.1.2 (by decide)
-private theorem safeLines_append {a b : String} (ha : safeLines a = true) (hb : safeLines b = true) : safeLines (a ++ b) = true := safe_append ha hb
 private theorem safeLines_money (s : State) (n : Nat) : safeLines (money s n) = true := by
-  have hu : safeLines (safeOrDefault s.unitName "units") = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
-  unfold money amount
-  exact safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by simp only [safeLines, safeLit])) (safeLines_repr _)) (safeLines_repr _)) (by simp only [safeLines, safeLit])) hu
+  have hu : safeLines (safeOrDefault s.unitName "units") = true :=
+    UiKit.safeLines_of_safeText (UiKit.safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
+  unfold money
+  exact UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_amountAt 2 n) (by simp only [safeLines, safeLit])) hu
 private theorem safeLines_span (n : Nat) : safeLines (span n) = true := by
   have h : ∀ n what, safeLines what = true → safeLines (several n what) = true := fun n what w => by
-    unfold several; exact safeLines_append (safeLines_append (safeLines_append (safeLines_repr _) (by simp only [safeLines, safeLit])) w) (by split <;> simp only [safeLines, safeLit])
+    unfold several; exact UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_repr _) (by simp only [safeLines, safeLit])) w) (by split <;> simp only [safeLines, safeLit])
   unfold span
   repeat' split
   · simp only [safeLines, safeLit]
   · exact h _ _ (by simp only [safeLines, safeLit])
   · exact h _ _ (by simp only [safeLines, safeLit])
-  · exact safeLines_append (safeLines_repr _) (by simp only [safeLines, safeLit])
-private theorem safeLines_agent (s : State) : safeLines s.agent = true := safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
+  · exact UiKit.safeLines_append (UiKit.safeLines_repr _) (by simp only [safeLines, safeLit])
+private theorem safeLines_agent (s : State) : safeLines s.agent = true :=
+  UiKit.safeLines_of_safeText (UiKit.safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
 
 -- ---- What each command says
 

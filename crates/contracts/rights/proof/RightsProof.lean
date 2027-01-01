@@ -361,6 +361,157 @@ theorem pass_allowed_says (parentBuys childBuys : Bool) (parentDepth childDepth 
   unfold rights.pass_allowed
   cases childBuys <;> cases parentBuys <;> simp [WP.spec_ok, UScalar.lt_equiv]
 
+/-! ## Account authorization and wish-dispatch core (closes `Obeys` over `account/src/lib.rs`) -/
+
+theorem word_holds_says (atMs untilMs : U64) (bodyMatches : Bool) :
+    rights.word_holds atMs untilMs bodyMatches ⦃ ok =>
+      ok = true ↔ atMs.val < untilMs.val ∧ bodyMatches = true ⦄ := by
+  unfold rights.word_holds
+  split <;> rename_i h
+  · cases bodyMatches <;> simp [WP.spec_ok, UScalar.lt_equiv] <;> scalar_tac
+  · simp [WP.spec_ok]; scalar_tac
+
+/-- Once an open word's deadline has passed, it never holds. -/
+theorem word_holds_expired (atMs untilMs : U64) (bodyMatches : Bool) (h : untilMs.val ≤ atMs.val) :
+    rights.word_holds atMs untilMs bodyMatches ⦃ ok => ok = false ⦄ := by
+  refine WP.spec_mono (word_holds_says atMs untilMs bodyMatches) fun ok hok => ?_
+  cases ok
+  · rfl
+  · have := hok.mp rfl; omega
+
+theorem direct_voice_says (isSigner hasStmt inWord hasBearer : Bool) :
+    rights.direct_voice isSigner hasStmt inWord hasBearer ⦃ ok =>
+      ok = (isSigner || hasStmt || inWord || hasBearer) ⦄ := by
+  unfold rights.direct_voice
+  cases isSigner <;> cases hasStmt <;> cases inWord <;> cases hasBearer <;> simp
+
+theorem decide_group_says (ws : Slice U64) (direct combined : Slice Bool) (n : U64) :
+    rights.decide_group ws direct combined n ⦃ st =>
+      (st = 1#u8 ↔ 0 < n.val ∧ n.val ≤ yes ws.val direct.val) ∧
+      (st = 2#u8 ↔ ¬(0 < n.val ∧ n.val ≤ yes ws.val direct.val) ∧ (0 < n.val ∧ n.val ≤ yes ws.val combined.val)) ∧
+      (st = 0#u8 ↔ ¬(0 < n.val ∧ n.val ≤ yes ws.val direct.val) ∧ ¬(0 < n.val ∧ n.val ≤ yes ws.val combined.val)) ⦄ := by
+  unfold rights.decide_group
+  step with decided_says as ⟨d1, hd1⟩
+  split
+  · rename_i h1
+    have h1' : 0 < n.val ∧ n.val ≤ yes ws.val direct.val := hd1.mp h1
+    simp [WP.spec_ok, h1']
+  · rename_i h1
+    have h1' : ¬(0 < n.val ∧ n.val ≤ yes ws.val direct.val) := fun c => h1 (hd1.mpr c)
+    step with decided_says as ⟨d2, hd2⟩
+    split
+    · rename_i h2
+      have h2' : 0 < n.val ∧ n.val ≤ yes ws.val combined.val := hd2.mp h2
+      simp only [WP.spec_ok]
+      refine ⟨?_, ?_, ?_⟩
+      · constructor
+        · intro h; cases h
+        · intro h; exact absurd h h1'
+      · exact ⟨fun _ => ⟨h1', h2'⟩, fun _ => trivial⟩
+      · constructor
+        · intro h; cases h
+        · intro h; exact absurd h2' h.2
+    · rename_i h2
+      have h2' : ¬(0 < n.val ∧ n.val ≤ yes ws.val combined.val) := fun c => h2 (hd2.mpr c)
+      simp only [WP.spec_ok]
+      refine ⟨?_, ?_, ?_⟩
+      · constructor
+        · intro h; cases h
+        · intro h; exact absurd h h1'
+      · constructor
+        · intro h; cases h
+        · intro h; exact absurd h.2 h2'
+      · exact ⟨fun _ => ⟨h1', h2'⟩, fun _ => trivial⟩
+
+theorem right_window_active_says (fromMs : U64) (hasUntil : Bool) (untilMs atMs : U64) :
+    rights.right_window_active fromMs hasUntil untilMs atMs ⦃ ok =>
+      ok = true ↔ fromMs.val ≤ atMs.val ∧ (hasUntil = true → atMs.val < untilMs.val) ⦄ := by
+  unfold rights.right_window_active
+  split <;> rename_i h1
+  · simp [WP.spec_ok]; scalar_tac
+  · cases hasUntil
+    · simp [WP.spec_ok]; scalar_tac
+    · simp only [↓reduceIte]
+      split <;> rename_i h2 <;> simp [WP.spec_ok] <;> scalar_tac
+
+theorem reserves_window_ok_says (now maxMs : U64) (isAt : Bool) (untilMs fromMs : U64) :
+    rights.reserves_window_ok now maxMs isAt untilMs fromMs ⦃ ok =>
+      ok = true ↔ fromMs.val ≤ now.val ∧
+        (if isAt = true then untilMs.val ≤ min U64.max (now.val + maxMs.val) else untilMs.val ≤ maxMs.val) ⦄ := by
+  unfold rights.reserves_window_ok
+  split <;> rename_i h1
+  · simp [WP.spec_ok]; scalar_tac
+  · cases isAt
+    · simp [WP.spec_ok, UScalar.le_equiv]; scalar_tac
+    · simp only [↓reduceIte]
+      have hmax : core.num.U64.MAX.val = U64.max := by
+        simp [core.num.U64.MAX, U64.max, U64.rMax, U64.numBits]
+      have hrmax : U64.rMax = U64.max := by
+        simp [U64.max, U64.rMax, U64.numBits]
+      have hle : now.val ≤ core.num.U64.MAX.val := by rw [hmax]; scalar_tac
+      step as ⟨rem, hrem⟩
+      rw [hrmax] at hrem
+      split <;> rename_i h2
+      · rw [go]
+        simp only [WP.spec_ok, decide_eq_true_eq, UScalar.le_equiv]
+        have hlt : rem.val < maxMs.val := by scalar_tac
+        have hmin : min U64.max (now.val + maxMs.val) = U64.max := by omega
+        rw [hmax, hmin]
+        constructor <;> intro h <;> scalar_tac
+      · have hge : maxMs.val ≤ rem.val := by scalar_tac
+        have hbound : now.val + maxMs.val ≤ U64.max := by omega
+        step as ⟨cap, hcap⟩
+        simp only [WP.spec_ok, decide_eq_true_eq, UScalar.le_equiv]
+        have hmin : min U64.max (now.val + maxMs.val) = now.val + maxMs.val := by omega
+        rw [hcap, hmin]
+        constructor <;> intro h <;> scalar_tac
+
+/-- `WishKind.Act` obeys its wish: it is allowed, agrees to the deal, emits only its wish's gives, and drops any open word iff `own_ok` holds. -/
+theorem act_obeys_wish (ownDirect ownOk helpersDirect helpersOk : Bool) (waitMs : U64) (pendingReady rightOk sayOk : Bool) :
+    rights.dispatch_wish .Act ownDirect ownOk helpersDirect helpersOk waitMs pendingReady rightOk sayOk ⦃ d =>
+      d.allowed = ownOk ∧ d.agrees_deal = ownOk ∧ d.emits_wish_gives = ownOk ∧ d.drops_word = ownOk ⦄ := by
+  simp [rights.dispatch_wish, WP.spec_ok]
+
+/-- No wish other than `Act` (under `own_ok`) or `Take` (under `right_ok`) may ever emit outgoing gives. -/
+theorem only_act_or_take_emits_gives (k : rights.WishKind) (ownDirect ownOk helpersDirect helpersOk : Bool)
+    (waitMs : U64) (pendingReady rightOk sayOk : Bool) :
+    rights.dispatch_wish k ownDirect ownOk helpersDirect helpersOk waitMs pendingReady rightOk sayOk ⦃ d =>
+      d.emits_wish_gives = true → (k = .Act ∧ ownOk = true) ∨ (k = .Take ∧ rightOk = true) ⦄ := by
+  cases k <;> unfold rights.dispatch_wish
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · cases ownOk <;> cases helpersOk <;> simp only [↓reduceIte, Bool.false_eq_true, WP.spec_ok] <;>
+      first | (intro h; cases h) | (split <;> simp [WP.spec_ok])
+  · cases ownDirect <;> cases helpersDirect <;> cases ownOk <;> cases helpersOk <;> simp [WP.spec_ok]
+  · cases ownDirect <;> cases helpersDirect <;> cases ownOk <;> cases helpersOk <;> simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+
+/-- Helpers alone (when `own_direct = false`, `own_ok = false`, `right_ok = false`) can never agree to a deal or emit outgoing gives. -/
+theorem helpers_cannot_spend_or_agree_deal (k : rights.WishKind) (helpersDirect helpersOk : Bool)
+    (waitMs : U64) (pendingReady sayOk : Bool) :
+    rights.dispatch_wish k false false helpersDirect helpersOk waitMs pendingReady false sayOk ⦃ d =>
+      d.emits_wish_gives = false ∧ d.agrees_deal = false ⦄ := by
+  cases k <;> simp [rights.dispatch_wish, WP.spec_ok]
+  · cases helpersDirect <;> cases helpersOk <;> simp [WP.spec_ok]
+  · cases helpersDirect <;> cases helpersOk <;> simp [WP.spec_ok]
+
+/-- `Change` always enforces both `own_ok` and the timelock (`wait_ms = 0` or `helpers_ok`). -/
+theorem change_respects_timelock (ownDirect ownOk helpersDirect helpersOk : Bool) (waitMs : U64) (pendingReady rightOk sayOk : Bool) :
+    rights.dispatch_wish .Change ownDirect ownOk helpersDirect helpersOk waitMs pendingReady rightOk sayOk ⦃ d =>
+      d.allowed = true ↔ ownOk = true ∧ (waitMs.val = 0 ∨ helpersOk = true) ⦄ := by
+  unfold rights.dispatch_wish
+  cases ownOk <;> cases helpersOk
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp only [↓reduceIte, Bool.false_eq_true, or_false]
+    split <;> rename_i h <;> simp only [WP.spec_ok] <;> constructor <;> intro hx <;> scalar_tac
+  · simp [WP.spec_ok]
+
 #print axioms unvested_says
 #print axioms rest_le
 #print axioms locked_before
@@ -377,4 +528,14 @@ theorem pass_allowed_says (parentBuys childBuys : Bool) (parentDepth childDepth 
 #print axioms never_more_at_once
 #print axioms never_more_in_a_period
 #print axioms counted_where_it_lies
+#print axioms word_holds_says
+#print axioms word_holds_expired
+#print axioms direct_voice_says
+#print axioms decide_group_says
+#print axioms right_window_active_says
+#print axioms reserves_window_ok_says
+#print axioms act_obeys_wish
+#print axioms only_act_or_take_emits_gives
+#print axioms helpers_cannot_spend_or_agree_deal
+#print axioms change_respects_timelock
 end RightsProof

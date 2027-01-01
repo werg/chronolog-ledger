@@ -124,14 +124,14 @@ def Command.deal (s : State) (once : Digest32) : Command → Option Deal
       let given := if side = 0 then s.assetA.asset else s.assetB.asset
       let got := if side = 0 then s.assetB.asset else s.assetA.asset
       (_root_.Person.mine s.own s.meKey).bind fun (mine, _) => (encodeSwapWish mine side brings least).bind fun input =>
-        (_root_.Person.told s.own s.meKey (bringing brings (.account s.poolId) [⟨got, mine, least⟩]) [⟨given, s.poolId⟩]).map fun (mine, own) =>
+        (_root_.Person.told s.own s.meKey (bringing brings (.account s.poolId) [⟨got, mine, least⟩]) [⟨given, s.poolId⟩] (_root_.Person.capOf given brings)).map fun (mine, own) =>
           entry s once mine [.account (mine, given), .account (s.poolId, got)] [poolAsk s input [⟨got, mine⟩], own]
     else none
   | .leave shares =>
     if shares < 2^256 then
       let ticket := s.waitDays.map fun _ => once
       (_root_.Person.mine s.own s.meKey).bind fun (mine, _) => (encodeLeaveWish mine shares ticket).bind fun input =>
-        (_root_.Person.told s.own s.meKey (bringing shares (.supply ⟨s.shareAsset, none⟩)) []).map fun (mine, own) =>
+        (_root_.Person.told s.own s.meKey (bringing shares (.supply ⟨s.shareAsset, none⟩)) [] (_root_.Person.capOf s.shareAsset shares)).map fun (mine, own) =>
           entry s once mine [.account (mine, s.shareAsset), .account (s.poolId, s.assetA.asset), .account (s.poolId, s.assetB.asset), .supply ⟨s.shareAsset, none⟩]
             [poolAsk s input [⟨s.assetA.asset, mine⟩, ⟨s.assetB.asset, mine⟩], own]
     else none

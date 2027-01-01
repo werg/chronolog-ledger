@@ -55,8 +55,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
   conformance:
     dependencies:
@@ -73,8 +73,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
   examples/autonomous-economy-demo:
     dependencies:
@@ -112,8 +112,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
   examples/committee-demo:
     dependencies:
@@ -130,8 +130,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
   examples/escrow-demo:
     dependencies:
@@ -148,8 +148,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
   examples/fund:
     dependencies:
@@ -166,8 +166,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
     devDependencies:
       '@chronolog/proof-checker':
         specifier: 0.1.1
@@ -194,8 +194,8 @@ importers:
   packages/core:
     dependencies:
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
   packages/kit:
     dependencies:
@@ -230,8 +230,8 @@ importers:
         specifier: workspace:*
         version: link:../core
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
   packages/page:
     dependencies:
@@ -248,11 +248,11 @@ importers:
         specifier: workspace:*
         version: link:../runtime
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
       '@chronolog/ui':
-        specifier: 0.22.4
-        version: 0.22.4(@chronolog/peer-session@0.22.4)(@mui/system@9.6.0(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@emotion/styled@11.14.1(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)
+        specifier: 0.22.6
+        version: 0.22.6(@chronolog/peer-session@0.22.6)(@mui/system@9.6.0(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@emotion/styled@11.14.1(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -273,8 +273,8 @@ importers:
         specifier: workspace:*
         version: link:../ledger-program
       '@chronolog/peer-session':
-        specifier: 0.22.4
-        version: 0.22.4
+        specifier: 0.22.6
+        version: 0.22.6
 
 packages:
 
@@ -336,8 +336,8 @@ packages:
       '@types/react':
         optional: true
 
-  '@chronolog/peer-session@0.22.4':
-    resolution: {integrity: sha512-o/09qV0nzjg0jecxLl9By+8skDxqgl90zbVabaBYFMDkZbdM+PuxubBtU47GjVeOvh0Kc4UUHS1t1jrueNFrag==}
+  '@chronolog/peer-session@0.22.6':
+    resolution: {integrity: sha512-s7hgiQ2AWcsnJUZjMMFELv31gtNWjA1t9WpBxTwuAbhZcatpMppanXyrcS269eZUkg1wPcLe7h0rjm2HqZaDYg==}
     engines: {node: '>=24.5'}
 
   '@chronolog/proof-checker@0.1.1':
@@ -345,12 +345,12 @@ packages:
     engines: {node: '>=22'}
     hasBin: true
 
-  '@chronolog/ui@0.22.4':
-    resolution: {integrity: sha512-ariiedVLRYjMllqxBaf48wu9h3rXo1QFddpbiyqoxY9nnAke5v5hzh2doX8uSyAeoF0aGPg2lRiFiRzrYM7L0w==}
+  '@chronolog/ui@0.22.6':
+    resolution: {integrity: sha512-c98GTbDX9SCLVp472M5+5sQpf2/oLdAgeam4XeCxh+3fT6Vw1BPvJDbJlJAQEFaa7ZdEu6LJEOsL6RAG1oGq1A==}
     engines: {node: '>=24.5'}
     hasBin: true
     peerDependencies:
-      '@chronolog/peer-session': ^0.22.4
+      '@chronolog/peer-session': ^0.22.6
 
   '@codemirror/autocomplete@6.20.4':
     resolution: {integrity: sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==}
@@ -2049,16 +2049,16 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.4
 
-  '@chronolog/peer-session@0.22.4':
+  '@chronolog/peer-session@0.22.6':
     dependencies:
       binaryen: 123.0.0
       quickjs-emscripten-core: 0.32.0
 
   '@chronolog/proof-checker@0.1.1': {}
 
-  '@chronolog/ui@0.22.4(@chronolog/peer-session@0.22.4)(@mui/system@9.6.0(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@emotion/styled@11.14.1(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)':
+  '@chronolog/ui@0.22.6(@chronolog/peer-session@0.22.6)(@mui/system@9.6.0(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@emotion/styled@11.14.1(@emotion/react@11.14.0(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)':
     dependencies:
-      '@chronolog/peer-session': 0.22.4
+      '@chronolog/peer-session': 0.22.6
       '@codemirror/lang-javascript': 6.2.5
       '@codemirror/lang-json': 6.0.2
       '@codemirror/lang-markdown': 6.5.3

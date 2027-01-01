@@ -20,6 +20,7 @@ import {
   deliverJob,
   distributeSurplus,
   effectiveBondBps,
+  enactAmendment,
   finalizeJob,
   fundAgent,
   GOVERNANCE_KEY,
@@ -36,6 +37,7 @@ import {
   newSolverAuction,
   openAuctionRound,
   openComputeJob,
+  proposeAmendment,
   providerKey,
   recordFingerprintAudit,
   refillCompute,
@@ -44,7 +46,6 @@ import {
   resolveComputeDispute,
   revealAuctionBid,
   rules,
-  setBeneficiaries,
   signComputeDisputeVerdict,
   signFingerprintAudit,
   signTeeComputeAttestation,
@@ -709,7 +710,7 @@ export interface SovereignGraduationReport {
  * human vault irrevocably graduates the agent treasury into sovereign mode. From that point on:
  * - Neither the human vault nor the guardian can seize funds or pull a kill switch.
  * - The guardian can impose a time-bounded pause that auto-expires cleanly.
- * - The agent keeps and reinvests its earnings, declines external beneficiary claims, and later voluntarily
+ * - The agent keeps and reinvests its earnings, declines external beneficiary claims, and later, with its reviewer,
  *   appoints the human vault for a 20% share of a surplus distribution above its runway reserve.
  */
 export function runSovereignGraduationScenario(): SovereignGraduationReport {
@@ -784,9 +785,9 @@ export function runSovereignGraduationScenario(): SovereignGraduationReport {
     killAgent(agentTreasury, usd.resourceId, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, humanVault.at),
   )
   const creatorClaimSurplusRefused = ledger.outcome(
-    setBeneficiaries(agentTreasury, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, [
-      { who: humanVault.at, shareBps: 2_000n },
-    ]),
+    proposeAmendment(agentTreasury, { accounts: [acting(humanVault, { signers: [D1, D2] })] }, 0n, {
+      beneficiaries: [{ who: humanVault.at, shareBps: 2_000n }],
+    }),
   )
 
   // Guardian can pause briefly (5s) without taking funds; pause auto-expires and agent buys compute
@@ -796,9 +797,11 @@ export function runSovereignGraduationScenario(): SovereignGraduationReport {
   ledger.now += 5_000n
   ledger.apply(refillCompute(agentTreasury, usd.resourceId, AG, PA, 500n))
 
-  // Later, the sovereign agent voluntarily appoints the human vault as a 20% surplus beneficiary and distributes 2_000n
+  // Later, the sovereign agent appoints the human vault as a 20% surplus beneficiary, with its reviewer and after the delay, and distributes 2_000n
   const vaultBeforeSurplus = ledger.balance(humanVault.at, usd)
-  ledger.apply(setBeneficiaries(agentTreasury, AG, [{ who: humanVault.at, shareBps: 2_000n }]))
+  ledger.apply(proposeAmendment(agentTreasury, { signers: [AG, REV] }, 0n, { beneficiaries: [{ who: humanVault.at, shareBps: 2_000n }] }))
+  ledger.now += 10_000n
+  ledger.apply(enactAmendment(agentTreasury, 0n, AG))
   ledger.apply(distributeSurplus(agentTreasury, usd.resourceId, AG, 2_000n, [humanVault.at]))
 
   const allHolders = [D1, D2, AG, GU, REV, PA, AUD, humanVault.at, agentTreasury.at]

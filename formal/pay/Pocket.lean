@@ -64,10 +64,10 @@ def newRight (s : State) (id : ByteArray) (total each days : Nat) : CborVal := f
 def takes (s : State) (r : Right) (much : Nat) (to : PrincipalId) : CborVal := fields [("kind", .text "take"), ("asset", .bytes s.pay.currency.asset),
   ("right", .bytes r.key), ("uses", amountBytes 0), ("gives", .array [(⟨0, much, .account to, true⟩ : _root_.Person.Paid).value])]
 
-/-- What the device's own key signs: that so much goes out of their account, by its right. -/
-def draw (s : State) (once : Digest32) (at_ to : PrincipalId) (input : ByteArray) : Deal :=
+/-- What the device's own key signs: that so much goes out of their account, by its right (with kernel-enforced `maxGives`). -/
+def draw (s : State) (once : Digest32) (at_ to : PrincipalId) (much : Nat) (input : ByteArray) : Deal :=
   { logId := s.pay.currency.logId, domainId := s.pay.currency.domainId, validUntilMs := (untilMinute once).map (· * 60000), once := ⟨s.device, once⟩, signers := [s.device],
-    sources := [.account (at_, s.pay.currency.asset)], asks := [_root_.Person.ask s.pay.own at_ none [⟨s.pay.currency.asset, to⟩] input] }
+    sources := [.account (at_, s.pay.currency.asset)], asks := [_root_.Person.ask s.pay.own at_ none [⟨s.pay.currency.asset, to⟩] input (_root_.Person.capOf s.pay.currency.asset much)] }
 
 /-- Their account, on the word of the passkey. -/
 def tells (s : State) (once : Digest32) (w : _root_.Person.Act) : Option Deal :=
@@ -76,7 +76,7 @@ def tells (s : State) (once : Digest32) (w : _root_.Person.Act) : Option Deal :=
 def Command.deal (s : State) (once : Digest32) : Command → Option Deal
   | .pay p => if h : p.much < 2^256 then (match s.fits p.much with
       | some r => (_root_.Person.at_ s.pay.own.program s.pay.me.key).bind fun mine => (_root_.Person.at_ s.pay.own.program p.to).bind fun to =>
-          (_root_.Person.written (takes s r p.much to)).map (draw s once mine to)
+          (_root_.Person.written (takes s r p.much to)).map (draw s once mine to p.much)
       | none => Pay.Payment.deal s.pay.at_ p.to ⟨p.much, h⟩ once) else none
   -- What it lets this device pay now ends
   | .allow total each days => if total < 2^256 then tells s once { rights := [newRight s once total each days], ends := (s.rights.filter (·.here)).map (·.key) } else none
@@ -153,7 +153,7 @@ theorem fits_ok {s : State} {n : Nat} {r : Right} (h : s.fits n = some r) : r �
 /-- **What the device's own key can do:** pay out of their account by a right that it has there, no more than that has left today. All else is the passkey's to sign. -/
 theorem device_reaches {s : State} {c : Command} {once : Digest32} {b : Deal} (h : c.deal s once = some b) :
     b.signers = [s.pay.me.key] ∨ ∃ r much mine to input, r ∈ s.rights ∧ r.here = true ∧ r.live = true ∧ much ≤ r.left ∧ much ≤ s.pay.me.has ∧
-      _root_.Person.written (takes s r much to) = some input ∧ b = draw s once mine to input := by
+      _root_.Person.written (takes s r much to) = some input ∧ b = draw s once mine to much input := by
   have said {w : _root_.Person.Act} {b : Deal} (h : tells s once w = some b) : b.signers = [s.pay.me.key] := by
     simp only [tells, Option.map_eq_some_iff] at h; obtain ⟨_, _, rfl⟩ := h; rfl
   cases c with
@@ -181,8 +181,8 @@ theorem device_reaches {s : State} {c : Command} {once : Digest32} {b : Deal} (h
     exact .inl (said h)
 
 /-- **Nothing that the device signs gives anything by itself:** no give stands in it, only what the account's program is asked to let go by the device's right. -/
-theorem device_takes_nothing {s : State} {once : Digest32} {at_ to : PrincipalId} {input : ByteArray} :
-    (draw s once at_ to input).gives = [] ∧ (draw s once at_ to input).signers = [s.device] := ⟨rfl, rfl⟩
+theorem device_takes_nothing {s : State} {once : Digest32} {at_ to : PrincipalId} {much : Nat} {input : ByteArray} :
+    (draw s once at_ to much input).gives = [] ∧ (draw s once at_ to much input).signers = [s.device] := ⟨rfl, rfl⟩
 
 /-- **There is enough for each payment** that has words, whoever signs it. -/
 theorem covered {s : State} {me : String} {p : Pay.Payment} {w : Sentence} (h : means s me (.pay p) = some w) :

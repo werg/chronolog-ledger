@@ -1,7 +1,6 @@
 import { newContract } from './intent.js'
 import { codec, utf8, type Of } from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
-import { accountOf } from './accounts.js'
 import type { Asking, IntentPlan, Party, Contract } from './intent.js'
 import { unvested } from './sums.js'
 

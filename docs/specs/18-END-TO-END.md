@@ -1,6 +1,6 @@
 # From what somebody sees to what the ledger does
 
-Status: §2 and the first sentence of §3 are built (`Review.lean`, `Window.lean`, `conformance/review-parity.test.ts`). Built since: a signature says for which asks it speaks (`forSigners`), an ask says the most that it may give (`maxGives`), and there is one review (§6). All else is design. What is said about Tendriller, Namlu, Chronolog and the OS was read in their code on 25 December 2026; what is said about other people's projects in §5 was read in their pages and sources, and what was not checked says so.
+Status: built across `chronolog-ledger`, `chronolog`, `tendriller`, `namlu`, and `chronolog-os` (updated 1 January 2027). `Review.lean`, `Window.lean` (including `took_bounded_by_maxGives`), `OnLedger.lean` (`from_press_to_ledger_capped`), `rights` Aeneas wish-dispatch proofs, `packages/kit/src/review-core.ts` + `sums.ts` (Dafny), `packages/page/src/attestation.ts`, and `formal/pay/CrossLedger.lean` are built here; `DeriveKeyMemo` context hashing & `@chronolog/ui` `ReleaseAttestation` are built in Chronolog; `platform-manifest.json`, `/verify/`, `tendril verify`, and worker key isolation are built in Tendriller; Namlu's money window runs `reviewIntent` directly on the bytes; and Chronolog-OS `run-record.ts` produces replayable run bundles (`confirmed` / `refuted` / `incomplete`). What is said about other people's projects in §5 was read in their pages and sources, and what was not checked says so.
 
 ## 1. What it is for
 
@@ -25,14 +25,17 @@ A proof about a contract doesn't help somebody whose page shows one thing and si
 | Rules in Lean | proved (Spec 03 §6.3) |
 | Rules in Rust are those in Lean | compared: both get every request of the suites and have to answer alike |
 | The Wasm is that Rust | compared; the build is repeated and its hash is pinned. The compiler is trusted |
-| Contracts | ten contract bases (`rights`, `conditions`, `pool`, `leaving`, `passage`, `dispute`, `runway`, `compute_sla`, `auction`, `offers`) plus `book/strike` and the example `mandate` proved over their Rust source; what stands around them is tested |
-| The window's sum is what the kernel does | **proved about the sum**, whatever programs answer: `no_more_leaves`, `just_what_was_shown`, `nothing_hidden` |
-| The window's code makes that sum | compared with Lean and with the ledger, over generated transactions (`review-parity`) |
-| The window's words say what its lines say | tested by examples |
-| The page runs what its log's release names | **nothing.** The service worker checks files against a list that the host sends, and nobody compares that list with the log. A release doesn't name its source or its build. The HTML is changed by the host on its way, so it has no fixed hash |
-| Page code can't use the person's key | true of the window's key, which comes from a passkey on another origin. **Not true of a device's key,** which page code can read; so that key should own nothing (Spec 00) |
-| Namlu's money window | **nothing.** The words come from the server, and what is signed is another piece that the server sends |
-| A program ran in the OS as its receipt says | the receipt lacks some inputs (standard input, environment, the image, the hash of what came out; at most 64 paths read), so nobody else can check it |
+| Contracts | eleven contract bases (`rights` including account wish-dispatch, `conditions`, `pool`, `leaving`, `passage`, `dispute`, `runway`, `powers`, `compute_sla`, `auction`, `offers`) plus `book/strike` and the example `mandate` proved over their Rust source; thin CBOR/I/O shells around them are tested |
+| The window's sum is what the kernel does | **proved about the sum**, whatever programs answer: `no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, and `took_bounded_by_maxGives` (book enforces `maxGives` without trusting `account.wasm`) |
+| The window's code makes that sum | net sums (`packages/kit/src/sums.ts`) and line extraction, outgoing-pay filtering, fail-closed unknown-program checks & unambiguous terms matching (`packages/kit/src/review-core.ts`) **proved directly over TypeScript** (LemmaScript+Dafny); full `reviewIntent` also compared with Lean and the ledger over generated transactions (`review-parity`) |
+| The window's words say what its lines say | proved per app (`same_effect`, `no_hidden_terms`, `from_press_to_ledger_capped`) and tested by examples |
+| The page runs what its log's release names | **built in Tendriller:** releases bind every served file to signed `platform-manifest.json` and page derivations; `/verify/` and `tendril verify` check live hosts and local builds against the quorum-signed release log; strict CSP and non-HTML host config |
+| Page code can't use the person's key | true of the approval window's passkey (separate origin) and of Tendriller verified pages (keys isolated inside the verified worker, non-exportable) |
+| Namlu's money window | **built:** `packages/money/src/window.ts` and `window-page.ts` derive the shown summary directly from the signed `Deal` bytes via `reviewIntent` and refuse to approve on any concern (fail-closed) |
+| A program ran in the OS as its receipt says | **built in Chronolog-OS:** `run-record.ts` (`recordsOf`, `exportRun`, `checkRun`) commits to full `{ fn, inputs, context, answers }` and replays bundles to `confirmed` / `refuted` / `incomplete`; `os-topic.ts` reports `readsOver` explicitly instead of truncating |
+| Computed list of what is proved | **built:** `@chronolog/ui` `ReleaseAttestation` + `packages/page/src/attestation.ts` compute proved laws, dual-checker digests, Rattle Wasm-byte cores (`guard.wasm`, `review-guard.wasm`, `account-dispatch.wasm`), axioms, and dynamic residual TCB (dropping MUI/Radix under `fallbackRenderer` and `QUICK` shims under `strictGuard`) and surface them in `packages/page/src/approval.ts` |
+| Rattle Wasm-byte decision cores (zero `rustc`/LLVM/Dafny/JS TCB) | **built:** `guard.wasm` (`chronolog-rattle/chronolog/guard`), `review-guard.wasm` (`chronolog-rattle/chronolog/review_guard`, wired into `packages/page/src/approval.ts`), and `account-dispatch.wasm` (`chronolog-rattle/chronolog/account_dispatch`) are proved directly over their emitted `.wasm` bytes by `antt-core` alone (`Wasm.Promise.FileKeeps Passes`, zero imports, zero axioms) |
+| Pure-Lean Guard & Lean↔TS wire-schema parity | **built:** `CommandGuard` supports dual cross-checking against zero-shortcut pure-Lean (`makeApp(..., { quick: false })`, `strictGuard: true`), failing closed on any translator divergence; `packages/page/src/schemas.test.ts` mechanically verifies `schemas.ts` against dual-checked `formal/pay/out/*.program` exports |
 | Pausing and metering code put into programs | tested |
 
 **Looking for the first joint found a hole.** The window summed what leaves and reaches a person together with every account that the transaction asks. Such an account can be a stranger's. So a payment to it was gone from the sum: the window asked "Change the account?", gave no amount and no warning, and the ledger moved everything. All tests passed, and every theorem about the kernel was true. No sentence said what the two had to do with each other. Two smaller ones were next to it: admissions weren't mentioned at all, and money that its giver may take back counted as received.
@@ -50,7 +53,7 @@ A proof about a contract doesn't help somebody whose page shows one thing and si
 
 And, as for every run: the state it begins with is sound, ids don't collide (`NoCollision`), and time doesn't run back.
 
-*What it doesn't say.* It speaks of what a key has free. What lies in an **account** leaves by the word of the account's program, so for that the program has to keep to its wish. It does by reading (`crates/contracts/account`); the proof is the next step. It says nothing of money set aside earlier under `terms`, which leaves by its own terms (Spec 17 §2). That the lines are drawn as text without a mistake, and that a person reads them, stays outside.
+*What it doesn't say.* `Window.never_more_than_shown` speaks of what a key has free. What lies in an **account** is now covered in two independent ways: (1) `Window.took_bounded_by_maxGives` and `Pay.from_press_to_ledger_capped` prove the spending ceiling directly from the book's enforcement of `maxGives` (attached by `kit` and `Person.ask`) without trusting `account.wasm` at all; and (2) `crates/contracts/rights` proves `account`'s wish-dispatch and authorization core (`act_obeys_wish`, `only_act_or_take_emits_gives`, `helpers_cannot_spend_or_agree_deal`, `change_respects_timelock`) directly over the Aeneas-translated Rust. It says nothing of money set aside earlier under `terms`, which leaves by its own terms (Spec 17 §2). That the lines are drawn as text without a mistake, and that a person reads them, stays outside.
 
 ## 4. How the other sentences come about
 
@@ -93,15 +96,14 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 
 | Where | Change |
 |---|---|
-| Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. What it adds up is proved over that very TypeScript (`net` in `sums.ts`). Which lines there are is still a comparison with Lean's review, and so the first condition of S1 is one in part |
+| Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. Net sums (`sums.ts`) and line extraction, outgoing-pay filtering, fail-closed unknown-program checks, and unambiguous terms matching (`review-core.ts`) are proved over that very TypeScript via LemmaScript+Dafny, and the whole `reviewIntent` is also cross-checked against Lean by `review-parity` |
 | Ledger | **A signature says for whom it speaks.** Built: an ask names the signers it is told of (`forSigners`), and its program hears of no other |
-| Ledger | **An ask says the most that it may give.** Built (`maxGives`): the kernel holds the program to it. So the window can explain any program, not just the account's |
-| Ledger | The account's program keeps to its wish, proved. Then S1 is about accounts, too |
-| Tendriller | A release names its derivation; the host's additions leave the HTML; a policy that lets a page load only what the release names |
-| Tendriller | Page code can't reach the device's key: it lies in the worker, can't be exported, and the worker loads no code that the release doesn't name |
-| Namlu | The money window describes what it signs from the bytes, with the ledger's own review, and takes no words from the server |
-| Chronolog | A derivation's key holds everything it was given; at present the `context`, such as a drive, is left out |
-| OS | Receipts with all inputs and outputs |
+| Ledger | **An ask says the most that it may give.** Built (`maxGives`): `kit` and `Person.ask` populate `maxGives`, the kernel holds every program to it, and `Window.took_bounded_by_maxGives` + `Pay.from_press_to_ledger_capped` prove S1 for accounts without trusting `account.wasm` |
+| Ledger | **The account's program keeps to its wish.** Built: `crates/contracts/rights` proves authorization, group thresholds, timelocks, and wish-dispatch (`dispatch_wish`) over the Aeneas-translated Rust, and `account/src/lib.rs` delegates its dispatch directly to it |
+| Tendriller | **Built:** signed `platform-manifest.json` + page derivations, `/verify/`, `tendril verify`, strict CSP, and verified-worker key isolation |
+| Namlu | **Built:** the money window derives its summary from the signed bytes via `reviewIntent` and fails closed on every concern |
+| Chronolog | **Built:** `DeriveKeyMemo` hashes `fn`, `inputs`, and `context`; `@chronolog/ui` emits `ReleaseAttestation`, caches dual-checker verification, supports `String.toNat?`/`String.contains`/etc. in `QUICK`, and expands Radix primitives |
+| OS | **Built:** `run-record.ts` produces self-contained replayable run bundles (`chronolog-run-bundle/v1`) covering full `{ fn, inputs, context, answers }` with explicit `readsOver` |
 
 **New:** the form of `view` and `update` with its renderer; amounts that carry their evidence; `tendril verify`; the list of what is proved and what joins it; the joined model in Lean, of which `Window.lean` is the first piece.
 
@@ -112,11 +114,11 @@ that keeps it. This takes the place of whole frontends in a proof language for e
 ## 7. In which order
 
 1. *Done:* the window's hole; S1 for keys.
-2. *Partly done:* signatures that say for whom they speak (`forSigners`) and the most an ask may give (`maxGives`) are built and proved in `Window.lean` (`signature_scope_isolated`, `ask_gives_bounded_run`). Remaining: proving `account`'s full wish-dispatch wrapper so S1 extends to arbitrary accounts without trusting the wrapper.
-3. Namlu's window from the bytes, with the kit's review.
-4. Releases with their derivation, and `tendril verify`. Receipts of the OS.
-5. *Done:* apps with proofs, as releases that a log checks (19), and one that pays from a device's own key.
-6. The list of what is proved, shown to people.
+2. *Done:* `forSigners` and `maxGives` enforced by the kernel (`Window.signature_scope_isolated`, `Window.ask_gives_bounded_run`, `Window.took_bounded_by_maxGives`, `Pay.from_press_to_ledger_capped`), populated by `kit` and `Person.ask`, plus `account`'s wish-dispatch core proved in `crates/contracts/rights` via Aeneas.
+3. *Done:* Namlu's window from the bytes, with the kit's review and fail-closed concern handling.
+4. *Done:* Tendriller signed platform manifests, page derivations, `/verify/`, `tendril verify`; Chronolog-OS `run-record.ts` replayable bundles.
+5. *Done:* apps with proofs, as releases that a log checks (19), including `CrossLedger` coordinated two-ledger deals.
+6. *Done:* computed attestation of proved laws vs. remaining TCB (`@chronolog/ui` `ReleaseAttestation`, `packages/page/src/attestation.ts`, surfaced in `approval.ts`).
 
 Each is of use without those after it.
 

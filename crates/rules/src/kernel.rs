@@ -45,7 +45,7 @@ pub fn open_entry(payload_bytes: &[u8]) -> Option<OpenEntry> {
 
 /// Phase 1 (`admit`): check `Own`, that the book is told of the same one, `Own.rules`, home checkability,
 /// and hand `RulesToBook` down to `book`, along with the optional raw `Own` bytes to pass as `note` to `settle`. Writes NOTHING.
-pub fn admit_with_note(
+pub fn admit(
     ctx: &RulesContext<'_>,
     payload_bytes: &[u8],
     shown: &[ShownPart],
@@ -55,16 +55,6 @@ pub fn admit_with_note(
         Err(Stop::Refused(code)) => Err(Refusal { code, stage: 1 }),
         Err(Stop::Fault(_)) => Err(Refusal { code: "intent:malformed_inputs".into(), stage: 1 }),
     }
-}
-
-/// Phase 1 (`admit`): check `Own`, that the book is told of the same one, `Own.rules`, home checkability,
-/// and hand `RulesToBook` down to `book`. Writes NOTHING.
-pub fn admit(
-    ctx: &RulesContext<'_>,
-    payload_bytes: &[u8],
-    shown: &[ShownPart],
-) -> Result<RulesToBook, Refusal> {
-    admit_with_note(ctx, payload_bytes, shown).map(|(to_book, _)| to_book)
 }
 
 fn admit_inner(
@@ -105,9 +95,9 @@ fn admit_inner(
     ))
 }
 
-/// Phase 2 (`settle`) using the `Own` bytes forwarded via `admitted.note`, avoiding re-decoding `Payload`/`BookInput`/signatures.
-/// Returns the `frozen/<id>` updates and whether `own.book` announced the next money book.
-pub fn settle_note(
+/// Phase 2 (`settle`): check `BookToRules.left` against `frozen/<id>` and the `BookToRules.freezes` verdicts. It goes by the `Own` bytes that `admit` left in
+/// its note, so nothing is read twice. Returns the `frozen/<id>` updates and whether `own.book` announced the next money book.
+pub fn settle(
     state: &impl FrozenState,
     own_bytes: Option<&[u8]>,
     book_up: &[u8],
@@ -127,30 +117,4 @@ pub fn settle_note(
         Err(Stop::Refused(code)) => Err(Refusal { code, stage: 5 }),
         Err(Stop::Fault(_)) => Err(Refusal { code: "intent:malformed_inputs".into(), stage: 5 }),
     }
-}
-
-/// Phase 2 (`settle`): check `BookToRules.left` against `frozen/<id>`, check `BookToRules.freezes` verdicts,
-/// and return `frozen/<id>` writes.
-pub fn settle(
-    state: &impl FrozenState,
-    payload_bytes: &[u8],
-    book_up: &[u8],
-    at_ms: u64,
-) -> Result<Vec<(Id, Option<Frozen>)>, Refusal> {
-    match settle_inner(state, payload_bytes, book_up, at_ms) {
-        Ok(updates) => Ok(updates),
-        Err(Stop::Refused(code)) => Err(Refusal { code, stage: 5 }),
-        Err(Stop::Fault(_)) => Err(Refusal { code: "intent:malformed_inputs".into(), stage: 5 }),
-    }
-}
-
-fn settle_inner(
-    state: &impl FrozenState,
-    payload_bytes: &[u8],
-    book_up: &[u8],
-    at_ms: u64,
-) -> Rule<Vec<(Id, Option<Frozen>)>> {
-    let entry = open_entry(payload_bytes).or_refuse("codec:invalid_cbor")?;
-    let up: BookToRules = decode(book_up).or_refuse("intent:malformed_inputs")?;
-    freezing::settle(state, &entry.own, &up, at_ms)
 }

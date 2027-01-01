@@ -28,6 +28,8 @@ describe('expressive L2 ZK proof verification and ZkProofChecker', () => {
     await expect(provedRun(scoreProof, { program: question.evaluatorRef, place, maxFuel: run.fuelUsed - 1n })).rejects.toThrow('RUN_FUEL_EXCEEDED')
     // Wrong place is refused
     await expect(provedRun(scoreProof, { program: question.evaluatorRef, place: new Uint8Array(32).fill(0x55) })).rejects.toThrow()
+    // Of which program it is has to be said: one of any other would do as well
+    await expect(provedRun(scoreProof, { place })).rejects.toThrow('RUN_NO_PROGRAM')
   }, 60_000)
 
   it('verifies multi-shard evaluations with shared batch cache and aggregate maxTotalFuel', async () => {
@@ -83,6 +85,12 @@ describe('expressive L2 ZK proof verification and ZkProofChecker', () => {
       signers: [sA],
     })
     expect(badFuel.status).toBe('invalid')
+    // Nor is a statement signed that names another program than the one that ran
+    const misnamed = await checkProvedRun({
+      mode: 'statement', ledger: ref, proof: scoreProof, program: account.id,
+      verify: { program: question.evaluatorRef, place }, signers: [sA],
+    })
+    expect(misnamed).toMatchObject({ status: 'invalid', reason: expect.stringContaining('PROVED_RUN_OTHER_PROGRAM') })
 
     const diverged = await checkerB.approve(scoreProof, { program: question.evaluatorRef, place }, { proposed: utf8('forged') })
     expect(diverged.status).toBe('diverged')

@@ -45,6 +45,8 @@ end PayChecks
 #guard_msgs in #print axioms Pay.no_second
 /-- info: 'Pay.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.from_press_to_ledger
+/-- info: 'Pay.from_press_to_ledger_capped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Pay.from_press_to_ledger_capped
 /-- info: 'Pay.does_just_that' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Pay.does_just_that
 /-- info: 'Account.from_press_to_ledger' depends on axioms: [propext, Classical.choice, Quot.sound] -/

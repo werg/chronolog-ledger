@@ -119,7 +119,7 @@ export interface Decided {
 /** The account, on the word of its members: pay from it, sell, set aside. Alone in a plan (`asks`) it does what `more` says, or agrees to the entry. */
 export function acting(it: Contract, by: Speaking, more: Decided = {}): Asking {
   const rights = more.rights ?? [], revokes = more.revokes ?? [], notes = notesOf(more.notes)
-  return { ...speak(it, by, ({ gives, wants }: Moves) => AccountWish.encode({ kind: 'act', gives, wants, rights, revokes, notes, word: more.word ?? null })), decides: true }
+  return { ...speak(it, by, ({ gives, wants }: Moves) => AccountWish.encode({ kind: 'act', gives, wants, rights, revokes, notes, word: more.word ?? null })), decides: true, capByMoves: true }
 }
 /**
  * The account, on the word of somebody with a right to take from it, `right`. `uses`: so much of something that isn't an asset, for a program that asks an agreement
@@ -129,11 +129,11 @@ export const byRight = (it: Contract, by: Speaking, asset: Uint8Array, right: Ui
   ...speak(it, by, ({ gives, wants }) => {
     if (wants.length) throw new TypeError('account: a right wants nothing')
     return AccountWish.encode({ kind: 'take', asset, right, uses: more.uses ?? 0n, gives })
-  }), owes: !more.buys,
+  }), owes: !more.buys, capByMoves: true,
 })
 /** What only the account's own members decide (so the account emits `Agrees::Deal` and may take `once.at`). `propose` and `stop` may be called by helpers alone. */
 const DECIDED: readonly AccountWish['kind'][] = ['join', 'change']
-const alone = (it: Contract, by: Speaking, wish: AccountWish): IntentPlan => ({ asks: [{ ...speak(it, by, AccountWish.encode(wish)), decides: DECIDED.includes(wish.kind) }] })
+const alone = (it: Contract, by: Speaking, wish: AccountWish): IntentPlan => ({ asks: [{ ...speak(it, by, AccountWish.encode(wish)), decides: DECIDED.includes(wish.kind), capByMoves: true }] })
 /** Give rights, end some, or keep notes. */
 export const decide = (it: Contract, by: Speaking, what: Decided): IntentPlan => ({ asks: [acting(it, by, what)] })
 /** Pass on part of a right. What is taken by the new one counts for both. */

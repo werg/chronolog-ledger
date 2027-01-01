@@ -60,15 +60,23 @@ def Act.value (w : Act) : CborVal := fields [("kind", .text "act"), ("gives", .a
 /-- What of `k` the words give, in an entry that gives from `sources`. -/
 def Act.leaves (w : Act) (sources : List Source) (k : AccountKey) : Nat := (w.gives.map fun g => if sources[g.from_]? = some (.account k) then g.much else 0).sum
 
-/-- What is asked of an account under this program. `first`: it begins here. -/
-def ask (o : Own) (at_ : PrincipalId) (first : Option Begins) (pays : List Pays) (input : ByteArray) : Ask :=
-  { at_, first, program := o.program, input := some input, fuel := o.work + (first.map (·.input.size)).getD 0 + input.size, pays }
-/-- The account of whoever looks, asked that: its id and the ask. -/
-def told (o : Own) (key : PrincipalId) (w : Act) (pays : List Pays) : Option (PrincipalId × Ask) :=
-  (mine o key).bind fun (at_, first) => (written w.value).map fun input => (at_, ask o at_ first pays input)
+/-- Per-asset spend ceiling for a single asset (`Ask.maxGives`, Spec 18 §6): `0` yields `some []` (book blocks all gives),
+    `0 < much < 2^128` yields `some [⟨asset, much⟩]`, and larger amounts omit the `u128` cap (`none`). -/
+def capOf (asset : ResourceId) (much : Nat) : Option (List GivesCap) :=
+  if much = 0 then some []
+  else if h : much < 2^128 then some [⟨asset, ⟨much, by omega⟩⟩]
+  else none
 
-theorem told_ok {o : Own} {key : PrincipalId} {w : Act} {pays : List Pays} {r : PrincipalId × Ask} (h : told o key w pays = some r) :
-    ∃ first input, mine o key = some (r.1, first) ∧ written w.value = some input ∧ r.2 = ask o r.1 first pays input := by
+/-- What is asked of an account under this program. `first`: it begins here. `maxGives`: kernel-enforced per-asset spend ceiling. -/
+def ask (o : Own) (at_ : PrincipalId) (first : Option Begins) (pays : List Pays) (input : ByteArray) (maxGives : Option (List GivesCap) := some []) : Ask :=
+  { at_, first, program := o.program, input := some input, fuel := o.work + (first.map (·.input.size)).getD 0 + input.size, pays, maxGives }
+/-- The account of whoever looks, asked that: its id and the ask. -/
+def told (o : Own) (key : PrincipalId) (w : Act) (pays : List Pays) (maxGives : Option (List GivesCap) := some []) : Option (PrincipalId × Ask) :=
+  (mine o key).bind fun (at_, first) => (written w.value).map fun input => (at_, ask o at_ first pays input maxGives)
+
+theorem told_ok {o : Own} {key : PrincipalId} {w : Act} {pays : List Pays} {maxGives : Option (List GivesCap)} {r : PrincipalId × Ask}
+    (h : told o key w pays maxGives = some r) :
+    ∃ first input, mine o key = some (r.1, first) ∧ written w.value = some input ∧ r.2 = ask o r.1 first pays input maxGives := by
   simp only [told, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
   obtain ⟨⟨at_, first⟩, is, input, w_, rfl⟩ := h
   exact ⟨first, input, is, w_, rfl⟩

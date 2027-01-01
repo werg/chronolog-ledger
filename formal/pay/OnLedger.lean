@@ -79,7 +79,8 @@ def Writes.all {r : Signed} (w : Writes r) (sent : List (Sent r)) (onces : List 
   (sent.zip onces).filterMap fun (x, once) => (w.make x.known.state x.command once).map (·, x)
 
 /-- The one ask that their account's words stand in. -/
-theorem told_says {o : Person.Own} {key : PrincipalId} {w : Person.Act} {pays : List Pays} {r : PrincipalId × Ask} (h : Person.told o key w pays = some r)
+theorem told_says {o : Person.Own} {key : PrincipalId} {w : Person.Act} {pays : List Pays} {maxGives : Option (List GivesCap)} {r : PrincipalId × Ask}
+    (h : Person.told o key w pays maxGives = some r)
     {sources : List Source} {asset : ResourceId} {most : Nat} (le : w.leaves sources (r.1, asset) ≤ most) :
     ∃ (w : Person.Act) (input : ByteArray), Person.written w.value = some input ∧ r.2.input = some input ∧
       w.leaves sources ((Person.at_ o.program key).getD ByteArray.empty, asset) ≤ most := by
@@ -90,6 +91,24 @@ theorem told_says {o : Person.Own} {key : PrincipalId} {w : Person.Act} {pays : 
     rw [Person.at_, b_, Option.map_some]
     exact congrArg some (congrArg Prod.fst e)
   exact ⟨w, input, written_, by rw [e]; rfl, by rw [mine]; exact le⟩
+
+/-- **Book-capped spend bound on `Person.capOf`**: when `much < 2^128` and both asset IDs are 32-byte digests,
+    `capOf` produces a `maxGives` list whose `ChronologLedger.capOf` is `≤ if asset = r then much else 0`. -/
+theorem capOf_bounded {asset r : ResourceId} {much : Nat} (hsmall : much < 2^128) (hsa : asset.size = 32) (hsr : r.size = 32) :
+    ∃ caps, Person.capOf asset much = some caps ∧ ChronologLedger.capOf caps (assetOf r) ≤ if asset = r then much else 0 := by
+  unfold Person.capOf
+  by_cases hz : much = 0
+  · refine ⟨[], by simp [hz], ?_⟩
+    simp [ChronologLedger.capOf]
+  · refine ⟨[⟨asset, ⟨much, by omega⟩⟩], by simp [hz, hsmall], ?_⟩
+    simp only [ChronologLedger.capOf, List.find?_cons]
+    by_cases heq : asset = r
+    · subst heq; simp
+    · have hne : assetOf asset ≠ assetOf r := fun h => heq (by
+        have := congrArg resourceOf h
+        rwa [resourceOf_assetOf hsa, resourceOf_assetOf hsr] at this)
+      have hbeq : (assetOf asset == assetOf r) = false := beq_false_of_ne hne
+      simp [hbeq]
 
 /-- **All that is asked of the Guard's key**: it signs what it is handed, `made`, and nothing else. -/
 structure OnlyMade {r : Signed} (me : PrincipalId) (made : List (Made × Sent r)) (txs : List Step) : Prop where
@@ -161,6 +180,41 @@ theorem Writes.from_press {r : Signed} (w : Writes r) {p : App r} {tr : List (Tr
   simp only [without]
   omega
 
+/-- **From the press to the ledger WITHOUT trusting `account.wasm` (`Obeys` eliminated via kernel-enforced `maxGives`, Spec 18 §6):**
+    when every command's deal has `gives = []` and caps every ask to `mine` with `maxGives` bounded by `takes`,
+    the money book itself enforces the spend bound over any history — whatever Wasm code `mine` runs. -/
+theorem Writes.from_press_capped {r : Signed} (w : Writes r) {p : App r} {tr : List (TraceEvent r)} {sent : List (Sent r)} {k : Known r} {m : p.Model}
+    (run : Guard.Run p tr sent k m) (onces : List Digest32) {me mine : PrincipalId}
+    {s t : LedgerState} {txs : List Step} {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
+    (only : OnlyMade me (w.all sent onces) txs)
+    (capped : ∀ x ∈ sent, ∀ once b, w.deal x.known.state x.command once = some b →
+      b.gives = [] ∧ ∀ asset, asset.size = 32 → ∀ a ∈ b.asks, a.at_ = mine →
+        ∃ caps, a.maxGives = some caps ∧ ChronologLedger.capOf caps (assetOf asset) ≤ w.takes x.known.state x.command asset) :
+    (∀ asset, asset.size = 32 → balanceOf s.accounts (mine, asset) ≤ balanceOf t.accounts (mine, asset) +
+      (sent.map fun x => w.takes x.known.state x.command asset).sum + without me (mine, asset) txs) ∧
+    ∀ x ∈ sent, r.means x.known.state x.known.me x.command = some x.sentence := by
+  refine ⟨fun asset hsz => ?_, fun x hx => Guard.always_means run x hx⟩
+  have heeds : Heeds (fun x => me ∈ x.tx.deal.signers) (mine, asset) (fun m : Made × Sent r => nameOf m.1.bytes) (·.1.deal)
+      (fun m => w.takes m.2.known.state m.2.command asset) (w.all sent onces) txs := by
+    refine ⟨fun x hx signs _ => ?_⟩
+    obtain ⟨_, accepted⟩ := carried_in history.book x hx
+    have home := (transition_stays_home accepted).1
+    have used : Used me x := by
+      have := signers_signed accepted me signs
+      simpa only [Used, Agreed, home.1, home.2] using this
+    obtain ⟨m, hm, name⟩ := only.signs x hx used
+    have deal := only.apart x hx m hm name
+    obtain ⟨hy, once, made⟩ := w.of_all hm
+    obtain ⟨noDirect, capAll⟩ := capped m.2 hy once m.1.deal (w.make_is made)
+    refine ⟨m, hm, name, deal, ?_⟩
+    have bound := took_bounded_by_maxGives accepted (mine := mine) (asset := asset) (bound := w.takes m.2.known.state m.2.command asset)
+      (deal ▸ noDirect) (fun a ha hat => capAll asset hsz a (deal ▸ ha) hat)
+    exact bound
+  have most := never_more_than_said history.book good timely forward heeds
+  have fewer := w.bounded (fun x => w.takes x.known.state x.command asset) sent onces
+  simp only [without]
+  omega
+
 end OnLedger
 
 namespace Pay
@@ -227,6 +281,34 @@ theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sen
   obtain ⟨who, there, eqKey, eqW, pos, enough, _⟩ := means_sound (me := x.known.me) (all.2 x hx)
   exact ⟨who, there, eqKey, eqW, pos, enough⟩
 
+/-- **From the press to the ledger WITHOUT `Obeys` (kernel-enforced `maxGives`, Spec 18 §6):**
+    for any payment `< 2^128`, the money book itself bounds what leaves their account on their key's word,
+    whatever Wasm code `account.wasm` runs. -/
+theorem from_press_to_ledger_capped {p : App rules} {tr : List (TraceEvent rules)} {sent : List (Sent rules)} {k : Known rules} {m : p.Model}
+    (run : Guard.Run p tr sent k m) (onces : List Digest32)
+    {me mine : PrincipalId}
+    (theirs : ∀ x ∈ sent, x.known.state.currency.asset.size = 32 ∧ x.command.much < 2^128)
+    {txs : List Step} {s t : LedgerState} {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs)
+    (only : OnlyMade me (writes.all sent onces) txs) :
+    (∀ asset, asset.size = 32 → balanceOf s.accounts (mine, asset) ≤ balanceOf t.accounts (mine, asset) +
+      (sent.map fun x => if x.known.state.currency.asset = asset then x.command.much else 0).sum + without me (mine, asset) txs) ∧
+    ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none, "en"⟩ ∧
+      0 < x.command.much ∧ x.command.much ≤ x.known.state.me.has := by
+  have all := writes.from_press_capped run onces (mine := mine) history good timely forward only fun x hx once b h => by
+    simp only [writes] at h
+    split at h
+    · obtain ⟨payee, mine', ask, _, told, rfl⟩ := deal_parts h
+      refine ⟨rfl, fun asset hsz a ha _ => ?_⟩
+      cases List.mem_singleton.mp ha
+      obtain ⟨first, input, _, _, eqAsk⟩ := _root_.Person.told_ok told
+      dsimp only at eqAsk
+      obtain ⟨caps, hcap, hle⟩ := capOf_bounded (theirs x hx).2 (theirs x hx).1 hsz
+      exact ⟨caps, by rw [eqAsk]; exact hcap, hle⟩
+    · cases h
+  refine ⟨all.1, fun x hx => ?_⟩
+  obtain ⟨who, there, eqKey, eqW, pos, enough, _⟩ := means_sound (me := x.known.me) (all.2 x hx)
+  exact ⟨who, there, eqKey, eqW, pos, enough⟩
+
 end Pay
 
 namespace Account
@@ -247,7 +329,7 @@ def writes : Writes rules where
   deal s c once := c.deal s once
   bytes_is _ _ _ := rfl
   says s c once b h given _ r x hx _ under := by
-    have of (w : _root_.Person.Act) (pays : List Pays) (q : PrincipalId × Ask) (is : _root_.Person.told s.own s.me.key w pays = some q) (x_is : x = q.2)
+    have of (w : _root_.Person.Act) (pays : List Pays) (maxGives : Option (List GivesCap)) (q : PrincipalId × Ask) (is : _root_.Person.told s.own s.me.key w pays maxGives = some q) (x_is : x = q.2)
         (sources : List Source) (le : w.leaves sources (q.1, r) ≤ s.takes c r) :
         ∃ (w : _root_.Person.Act) (input : ByteArray), _root_.Person.written w.value = some input ∧ x.input = some input ∧
           w.leaves sources ((_root_.Person.at_ s.own.program s.me.key).getD ByteArray.empty, r) ≤ s.takes c r := x_is ▸ told_says is le
@@ -258,7 +340,7 @@ def writes : Writes rules where
       simp only [Command.deal] at h
       split at h
       · obtain ⟨payee, mine, ask, _, is, rfl⟩ := Pay.deal_parts h
-        refine of _ _ _ is (List.mem_singleton.mp hx) _ ?_
+        refine of _ _ _ _ is (List.mem_singleton.mp hx) _ ?_
         show (Pay.paying much payee).leaves [.account (mine, s.currency.asset)] (mine, r) ≤ _
         rw [Pay.paying_leaves]; exact Nat.le_refl _
       · cases h
@@ -269,7 +351,7 @@ def writes : Writes rules where
         obtain ⟨⟨mine, _⟩, _, terms, _, ⟨mine', own⟩, is, rfl⟩ := h
         rcases List.mem_cons.mp hx with e | e
         · exact absurd e not_lot
-        · refine of _ _ _ is (List.mem_singleton.mp e) _ ?_
+        · refine of _ _ _ _ is (List.mem_singleton.mp e) _ ?_
           simp [entry, Pay.Where.entry, _root_.Person.Act.leaves, State.takes, Command.free]
       · cases h
     | allow to much days =>
@@ -277,7 +359,7 @@ def writes : Writes rules where
       split at h
       · simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
         obtain ⟨holder, _, ⟨mine, own⟩, is, rfl⟩ := h
-        exact of _ _ _ is (List.mem_singleton.mp hx) _ (by simp [_root_.Person.Act.leaves])
+        exact of _ _ _ _ is (List.mem_singleton.mp hx) _ (by simp [_root_.Person.Act.leaves])
       · cases h
     | takeBack id =>
       simp only [Command.deal, Option.bind_eq_some_iff] at h
@@ -285,11 +367,11 @@ def writes : Writes rules where
       split at h
       · simp only [Option.map_eq_some_iff] at h
         obtain ⟨⟨mine, own⟩, is, rfl⟩ := h
-        exact of _ _ _ is (List.mem_singleton.mp hx) _ (by simp [_root_.Person.Act.leaves])
+        exact of _ _ _ _ is (List.mem_singleton.mp hx) _ (by simp [_root_.Person.Act.leaves])
       · simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
         obtain ⟨⟨mine, own⟩, is, input, _, rfl⟩ := h
         rcases List.mem_cons.mp hx with e | e
-        · exact of _ _ _ is e _ (by simp [_root_.Person.Act.leaves])
+        · exact of _ _ _ _ is e _ (by simp [_root_.Person.Act.leaves])
         · exact absurd (List.mem_singleton.mp e) not_lot
 
 /-- **From the press to the ledger**, for any app over these rules: what leaves their account on their key's word is at most what the commands give that passed the

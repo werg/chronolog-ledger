@@ -1,0 +1,5 @@
+[package]
+name = "powers"
+version = "0.1.0"
+edition = "2021"
+description = "The base of an agent's purse: who may do what with it and in which state, whose word an amendment needs, which approvals still count, and who gets what is left"

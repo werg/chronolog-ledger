@@ -5,7 +5,7 @@ import {
   type Law, type LawChecker, type LawCheckerStep, type LawClaim, type LawConviction,
   type LawPolicy, type LawProofCheck, type LawProofCheckInput, type LawProofCheckResult, type PrincipalId, type ShownRecord,
 } from '@chronolog/peer-session'
-import { accountId, equalBytes, fixedBytes, fromHex, toHex, type First } from '@chronolog-ledger/core'
+import { fixedBytes, fromHex, toHex } from '@chronolog-ledger/core'
 import { rattleLawToSpec, type RattleLawSpec } from '@chronolog-ledger/kit'
 import type { LedgerSession } from './ledger-session.js'
 
@@ -49,7 +49,7 @@ export interface ProofCheckerVerdict {
   readonly fuel?: bigint
 }
 
-/** Local checker signer identity matching `LogIdentity` / `signLawClaim`. */
+/** Who signs with others that a shown law is false (`signLawRefutation`). */
 export interface LawCheckerSigner {
   readonly id: PrincipalId
   readonly signingSeed: Uint8Array
@@ -71,28 +71,9 @@ export type LawCheckOutcome =
   | { readonly status: 'refused'; readonly reason: string; readonly program: string; readonly proof: string }
   | { readonly status: 'committed'; readonly committed: CommittedLawCheck }
 
-/**
- * Verifies the `id → First → program → shown laws` chain (Spec 28 §13.9) against `ledger`'s authority state.
- * Throws if `first` does not hash to `at`.
- */
-export function accountProgramLaws(ledger: LedgerSession, at: Uint8Array, first: First): {
-  readonly program: Uint8Array
-  readonly programHex: string
-  readonly standing: readonly ShownRecord[]
-} {
-  const expected = accountId(first)
-  if (!equalBytes(expected, fixedBytes(at))) {
-    throw new Error('ACCOUNT_FIRST_MISMATCH: First does not hash to this account id')
-  }
-  const programHex = toHex(first.program)
-  const standing = ledger.shownLaws({ program: programHex, standingOnly: true })
-  return { program: first.program, programHex, standing }
-}
-
 export interface LawCheckerRunnerOptions {
+  /** The checker is this device's key: it writes the commitment, so no other key could make good on it. */
   readonly ledger: LedgerSession
-  /** Checker's authority signing identity. Defaults to `ledger.session.identity`. */
-  readonly signer?: LawCheckerSigner
   /** Runs the local proof checker (e.g. `@chronolog/proof-checker`'s `checkClaim`) for `(contract, proof)`. */
   readonly check: (asked: { readonly law: string; readonly contract: Uint8Array; readonly proof: Uint8Array }) => Promise<ProofCheckerVerdict> | ProofCheckerVerdict
 }
@@ -101,16 +82,13 @@ export interface LawCheckerRunnerOptions {
  * Stateful two-phase anti-copying law checker runner (Spec 17 §6, Spec 28 §4.2 part 1):
  * 1. `checkAndCommit(law, contract, proof)` runs the checker locally, refuses to sign on `'not judged'` or `'refused'`,
  *    submits the phase-1 anti-copying commitment (`law_commit`), and prepares the phase-2 `LawClaim` without revealing `marks`.
- * 2. `readyToReveal(program, law)` checks whether at least `L + 1` enrolled checkers have committed.
+ * 2. `commitProgress(program, law)` says whether at least `L + 1` enrolled checkers have committed.
  * 3. `reveal(committed, peerClaims)` submits `law_show` (`by: 'claims'`) once `L + 1` checkers have committed and signed identical `marks`.
  * 4. `convict(law, program, proof, reason, refuters)` co-signs and submits `law_convict` if a shown claim turns out false.
  * 5. `admitByLemma(program, fromLaw, toLaw)` submits `law_show` (`by: 'lemma'`).
  */
 export class LawCheckerRunner {
-  private readonly signer: LawCheckerSigner
-  constructor(private readonly options: LawCheckerRunnerOptions) {
-    this.signer = options.signer ?? options.ledger.session.identity
-  }
+  constructor(private readonly options: LawCheckerRunnerOptions) {}
 
   /**
    * Run the checker and submit phase-1 `law_commit` if it passed.
@@ -122,7 +100,7 @@ export class LawCheckerRunner {
     proof: Uint8Array,
     options: { readonly output?: Uint8Array | string; readonly authorTimeMs?: number } = {},
   ): Promise<LawCheckOutcome> {
-    const lawHex = hashHex(law, 'law')
+    const lawHex = hashHex(law, 'law'), { identity } = this.options.ledger.session
     const verdict = await this.options.check({ law: lawHex, contract, proof })
     const programHex = toHex(fixedBytes(verdict.module))
     const proofHex = toHex(fixedBytes(verdict.proof))
@@ -136,8 +114,8 @@ export class LawCheckerRunner {
       { program: programHex, law: lawHex, proof: proofHex, marks: marksHex },
       options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : undefined,
     )
-    const commit = lawCommit(lawHex, programHex, proofHex, this.signer.id, marksHex)
-    const claim = signLawClaim(this.options.ledger.session.logId, this.signer, {
+    const commit = lawCommit(lawHex, programHex, proofHex, identity.id, marksHex)
+    const claim = signLawClaim(this.options.ledger.session.logId, identity, {
       law: lawHex,
       program: programHex,
       proof: proofHex,
