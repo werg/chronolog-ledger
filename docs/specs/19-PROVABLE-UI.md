@@ -12,11 +12,11 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 |---|---|
 | The words on the button are the ledger's, not the app's | `means` of `Pay`, `Account`, `Wallet`, `Pool`, `Shared`, `AgentControl`, `CrossLedger`, filled in by the page |
 | The same words are the same bytes | `same_effect`, proved for each. No spec is made without it |
-| Just these words stood where somebody acted | the Guard of `@chronolog/ui` backed by Rattle-proved `guard.wasm` (`Wasm.Promise.FileKeeps Passes`, zero imports, zero axioms) and optional zero-shortcut pure-Lean `CommandGuard` cross-checking (`strictGuard: true`) |
+| Just these words stood where somebody acted | the Guard of `@chronolog/ui`, whose decision is `guard.wasm`, proved over its bytes. It can work out each command a second time without the shortcuts for texts and lists, which no page asks for yet ([18 §4](18-END-TO-END.md)) |
 | The key signs just those bytes | `Signed`: the Guard signs nothing else |
 | Those bytes do on the ledger what the words said | `from_press_to_ledger` and `from_press_to_ledger_capped` (`OnLedger.lean`, removing `Obeys` via `Window.took_bounded_by_maxGives`), over the model of the ledger, for any app and any history |
-| The approval window and the wallet say the same of them | one `reviewIntent` (`packages/kit/src/review.ts`), with `sums.ts` and `review-core.ts` proved over TypeScript (LemmaScript+Dafny), fail-closed approval gated by Rattle-proved `review-guard.wasm`, and held to the Lean review by `review-parity` |
-| What is proved vs. what is trusted is computed from the verified artifacts | `packages/page/src/attestation.ts` + `@chronolog/ui` `ReleaseAttestation` (including Rattle-proved `guard.wasm`, `review-guard.wasm`, `account-dispatch.wasm`, plus dynamic TCB narrowing under `fallbackRenderer` & `strictGuard`), surfaced on the approval sheet (`packages/page/src/approval.ts`) |
+| The approval window and the wallet say the same of them | one `reviewIntent` (`packages/kit/src/review.ts`), with `sums.ts` and `review-core.ts` proved over their TypeScript (LemmaScript and Dafny) and `review-parity` holding it to the Lean review. Before the window asks, `review-gate.ts` goes over the deal once more by itself and holds it against what stands on the screen; `review-guard.wasm`, proved over its bytes, decides |
+| What is proved and what is left to trust is worked out from what runs | `packages/page/src/attestation.ts`, shown in the approval window. Its test holds each theorem named there against its proof |
 
 ## 2. The owner's words over a ledger
 

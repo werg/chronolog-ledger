@@ -1,338 +1,154 @@
 /**
- * Computed Proof Attestation & Trust Inspector (Spec 18 §4 & §7 #6).
+ * What is proved of the parts between somebody's yes and the ledger, and what is left to trust (Spec 18 §4).
  *
- * Given hash-addressed artifacts and the theorems / evidence / assumptions each carries,
- * mechanically computes:
- * - every proved theorem, which independent checkers accepted it, and its axioms;
- * - which cross-artifact assumptions are discharged by another artifact's proved theorem;
- * - the exact residual trust boundaries ("what stays trusted") worked out from the graph
- *   rather than written by hand.
+ * Each part says what it guarantees and what it relies on. What is relied on and guaranteed by no part is left, and that is worked out here and not written down. **A part is here only if
+ * it runs** where this is shown, and it says how it is known: a proof about the bytes, about the source, about a model beside which the code is tested, or no proof. `attestation.test.ts`
+ * holds the theorems named here against the proofs in this repository, and the programs against the built modules.
  */
-
-import { ACCOUNT_DISPATCH_WASM_SHA256, REVIEW_GUARD_WASM_SHA256 } from '@chronolog-ledger/kit'
+import { REVIEW_GUARD_WASM_SHA256 } from '@chronolog-ledger/kit'
 import { GUARD_WASM_SHA256 } from '@chronolog/ui/guard-wasm'
+import type { ReleaseAttestation } from '@chronolog/ui/local-verify'
 
-export type VerificationKind =
-  | 'rattle-wasm-bytes'   // Proved directly over emitted .wasm bytes by AnTT (zero rustc/LLVM/Dafny/JS TCB)
-  | 'dual-lean-checked'   // Checked independently by both `nanoda` and `con-ron` Wasm kernels
-  | 'aeneas-lean'         // Proved in Lean over translated Rust source (Charon + Aeneas)
-  | 'dafny-lemmascript'   // Proved in Dafny directly over TypeScript source (LemmaScript)
-  | 'differential-tested' // Held to an independent model by differential/conformance tests
-  | 'trusted'             // Unproved TCB component (browser, hardware, compiler, etc.)
+/** What a proof is about. Each leaves something else to trust (`LEAVES`). */
+export type Basis =
+  /** The module's very bytes. */
+  | 'bytes'
+  /** The exported terms that run, looked at by two kernels that share no code. */
+  | 'terms'
+  /** The Rust that the module is built from, as Charon and Aeneas turn it into Lean. */
+  | 'rust'
+  /** The TypeScript that runs, as LemmaScript turns it into Dafny. */
+  | 'typescript'
+  /** A model in Lean. The code that runs is compared with it, on shared scenarios and random states. */
+  | 'model'
+  /** Nothing is proved. It is tested. */
+  | 'tests'
 
-export interface ProvedTheorem {
+export interface Guarantee { readonly id: string; readonly says: string; /** By which theorem, as its file calls it. Null: by tests. */ readonly theorem: string | null }
+export interface Relied { readonly id: string; readonly says: string }
+export interface Part {
   readonly name: string
-  readonly statement: string
-  readonly checkers: readonly string[]
-  readonly axioms: readonly string[]
-  /** Logical guarantee IDs discharged by this theorem (matched against other artifacts' `assumes`). */
-  readonly discharges?: readonly string[]
-}
-
-export interface Assumption {
-  readonly id: string
-  readonly description: string
-  readonly reason: string
-}
-
-export interface ArtifactClaim {
-  readonly id: string
-  readonly label: string
-  readonly kind: 'ui' | 'contract' | 'kernel' | 'review' | 'platform' | 'tcb'
-  /** Content hash (64-hex SHA-256 / BLAKE3), or null for ambient TCB like hardware/browser. */
+  /** The SHA-256 or content id of what runs. Null: it is part of this page's or window's own script. */
   readonly hash: string | null
-  readonly verification: VerificationKind
-  readonly theorems: readonly ProvedTheorem[]
-  readonly assumes: readonly Assumption[]
+  readonly basis: Basis
+  readonly gives: readonly Guarantee[]
+  readonly relies: readonly Relied[]
+}
+export interface Summary {
+  readonly parts: readonly Part[]
+  /** What one part relies on and another proves. */
+  readonly closed: readonly { readonly relied: Relied; readonly by: Part; readonly theorem: string }[]
+  /** What nobody proves: each once, with the parts that rely on it. `tested`: another part is tested to do it. */
+  readonly trusted: readonly { readonly relied: Relied; readonly parts: readonly string[]; readonly tested: boolean }[]
 }
 
-export interface DischargedAssumption {
-  readonly assumption: Assumption
-  readonly requiredBy: string
-  readonly dischargedByArtifact: string
-  readonly dischargedByTheorem: string
-  readonly checkers: readonly string[]
+/** What is left to trust with each kind of proof, whoever made it. */
+const LEAVES: Readonly<Record<Basis, readonly Relied[]>> = {
+  bytes: [{ id: 'checker:antt', says: 'the checker of proofs about modules, and the engine that runs WebAssembly' }],
+  terms: [{ id: 'checker:lean', says: 'two checkers of Lean\u2019s proofs, which would both have to be wrong' }, { id: 'translator:lean-js', says: 'what turns the checked terms into JavaScript' }],
+  rust: [{ id: 'checker:lean-build', says: 'Lean, and the translation of Rust into it, as they ran when this was built' }, { id: 'compiler:rust', says: 'Rust\u2019s compiler. Builds can be repeated, and give the same bytes' }],
+  typescript: [{ id: 'checker:dafny', says: 'Dafny, and the translation of TypeScript into it, as they ran when this was built' }],
+  model: [{ id: 'checker:lean-build', says: 'Lean, and the translation of Rust into it, as they ran when this was built' }, { id: 'model:is-the-code', says: 'that the ledger\u2019s programs do as their model in Lean. They are compared, and it isn\u2019t proved' }, { id: 'compiler:rust', says: 'Rust\u2019s compiler. Builds can be repeated, and give the same bytes' }],
+  tests: [],
 }
 
-export interface ResidualTrust {
-  readonly assumption: Assumption
-  readonly requiredBy: string
-}
-
-export interface AttestationSummary {
-  readonly artifacts: readonly ArtifactClaim[]
-  readonly proved: readonly (ProvedTheorem & { readonly artifactId: string; readonly artifactHash: string | null })[]
-  readonly discharged: readonly DischargedAssumption[]
-  readonly trusted: readonly ResidualTrust[]
-  readonly nonStandardAxioms: readonly { readonly artifactId: string; readonly theorem: string; readonly axioms: readonly string[] }[]
-  readonly allDualCheckedUi: boolean
-}
-
-const STANDARD_LEAN_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
-
-/**
- * Mechanically compute the end-to-end attestation summary from a set of hash-addressed artifact claims.
- * Never invents or hand-edits trust boundaries: every assumption declared by any artifact is either
- * discharged by a verified theorem in the graph (whose axioms are standard) or surfaced in `trusted`.
- */
-export function computeAttestation(artifacts: readonly ArtifactClaim[]): AttestationSummary {
-  const proved: (ProvedTheorem & { readonly artifactId: string; readonly artifactHash: string | null })[] = []
-  const nonStandardAxioms: { readonly artifactId: string; readonly theorem: string; readonly axioms: readonly string[] }[] = []
-  const providers = new Map<string, { readonly artifactId: string; readonly theorem: ProvedTheorem }>()
-
-  for (const artifact of artifacts) {
-    for (const theorem of artifact.theorems) {
-      proved.push({ ...theorem, artifactId: artifact.id, artifactHash: artifact.hash })
-      const bad = theorem.axioms.filter(ax => !STANDARD_LEAN_AXIOMS.has(ax))
-      if (bad.length > 0) {
-        nonStandardAxioms.push({ artifactId: artifact.id, theorem: theorem.name, axioms: bad })
-        continue
-      }
-      if (artifact.verification === 'trusted' || artifact.verification === 'differential-tested') continue
-      for (const id of theorem.discharges ?? []) {
-        if (!providers.has(id)) providers.set(id, { artifactId: artifact.id, theorem })
-      }
+export function summarize(parts: readonly Part[]): Summary {
+  const closed: { relied: Relied; by: Part; theorem: string }[] = [], trusted = new Map<string, { relied: Relied; parts: string[]; tested: boolean }>()
+  for (const part of parts) {
+    for (const relied of [...part.relies, ...LEAVES[part.basis]]) {
+      const all = parts.flatMap(by => by === part ? [] : by.gives.filter(g => g.id === relied.id).map(g => ({ by, g }))), proof = all.find(({ by, g }) => by.basis !== 'tests' && g.theorem !== null)
+      if (proof) { closed.push({ relied, by: proof.by, theorem: proof.g.theorem! }); continue }
+      const it = trusted.get(relied.id) ?? { relied, parts: [], tested: all.length > 0 }
+      it.parts.push(part.name)
+      trusted.set(relied.id, it)
     }
   }
-
-  const discharged: DischargedAssumption[] = []
-  const trusted: ResidualTrust[] = []
-  for (const artifact of artifacts) {
-    for (const assumption of artifact.assumes) {
-      const hit = providers.get(assumption.id)
-      if (hit) {
-        discharged.push({
-          assumption,
-          requiredBy: artifact.id,
-          dischargedByArtifact: hit.artifactId,
-          dischargedByTheorem: hit.theorem.name,
-          checkers: hit.theorem.checkers,
-        })
-      } else {
-        trusted.push({ assumption, requiredBy: artifact.id })
-      }
-    }
-  }
-
-  const uiArtifacts = artifacts.filter(a => a.kind === 'ui')
-  const allDualCheckedUi = uiArtifacts.length > 0 && uiArtifacts.every(a => a.verification === 'dual-lean-checked')
-
-  return { artifacts, proved, discharged, trusted, nonStandardAxioms, allDualCheckedUi }
+  return { parts, closed, trusted: [...trusted.values()] }
 }
 
-export interface LedgerUiAttestationInput {
-  readonly uiModule: string
-  readonly uiReleaseHash: string
-  readonly uiTheorems: readonly string[]
-  readonly accountProgramHash: string
-  readonly termsProgramHash?: string | null
-  readonly platformManifestHash?: string | null
-  readonly platformVerified?: boolean
-  readonly maxGivesCapped?: boolean
-  /** True when the zero-library plain HTML Fallback Display (`?fallback=1`) is active, dropping MUI/Radix from residual TCB. */
-  readonly fallbackRenderer?: boolean
-  /** True when the Guard Worker runs pure Lean (`quick: false`) or dual-checks against pure Lean, dropping QUICK JS shims from residual TCB. */
-  readonly strictGuard?: boolean
-}
+/** The programs that the proofs of this repository are about, by the ids that a ledger knows them by. */
+export const PROVED_PROGRAMS = {
+  account: '9dc9b03a02ceddc61a7fe42e2bbf7d6a41e302ce8d031b8da0521677f0a110cb',
+  terms: 'd3fc6f6e0af95cb1b22a7ef83e1e2d84dde22ed2edecd2c8dc01401e2d9a8502',
+} as const
 
-/**
- * Construct the live attestation graph for a verified Chronolog Ledger UI + approval window,
- * automatically resolving discharged obligations vs. residual TCB.
- */
-export function ledgerUiAttestation(input: LedgerUiAttestationInput): AttestationSummary {
-  const std = ['propext', 'Classical.choice', 'Quot.sound'] as const
-  const maxGivesCapped = input.maxGivesCapped ?? true
-  const fallbackRenderer = input.fallbackRenderer ?? false
-  const strictGuard = input.strictGuard ?? false
-  const uiAssumes: Assumption[] = [
-    { id: 'guard:verdict', description: 'UI Guard verdict enforces gesture freshness, sentence stability, and zero unread words', reason: 'Required so pressed words match signed bytes' },
-    { id: 'book:maxGives', description: 'Book enforces per-ask spend ceilings (maxGives)', reason: 'Caps outgoing funds per user press even without trusting contract wrapper' },
-    { id: 'account:dispatch', description: 'Account wish-dispatch emits only authorized gives', reason: 'Required for unsigned/delegated spends (`without`)' },
-    { id: 'review:lines-and-sums', description: 'Approval window extracts all outgoing lines and sums accurately', reason: 'Required so shown review matches signed deal bytes' },
-    { id: 'review:fail-closed-gate', description: 'Approval window refuses fail-closed on any concern, hidden pay, or cap violation', reason: 'Required so unapproved or ambiguous asks can never sign' },
-    { id: 'platform:delivery', description: 'Served page files match signed release manifest', reason: 'Required for S4 host-delivery integrity' },
-    { id: 'tcb:hardware-and-browser', description: 'Browser, OS, passkey hardware, and ML-DSA/SHA-256 cryptography', reason: 'Ambient TCB outside software proofs' },
+const DEVICE: Relied = { id: 'device', says: 'this device, its browser, the passkey, and the mathematics of ML-DSA and SHA-256' }
+const DELIVERY: Relied = { id: 'delivery', says: 'that this host serves the files of its signed release. Nothing that the host sends can show that: `tendril verify` or the host\u2019s /verify/ page do, from outside' }
+
+const book: Part = {
+  name: 'The money book', hash: null, basis: 'model', relies: [],
+  gives: [
+    { id: 'book:no-more-leaves', says: 'no more leaves a key than what its window showed, each once', theorem: 'Window.never_more_than_shown' },
+    { id: 'book:cap', says: 'no account gives more than the cap of what it was asked', theorem: 'Window.took_bounded_by_maxGives' },
+  ],
+}
+/** The programs at accounts, where they are those that the proofs are about. Of any other nothing is said. */
+function programs({ account, terms }: { readonly account: string; readonly terms: string | null }): readonly Part[] {
+  const shell: Relied = { id: 'contract:shell', says: 'the part of these programs around what is proved, which reads and writes their state. It is tested' }
+  return [
+    account === PROVED_PROGRAMS.account
+      ? { name: 'Accounts', hash: account, basis: 'rust', relies: [shell], gives: [
+        { id: 'account:by-leave', says: 'an account gives only by the word of those who decide about it, or within a right', theorem: 'RightsProof.only_act_or_take_emits_gives' },
+        { id: 'account:limits', says: 'nobody takes more by a right than it allows in a period', theorem: 'RightsProof.never_more_in_a_period' }] }
+      : { name: 'Accounts', hash: account, basis: 'tests', relies: [{ id: 'account:unknown', says: 'a program for accounts that no proof here is about' }], gives: [] },
+    ...terms === null ? [] : [terms === PROVED_PROGRAMS.terms
+      ? { name: 'What is set aside', hash: terms, basis: 'rust', relies: [shell], gives: [{ id: 'terms:as-said', says: 'what is set aside leaves only as its terms say', theorem: 'ConditionsProof.yes_says' }] } satisfies Part
+      : { name: 'What is set aside', hash: terms, basis: 'tests', relies: [{ id: 'terms:unknown', says: 'a program for what is set aside that no proof here is about' }], gives: [] } satisfies Part],
   ]
-  if (!strictGuard) {
-    uiAssumes.push({ id: 'translator:quick-shims', description: 'Lean-to-JS QUICK stdlib shims on signing path', reason: 'Enable strictGuard (pure-Lean Guard) to drop QUICK shims from signing TCB' })
-  }
-  if (!fallbackRenderer) {
-    uiAssumes.push({ id: 'ui:component-library', description: 'Third-party UI component library rendering internals (MUI/Radix)', reason: 'Mitigated by strict prop filtering; enable ?fallback=1 to eliminate completely' })
-  }
-
-  const artifacts: ArtifactClaim[] = [
-    {
-      id: `ui:${input.uiModule}`,
-      label: `Proved UI (${input.uiModule})`,
-      kind: 'ui',
-      hash: input.uiReleaseHash,
-      verification: 'dual-lean-checked',
-      theorems: input.uiTheorems.map(name => ({
-        name: `${input.uiModule}.${name}`,
-        statement: `Verified UI property ${name}`,
-        checkers: ['nanoda', 'con-ron'],
-        axioms: std,
-        discharges: name === 'same_effect' ? ['ui:same-words-same-bytes'] : name === 'keeps' ? ['ui:no-leaks'] : [],
-      })),
-      assumes: uiAssumes,
-    },
-    {
-      id: 'wasm:ui-guard',
-      label: 'Rattle-Proved UI Guard Core (guard.wasm)',
-      kind: 'platform',
-      hash: GUARD_WASM_SHA256,
-      verification: 'rattle-wasm-bytes',
-      theorems: [{
-        name: 'Wasm.Promise.FileKeeps guard.Passes',
-        statement: 'Zero-import guard.wasm permits or opens a sheet iff digests match, gesture is fresh, and unread = 0',
-        checkers: ['antt-core'],
-        axioms: [],
-        discharges: ['guard:verdict'],
-      }],
-      assumes: [],
-    },
-    {
-      id: 'wasm:review-guard',
-      label: 'Rattle-Proved Approval Review Guard (review-guard.wasm)',
-      kind: 'review',
-      hash: REVIEW_GUARD_WASM_SHA256,
-      verification: 'rattle-wasm-bytes',
-      theorems: [{
-        name: 'Wasm.Promise.FileKeeps review_guard.Passes',
-        statement: 'Zero-import review-guard.wasm refuses fail-closed on any unknown/uncapped program, ambiguity, hidden outgoing pay, or concern',
-        checkers: ['antt-core'],
-        axioms: [],
-        discharges: ['review:fail-closed-gate'],
-      }],
-      assumes: [],
-    },
-    {
-      id: 'wasm:account-dispatch',
-      label: 'Rattle-Proved Account Wish-Dispatch Core (account-dispatch.wasm)',
-      kind: 'contract',
-      hash: ACCOUNT_DISPATCH_WASM_SHA256,
-      verification: 'rattle-wasm-bytes',
-      theorems: [{
-        name: 'Wasm.Promise.FileKeeps account_dispatch.Passes',
-        statement: 'Zero-import account-dispatch.wasm enforces wish authorization, timelocks, and helper non-spending directly over Wasm bytes',
-        checkers: ['antt-core'],
-        axioms: [],
-        discharges: ['account:dispatch'],
-      }],
-      assumes: [],
-    },
-    {
-      id: 'kernel:book',
-      label: 'Ledger Money Book & Window Model',
-      kind: 'kernel',
-      hash: null,
-      verification: 'dual-lean-checked',
-      theorems: [
-        {
-          name: 'ChronologLedger.Window.took_bounded_by_maxGives',
-          statement: 'Book enforces Ask.maxGives spend ceilings across any history',
-          checkers: ['lean-kernel', 'rust-parity'],
-          axioms: std,
-          discharges: maxGivesCapped ? ['book:maxGives'] : [],
-        },
-        {
-          name: 'ChronologLedger.Window.never_more_than_shown',
-          statement: 'Nothing leaves a key beyond approved window lines, each once',
-          checkers: ['lean-kernel', 'rust-parity'],
-          axioms: std,
-        },
-      ],
-      assumes: [
-        { id: 'tcb:rust-compiler', description: 'rustc / LLVM compilation of rules & book Wasm modules', reason: 'Reproducible builds pinned by SHA-256, compiler itself trusted' },
-      ],
-    },
-    {
-      id: 'contract:account',
-      label: 'Account Contract (rights + wish-dispatch core)',
-      kind: 'contract',
-      hash: input.accountProgramHash,
-      verification: 'aeneas-lean',
-      theorems: [
-        {
-          name: 'RightsProof.act_obeys_wish',
-          statement: 'Wish::Act emits outgoing gives and agrees to deal iff own threshold decided',
-          checkers: ['charon', 'aeneas', 'lean-kernel'],
-          axioms: std,
-          discharges: ['account:dispatch'],
-        },
-        {
-          name: 'RightsProof.only_act_or_take_emits_gives',
-          statement: 'No wish other than Act (own) or Take (right) may emit outgoing gives',
-          checkers: ['charon', 'aeneas', 'lean-kernel'],
-          axioms: std,
-        },
-        {
-          name: 'RightsProof.never_more_in_a_period',
-          statement: 'Delegated rights never exceed total, once, or per-period limits',
-          checkers: ['charon', 'aeneas', 'lean-kernel'],
-          axioms: std,
-        },
-      ],
-      assumes: [
-        { id: 'account:cbor-io-shell', description: 'CBOR codec & State key-value I/O shell in crates/contracts/account/src/lib.rs', reason: 'Thin I/O adapter around Aeneas-proved rights dispatch core (tested by conformance & kit suites)' },
-      ],
-    },
-    {
-      id: 'review:kit',
-      label: 'Approval Window Review (review-core.ts + sums.ts)',
-      kind: 'review',
-      hash: null,
-      verification: 'dafny-lemmascript',
-      theorems: [
-        {
-          name: 'review-core.extractGiveLines + filterOutgoingPays + isUnknownProgramConcern + isTermsAmbiguous',
-          statement: 'Exact line extraction, nothing-hidden outgoing pay filtering, and fail-closed concern checks',
-          checkers: ['lemmascript', 'dafny'],
-          axioms: [],
-          discharges: ['review:lines-and-sums'],
-        },
-        {
-          name: 'sums.net + sums.assetsOf',
-          statement: 'Exact per-asset net sums with every asset included once',
-          checkers: ['lemmascript', 'dafny'],
-          axioms: [],
-        },
-      ],
-      assumes: [],
-    },
-  ]
-
-  if (input.platformVerified && input.platformManifestHash) {
-    artifacts.push({
-      id: 'platform:tendriller',
-      label: 'Tendriller Signed Platform Manifest (tendril verify)',
-      kind: 'platform',
-      hash: input.platformManifestHash,
-      verification: 'dual-lean-checked',
-      theorems: [{
-        name: 'tendril.verify.manifest_match',
-        statement: 'Served HTML, CSP, worker, and Wasm files match signed release log CAS manifest',
-        checkers: ['tendril-verify', 'ml-dsa-65'],
-        axioms: [],
-        discharges: ['platform:delivery'],
-      }],
-      assumes: [],
-    })
-  }
-
-  return computeAttestation(artifacts)
 }
 
-/** Human-readable lines for rendering inside the approval window or a UI inspector panel. */
-export function formatAttestationFacts(summary: AttestationSummary): readonly [string, string][] {
-  const facts: [string, string][] = []
-  facts.push(['Proved theorems', `${summary.proved.length} verified (${summary.allDualCheckedUi ? 'UI dual-checked by nanoda + con-ron' : 'UI not dual-checked'})`])
-  facts.push(['Discharged obligations', `${summary.discharged.length} cross-layer assumptions closed mechanically`])
-  if (summary.nonStandardAxioms.length > 0) {
-    facts.push(['Non-standard axioms', summary.nonStandardAxioms.map(x => `${x.theorem}: ${x.axioms.join(', ')}`).join('; ')])
+/** For the approval window: what stands between its words and the ledger. It runs no app and knows none, so it says nothing of the page that asks. */
+export function windowAttestation(ids: { readonly account: string; readonly terms: string }): Summary {
+  return summarize([
+    { name: 'This window', hash: null, basis: 'tests', gives: [], relies: [
+      { id: 'window:sums', says: 'the sums and lines are those of the transaction' },
+      { id: 'window:gate', says: 'it refuses where something couldn\u2019t be shown' },
+      { id: 'window:words', says: 'the words for each line, and the numbers that its last look goes by, are right' },
+      { id: 'book:no-more-leaves', says: 'the ledger takes no more than what was shown' },
+      { id: 'account:by-leave', says: 'an account does as it was asked' },
+      DELIVERY, DEVICE,
+    ] },
+    { name: 'The sums', hash: null, basis: 'typescript', relies: [], gives: [{ id: 'window:sums', says: 'no line that leaves somebody is left out, and each sum is exact', theorem: 'filterOutgoingPays' }] },
+    { name: 'The last look', hash: REVIEW_GUARD_WASM_SHA256, basis: 'bytes', relies: [], gives: [{ id: 'window:gate', says: 'one thing that isn\u2019t shown, or can\u2019t be read, and nobody is asked', theorem: 'Passes' }] },
+    book, ...programs(ids),
+  ])
+}
+
+/** What a page knows of the app that it runs. `release`: what came of checking it. */
+export interface Running {
+  readonly release: Pick<ReleaseAttestation, 'module' | 'releaseHash' | 'theorems'>
+  /** Each sentence and each signed byte is worked out a second time without shortcuts, and nothing goes out where the two differ. */
+  readonly strict: boolean
+  /** It is drawn without a library of components. */
+  readonly plain: boolean
+  /** The programs of its ledger, if it has one. */
+  readonly ledger: { readonly account: string; readonly terms: string | null } | null
+}
+/** For a page with a proved app. */
+export function pageAttestation({ release, strict, plain, ledger }: Running): Summary {
+  return summarize([
+    { name: `The app ${release.module}`, hash: release.releaseHash, basis: 'terms',
+      gives: release.theorems.map(theorem => ({ id: `app:${theorem}`, says: 'what the log asks of every version of this app', theorem })),
+      relies: [
+        { id: 'guard', says: 'nothing goes out but what was read and pressed, once' },
+        ...strict ? [] : [{ id: 'translator:shortcuts', says: 'the shortcuts for texts, lists and bytes that stand in for Lean\u2019s own' }],
+        ...plain ? [] : [{ id: 'components', says: 'the library that draws buttons and fields' }],
+        ...ledger ? [{ id: 'book:no-more-leaves', says: 'the ledger takes no more than what was shown' }, { id: 'account:by-leave', says: 'an account does as it was asked' }] : [],
+        DELIVERY, DEVICE,
+      ] },
+    { name: 'The guard', hash: GUARD_WASM_SHA256, basis: 'bytes', gives: [{ id: 'guard', says: 'a command goes out only for a fresh press, as it was read, with nothing unread', theorem: 'Passes' }],
+      relies: [{ id: 'guard:numbers', says: 'the numbers that the guard is given, which are worked out around it' }] },
+    ...ledger ? [book, ...programs(ledger)] : [],
+  ])
+}
+
+const ON: Readonly<Record<Basis, string>> = {
+  bytes: 'proved of the very bytes that run', terms: 'proved of the very terms that run', rust: 'proved of its Rust source', typescript: 'proved of its TypeScript source', model: 'proved of a model that the code is compared with', tests: 'tested',
+}
+/** As lines to show: first what is proved and of what, then what is left. */
+export function attestationLines({ parts, trusted }: Summary): { readonly proved: readonly string[]; readonly trusted: readonly string[] } {
+  return {
+    proved: parts.flatMap(p => p.basis === 'tests' ? [] : p.gives.map(g => `${p.name}: ${g.says} (${ON[p.basis]}, ${g.theorem})`)),
+    trusted: trusted.map(t => `${t.relied.says[0]!.toUpperCase()}${t.relied.says.slice(1)}${t.tested ? ' (tested)' : ''}`),
   }
-  for (const r of summary.trusted) {
-    facts.push(['Trusted boundary', `${r.assumption.description} (${r.assumption.reason})`])
-  }
-  return facts
 }

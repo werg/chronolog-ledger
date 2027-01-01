@@ -9,9 +9,8 @@ import { approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@
 import {
   assetId, Deal, DealPlan, equalBytes, mldsa65PublicKeyFromSeedSync, Own, principalId, sha256, toHex, unitAsset, utf8,
 } from '@chronolog-ledger/core'
-import { defaultProvedReviewGuardWasm, formatAmount, keySigner, OpenBody, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type LawDescription, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
+import { formatAmount, keySigner, mayAsk, OpenBody, ownerOf, reviewIntent, sheet, terms as under, toSign, personOf, type AccountRules, type AccountOpening, AccountWish, type Concern, type Group, type LawDescription, type RightTerms, type Signable, type Sum } from '@chronolog-ledger/kit'
 import { TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
-import { formatAttestationFacts, type AttestationSummary } from './attestation.js'
 import type { Approved } from './worker.js'
 
 /** What `describe` may go by: each throws for what isn't there. */
@@ -24,8 +23,6 @@ export interface Readable {
   readonly terms: readonly Uint8Array[]
   /** Verified laws known to this approval window for a program (keyed by 64-hex program id, or a lookup function). */
   readonly laws?: ReadonlyMap<string, readonly LawDescription[]> | ((program: Uint8Array) => readonly LawDescription[])
-  /** Optional computed proof attestation summary (Spec 18 §4 & §7 #6) surfaced alongside transaction facts. */
-  readonly attestation?: AttestationSummary
 }
 const MAX_NAME = 200
 /** An issuer may name an asset what they like. A name with the marks that names stand in here, or with something nobody sees, is shown as words. */
@@ -68,12 +65,6 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
       if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
     }
     fact('Ledger', `${toHex(deal.logId)}/${deal.domainId}`)
-    if (programs.attestation) {
-      for (const [k, v] of formatAttestationFacts(programs.attestation)) fact(k, v)
-      if (programs.attestation.nonStandardAxioms.length > 0) {
-        warnings.push('One or more attached proof claims rely on non-standard Lean axioms.')
-      }
-    }
   }
   if (!deal.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
@@ -107,23 +98,6 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   const review = reviewIntent({ deal, own }, [...me, ...accounts], { isAccount, isTerms, lawsOf })
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
-  // Independent fail-closed gate via the Rattle-proved, zero-import `review-guard.wasm` (`Wasm.Promise.FileKeeps Passes`)
-  const reviewGuard = defaultProvedReviewGuardWasm()
-  for (const a of review.asks) {
-    const active = a.speaksToMe || depth > 0 || isMe(a.at)
-    if (!active) continue
-    const verdict = reviewGuard.decide({
-      isKnownProgram: isAccount(a.program) || isTerms(a.program),
-      hasPinnedLaws: a.laws.length > 0,
-      hasMaxGives: a.maxGives !== null,
-      termsAmbiguous: review.concerns.some(c => c.kind === 'ambiguous-terms'),
-      otherConcerns: review.concerns.length,
-      hiddenOutgoingCount: 0,
-      exceedsCap: false,
-      allLinesShown: true,
-    })
-    if (verdict !== 'allow') throw new NotShown(WHY_NOT['unknown-program'])
-  }
   if (review.asks.some((a, i) => {
     const active = a.speaksToMe || depth > 0 || isMe(a.at)
     const boundedByLaw = !isAccount(a.program) && !isTerms(a.program) && a.laws.length > 0 && a.maxGives !== null
@@ -226,8 +200,16 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   }
 
   const { lines, wants, pays, makes, destroys, asks } = review, mine = sheet(lines, me)
-  for (const s of mine.gives) fact('You give', sum(s))
-  for (const s of mine.receives) fact('You get', sum(s))
+  /** What was put on the screen of all that moves, as it is put there: `mayAsk` holds the deal against it. */
+  const stands = { nets: [] as { of: readonly Uint8Array[]; gives: Sum[]; gets: Sum[] }[], goes: [] as (typeof pays)[number][], destroys: [] as Sum[] }
+  /** Each sum is noted as it is said. */
+  const says = (of: readonly Uint8Array[], { gives, receives }: ReturnType<typeof sheet>, out: (s: Sum) => void, into: (s: Sum) => void) => {
+    const net = { of, gives: [] as Sum[], gets: [] as Sum[] }
+    stands.nets.push(net)
+    for (const s of gives) { out(s); net.gives.push(s) }
+    for (const s of receives) { into(s); net.gets.push(s) }
+  }
+  says(me, mine, s => { fact('You give', sum(s)) }, s => { fact('You get', sum(s)) })
   // Self-transfers net to zero in `sheet`, yet can prove bearer key-asset membership to `account.wasm`, so show them explicitly
   for (const g of deal.gives) {
     const s = deal.from[g.from]
@@ -237,12 +219,10 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   }
   for (const { at } of asks) {
     if (isMe(at)) continue
-    const its = sheet(lines, [at])
-    for (const s of its.gives) fact('Leaves an account', `${toHex(at)}: ${sum(s)}`)
-    for (const s of its.receives) fact('Comes into an account', `${toHex(at)}: ${sum(s)}`)
+    says([at], sheet(lines, [at]), s => { fact('Leaves an account', `${toHex(at)}: ${sum(s)}`) }, s => { fact('Comes into an account', `${toHex(at)}: ${sum(s)}`) })
   }
   for (const w of wants) fact(isMe(w.to) ? 'You get at least' : 'An account gets at least', `${isMe(w.to) ? '' : `${toHex(w.to)}: `}${sum(w)}`)
-  for (const p of pays) fact('Goes to', `${person(p.to)}: ${sum(p)}${isMe(p.from) ? '' : p.from === null ? ', which is made here' : `, from ${person(p.from)}`}`)
+  for (const p of pays) { fact('Goes to', `${person(p.to)}: ${sum(p)}${isMe(p.from) ? '' : p.from === null ? ', which is made here' : `, from ${person(p.from)}`}`); stands.goes.push(p) }
   for (const { at, terms: t } of asks) {
     if (!t) continue
     const { owner, of, amount, reference, ...rest } = t
@@ -251,7 +231,7 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
     fact(mineIn ? (isMe(owner) ? 'You set aside' : `You set aside for ${person(owner)}`) : `Set aside for ${person(owner)}`, `${some(amount, of)} in the account ${toHex(at)}: ${conditions(rest, of, false)}${reference === null ? '' : `. It is for ${toHex(reference)}`}`)
   }
   for (const s of makes) fact('Makes', sum(s))
-  for (const s of destroys) fact('Destroys', sum(s))
+  for (const s of destroys) { fact('Destroys', sum(s)); stands.destroys.push(s) }
   for (const d of deal.definitions) {
     const { originLogId: _ol, originDomainId: _od, kind: _k, salt: _salt, issuerPrincipalId: _iss, freezer: _frz, maxSupply, mintedBy, metadataDigest: _md, displayDecimals, ...more } = d
     more satisfies Record<string, never>
@@ -298,6 +278,9 @@ function describeAt({ deal, own }: Signable, who: Uint8Array, programs: Readable
   if (review.book) fact('Announces', 'the money book that the rules of the ledger name. It takes the place of the one that stands now')
   if (review.rules !== null) fact('If the rules of the ledger change', 'this counts no more')
   ends(person)
+  // Once more over the deal by itself, against what stands there by now. `review-guard.wasm` decides, which is proved over its bytes
+  const speaksTo = (a: { readonly at: Uint8Array; readonly forSigners: readonly Uint8Array[] | null }) => depth > 0 || isMe(a.at) || a.forSigners === null || a.forSigners.some(s => equalBytes(s, who))
+  if (!mayAsk(deal, me, { isAccount, isTerms, lawsOf }, speaksTo, { ...stands, concerns: review.concerns.length, ambiguous: review.concerns.some(c => c.kind === 'ambiguous-terms') })) throw new NotShown('This window can\'t show all that it does, so it can\'t be approved here.')
 
   // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
   const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.word === null && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0

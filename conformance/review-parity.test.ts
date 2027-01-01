@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { array, bytes, encodeLedgerCbor, equalBytes, Deal, Give, ownHash, sha256, toCbor, toHex } from '@chronolog-ledger/core'
-import { acting, asset, group, newAccount, ownerOf, pay, reviewIntent, rules, sheet, terms, type Asking, type Giving, type IntentPlan, type IntentReview, type Known, type Line, type Party, type Signable } from '@chronolog-ledger/kit'
+import { acting, asset, group, mayAsk, newAccount, ownerOf, pay, reviewIntent, rules, sheet, terms, type Asking, type Giving, type IntentPlan, type IntentReview, type Known, type Line, type Party, type Signable } from '@chronolog-ledger/kit'
 import { program, TestLedger, TEST_LEDGER, testSigner } from '@chronolog-ledger/kit/testing'
 import { encode, oracle, random } from './ledger-fixtures.js'
 
@@ -50,6 +50,13 @@ function world(seed: number) {
     const entry = l.sign({ gives, asks: [...asked, ...asks] }), before = l.state
     const review = reviewIntent(entry, alice, find)
     seen.push({ entry, review })
+    // The last look of a window, which works it all out by itself, has nothing against what this review says, and does once the first thing that leaves somebody is gone from it
+    const at = entry.deal.asks.map(a => a.at), near = reviewIntent(entry, [alice, ...at], find), shown = {
+      goes: near.pays, destroys: near.destroys, concerns: 0, ambiguous: false,
+      nets: [[alice], ...at.map(a => [a])].map(of => { const { gives, receives } = sheet(near.lines, of); return { of, gives, gets: receives } }),
+    }
+    expect(mayAsk(entry.deal, [alice], find, () => true, shown), `${seed}/${i}`).toBe(true)
+    if (near.pays.length > 0) expect(mayAsk(entry.deal, [alice], find, () => true, { ...shown, goes: near.pays.slice(1) }), `${seed}/${i}`).toBe(false)
     const done = l.run(entry)
     if (!done.ok) continue
     counts.accepted++
