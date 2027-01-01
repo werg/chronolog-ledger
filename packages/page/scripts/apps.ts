@@ -22,3 +22,9 @@ export async function overLedger(module: string, passkey = false): Promise<Over>
 /** The files of a page that tries an app (`@chronolog/ui` 0.22+ includes `wasm/quickjs.wasm`). */
 export const tried = async (asked: Parameters<typeof buildTry>[0]): Promise<Readonly<Record<string, string | Buffer>>> =>
   await buildTry(asked)
+
+/** What Lean made of each of them, by the name of its module. */
+export const programs = async (): Promise<Readonly<Record<string, string>>> => Object.fromEntries(await Promise.all(APPS.map(async app => {
+  const module = app.split('+')[0]!
+  return [module, await readFile(at(`../../../formal/pay/out/${module}.program`), 'utf8')] as const
+})))

@@ -63,7 +63,7 @@ afterEach(async () => { for (const close of closing.splice(0).reverse()) await c
 
 const key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n))
 const person = (n: number, name: string, has: number, final = has, source: readonly ['directory'] | readonly ['selfDeclared', string] = ['directory']) => ({ key: hex(n), id: hex(n), name, source, has, final })
-const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null, begun = false): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, own: { program: hex(8), work: 900, begun }, dispute, change } })
+const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null, begun = false): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4), decimals: 2 }, own: { program: hex(8), work: 900, begun }, dispute, change } })
 
 const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending).map(n => n.sending!.sentence.title)
 const PAY = 'Pay 12.50 points to Bea (directory)'
@@ -209,9 +209,16 @@ describe('on a ledger', () => {
     expect(await has(a)).toEqual([1000n, 4000n])
   }, 60_000)
 
-  it('is not opened over a currency whose amounts it would write wrongly', async () => {
-    const { a } = await devices(false, false, 0)
-    await expect(a.open()).rejects.toThrow('points has 0')
+  it.each([[0, '5000 points', '12', 'Pay 12 points to Bea (directory)', 12n], [6, '0.005000 points', '0.0012', 'Pay 0.001200 points to Bea (directory)', 1200n]] as const)('writes and reads amounts as the currency has them: %d decimals', async (decimals, had, typed, words, much) => {
+    const { a, has } = await devices(false, false, decimals)
+    await a.open(); await a.sees(had)
+    await a.goPay(typed, words)
+    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(words)); await a.sees('Done')
+    expect(await has(a)).toEqual([5000n - much, much])
+  }, 60_000)
+  it('is not opened over a currency with more decimals than anybody can read', async () => {
+    const { a } = await devices(false, false, 19)
+    await expect(a.open()).rejects.toThrow('points has 19 decimals')
     expect(a.texts).toEqual([])
   }, 60_000)
 
@@ -273,7 +280,7 @@ describe('on a ledger', () => {
   it('offers money, lets somebody take some and ends both again, as the exact bytes the kit makes', async () => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
     const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })) })
-    const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, usd = asset(ref, who[0], { name: 'USD', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
+    const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, usd = asset(ref, who[0], { name: 'USD', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 3, supply: 'fixed' })
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())
     await app.sync()
@@ -311,7 +318,7 @@ describe('on a ledger', () => {
     await goes(await onSheetFirst(await it.click('Pay'), 'Pay 20.01 USD to Bea (directory)'), paid(2001n))
     expect(await free()).toBe(1749n)
 
-    await it.did('Tabs', 'onChange', ['picks', 'aside']); await it.type('Amount in USD', '5'); await it.type('Price in gold', '1')
+    await it.did('Tabs', 'onChange', ['picks', 'aside']); await it.type('Amount in USD', '5'); await it.type('Price in gold', '0.1')
     // What is offered lies in an account of its own, named by what was signed, under their account's name
     const offer = terms.sale({ owner: mine(who[0]), sum: sum(500n), price: { resourceId: gold.resourceId, amount: 100n }, until: terms.forDays(7) })
     await goes(await onSheetFirst(await it.click('Set aside'), 'Offer money'), async once => terms.setAside(terms.aside(under.id, offer, once), await from(ledger, who[0])))
@@ -326,7 +333,7 @@ describe('on a ledger', () => {
     const lot = (await ledger.lots(mine(who[0])))[0]!
     // The right is named by what was signed for it, whichever entry that was
     const prefix = toHex(rightKey(new Uint8Array())), allowed = fromHex([...(await ledger.stateOf(mine(who[0]))).keys()].find(key => key.startsWith(prefix))!.slice(prefix.length))
-    await goes(await it.click(taken('5.00 USD, offered for 1.00 gold')), async () => terms.takeAside(lot.aside, 500n, { taker: mine(who[0]), by: terms.speaking(await from(ledger, who[0])) }))
+    await goes(await it.click(taken('5.00 USD, offered for 0.100 gold')), async () => terms.takeAside(lot.aside, 500n, { taker: mine(who[0]), by: terms.speaking(await from(ledger, who[0])) }))
     await goes(await it.click(taken('3.00 USD, for Bea (directory)')), async () => decide(await ledger.personOf(who[0]), { signers: [who[0]] }, { revokes: [allowed] }))
     expect([await free(), await ledger.lots(mine(who[0])), offered(it.places)]).toEqual([1749n, [], []])
   }, 30_000)
@@ -411,7 +418,7 @@ describe('on a ledger', () => {
   const ledgerWith = async (contract: { readonly bytes: Uint8Array }) => {
     const ada = createLogIdentity(), bea = createLogIdentity(), who = [ada, bea].map(p => principalId(p.publicKey)) as [Uint8Array, Uint8Array], host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
     const genesis = await createLog(host, { creator: ada, finality: committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(bea.id, 'writer'), settings: ledgerSettings(committeePolicy([ada.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 })) })
-    const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, points = asset(ref, who[0], { name: 'points', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
+    const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN }, points = asset(ref, who[0], { name: 'points', decimals: 2, supply: 'fixed' }), gold = asset(ref, who[1], { name: 'gold', decimals: 3, supply: 'fixed' })
     const app = await LogApplicationSession.open({ genesis, host, identity: ada, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     closing.push(() => app.close())
     await app.sync()
@@ -586,9 +593,9 @@ describe('on a ledger', () => {
       await it.told((await world.known())!)
     }
 
-    // 1. Swap 2.00 points for at least 1.50 gold via Guard sheet — byte-for-byte identical to kit/market.ts `trade`
+    // 1. Swap 2.00 points for at least 0.150 gold, which has other decimals, via Guard sheet — byte-for-byte identical to kit/market.ts `trade`
     await it.type('Bring (points)', '2')
-    await it.type('Minimum (gold)', '1.5')
+    await it.type('Minimum (gold)', '0.15')
     const bookBefore = await readBook()
     await goes(await onSheetFirst(await it.click('Swap'), 'Swap in pool'), async () => trade({ at: poolId, program: market.id }, bookBefore, await from(ledger, who[0]), 0, 200n, 150n))
     const bookAfterSwap = await readBook()
@@ -644,7 +651,7 @@ describe('on a ledger', () => {
     })) as [LogApplicationSession, LogApplicationSession]
     const who = [ada.publicKey, bea.publicKey].map(principalId) as [Uint8Array, Uint8Array]
     const refA = { logId: fromHex(genesis.logId), domainId: 'ledger-a' }, refB = { logId: fromHex(genesis.logId), domainId: 'ledger-b' }
-    const points = asset(refA, who[0], { name: 'points', decimals: 2, supply: 'fixed' }), gold = asset(refB, who[1], { name: 'gold', decimals: 2, supply: 'fixed' })
+    const points = asset(refA, who[0], { name: 'points', decimals: 2, supply: 'fixed' }), gold = asset(refB, who[1], { name: 'gold', decimals: 3, supply: 'fixed' })
     const ledgerA = LedgerSession.on(appA, { domain: 'ledger-a', accountProgram: ACCOUNTS.id })
     const ledgerB = LedgerSession.on(appA, { domain: 'ledger-b', accountProgram: ACCOUNTS.id })
     const programs = { ...await loadLedgerPrograms(), contracts: [ACCOUNTS.bytes, termsMod.bytes] }
@@ -669,11 +676,12 @@ describe('on a ledger', () => {
       return confirmed
     }
 
-    // 1. Ada locks 10.00 points on Ledger A for Bea (3 days), expecting 5.00 gold on Ledger B — exact kit bytes
+    // 1. Ada locks 10.00 points on Ledger A for Bea (3 days), expecting 5.000 gold on Ledger B, which has other decimals — exact kit bytes
     await itAda.type('Amount to lock (points)', '10')
     await itAda.type('Expected in return (gold)', '5')
     await itAda.type('Reclaim timeout (days)', '3')
     const lockStep = await confirmSheet(itAda, 'Lock cross-ledger deal', 'Lock cross-ledger deal')
+    if (lockStep.kind === 'send') expect(lockStep.command).toEqual(['lock', 1000, 5000, 3])
     const onceLock = newOnce(2)
     const expectedAside = terms.aside(termsMod.id, terms.hold({ owner: mine(who[0]), sum: { resourceId: points.resourceId, amount: 1000n }, to: mine(who[1]), until: terms.forDays(3) }), onceLock)
     expect(toHex(lockStep.sign(onceLock)!)).toBe(bytesOf(termsA, terms.setAside(expectedAside, await from(ledgerA, who[0])), onceLock, workA))

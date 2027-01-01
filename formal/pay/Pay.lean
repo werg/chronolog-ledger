@@ -9,14 +9,15 @@ open Ui Finality
 namespace Pay
 open ChronologLedger
 
-/-- An amount in words, with two places after the point (from shared `UiKit`). -/
+/-- An amount in words, with as many places after the point as its asset has (from shared `UiKit`). -/
 abbrev amount := UiKit.amount
 abbrev digit? := UiKit.digit?
 abbrev typed := UiKit.typed
 abbrev amount_inj := @UiKit.amount_inj
-abbrev no_space := @UiKit.no_space
+abbrev no_space := @UiKit.amount_no_space
 abbrev cut := @UiKit.cut
 abbrev amount_then := @UiKit.amount_then
+abbrev amount_ends := @UiKit.amount_ends
 abbrev after := @UiKit.after
 
 -- ---- What the owner of a log fixes: state, payment bytes, and truthful `means` with name provenance
@@ -40,6 +41,10 @@ structure Currency where
   logId : ByteArray
   domainId : String
   asset : ByteArray
+  /-- How many places after the point its amounts have, as the asset was defined. -/
+  decimals : Nat
+/-- So much of it, in words. -/
+def Currency.money (c : Currency) (n : Nat) : String := UiKit.amount c.decimals n ++ " " ++ c.name
 structure State where
   /-- `key`: of whoever looks, and of everybody else, the principal of their key. What they have lies in the account of that (`Person.at_`). -/
   me : Person
@@ -84,7 +89,7 @@ def Payment.bytes (at_ : Where) (p : Payment) (once : Digest32) : Option ByteArr
   if h : p.much < 2^256 then (deal at_ p.to ⟨p.much, h⟩ once).bind fun b => (encodeLedgerCbor (encodeDeal b)).toOption else none
 
 def labelOf (s : State) (to : Person) (much : Nat) : String :=
-  "Pay " ++ (amount much ++ " " ++ (s.currency.name ++ (" to " ++ to.shown)))
+  "Pay " ++ (amount s.currency.decimals much ++ " " ++ (s.currency.name ++ (" to " ++ to.shown)))
 
 /-- Nobody else in `others` is called the same. What counts is all that can be read: somebody may well have " (directory)" in their name. -/
 def State.only (s : State) (p : Person) : Bool := s.others.all fun q => decide (q.shown = p.shown → q.key = p.key)
@@ -159,22 +164,16 @@ inductive Happens
   | sending (what : String)
 
 /-- What a payment comes to: nothing, unless there is enough for it and it is plain who gets it. -/
-def offer (s : State) (to typed_ : String) : Option (Person × Nat) := match s.others.find? (·.id = to), typed typed_ with
+def offer (s : State) (to typed_ : String) : Option (Person × Nat) := match s.others.find? (·.id = to), typed s.currency.decimals typed_ with
   | some who, some n => if 0 < n ∧ n ≤ s.me.has ∧ s.only who ∧ safeText who.name ∧ safeText s.currency.name then some (who, n) else none
   | _, _ => none
 
 abbrev V := View Happens Payment
-def State.money (s : State) (n : Nat) : String := amount n ++ " " ++ s.currency.name
-def provisionalText (s : State) : String := s.money s.me.final ++ " of it is final so far"
+def State.money (s : State) (n : Nat) : String := s.currency.money n
+def provisionalText (s : State) : String := soFar (s.money s.me.final)
 def settled (s : State) : String := if s.me.has = s.me.final then ALL_FINAL else provisionalText s
 
-theorem provisionalText_ne_allFinal (s : State) : provisionalText s ≠ ALL_FINAL := by
-  intro eq
-  have hl := congrArg String.length eq
-  simp only [provisionalText, ALL_FINAL, String.length_append] at hl
-  have h1 : (" of it is final so far").length = 22 := by decide
-  have h2 : ("All of it is final").length = 18 := by decide
-  omega
+theorem provisionalText_ne_allFinal (s : State) : provisionalText s ≠ ALL_FINAL := soFar_not_final _
 
 def homeView (s : State) : V :=
   <Stack spacing={2}>

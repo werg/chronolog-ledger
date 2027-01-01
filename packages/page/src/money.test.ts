@@ -303,8 +303,8 @@ const itself = (people: readonly object[] | null) => ({ people: { admin: people 
 
 it('signs for the ledger alone, and each command has the words of its own rules', () => {
   const guard = new CommandGuard(lean), id = (c: string) => c.repeat(64), who = (key: string, name: string, has: number) => ({ key, id: key, name, source: ['directory'] as const, has, final: has })
-  const known: Known = { me: 'ann', state: { ledger: { pay: { me: who(id('a'), 'Ada', 500), others: [who(id('b'), 'Bea', 0)], currency: { name: 'points', logId: id('c'), domainId: 'ledger', asset: id('d') }, own: { program: id('8'), work: 760, begun: false }, dispute: null, change: null }, device: id('9'), today: 3, rights: [] },
-    topic: { people: [], mine: id('a') }, log: { money: { owner: false, begun: true, mine: id('a'), currency: 'points' }, page: itself([{ who: 'ann', name: 'Ada', role: 'administrator' }, { who: 'bob', name: 'Bea', role: 'writer' }]) } } } as unknown as Known
+  const known: Known = { me: 'ann', state: { ledger: { pay: { me: who(id('a'), 'Ada', 500), others: [who(id('b'), 'Bea', 0)], currency: { name: 'points', logId: id('c'), domainId: 'ledger', asset: id('d'), decimals: 2 }, own: { program: id('8'), work: 760, begun: false }, dispute: null, change: null }, device: id('9'), today: 3, rights: [] },
+    topic: { people: [], mine: id('a') }, log: { money: { owner: false, begun: true, mine: id('a'), currency: 'points', decimals: 2 }, page: itself([{ who: 'ann', name: 'Ada', role: 'administrator' }, { who: 'bob', name: 'Bea', role: 'writer' }]) } } } as unknown as Known
   const title = (command: unknown) => guard.means(known, command as never)?.title ?? null
   expect(title(['ledger', ['pay', { to: id('b'), much: 100 }]])).toBe('Pay 1.00 points to Bea (directory)')
   expect(title(['topic', { key: id('a'), name: 'Ada' }])).toBe('Let people here pay you')
@@ -317,8 +317,8 @@ it('writes for a daily limit just the bytes that the kit makes', () => {
   const guard = new CommandGuard(lean), key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n)), [me, bea, asset, old, other, program, device] = [1, 2, 4, 6, 7, 8, 9].map(key) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array]
   const who = (n: number, name: string, has: number) => ({ key: hex(n), id: hex(n), name, source: ['directory'], has, final: has }), today = 20_000
   const here = { id: hex(6), key: hex(6), each: 5000, left: 5000, rest: 20_000, here: true, live: true, until_: 'day' }, another = { ...here, id: hex(7), key: hex(7), here: false }
-  const known = ({ begun, rights }: { readonly begun: boolean; readonly rights: readonly object[] }): Known => ({ me: 'ada', state: { ledger: { pay: { me: who(1, 'Ada', 10_000), others: [who(2, 'Bea', 0)], currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4) }, own: { program: hex(8), work: 760, begun }, dispute: null, change: null }, device: hex(9), today, rights },
-    topic: { people: [], mine: hex(1) }, log: { money: { owner: false, begun: true, mine: hex(1), currency: 'points' }, page: itself(null) } } }) as unknown as Known
+  const known = ({ begun, rights }: { readonly begun: boolean; readonly rights: readonly object[] }): Known => ({ me: 'ada', state: { ledger: { pay: { me: who(1, 'Ada', 10_000), others: [who(2, 'Bea', 0)], currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4), decimals: 2 }, own: { program: hex(8), work: 760, begun }, dispute: null, change: null }, device: hex(9), today, rights },
+    topic: { people: [], mine: hex(1) }, log: { money: { owner: false, begun: true, mine: hex(1), currency: 'points', decimals: 2 }, page: itself(null) } } }) as unknown as Known
   let press = 0
   const made = (is: Parameters<typeof known>[0], command: unknown, once: Uint8Array): string => {
     const now = known(is), sheet = guard.propose('tab', now, ['ledger', command] as never)

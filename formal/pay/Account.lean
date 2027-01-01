@@ -13,7 +13,7 @@ A payment up to `everyday` goes out with a press on the button that says it. All
 -/
 
 namespace Account
-open Pay (Person Currency amount)
+open Pay (Person Currency)
 
 /-- What somebody set aside: up for a price, or for somebody to take. -/
 inductive Use
@@ -106,7 +106,7 @@ def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray
 
 -- ---- What the owner says of it
 
-def money (n : Nat) (c : Currency) : String := amount n ++ " " ++ c.name
+def money (n : Nat) (c : Currency) : String := c.money n
 def Aside.shown (s : State) (a : Aside) : String := money a.much s.currency ++ (match a.use with
   | .offer least => ", offered for " ++ money least s.quoteCurrency
   | .allowance who => ", for " ++ who) ++ ", until " ++ a.until_
@@ -366,15 +366,15 @@ inductive Happens
   | started
   | clear
 
-/-- A whole number that somebody typed. 46 is the point. -/
-def count (s : String) : Option Nat := if s.toByteArray.data.toList.contains 46 then none else (Pay.typed s).map (· / 100)
+/-- A whole number that somebody typed. -/
+def count (s : String) : Option Nat := Pay.typed 0 s
 def State.pick (s : State) (id : String) : Option Person := s.others.find? (·.id = id)
 
 abbrev V := View Happens Command
 /-- What the typed amounts and the chosen person come to. -/
-def Model.payment (s : State) (m : Model) : Option Command := (s.pick m.to).bind fun p => (Pay.typed m.much).map (.pay p.key)
-def Model.aside (s : State) (m : Model) : Option Command := (Pay.typed m.much).bind fun n => (count m.days).bind fun d => match m.why with
-  | .offer => (Pay.typed m.price).map (.offer n · d)
+def Model.payment (s : State) (m : Model) : Option Command := (s.pick m.to).bind fun p => (Pay.typed s.currency.decimals m.much).map (.pay p.key)
+def Model.aside (s : State) (m : Model) : Option Command := (Pay.typed s.currency.decimals m.much).bind fun n => (count m.days).bind fun d => match m.why with
+  | .offer => (Pay.typed s.quoteCurrency.decimals m.price).map (.offer n · d)
   | .allowance => (s.pick m.to).map (.allow ·.key n d)
 
 def people (s : State) (m : Model) (label : String) : V :=
@@ -466,7 +466,7 @@ private theorem tab_no_modal (s : State) (m : Model) :
   | aside =>
     unfold asideTab
     have ha : (View.each s.asides (·.id) fun a => (<Button variant="outlined" disabled={m.busy} send={Command.takeBack a.id} after={.started}>{"Take back " ++ a.shown s}</Button> : V)).hasModal = false := by
-      induction s.asides with | nil => rfl | cons x xs ih => simpa [View.each, View.all, View.hasModal] using ih
+      exact UiKit.hasModal_each_false _ _ _ fun _ _ => rfl
     cases m.why <;> cases m.aside s <;> simp [View.hasModal, hp, ha]
 
 private theorem last_no_modal (l : Option Became) :

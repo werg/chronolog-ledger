@@ -18,6 +18,7 @@ stop it and have back all that isn't promised to somebody who works for it. The 
 
 namespace AgentControl
 open Pay (amount amount_inj amount_then after typed)
+open UiKit (Inert each_inert)
 
 /-- What the owner lets the agent do (`AgentConstitution`). -/
 structure Limits where
@@ -43,6 +44,8 @@ structure State where
   own : _root_.Person.Own
   asset : ByteArray
   unitName : String
+  /-- How many places after the point its amounts have, as the asset was defined. -/
+  decimals : Nat
   frozen : Bool
   has : Nat
   final : Nat
@@ -129,7 +132,7 @@ def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray
 -- ---- Words that can be read (reusing shared `UiKit` safety combinators)
 
 abbrev safeOrDefault := UiKit.safeOrDefault
-def money (s : State) (n : Nat) : String := amount n ++ " " ++ safeOrDefault s.unitName "units"
+def money (s : State) (n : Nat) : String := UiKit.unitMoney s.decimals s.unitName n
 def State.agent (s : State) : String := safeOrDefault s.agentName "agent"
 def several (n : Nat) (what : String) : String := n.repr ++ " " ++ what ++ (if n = 1 then "" else "s")
 /-- How long a period is. -/
@@ -139,11 +142,7 @@ def span (ms : Nat) : String :=
   else if ms % 3600000 = 0 then several (ms / 3600000) "hour"
   else ms.repr ++ " ms"
 
-private theorem safeLines_money (s : State) (n : Nat) : safeLines (money s n) = true := by
-  have hu : safeLines (safeOrDefault s.unitName "units") = true :=
-    UiKit.safeLines_of_safeText (UiKit.safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
-  unfold money
-  exact UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_amountAt 2 n) (by simp only [safeLines, safeLit])) hu
+private theorem safeLines_money (s : State) (n : Nat) : safeLines (money s n) = true := UiKit.safeLines_unitMoney _ _ n
 private theorem safeLines_span (n : Nat) : safeLines (span n) = true := by
   have h : ∀ n what, safeLines what = true → safeLines (several n what) = true := fun n what w => by
     unfold several; exact UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_repr _) (by simp only [safeLines, safeLit])) w) (by split <;> simp only [safeLines, safeLit])
@@ -154,7 +153,7 @@ private theorem safeLines_span (n : Nat) : safeLines (span n) = true := by
   · exact h _ _ (by simp only [safeLines, safeLit])
   · exact UiKit.safeLines_append (UiKit.safeLines_repr _) (by simp only [safeLines, safeLit])
 private theorem safeLines_agent (s : State) : safeLines s.agent = true :=
-  UiKit.safeLines_of_safeText (UiKit.safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
+  UiKit.safeLines_orDefault _ _ (by simp only [safeText, safeLit])
 
 -- ---- What each command says
 
@@ -258,7 +257,7 @@ def answered (m : Model) (_ : Command) : Option String → Model
 
 abbrev V := View Happens Command
 
-def provisionalText (s : State) : String := money s s.final ++ " of it is final so far"
+def provisionalText (s : State) : String := soFar (money s s.final)
 def settled (s : State) : String := if s.has = s.final then ALL_FINAL else provisionalText s
 
 def goControl (s : State) : V :=
@@ -268,12 +267,12 @@ def goControl (s : State) : V :=
 def stopControl (s : State) : V :=
   if s.owner then <Button variant="contained" color="error" sendSheet={Command.stop} after={.started}>Stop agent</Button>
   else <Button variant="contained" disabled>Only its owner can stop it</Button>
-def fundControl (s : State) (m : Model) : V := match typed m.fundInput with
+def fundControl (s : State) (m : Model) : V := match typed s.decimals m.fundInput with
   | some much =>
     if s.dispute.isNone && !m.busy && 0 < much && much ≤ s.myHas then <Button variant="contained" sendSheet={Command.fund much} after={.started}>Put money in</Button>
     else <Button variant="contained" disabled>Put money in</Button>
   | none => <Button variant="contained" disabled>Put money in</Button>
-def limitControl (s : State) (m : Model) : V := match typed m.eachInput, typed m.periodInput with
+def limitControl (s : State) (m : Model) : V := match typed s.decimals m.eachInput, typed s.decimals m.periodInput with
   | some each, some period =>
     if s.dispute.isNone && s.owner && !m.busy then <Button variant="outlined" sendSheet={Command.limits each period} after={.started}>Set limits</Button>
     else <Button variant="outlined" disabled>Set limits</Button>
@@ -342,28 +341,26 @@ def app : App rules where
 def promise : HistoryLaw rules :=
   conjoin (quietLinksAndMedia rules.toWorld) (conjoin (noDisputedOutbound rules.toWorld (·.dispute) Command.isOutbound) (noHiddenTermsTrace rules.toWorld Command.isSensitive requiredTerms))
 
-/-- A part of the screen that covers nothing and fetches nothing. -/
-private def Plain (v : V) : Prop := v.links = [] ∧ v.fetches = [] ∧ v.hasModal = false
-private theorem goControl_plain (s : State) : Plain (goControl s) := by
+private theorem goControl_inert (s : State) : Inert (goControl s) := by
   unfold goControl; repeat' split
   all_goals exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem stopControl_plain (s : State) : Plain (stopControl s) := by
+private theorem stopControl_inert (s : State) : Inert (stopControl s) := by
   unfold stopControl; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem fundControl_plain (s : State) (m : Model) : Plain (fundControl s m) := by
+private theorem fundControl_inert (s : State) (m : Model) : Inert (fundControl s m) := by
   unfold fundControl; split <;> (try split) <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem limitControl_plain (s : State) (m : Model) : Plain (limitControl s m) := by
+private theorem limitControl_inert (s : State) (m : Model) : Inert (limitControl s m) := by
   unfold limitControl; split <;> (try split) <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem limitCard_plain (s : State) (m : Model) : Plain (limitCard s m) := by
-  obtain ⟨a, b, c⟩ := limitControl_plain s m
-  unfold limitCard Plain; cases s.owner <;> simp [ui, View.when, a, b, c]
-private theorem noticeView_plain (m : Model) : Plain (noticeView m) := by
+private theorem limitCard_inert (s : State) (m : Model) : Inert (limitCard s m) := by
+  obtain ⟨a, b, c⟩ := limitControl_inert s m
+  unfold limitCard Inert; cases s.owner <;> simp [ui, View.when, a, b, c]
+private theorem noticeView_inert (m : Model) : Inert (noticeView m) := by
   unfold noticeView; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
 
 theorem app_quiet : app.Quiet := by
   intro k m
-  have hg := goControl_plain k.state; have hs := stopControl_plain k.state; have hf := fundControl_plain k.state m
-  have hl := limitCard_plain k.state m; have hn := noticeView_plain m
-  unfold Plain at hg hs hf hl hn
+  have hg := goControl_inert k.state; have hs := stopControl_inert k.state; have hf := fundControl_inert k.state m
+  have hl := limitCard_inert k.state m; have hn := noticeView_inert m
+  unfold Inert at hg hs hf hl hn
   change (view k m).links = [] ∧ (view k m).fetches = []
   unfold view; dsimp only
   simp [ui, hg, hs, hf, hl, hn]
@@ -373,8 +370,8 @@ theorem keeps : app.KeepsHistory promise :=
 /-- Whatever the banners say can be read on every screen: nothing stands before it. -/
 theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
-  have hg := (goControl_plain s).2.2; have hs := (stopControl_plain s).2.2; have hf := (fundControl_plain s m).2.2
-  have hl := (limitCard_plain s m).2.2; have hn := (noticeView_plain m).2.2
+  have hg := (goControl_inert s).2.2; have hs := (stopControl_inert s).2.2; have hf := (fundControl_inert s m).2.2
+  have hl := (limitCard_inert s m).2.2; have hn := (noticeView_inert m).2.2
   unfold view; dsimp only
   simp [ui, said, hg, hs, hf, hl, hn]
 /-- **S3 — Loud dispute** on every reachable screen. -/
@@ -388,20 +385,14 @@ theorem loud_change : LoudChange app (·.change) := by
   dsimp only at hc
   exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
-private theorem provisionalText_ne_allFinal (s : State) : provisionalText s ≠ ALL_FINAL := by
-  intro h
-  have l := congrArg (fun t : String => t.toList.getLast?) h
-  simp only [provisionalText, ALL_FINAL, String.toList_append] at l
-  rw [List.getLast?_append] at l
-  exact absurd l (by simp)
 /-- **S2 — Truthful finality:** what isn't final yet of the purse is never shown as if it were. -/
 theorem truthful_finality : TruthfulFinality app (·.has) (·.final) provisionalText := by
   intro tr sent k m _ hne
   rcases k with ⟨s, me⟩
   dsimp only at hne
-  refine ⟨?_, provisionalText_ne_allFinal s⟩
-  have hg := (goControl_plain s).2.2; have hs := (stopControl_plain s).2.2; have hf := (fundControl_plain s m).2.2
-  have hl := (limitCard_plain s m).2.2; have hn := (noticeView_plain m).2.2
+  refine ⟨?_, soFar_not_final _⟩
+  have hg := (goControl_inert s).2.2; have hs := (stopControl_inert s).2.2; have hf := (fundControl_inert s m).2.2
+  have hl := (limitCard_inert s m).2.2; have hn := (noticeView_inert m).2.2
   change (view ⟨s, me⟩ m).Says (provisionalText s)
   unfold view; dsimp only
   simp [settled, hne, ui, hg, hs, hf, hl, hn]
@@ -413,7 +404,7 @@ theorem always_can_stop : exitLiveness app (fun k => k.state.owner = true) (· =
   dsimp only at own
   let w : Sentence := ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back", "en"⟩
   refine ⟨["Stop agent"], .sheet, .stop, some .started, w, .sheet w.sheet, ?_, by simp [rules, means, own, w], sheet_read_ok rfl, rfl⟩
-  have hg := (goControl_plain s).2.2; have hf := (fundControl_plain s m).2.2; have hl := (limitCard_plain s m).2.2; have hn := (noticeView_plain m).2.2
+  have hg := (goControl_inert s).2.2; have hf := (fundControl_inert s m).2.2; have hl := (limitCard_inert s m).2.2; have hn := (noticeView_inert m).2.2
   change (view ⟨s, me⟩ m).Did ["Stop agent"] (.send .sheet .stop (some .started))
   unfold view stopControl; dsimp only
   simp [own, ui, hg, hf, hl, hn]

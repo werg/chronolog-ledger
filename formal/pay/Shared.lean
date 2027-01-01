@@ -19,6 +19,7 @@ What somebody agrees to is made here of the words on their sheet, and never of b
 
 namespace Shared
 open Pay (amount typed amount_then)
+open UiKit (Inert each_inert)
 
 
 /-- Somebody who can be paid out of it. -/
@@ -66,6 +67,8 @@ structure State where
   own : _root_.Person.Own
   asset : ByteArray
   unitName : String
+  /-- How many places after the point its amounts have, as the asset was defined. -/
+  decimals : Nat
   has : Nat
   final : Nat
   /-- How many votes a payment that I propose lacks. -/
@@ -132,7 +135,7 @@ def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray
 
 -- ---- What each command says
 
-def money (s : State) (n : Nat) : String := amount n ++ " " ++ s.unitName
+def money (s : State) (n : Nat) : String := amount s.decimals n ++ " " ++ s.unitName
 /-- What comes of my word. -/
 def becomes (lacks : Nat) : String := if lacks = 0 then "It is paid now" else "It waits until it has " ++ lacks.repr ++ (if lacks = 1 then " more vote" else " more votes")
 def terms (s : State) (p : Person) (much : Nat) : List Field := [⟨"To", p.shown⟩, ⟨"Amount", money s much⟩, ⟨"Out of", s.accountName⟩]
@@ -301,17 +304,17 @@ def answered (_ : Model) (_ : Command) : Option String → Model
 
 abbrev V := View Happens Command
 
-def provisionalText (s : State) : String := money s s.final ++ " of it is final so far"
+def provisionalText (s : State) : String := soFar (money s s.final)
 def settled (s : State) : String := if s.has = s.final then ALL_FINAL else provisionalText s
 /-- What waits, as it is called on the screen. -/
 def Waiting.shown (s : State) (w : Waiting) : String := money s w.much ++ " to " ++ ((s.byKey w.to).map (·.shown)).getD "somebody unknown"
 
-def payment (s : State) (m : Model) : Option Command := (s.people.find? (·.id = m.to)).bind fun p => (typed m.much).bind fun n =>
+def payment (s : State) (m : Model) : Option Command := (s.people.find? (·.id = m.to)).bind fun p => (typed s.decimals m.much).bind fun n =>
   if s.dispute.isNone && !m.busy && 0 < n && n ≤ s.has && s.only p then some (.pay p.key n) else none
 def payControl (s : State) (m : Model) : V := match payment s m with
   | some c => <Button variant="contained" sendSheet={c} after={.started}>{if s.lacks = 0 then "Pay" else "Propose"}</Button>
   | none => <Button variant="contained" disabled>Say whom and how much</Button>
-def putControl (s : State) (m : Model) : V := match typed m.mine with
+def putControl (s : State) (m : Model) : V := match typed s.decimals m.mine with
   | some n => <Button variant="outlined" disabled={m.busy || s.dispute.isSome || n = 0 || s.myHas < n} sendSheet={Command.putIn n} after={.started}>Put money in</Button>
   | none => <Button variant="outlined" disabled>Put money in</Button>
 def waitingCard (s : State) (m : Model) (w : Waiting) : V :=
@@ -375,27 +378,19 @@ def app : App rules where
 
 -- ---- What always holds of it
 
-/-- A part of the screen that covers nothing and fetches nothing. -/
-private def Plain (v : V) : Prop := v.links = [] ∧ v.fetches = [] ∧ v.hasModal = false
-private theorem payControl_plain (s : State) (m : Model) : Plain (payControl s m) := by
+private theorem payControl_inert (s : State) (m : Model) : Inert (payControl s m) := by
   unfold payControl; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem putControl_plain (s : State) (m : Model) : Plain (putControl s m) := by
+private theorem putControl_inert (s : State) (m : Model) : Inert (putControl s m) := by
   unfold putControl; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem noticeView_plain (m : Model) : Plain (noticeView m) := by
+private theorem noticeView_inert (m : Model) : Inert (noticeView m) := by
   unfold noticeView; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem waitingCard_plain (s : State) (m : Model) (w : Waiting) : Plain (waitingCard s m w) := by
+private theorem waitingCard_inert (s : State) (m : Model) (w : Waiting) : Inert (waitingCard s m w) := by
   unfold waitingCard; exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem each_plain {α : Type} (key : α → String) (f : α → V) (h : ∀ x, Plain (f x)) (l : List α) : Plain (View.each l key f) := by
-  refine ⟨by simp [ui, View.each, fun x => (h x).1], by simp [ui, View.each, fun x => (h x).2.1], ?_⟩
-  induction l with
-  | nil => rfl
-  | cons x xs ih => simpa [View.each, View.all, View.hasModal, (h x).2.2] using ih
-
 theorem app_quiet : app.Quiet := by
   intro k m
-  have hp := payControl_plain k.state m; have hu := putControl_plain k.state m; have hn := noticeView_plain m
-  have hw := each_plain (·.id) (waitingCard k.state m) (waitingCard_plain k.state m) k.state.waiting
-  unfold Plain at hp hu hn hw
+  have hp := payControl_inert k.state m; have hu := putControl_inert k.state m; have hn := noticeView_inert m
+  have hw := each_inert (·.id) (waitingCard k.state m) (waitingCard_inert k.state m) k.state.waiting
+  unfold Inert at hp hu hn hw
   change (view k m).links = [] ∧ (view k m).fetches = []
   unfold view; dsimp only
   simp [ui, hp, hu, hn, hw]
@@ -404,7 +399,7 @@ theorem keeps : app.KeepsHistory (quiet rules) := app_quiet.keeps
 /-- Whatever the banners say, and whatever is said of what is final, can be read on every screen: nothing stands before it. -/
 private theorem uncovered (s : State) (m : Model) : (payControl s m).hasModal = false ∧ (putControl s m).hasModal = false ∧ (noticeView m).hasModal = false ∧
     (View.each s.waiting (·.id) fun w => waitingCard s m w).hasModal = false :=
-  ⟨(payControl_plain s m).2.2, (putControl_plain s m).2.2, (noticeView_plain m).2.2, (each_plain _ _ (waitingCard_plain s m) _).2.2⟩
+  ⟨(payControl_inert s m).2.2, (putControl_inert s m).2.2, (noticeView_inert m).2.2, (each_inert _ _ (waitingCard_inert s m) _).2.2⟩
 theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
   obtain ⟨hp, hu, hn, hw⟩ := uncovered s m
@@ -421,19 +416,13 @@ theorem loud_change : LoudChange app (·.change) := by
   dsimp only at hc
   exact ⟨banners_seen (hc ▸ (banners_change _ msg).1), banners_seen (hc ▸ (banners_change _ msg).2)⟩
 
-private theorem provisionalText_ne_allFinal (s : State) : provisionalText s ≠ ALL_FINAL := by
-  intro h
-  have l := congrArg (fun t : String => t.toList.getLast?) h
-  simp only [provisionalText, ALL_FINAL, String.toList_append] at l
-  rw [List.getLast?_append] at l
-  exact absurd l (by simp)
 /-- **S2 — Truthful finality:** what isn't final yet is never shown as if it were. -/
 theorem truthful_finality : TruthfulFinality app (·.has) (·.final) provisionalText := by
   intro tr sent k m _ hne
   rcases k with ⟨s, me⟩
   dsimp only at hne
   obtain ⟨hp, hu, hn, hw⟩ := uncovered s m
-  refine ⟨?_, provisionalText_ne_allFinal s⟩
+  refine ⟨?_, soFar_not_final _⟩
   change (view ⟨s, me⟩ m).Says (provisionalText s)
   unfold view; dsimp only
   simp [settled, hne, ui, hp, hu, hn, hw]

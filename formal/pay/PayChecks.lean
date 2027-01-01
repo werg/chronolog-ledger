@@ -7,12 +7,18 @@ open Ui Pay
 namespace PayChecks
 
 def bea : Person := ⟨"b".toUTF8, "b", "Bea", .directory, 700, 700⟩
-def mine : State := { me := ⟨"me".toUTF8, "me", "Me", .directory, 5000, 4000⟩, others := [bea], currency := ⟨"points", ⟨Array.replicate 32 1⟩, "ledger", ⟨Array.replicate 32 2⟩⟩, own := ⟨⟨Array.replicate 32 3⟩, 900, true⟩ }
+def mine : State := { me := ⟨"me".toUTF8, "me", "Me", .directory, 5000, 4000⟩, others := [bea], currency := ⟨"points", ⟨Array.replicate 32 1⟩, "ledger", ⟨Array.replicate 32 2⟩, 2⟩, own := ⟨⟨Array.replicate 32 3⟩, 900, true⟩ }
 def known : Known rules := ⟨mine, "me"⟩
 def paying : Model := { step := .much "b", typed := "12.5" }
 
-example : ["12", "12.5", "12.50", "0.07"].map typed = [some 1200, some 1250, some 1250, some 7] := by rfl
-example : ["", ".5", "12.", "12.505", "1x", "-1", "1,5", " 1", "٣"].map typed = List.replicate 9 none := by rfl
+example : ["12", "12.5", "12.50", "0.07"].map (typed 2) = [some 1200, some 1250, some 1250, some 7] := by rfl
+example : ["", ".5", "12.", "12.505", "1x", "-1", "1,5", " 1", "٣"].map (typed 2) = List.replicate 9 none := by rfl
+/-- With as many places as the asset has, and never more than it has. -/
+example : ["12", "12.5", "0.000001", "0.0000001"].map (typed 6) = [some 12000000, some 12500000, some 1, none] := by rfl
+example : ["12", "12.5"].map (typed 0) = [some 12, none] := by rfl
+example : [amount 0 1250, amount 2 1250, amount 6 1250] = ["1250", "12.50", "0.001250"] := by decide
+/-- The same number is another sum in another asset, and the words say which. -/
+example : labelOf { mine with currency := { mine.currency with decimals := 0 } } bea 1250 = "Pay 1250 points to Bea (directory)" := by decide
 example : offer mine "b" "12.5" = some (bea, 1250) := by rfl
 example : offer mine "b" "50.01" = none := by rfl
 example : offer { mine with others := [bea, ⟨"c".toUTF8, "c", "Bea", .directory, 0, 0⟩] } "b" "12.5" = none := by rfl

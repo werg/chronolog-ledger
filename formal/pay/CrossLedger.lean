@@ -32,6 +32,7 @@ Proved over all reachable histories (zero `sorry`, standard 3 axioms only):
 
 namespace CrossLedger
 open Pay (Currency)
+open UiKit (Inert each_inert)
 
 /-- One ledger leg of a two-ledger deal. -/
 structure Side where
@@ -143,8 +144,7 @@ def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray
 -- ---- Words on the Guard sheet (all readable, safe, and injective)
 
 def Side.safeLabel (side : Side) : String := safeOrDefault side.label "ledger"
-def Side.safeUnit (side : Side) : String := safeOrDefault side.currency.name "units"
-def Side.money (side : Side) (n : Nat) : String := amount n ++ " " ++ side.safeUnit
+def Side.money (side : Side) (n : Nat) : String := unitMoney side.currency.decimals side.currency.name n
 def State.counterpartyShown (s : State) : String :=
   safeOrDefault s.counterpartyName "counterparty" ++ " (" ++ safeOrDefault s.counterpartySource.tag "directory" ++ ")"
 
@@ -199,11 +199,7 @@ def rules : Signed where
 
 -- ---- Safety & injectivity proofs (concise thanks to `UiKit`)
 
-private theorem safeLines_sideMoney (side : Side) (n : Nat) : safeLines (side.money n) = true := by
-  have hu : safeLines side.safeUnit = true :=
-    safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
-  unfold Side.money
-  exact safeLines_append (safeLines_append (safeLines_amountAt 2 n) (by simp only [safeLines, safeLit])) hu
+private theorem safeLines_sideMoney (side : Side) (n : Nat) : safeLines (side.money n) = true := safeLines_unitMoney _ _ n
 
 private theorem safeText_sideLabel (side : Side) : safeText side.safeLabel = true :=
   safeText_safeOrDefault _ _ (by simp only [safeText, safeLit])
@@ -256,8 +252,8 @@ theorem same_command {s : State} {me : String} {c₁ c₂ : Command} {w : Senten
     · split at h₂
       · have eq := h₁.trans h₂.symm
         simp only [Option.some.injEq, Sentence.mk.injEq, requiredTerms, List.cons.injEq, Field.mk.injEq, true_and, and_true] at eq
-        have hg := (amount_then (by simpa only [Side.money, String.append_assoc] using eq.1)).1
-        have hr := (amount_then (by simpa only [Side.money, String.append_assoc] using eq.2.1)).1
+        have hg := (amount_then (by simpa only [Side.money, unitMoney, String.append_assoc] using eq.1)).1
+        have hr := (amount_then (by simpa only [Side.money, unitMoney, String.append_assoc] using eq.2.1)).1
         have hd := by
           have hl := congrArg String.toList eq.2.2
           simp only [String.toList_append] at hl
@@ -334,7 +330,7 @@ theorem no_hidden_terms : noHiddenTerms rules.toWorld (fun _ => True) requiredTe
           rw [← Option.some.inj hm]
           refine ⟨?_, fun _ hf => hf⟩
           have hid : safeLines (safeOrDefault h.id "hold") = true :=
-            safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
+            safeLines_orDefault _ _ (by simp only [safeText, safeLit])
           simp only [Sentence.safe, requiredTerms, hg, List.all_cons, List.all_nil, hrl, hrm, hid, safeText, safeLit, Option.toList_some, Bool.and_self]
   | reclaim =>
       simp only [rules, means] at hm
@@ -346,7 +342,7 @@ theorem no_hidden_terms : noHiddenTerms rules.toWorld (fun _ => True) requiredTe
           rw [← Option.some.inj hm]
           refine ⟨?_, fun _ hf => hf⟩
           have hid : safeLines (safeOrDefault h.id "hold") = true :=
-            safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
+            safeLines_orDefault _ _ (by simp only [safeText, safeLit])
           simp only [Sentence.safe, requiredTerms, hg, List.all_cons, List.all_nil, hgl, hgm, hid, safeText, safeLit, Option.toList_some, Bool.and_self]
   | refund =>
       simp only [rules, means] at hm
@@ -358,7 +354,7 @@ theorem no_hidden_terms : noHiddenTerms rules.toWorld (fun _ => True) requiredTe
           rw [← Option.some.inj hm]
           refine ⟨?_, fun _ hf => hf⟩
           have hid : safeLines (safeOrDefault h.id "hold") = true :=
-            safeLines_of_safeText (safeText_safeOrDefault _ _ (by simp only [safeText, safeLit]))
+            safeLines_orDefault _ _ (by simp only [safeText, safeLit])
           simp only [Sentence.safe, requiredTerms, hg, List.all_cons, List.all_nil, hrl, hrm, hid, safeText, safeLit, Option.toList_some, Bool.and_self]
 
 -- ---- The UI: one unified screen for both legs and both outcomes
@@ -379,26 +375,18 @@ inductive Happens
 abbrev V := View Happens Command
 
 def parseDays (s : String) : Option Nat :=
-  match typedAt 0 s with
+  match typed 0 s with
   | some n => if 0 < n && n ≤ 30 then some n else none
   | none => none
 
 def provisionalSide (side : Side) : String :=
-  side.money side.final ++ " of it is final so far on " ++ side.safeLabel
+  soFar (side.money side.final) ++ (" on " ++ side.safeLabel)
 
 def settledSide (side : Side) : String :=
   if side.has = side.final then ALL_FINAL else provisionalSide side
 
-private theorem provisionalSide_ne_allFinal (side : Side) : provisionalSide side ≠ ALL_FINAL := by
-  intro h
-  have hl := congrArg String.length h
-  simp only [provisionalSide, ALL_FINAL, String.length_append] at hl
-  have h1 : (" of it is final so far on ").length = 26 := by decide
-  have h2 : ("All of it is final").length = 18 := by decide
-  omega
-
 def lockControl (s : State) (m : Model) : V :=
-  match typed m.giveTyped, typed m.getTyped, parseDays m.daysTyped with
+  match typed s.giveSide.currency.decimals m.giveTyped, typed s.getSide.currency.decimals m.getTyped, parseDays m.daysTyped with
   | some g, some r, some d =>
       if s.anyDispute.isNone && g > 0 && g ≤ s.giveSide.has && r > 0 && g ≤ 2^128 - 1 then
         <Button variant="contained" sendSheet={Command.lock g r d} after={.started}>Lock cross-ledger deal</Button>
@@ -448,8 +436,8 @@ def view (k : Known rules) (m : Model) : V :=
         <CardContent>
           <Stack spacing={1.5}>
             <Typography variant="h6">{s.giveSide.money s.giveSide.has}</Typography>
-            <TextField fullWidth label={"Amount to lock (" ++ s.giveSide.safeUnit ++ ")"} value={m.giveTyped} onChange={.setGive}/>
-            <TextField fullWidth label={"Expected in return (" ++ s.getSide.safeUnit ++ ")"} value={m.getTyped} onChange={.setGet}/>
+            <TextField fullWidth label={"Amount to lock (" ++ safeOrDefault s.giveSide.currency.name "units" ++ ")"} value={m.giveTyped} onChange={.setGive}/>
+            <TextField fullWidth label={"Expected in return (" ++ safeOrDefault s.getSide.currency.name "units" ++ ")"} value={m.getTyped} onChange={.setGet}/>
             <TextField fullWidth label="Reclaim timeout (days)" value={m.daysTyped} onChange={.setDays}/>
             <Stack direction="row" spacing={1}>
               {lockControl s m}
@@ -499,28 +487,27 @@ def promise : HistoryLaw rules :=
     (conjoin (noDisputedOutbound rules.toWorld State.anyDispute Command.isOutbound)
       (noHiddenTermsTrace rules.toWorld (fun _ => True) requiredTerms))
 
-private def Plain (v : V) : Prop := v.links = [] ∧ v.fetches = [] ∧ v.hasModal = false
-private theorem lockControl_plain (s : State) (m : Model) : Plain (lockControl s m) := by
+private theorem lockControl_inert (s : State) (m : Model) : Inert (lockControl s m) := by
   unfold lockControl; repeat' split
   all_goals exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem settleControl_plain (s : State) : Plain (settleControl s) := by
+private theorem settleControl_inert (s : State) : Inert (settleControl s) := by
   unfold settleControl; repeat' split
   all_goals exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem reclaimControl_plain (s : State) : Plain (reclaimControl s) := by
+private theorem reclaimControl_inert (s : State) : Inert (reclaimControl s) := by
   unfold reclaimControl; repeat' split
   all_goals exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem refundControl_plain (s : State) : Plain (refundControl s) := by
+private theorem refundControl_inert (s : State) : Inert (refundControl s) := by
   unfold refundControl; repeat' split
   all_goals exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem noticeView_plain (m : Model) : Plain (noticeView m) := by
+private theorem noticeView_inert (m : Model) : Inert (noticeView m) := by
   unfold noticeView; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
 
 theorem app_quiet : app.Quiet := by
   intro k m
-  have hl := lockControl_plain k.state m; have hs := settleControl_plain k.state
-  have hr := reclaimControl_plain k.state; have hf := refundControl_plain k.state
-  have hn := noticeView_plain m
-  unfold Plain at hl hs hr hf hn
+  have hl := lockControl_inert k.state m; have hs := settleControl_inert k.state
+  have hr := reclaimControl_inert k.state; have hf := refundControl_inert k.state
+  have hn := noticeView_inert m
+  unfold Inert at hl hs hr hf hn
   change (view k m).links = [] ∧ (view k m).fetches = []
   unfold view; dsimp only
   simp [ui, hl, hs, hr, hf, hn]
@@ -532,18 +519,18 @@ theorem keeps : app.KeepsHistory promise :=
 private theorem give_banners_seen {k : Known rules} {m : Model} {t : String}
     (said : (banners k.state.giveSide.dispute k.state.giveSide.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
-  have hl := (lockControl_plain s m).2.2; have hs := (settleControl_plain s).2.2
-  have hr := (reclaimControl_plain s).2.2; have hf := (refundControl_plain s).2.2
-  have hn := (noticeView_plain m).2.2
+  have hl := (lockControl_inert s m).2.2; have hs := (settleControl_inert s).2.2
+  have hr := (reclaimControl_inert s).2.2; have hf := (refundControl_inert s).2.2
+  have hn := (noticeView_inert m).2.2
   unfold view; dsimp only
   simp [ui, said, hl, hs, hr, hf, hn]
 
 private theorem get_banners_seen {k : Known rules} {m : Model} {t : String}
     (said : (banners k.state.getSide.dispute k.state.getSide.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
-  have hl := (lockControl_plain s m).2.2; have hs := (settleControl_plain s).2.2
-  have hr := (reclaimControl_plain s).2.2; have hf := (refundControl_plain s).2.2
-  have hn := (noticeView_plain m).2.2
+  have hl := (lockControl_inert s m).2.2; have hs := (settleControl_inert s).2.2
+  have hr := (reclaimControl_inert s).2.2; have hf := (refundControl_inert s).2.2
+  have hn := (noticeView_inert m).2.2
   unfold view; dsimp only
   simp [ui, said, hl, hs, hr, hf, hn]
 
@@ -571,10 +558,10 @@ theorem truthful_finality_give : TruthfulFinality app (·.giveSide.has) (·.give
   intro tr sent k m _ hne
   rcases k with ⟨s, me⟩
   dsimp only at hne
-  refine ⟨?_, provisionalSide_ne_allFinal s.giveSide⟩
-  have hl := (lockControl_plain s m).2.2; have hs := (settleControl_plain s).2.2
-  have hr := (reclaimControl_plain s).2.2; have hf := (refundControl_plain s).2.2
-  have hn := (noticeView_plain m).2.2
+  refine ⟨?_, soFar_then_not_final _ _⟩
+  have hl := (lockControl_inert s m).2.2; have hs := (settleControl_inert s).2.2
+  have hr := (reclaimControl_inert s).2.2; have hf := (refundControl_inert s).2.2
+  have hn := (noticeView_inert m).2.2
   change (view ⟨s, me⟩ m).Says (provisionalSide s.giveSide)
   unfold view; dsimp only
   simp [settledSide, hne, ui, hl, hs, hr, hf, hn]
@@ -583,10 +570,10 @@ theorem truthful_finality_get : TruthfulFinality app (·.getSide.has) (·.getSid
   intro tr sent k m _ hne
   rcases k with ⟨s, me⟩
   dsimp only at hne
-  refine ⟨?_, provisionalSide_ne_allFinal s.getSide⟩
-  have hl := (lockControl_plain s m).2.2; have hs := (settleControl_plain s).2.2
-  have hr := (reclaimControl_plain s).2.2; have hf := (refundControl_plain s).2.2
-  have hn := (noticeView_plain m).2.2
+  refine ⟨?_, soFar_then_not_final _ _⟩
+  have hl := (lockControl_inert s m).2.2; have hs := (settleControl_inert s).2.2
+  have hr := (reclaimControl_inert s).2.2; have hf := (refundControl_inert s).2.2
+  have hn := (noticeView_inert m).2.2
   change (view ⟨s, me⟩ m).Says (provisionalSide s.getSide)
   unfold view; dsimp only
   simp [settledSide, hne, ui, hl, hs, hr, hf, hn]
@@ -606,8 +593,8 @@ theorem always_can_reclaim :
       obtain ⟨hmine, hexp, hpos⟩ := hex
       let w : Sentence := ⟨.sheet, "Reclaim expired lock", requiredTerms s me .reclaim, some "Reclaim funds", "en"⟩
       refine ⟨["Reclaim expired lock"], .sheet, .reclaim, some .started, w, .sheet w.sheet, ?_, by simp [rules, means, hg, hmine, hexp, hpos, w], sheet_read_ok rfl, rfl⟩
-      have hl := (lockControl_plain s m).2.2; have hs := (settleControl_plain s).2.2
-      have hf := (refundControl_plain s).2.2; have hn := (noticeView_plain m).2.2
+      have hl := (lockControl_inert s m).2.2; have hs := (settleControl_inert s).2.2
+      have hf := (refundControl_inert s).2.2; have hn := (noticeView_inert m).2.2
       change (view ⟨s, me⟩ m).Did ["Reclaim expired lock"] (.send .sheet .reclaim (some .started))
       unfold view reclaimControl; dsimp only
       simp [hg, hmine, hexp, hpos, ui, hl, hs, hf, hn]

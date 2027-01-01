@@ -13,6 +13,8 @@ structure State where
   /-- The id of the account of the passkey in use here, in hex. -/
   mine : String
   currency : String
+  /-- How many places after the point its amounts have. -/
+  decimals : Nat
 structure Command where
   /-- Whose it all is at first. -/
   to : String
@@ -22,7 +24,7 @@ structure Command where
 
 def means (s : State) (_ : String) (c : Command) : Option Sentence :=
   if s.owner = true ∧ s.begun = false ∧ c.to = s.mine ∧ c.currency = s.currency ∧ 0 < c.much ∧ c.much < 2^128 ∧ safeText c.currency = true then
-    some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount c.much ++ " " ++ c.currency⟩, ⟨"It goes to your account, number", c.to⟩], some "Begin", "en"⟩
+    some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount s.decimals c.much ++ " " ++ c.currency⟩, ⟨"It goes to your account, number", c.to⟩], some "Begin", "en"⟩
   else none
 
 def acts : Acts where
@@ -70,7 +72,7 @@ def view (k : Known acts) (m : Model) : View Happens Command :=
         <TextField label="How much" value={m.typed} onChange={.type} fullWidth={true}/>
         {.when m.trouble.isSome <Alert severity="error"><AlertTitle>Not done</AlertTitle>{m.trouble.getD ""}</Alert>}
       </CardContent>}
-      {.when k.state.owner <CardActions>{match Pay.typed m.typed with
+      {.when k.state.owner <CardActions>{match Pay.typed k.state.decimals m.typed with
         | some n => <Button variant="contained" disabled={m.busy || n == 0} sendSheet={Command.mk k.state.mine n k.state.currency} after={.sending}>Go on</Button>
         | none => <Button variant="contained" disabled>Go on</Button>}</CardActions>}
     </Card>
@@ -87,11 +89,11 @@ def app : App acts where
 theorem silent : app.Quiet := fun k m => by
   show (view k m).links = [] ∧ (view k m).fetches = []
   unfold view
-  cases k.state.owner <;> cases m.trouble <;> cases Pay.typed m.typed <;> simp [ui, View.when]
+  cases k.state.owner <;> cases m.trouble <;> cases Pay.typed k.state.decimals m.typed <;> simp [ui, View.when]
 
 /-! It says something: an owner can begin, and each kind that doesn't fit is refused. -/
 section
-private def s : State := ⟨true, false, "aa", "points"⟩
+private def s : State := ⟨true, false, "aa", "points", 2⟩
 example : (means s "ann" ⟨"aa", 100000, "points"⟩).map (·.fields.map (·.value)) = some ["1000.00 points", "aa"] := by decide +kernel
 example : [means s "ann" ⟨"bb", 1, "points"⟩, means s "ann" ⟨"aa", 0, "points"⟩, means s "ann" ⟨"aa", 1, "gold"⟩, means { s with begun := true } "ann" ⟨"aa", 1, "points"⟩, means { s with owner := false } "ann" ⟨"aa", 1, "points"⟩]
     = [none, none, none, none, none] := by decide +kernel

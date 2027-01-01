@@ -105,7 +105,7 @@ def rules : Signed where
   bytes := Command.bytes
 
 private theorem money_inj {s : Pay.State} {a b : Nat} (h : s.money a = s.money b) : a = b :=
-  (Pay.amount_then (by simpa only [Pay.State.money, String.append_assoc] using h)).1
+  (Pay.amount_then (by simpa only [Pay.State.money, Pay.Currency.money, String.append_assoc] using h)).1
 
 /-- **Same words, same bytes.** -/
 theorem same_effect : rules.SameEffect := by
@@ -211,7 +211,7 @@ def DAYS : Nat := 30
 
 /-- Nothing typed for all is as much as each day of it lets go anyway. -/
 def Limit.command (s : State) (l : Limit) : Option Command :=
-  (Pay.typed l.day).bind fun each => (if l.all = "" then some (each * DAYS) else Pay.typed l.all).bind fun total => if s.sane total each DAYS then some (.allow total each DAYS) else none
+  (Pay.typed s.pay.currency.decimals l.day).bind fun each => (if l.all = "" then some (each * DAYS) else Pay.typed s.pay.currency.decimals l.all).bind fun total => if s.sane total each DAYS then some (.allow total each DAYS) else none
 def limitView (s : State) (l : Limit) : V :=
   <Card variant="outlined">
     <CardHeader title="Pay without your passkey, up to a limit" subheader={"This device can then pay up to that much a day, for " ++ DAYS.repr ++ " days. A day ends at midnight UTC. Your money stays where it is."}/>
@@ -238,7 +238,7 @@ def devicesView (s : State) : V :=
 /-- What belongs below the screen for payments. -/
 def below (s : State) (m : Model) : V := match m.pay.last, m.pay.step with
   | none, .home => <Container maxWidth="sm">{match m.limit with | some l => limitView s l | none => devicesView s}</Container>
-  | none, .much _ => match Pay.typed m.pay.typed with
+  | none, .much _ => match Pay.typed s.pay.currency.decimals m.pay.typed with
     | some n => <Container maxWidth="sm"><Typography color="textSecondary">{if (s.fits n).isSome then "This goes out at once." else "Your passkey is asked for this."}</Typography></Container>
     | none => .nothing
   | _, _ => .nothing
@@ -265,7 +265,7 @@ theorem silent : app.Quiet := fun k m => by
     · cases m.limit with
       | some l => dsimp only; unfold limitView; cases l.command k.state <;> simp [ui]
       | none => dsimp only; unfold devicesView; simp [ui, View.each, rightView]
-    · cases Pay.typed m.pay.typed <;> simp [ui]
+    · cases Pay.typed k.state.pay.currency.decimals m.pay.typed <;> simp [ui]
     · simp [ui]
   exact ⟨List.append_eq_nil_iff.mpr ⟨(View.map_links _).trans p.1, b.1⟩, List.append_eq_nil_iff.mpr ⟨(View.map_fetches _).trans p.2, b.2⟩⟩
 def promise : HistoryLaw rules := quiet rules
@@ -286,7 +286,7 @@ theorem no_second {k : Known rules} {m : Model} {words : List String} {kind : Pl
 section
 private def bea : Pay.Person := { key := ⟨#[2]⟩, id := "02", name := "Bea", source := .directory, has := 0, final := 0 }
 private def r : Right := ⟨"07", ⟨#[7]⟩, 50, 50, 200, true, true, "day"⟩
-private def s (r : Right) (has : Nat := 100) : State := { pay := { me := { bea with key := ⟨#[1]⟩, has }, others := [bea], currency := ⟨"points", ⟨#[]⟩, "d", ⟨#[]⟩⟩, own := ⟨⟨#[8]⟩, 760, true⟩ }, device := ⟨#[9]⟩, today := 3, rights := [r] }
+private def s (r : Right) (has : Nat := 100) : State := { pay := { me := { bea with key := ⟨#[1]⟩, has }, others := [bea], currency := ⟨"points", ⟨#[]⟩, "d", ⟨#[]⟩, 2⟩, own := ⟨⟨#[8]⟩, 760, true⟩ }, device := ⟨#[9]⟩, today := 3, rights := [r] }
 example : [(s r).fits 50, (s r).fits 51, (s r 40).fits 50, (s { r with left := 4 }).fits 5, (s { r with here := false }).fits 5, (s { r with live := false }).fits 5].map (·.isSome)
     = [true, false, false, false, false, false] := by decide +kernel
 example : [means (s r) "me" (.pay ⟨⟨#[2]⟩, 50⟩), means (s r) "me" (.allow 500 80 30), means (s r) "me" (.stop "07")].map (·.isSome) = [true, true, true] := by decide +kernel

@@ -22,6 +22,18 @@ namespace Finality
 def DISPUTE_TITLE : String := "Ledger equivocation dispute"
 /-- Standard final-settlement claim permitted only when `has = final`. -/
 def ALL_FINAL : String := "All of it is final"
+/-- What is said as long as not all is: so much of it. -/
+def soFar (much : String) : String := much ++ " of it is final so far"
+/-- Whatever is longer can't be taken for it. -/
+theorem longer_not_final {s : String} (h : 18 < s.length) : s ≠ ALL_FINAL := by
+  rintro rfl
+  exact absurd h (by decide)
+theorem soFar_then_not_final (much rest : String) : soFar much ++ rest ≠ ALL_FINAL := longer_not_final (by
+  have : (" of it is final so far").length = 22 := by decide
+  simp only [soFar, String.length_append]; omega)
+theorem soFar_not_final (much : String) : soFar much ≠ ALL_FINAL := by
+  have := soFar_then_not_final much ""
+  rwa [String.append_empty] at this
 
 /-- **S2 — Truthful finality display:** on every reachable state where `has ≠ final`, the authenticated finality
     disclosure `provisionalText s` stands visibly (`View.Says`, unmasked) on screen and is distinct from `ALL_FINAL`. -/

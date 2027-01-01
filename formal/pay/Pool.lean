@@ -21,13 +21,15 @@ Security & Liveness theorems (zero `sorry`, standard 3 axioms only):
 -/
 
 namespace Pool
-open Pay (Currency amount amount_inj amount_then after)
+open Pay (Currency amount amount_inj amount_then amount_ends after)
 
 /-- Fixed ledger key where `market.wasm` stores its `PoolBook` (`utf8("book")`). -/
 
 structure PoolAsset where
   name : String
   asset : ByteArray
+  /-- How many places after the point its amounts have, as the asset was defined. -/
+  decimals : Nat
   poolHas : Nat
   myHas : Nat
   myFinal : Nat
@@ -146,7 +148,7 @@ def Command.bytes (s : State) (c : Command) (once : Digest32) : Option ByteArray
 
 -- ---- Truthful, effect-determining `means` (with dispute halting for `swap` and unconditional `leave`)
 
-def money (n : Nat) (name : String) : String := amount n ++ " " ++ name
+def PoolAsset.money (a : PoolAsset) (n : Nat) : String := amount a.decimals n ++ " " ++ a.name
 
 /-- When it is paid, if not at once. -/
 def paidOut (s : State) : List Field := match s.waitDays with
@@ -161,8 +163,8 @@ def means (s : State) (_ : String) : Command → Option Sentence
       if brings ≤ fromA.myHas then
         some ⟨.sheet, "Swap in pool",
           [⟨"Direction", fromA.name ++ " -> " ++ toA.name⟩,
-           ⟨"Bring", money brings fromA.name⟩,
-           ⟨"Minimum received", money least toA.name⟩],
+           ⟨"Bring", fromA.money brings⟩,
+           ⟨"Minimum received", toA.money least⟩],
           some "Swap", "en"⟩
       else none
     else none
@@ -172,8 +174,8 @@ def means (s : State) (_ : String) : Command → Option Sentence
       let estB := shares * s.assetB.poolHas / s.totalShares
       some ⟨.sheet, "Leave pool",
         [⟨"Burn shares", shares.repr ++ " of " ++ s.totalShares.repr⟩,
-         ⟨"Proportional " ++ s.assetA.name, money estA s.assetA.name⟩,
-         ⟨"Proportional " ++ s.assetB.name, money estB s.assetB.name⟩] ++ paidOut s,
+         ⟨"Proportional " ++ s.assetA.name, s.assetA.money estA⟩,
+         ⟨"Proportional " ++ s.assetB.name, s.assetB.money estB⟩] ++ paidOut s,
         some "Leave pool", "en"⟩
     else none
   | .collect => match s.waiting with
@@ -181,7 +183,7 @@ def means (s : State) (_ : String) : Command → Option Sentence
     | some w =>
       if w.ready && safeText s.assetA.name && safeText s.assetB.name then
         some ⟨.sheet, "Collect from pool",
-          [⟨"What is through of", money w.getsA s.assetA.name ++ " and " ++ money w.getsB s.assetB.name⟩],
+          [⟨"What is through of", s.assetA.money w.getsA ++ " and " ++ s.assetB.money w.getsB⟩],
           some "Collect", "en"⟩
       else none
 
@@ -202,15 +204,6 @@ theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.i
     | none => simp [hd] at hdisp
     | some _ => simp [rules, means, hd]
 
-private theorem nat_repr_then {a b : Nat} {s t : String} (h : a.repr ++ " " ++ s = b.repr ++ " " ++ t) : a = b ∧ s = t := by
-  have noSp : ∀ n : Nat, ' ' ∉ n.repr.toList := fun n hn => by
-    rw [Nat.toList_repr] at hn
-    exact absurd (Nat.isDigit_of_mem_toDigits (by decide) (by decide) hn) (by decide)
-  have hl := congrArg String.toList h
-  simp only [String.toList_append, List.append_assoc] at hl
-  have ⟨e, r⟩ : a.repr.toList = b.repr.toList ∧ s.toList = t.toList := Pay.cut (noSp a) (noSp b) (by simpa using hl)
-  exact ⟨Nat.repr_injective (String.toList_injective e), String.toList_injective r⟩
-
 /-- What `Pool.means` guarantees whenever it accepts a command. -/
 theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) :
     match c with
@@ -220,15 +213,15 @@ theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : 
       let toA := if side = 0 then s.assetB else s.assetA
       w = ⟨.sheet, "Swap in pool",
         [⟨"Direction", fromA.name ++ " -> " ++ toA.name⟩,
-         ⟨"Bring", money brings fromA.name⟩,
-         ⟨"Minimum received", money least toA.name⟩],
+         ⟨"Bring", fromA.money brings⟩,
+         ⟨"Minimum received", toA.money least⟩],
         some "Swap", "en"⟩
     | .leave shares =>
       0 < shares ∧ shares ≤ s.myShares ∧ 0 < s.totalShares ∧
       w = ⟨.sheet, "Leave pool",
         [⟨"Burn shares", shares.repr ++ " of " ++ s.totalShares.repr⟩,
-         ⟨"Proportional " ++ s.assetA.name, money (shares * s.assetA.poolHas / s.totalShares) s.assetA.name⟩,
-         ⟨"Proportional " ++ s.assetB.name, money (shares * s.assetB.poolHas / s.totalShares) s.assetB.name⟩] ++ paidOut s,
+         ⟨"Proportional " ++ s.assetA.name, s.assetA.money (shares * s.assetA.poolHas / s.totalShares)⟩,
+         ⟨"Proportional " ++ s.assetB.name, s.assetB.money (shares * s.assetB.poolHas / s.totalShares)⟩] ++ paidOut s,
         some "Leave pool", "en"⟩
     | .collect => w.title = "Collect from pool" := by
   cases c with
@@ -280,13 +273,13 @@ theorem same_effect : rules.SameEffect := by
       have hside : side₁ = side₂ := by
         rcases hs₁ with rfl | rfl <;> rcases hs₂ with rfl | rfl
         · rfl
-        · simp only [↓reduceIte, money] at hbr
-          exact absurd (amount_then hbr).2 hneq
-        · simp only [↓reduceIte, money] at hbr
-          exact absurd (amount_then hbr).2.symm hneq
+        · simp only [↓reduceIte, PoolAsset.money] at hbr
+          exact absurd (amount_ends hbr) hneq
+        · simp only [↓reduceIte, PoolAsset.money] at hbr
+          exact absurd (amount_ends hbr).symm hneq
         · rfl
       subst hside
-      simp only [money] at hbr hls
+      simp only [PoolAsset.money] at hbr hls
       rw [(amount_then hbr).1, (amount_then hls).1]
     | leave _ =>
       obtain ⟨_, _, _, w₂⟩ := s₂
@@ -310,7 +303,7 @@ theorem same_effect : rules.SameEffect := by
       simp only [Sentence.mk.injEq, List.cons_append, List.cons.injEq, Field.mk.injEq, true_and, and_true] at e
       have hsh : sh₁.repr ++ " " ++ ("of " ++ s.totalShares.repr) = sh₂.repr ++ " " ++ ("of " ++ s.totalShares.repr) := by
         simpa [String.append_assoc] using e.1
-      rw [(nat_repr_then hsh).1]
+      rw [(UiKit.amount_then (decimals := 0) hsh).1]
     | collect =>
       have t : w.title = "Collect from pool" := s₂
       rw [w₁] at t; exact absurd (show "Leave pool" = "Collect from pool" from t) (by decide)
@@ -351,10 +344,10 @@ def settledShares (s : State) : String :=
 def swapCard (s : State) (m : Model) : V :=
   let fromA := if m.side == 0 then s.assetA else s.assetB
   let toA := if m.side == 0 then s.assetB else s.assetA
-  let b? := Pay.typed m.typedBrings
-  let l? := Pay.typed m.typedLeast;
+  let b? := Pay.typed fromA.decimals m.typedBrings
+  let l? := Pay.typed toA.decimals m.typedLeast;
   <Card variant="outlined">
-    <CardHeader title={"Swap " ++ fromA.name ++ " for " ++ toA.name} subheader={"Available: " ++ money fromA.myHas fromA.name}/>
+    <CardHeader title={"Swap " ++ fromA.name ++ " for " ++ toA.name} subheader={"Available: " ++ fromA.money fromA.myHas}/>
     <CardContent>
       <Stack spacing={2}>
         <Button variant="outlined" onClick={.flip}>Switch direction</Button>
@@ -385,7 +378,7 @@ def waitingCard (s : State) : V := match s.waiting with
     <Card variant="outlined">
       <CardContent>
         <Typography variant="overline" color="textSecondary">Coming to you</Typography>
-        <Typography variant="h6">{money w.getsA s.assetA.name ++ " and " ++ money w.getsB s.assetB.name}</Typography>
+        <Typography variant="h6">{s.assetA.money w.getsA ++ " and " ++ s.assetB.money w.getsB}</Typography>
         <Typography variant="body2" color="textSecondary">{"All of it is through by " ++ w.by_ ++ " at the latest"}</Typography>
       </CardContent>
       <CardActions>{if w.ready && safeText s.assetA.name && safeText s.assetB.name then
@@ -402,7 +395,7 @@ def view (k : Known rules) (m : Model) : V :=
       <Card variant="outlined">
         <CardContent>
           <Typography variant="overline" color="textSecondary">Liquidity pool</Typography>
-          <Typography variant="h5">{money s.assetA.poolHas s.assetA.name ++ " / " ++ money s.assetB.poolHas s.assetB.name}</Typography>
+          <Typography variant="h5">{s.assetA.money s.assetA.poolHas ++ " / " ++ s.assetB.money s.assetB.poolHas}</Typography>
           <Typography variant="body2" color="textSecondary">{"Your shares: " ++ s.myShares.repr ++ " of " ++ s.totalShares.repr}</Typography>
           <Typography variant="body2" color="textSecondary">{settledShares s}</Typography>
         </CardContent>
@@ -440,17 +433,13 @@ def app : App rules where
 /-- Whole-history law for `Pool`: zero leaks (links/fetches); finality, dispute, and the liveness of leaving hold via `truthful_finality`, `loud_dispute`, `halted_on_dispute`, and `always_can_leave`. -/
 def promise : HistoryLaw rules := quiet rules
 
-private theorem provisionalShares_ne_allFinal (s : State) : provisionalShares s ≠ ALL_FINAL := by
-  intro eq
-  have hl := congrArg String.length eq
-  simp only [provisionalShares, ALL_FINAL, String.length_append] at hl
-  have h1 : (" shares final so far").length = 20 := by decide
-  have h2 : ("All of it is final").length = 18 := by decide
-  omega
+private theorem provisionalShares_ne_allFinal (s : State) : provisionalShares s ≠ ALL_FINAL := longer_not_final (by
+  have : (" shares final so far").length = 20 := by decide
+  simp only [provisionalShares, String.length_append]; omega)
 
 private theorem swapCard_quiet (s : State) (m : Model) : (swapCard s m).links = [] ∧ (swapCard s m).fetches = [] := by
   unfold swapCard; dsimp only
-  cases Pay.typed m.typedBrings <;> cases Pay.typed m.typedLeast <;> repeat' split
+  cases Pay.typed _ m.typedBrings <;> cases Pay.typed _ m.typedLeast <;> repeat' split
   all_goals simp [ui]
 
 private theorem leaveButton_quiet (s : State) : (leaveButton s).links = [] ∧ (leaveButton s).fetches = [] := by
@@ -476,7 +465,7 @@ theorem silent : app.Quiet := by
 
 private theorem swapCard_no_modal (s : State) (m : Model) : (swapCard s m).hasModal = false := by
   unfold swapCard; dsimp only
-  cases Pay.typed m.typedBrings <;> cases Pay.typed m.typedLeast <;> dsimp only <;> repeat' split
+  cases Pay.typed _ m.typedBrings <;> cases Pay.typed _ m.typedLeast <;> dsimp only <;> repeat' split
   all_goals rfl
 
 /-- **S2 — Truthful finality on every reachable screen of `Pool`.** -/
@@ -533,8 +522,8 @@ theorem always_can_leave :
   let estB := s.myShares * s.assetB.poolHas / s.totalShares
   let w : Sentence := ⟨.sheet, "Leave pool",
     [⟨"Burn shares", s.myShares.repr ++ " of " ++ s.totalShares.repr⟩,
-     ⟨"Proportional " ++ s.assetA.name, money estA s.assetA.name⟩,
-     ⟨"Proportional " ++ s.assetB.name, money estB s.assetB.name⟩] ++ paidOut s,
+     ⟨"Proportional " ++ s.assetA.name, s.assetA.money estA⟩,
+     ⟨"Proportional " ++ s.assetB.name, s.assetB.money estB⟩] ++ paidOut s,
     some "Leave pool", "en"⟩
   refine ⟨["Leave pool"], .sheet, .leave s.myShares, some (.started "Leaving pool"), w, .sheet w.sheet, ?_, ?_, ?_, hsh⟩
   · have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
