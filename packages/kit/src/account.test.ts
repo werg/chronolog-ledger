@@ -185,10 +185,10 @@ it('changes rules via openPlan (say/goesIn) and drops every open word on any rul
 
   // Open payment agreed by A and B (both stay after rotation)
   l.apply(say(joint, by(A, B), openPay))
-  // Refusals first on Change with word: stranger say, partial voices, wrong plan, missing word, retracted word, failed revoke
+  // Refusals first on Change with word: stranger say, partial voices, mismatched untilMs/body on same word (no:7), wrong plan, missing word, retracted word, failed revoke
   expect(l.outcome(say(joint, by(D), rotate))).toBe(NOT_DECIDED)
   l.apply(say(joint, by(A), rotate))
-  expect(l.enters(goesIn(rotate, B))).toBe(NOT_DECIDED)
+  expect([l.enters(goesIn(rotate, B)), l.outcome(say(joint, by(B), { ...rotate, untilMs: rotate.untilMs + 1n })), l.outcome(say(joint, by(B), altered))]).toEqual([NOT_DECIDED, 'no:7', 'no:7'])
   l.apply(say(joint, by(B), rotate))
   expect([l.enters(goesIn(rotate, D)), l.enters(goesIn(altered, C)), l.enters(goesIn(noWord, C))]).toEqual([NOT_DECIDED, NOT_DECIDED, NOT_DECIDED])
   l.apply(unsay(joint, by(B), wChange))
@@ -222,13 +222,13 @@ it('changes rules via openPlan (say/goesIn) and drops every open word on any rul
   l.apply(say(guarded, by(C), gCh))
   expect(l.enters(goesIn(gCh, B), true)).toBe('accepted')
   expect([l.state.said(guarded.at, wordKey(wGPay)), l.state.said(guarded.at, wordKey(wGCh))]).toEqual([null, null])
-  // Propose + Finish drops waiting words too
+  // Propose + Finish drops waiting words too (even for a staying member)
   const gPay2 = openPlan(wGPay2, l.draw({ ...pay({ from: acting(guarded, {}, { word: wGPay2 }), to: D, ...dollars(10n) }), once: { id: onceId(10_000, name('g-p2').slice(4)) } }))
   l.apply(say(guarded, by(A), gPay2))
-  l.apply(propose(guarded, by(C), guardedRules(B, D)))
+  l.apply(propose(guarded, by(C), guardedRules(A, B)))
   l.now += 3n * DAY
   l.apply(finish(guarded, D))
-  expect([l.state.said(guarded.at, wordKey(wGPay2)), l.enters(goesIn(gPay2, D))]).toEqual([null, NOT_DECIDED])
+  expect([l.state.said(guarded.at, wordKey(wGPay2)), l.enters(goesIn(gPay2, B))]).toEqual([null, NOT_DECIDED])
 })
 
 it('fits 16-give payouts, 32 two-key operators notes, and 2,000-character notes in open plans, and refuses over MAX_PLAN', () => {

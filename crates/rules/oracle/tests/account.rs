@@ -79,6 +79,7 @@ const NOT_DECIDED: &str = "no:3";
 const NOT_YET: &str = "no:4";
 const TOO_MUCH: &str = "no:5";
 const NO_RIGHT: &str = "no:6";
+const THERE_ALREADY: &str = "no:7";
 
 #[test]
 fn as_many_as_it_takes_decide() {
@@ -304,8 +305,7 @@ fn a_change_can_wait_for_words_and_drops_every_open_word_when_it_goes_in() {
         once: Once { at: board, id: deal(ALICE, once).once.id },
         ..a.plan(&[ALICE])
     };
-    let say = |a: &mut Accounts, by: &[u8], word: u8, plan: &Deal, days: u64| {
-        let until_ms = a.l.now + days * DAY;
+    let say = |a: &mut Accounts, by: &[u8], word: u8, plan: &Deal, until_ms: u64| {
         a.wish(by, board, &Wish::Say { plan: open(plan), word: [word; 32], until_ms })
     };
     let unsay = |a: &mut Accounts, by: u8, word: u8| a.wish(&[by], board, &Wish::Unsay { word: [word; 32] });
@@ -318,8 +318,9 @@ fn a_change_can_wait_for_words_and_drops_every_open_word_when_it_goes_in() {
     };
 
     // Open payment waiting under the old rules (agreed by ALICE and BOB, both staying)
+    let until = a.l.now + 5 * DAY;
     let open_pay = paying(&mut a, 1, 25);
-    assert_eq!(say(&mut a, &[ALICE, BOB], 1, &open_pay, 5), "accepted");
+    assert_eq!(say(&mut a, &[ALICE, BOB], 1, &open_pay, until), "accepted");
 
     // Rotate 3-of-3 (ALICE, BOB, CAROL) -> 2-of-3 (ALICE, BOB, DAN) and revoke right 7
     let next = rules(2, &[ALICE, BOB, DAN]);
@@ -327,24 +328,26 @@ fn a_change_can_wait_for_words_and_drops_every_open_word_when_it_goes_in() {
     let altered = changing(&mut a, 2, Some(2), rules(2, &[ALICE, BOB]), vec![]);
     let no_word = changing(&mut a, 2, None, next.clone(), vec![[7; 32]]);
 
-    // Refusals first: stranger cannot say; partial voices cannot enter; wrong plan or word: None refused; unsay withdraws
-    assert_eq!(say(&mut a, &[DAN], 2, &rotate, 5), NOT_DECIDED);
-    assert_eq!(say(&mut a, &[ALICE], 2, &rotate, 5), "accepted");
+    // Refusals first: stranger cannot say; partial voices cannot enter; mismatched until_ms or plan on same word is THERE_ALREADY; wrong plan or word: None refused; unsay withdraws
+    assert_eq!(say(&mut a, &[DAN], 2, &rotate, until), NOT_DECIDED);
+    assert_eq!(say(&mut a, &[ALICE], 2, &rotate, until), "accepted");
     assert_eq!(enter(&mut a, &[BOB], &rotate), NOT_DECIDED);
-    assert_eq!(say(&mut a, &[BOB], 2, &rotate, 5), "accepted");
+    assert_eq!(say(&mut a, &[BOB], 2, &rotate, until + 1), THERE_ALREADY);
+    assert_eq!(say(&mut a, &[BOB], 2, &altered, until), THERE_ALREADY);
+    assert_eq!(say(&mut a, &[BOB], 2, &rotate, until), "accepted");
     assert_eq!(enter(&mut a, &[DAN], &rotate), NOT_DECIDED);
     assert_eq!(enter(&mut a, &[CAROL], &altered), NOT_DECIDED);
     assert_eq!(enter(&mut a, &[CAROL], &no_word), NOT_DECIDED);
     assert_eq!(unsay(&mut a, BOB, 2), "accepted");
     assert_eq!(enter(&mut a, &[CAROL], &rotate), NOT_DECIDED);
-    assert_eq!(say(&mut a, &[BOB], 2, &rotate, 5), "accepted");
+    assert_eq!(say(&mut a, &[BOB], 2, &rotate, until), "accepted");
 
     // A refused Change (missing right in ends, or malformed rules) must NOT drop any open words
     let bad_revoke = changing(&mut a, 3, Some(3), next.clone(), vec![[99; 32]]);
-    assert_eq!(say(&mut a, &[ALICE, BOB], 3, &bad_revoke, 5), "accepted");
+    assert_eq!(say(&mut a, &[ALICE, BOB], 3, &bad_revoke, until), "accepted");
     assert_eq!(enter(&mut a, &[CAROL], &bad_revoke), NO_RIGHT);
     let bad_rules = changing(&mut a, 4, Some(4), rules(5, &[ALICE]), vec![]);
-    assert_eq!(say(&mut a, &[ALICE, BOB], 4, &bad_rules, 5), "accepted");
+    assert_eq!(say(&mut a, &[ALICE, BOB], 4, &bad_rules, until), "accepted");
     assert_eq!(enter(&mut a, &[CAROL], &bad_rules), "no:2");
     for w in [1u8, 2, 3, 4] {
         assert!(a.l.row(Topic::State(board), Table::State, &word_key(w)).is_some());
@@ -352,7 +355,8 @@ fn a_change_can_wait_for_words_and_drops_every_open_word_when_it_goes_in() {
 
     // Expired word on Change is refused
     let exp = changing(&mut a, 5, Some(5), next.clone(), vec![]);
-    assert_eq!(say(&mut a, &[ALICE, BOB], 5, &exp, 1), "accepted");
+    let exp_until = a.l.now + DAY;
+    assert_eq!(say(&mut a, &[ALICE, BOB], 5, &exp, exp_until), "accepted");
     a.l.now += DAY;
     assert_eq!(enter(&mut a, &[CAROL], &exp), NOT_DECIDED);
 
@@ -374,13 +378,14 @@ fn a_change_can_wait_for_words_and_drops_every_open_word_when_it_goes_in() {
     // Timelocked account (`wait_ms > 0`): Change via word still enforces helpers, and Finish also drops open words
     let guarded_rules = |own: &[u8]| Rules { helpers: Some(group(1, &[who(CAROL)])), wait_ms: 3 * DAY, ..rules(2, own) };
     let guarded = a.begin(guarded_rules(&[ALICE, BOB]), vec![]);
+    let g_until = a.l.now + 10 * DAY;
     let g_pay = Deal {
         from: vec![free(guarded, gold())],
         asks: vec![a.ask(guarded, &Wish::Act { word: Some([10; 32]), gives: vec![gives(10, who(DAN))], notes: vec![], wants: vec![], rights: vec![], ends: vec![] }, &[who(DAN)])],
         once: Once { at: guarded, id: deal(ALICE, 10).once.id },
         ..a.plan(&[ALICE])
     };
-    assert_eq!(a.wish(&[ALICE], guarded, &Wish::Say { plan: open(&g_pay), word: [10; 32], until_ms: a.l.now + 10 * DAY }), "accepted");
+    assert_eq!(a.wish(&[ALICE], guarded, &Wish::Say { plan: open(&g_pay), word: [10; 32], until_ms: g_until }), "accepted");
 
     let g_change = Deal {
         asks: vec![a.ask(guarded, &Wish::Change { word: Some([11; 32]), rules: guarded_rules(&[ALICE, DAN]), ends: vec![] }, &[])],
@@ -388,19 +393,19 @@ fn a_change_can_wait_for_words_and_drops_every_open_word_when_it_goes_in() {
         ..a.plan(&[ALICE])
     };
     // Own alone cannot bypass wait_ms via open word; helper alone cannot either
-    assert_eq!(a.wish(&[ALICE], guarded, &Wish::Say { plan: open(&g_change), word: [11; 32], until_ms: a.l.now + 10 * DAY }), "accepted");
+    assert_eq!(a.wish(&[ALICE], guarded, &Wish::Say { plan: open(&g_change), word: [11; 32], until_ms: g_until }), "accepted");
     assert_eq!(enter(&mut a, &[BOB], &g_change), NOT_DECIDED);
     assert_eq!(enter(&mut a, &[CAROL], &g_change), NOT_DECIDED);
     // Open words stayed intact after refusals
     assert!(a.l.row(Topic::State(guarded), Table::State, &word_key(10)).is_some());
     assert!(a.l.row(Topic::State(guarded), Table::State, &word_key(11)).is_some());
     // With helper saying + BOB entering, Change succeeds and drops both open words
-    assert_eq!(a.wish(&[CAROL], guarded, &Wish::Say { plan: open(&g_change), word: [11; 32], until_ms: a.l.now + 10 * DAY }), "accepted");
+    assert_eq!(a.wish(&[CAROL], guarded, &Wish::Say { plan: open(&g_change), word: [11; 32], until_ms: g_until }), "accepted");
     assert_eq!(enter(&mut a, &[BOB], &g_change), "accepted");
     assert_eq!(a.l.row(Topic::State(guarded), Table::State, &word_key(10)), None);
     assert_eq!(a.l.row(Topic::State(guarded), Table::State, &word_key(11)), None);
 
-    // Delayed Propose + Finish also drops every open word when new rules take effect
+    // Delayed Propose + Finish also drops every open word when new rules take effect (even for a staying member)
     let g_pay2 = Deal {
         from: vec![free(guarded, gold())],
         asks: vec![a.ask(guarded, &Wish::Act { word: Some([12; 32]), gives: vec![gives(10, who(DAN))], notes: vec![], wants: vec![], rights: vec![], ends: vec![] }, &[who(DAN)])],
@@ -408,11 +413,11 @@ fn a_change_can_wait_for_words_and_drops_every_open_word_when_it_goes_in() {
         ..a.plan(&[ALICE])
     };
     assert_eq!(a.wish(&[ALICE], guarded, &Wish::Say { plan: open(&g_pay2), word: [12; 32], until_ms: a.l.now + 10 * DAY }), "accepted");
-    assert_eq!(a.wish(&[CAROL], guarded, &Wish::Propose { rules: guarded_rules(&[BOB, DAN]) }), "accepted");
+    assert_eq!(a.wish(&[CAROL], guarded, &Wish::Propose { rules: guarded_rules(&[ALICE, BOB]) }), "accepted");
     a.l.now += 3 * DAY;
     assert_eq!(a.wish(&[DAN], guarded, &Wish::Finish {}), "accepted");
     assert_eq!(a.l.row(Topic::State(guarded), Table::State, &word_key(12)), None);
-    assert_eq!(enter(&mut a, &[DAN], &g_pay2), NOT_DECIDED);
+    assert_eq!(enter(&mut a, &[BOB], &g_pay2), NOT_DECIDED);
 }
 
 #[test]
