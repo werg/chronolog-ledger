@@ -6,9 +6,7 @@ from `src/lib.rs` by Charon and Aeneas):
 1. `price` is overflow-free, exact, monotone in excess `E`, and upward-closed in refusal.
 2. All share splits (`slash`, `complicit_parent_slash`, `deposit`) conserve the exact input amount.
 3. `epoch_of` never moves an epoch backward.
-4. `turn` of `n` epochs equals `n` sequential single-epoch turns (`turn_one`), for every bucket
-   state and every jump size.
-5. Place state transitions and §3.3.1 laws: `filling_delta` matches `fills`, `Struck` is absorbing,
+4. Place state transitions and §3.3.1 laws: `filling_delta` matches `fillsSpec`, `Struck` is absorbing,
    `Leave` is refused while a case is open or `Dormant` and keeps `Lapsed` as `Lapsed`, `Left`
    returns via `return_place` (shifting age & held `bond_epoch`, preserving penalties, and requiring
    the next epoch) unless its bond ended (becoming `Lapsed`, refusing `return`), `Left` accepts
@@ -17,6 +15,8 @@ from `src/lib.rs` by Charon and Aeneas):
    single-reward and pool-whole slashing, `can_challenge` blocks `Struck` and bondless `Left`,
    `bond_releasable` respects `bond_epoch` and `silent_since`, and `is_tenured` distinguishes
    opening founders from added founders and allows non-`Held` bonds.
+5. Non-locking config bounds (`min_pool_most`, `pool_most_valid`, `epoch_ms_valid`,
+   `config_notice_valid`, `zk_root_age_valid`).
 -/
 open Aeneas Aeneas.Std Result
 namespace AdmissionRulesProof
@@ -54,6 +54,35 @@ private theorem barred_forever_val : admission_rules.BARRED_FOREVER.val = U32.ma
 
 private theorem return_cooldown_val : admission_rules.RETURN_COOLDOWN_EPOCHS.val = 1 := by
   simp [admission_rules.RETURN_COOLDOWN_EPOCHS]
+
+private theorem max_u128_val : admission_rules.MAX_U128.val = U128.max := by
+  simp [admission_rules.MAX_U128, U128.max, U128.numBits]
+
+private theorem sixth_u128_val :
+    admission_rules.SIXTH_U128.val = 56713727820156410577229101238628035242 := by
+  simp [admission_rules.SIXTH_U128]
+
+private theorem thirtysecond_u128_val :
+    admission_rules.THIRTYSECOND_U128.val = 10633823966279326983230456482242756607 := by
+  simp [admission_rules.THIRTYSECOND_U128]
+
+private theorem min_epoch_ms_val : admission_rules.MIN_EPOCH_MS.val = 86400000 := by
+  simp [admission_rules.MIN_EPOCH_MS]
+
+private theorem max_epoch_ms_val : admission_rules.MAX_EPOCH_MS.val = 4838400000 := by
+  simp [admission_rules.MAX_EPOCH_MS]
+
+private theorem min_config_notice_ms_val : admission_rules.MIN_CONFIG_NOTICE_MS.val = 345600000 := by
+  simp [admission_rules.MIN_CONFIG_NOTICE_MS]
+
+private theorem max_config_notice_ms_val : admission_rules.MAX_CONFIG_NOTICE_MS.val = 2419200000 := by
+  simp [admission_rules.MAX_CONFIG_NOTICE_MS]
+
+private theorem min_zk_root_age_ms_val : admission_rules.MIN_ZK_ROOT_AGE_MS.val = 3600000 := by
+  simp [admission_rules.MIN_ZK_ROOT_AGE_MS]
+
+private theorem max_zk_root_age_ms_val : admission_rules.MAX_ZK_ROOT_AGE_MS.val = 1209600000 := by
+  simp [admission_rules.MAX_ZK_ROOT_AGE_MS]
 
 /-! ## 1. Price curve and monotonicity in excess `E` -/
 
@@ -478,19 +507,10 @@ theorem epoch_of_says (begun_ms epoch_ms at_ms : U64) (stored : U32) :
     simp only [WP.spec_ok]
     refine ⟨Nat.le_refl _, fun h => by omega, fun _ => by rw [← hraw]; omega⟩
 
-/-! ## 4. Bucket turns: `turn` of `n` epochs equals `n` single-epoch turns -/
+/-! ## 4. Place state transitions -/
 
 /-- Saturating addition on `u32`. -/
 def satAdd (a b : Nat) : Nat := min U32.max (a + b)
-
-private theorem satAdd_eq (a b : Nat) : satAdd a b = min U32.max (a + b) := rfl
-
-private theorem satAdd_left_min (a b : Nat) : satAdd (min U32.max a) b = min U32.max (a + b) := by
-  unfold satAdd; omega
-
-private theorem satAdd_four (s x0 x1 x2 x3 : Nat) :
-    satAdd (satAdd (satAdd (satAdd s x0) x1) x2) x3 = min U32.max (s + x0 + x1 + x2 + x3) := by
-  unfold satAdd; omega
 
 theorem sat_add_u32_says (a b : U32) :
     admission_rules.sat_add_u32 a b ⦃ r => r.val = satAdd a.val b.val ⦄ := by
@@ -504,234 +524,6 @@ theorem sat_add_u32_says (a b : U32) :
     step as ⟨r, hr⟩
     omega
 
-private theorem buckets_eq_of_vals {a b : Buckets}
-    (he : a.epoch.val = b.epoch.val)
-    (hs : a.seasoned.val = b.seasoned.val)
-    (h0 : a.b0.val = b.b0.val)
-    (h1 : a.b1.val = b.b1.val)
-    (h2 : a.b2.val = b.b2.val)
-    (h3 : a.b3.val = b.b3.val) : a = b := by
-  cases a; cases b
-  simp only [Buckets.mk.injEq] at *
-  exact ⟨UScalar.eq_of_val_eq he, UScalar.eq_of_val_eq hs, UScalar.eq_of_val_eq h0,
-    UScalar.eq_of_val_eq h1, UScalar.eq_of_val_eq h2, UScalar.eq_of_val_eq h3⟩
-
-/-- Specification of one epoch turn when `b.epoch < U32.max`. -/
-def TurnOneSpec (b r : Buckets) : Prop :=
-  r.epoch.val = b.epoch.val + 1 ∧
-  (b.epoch.val % 4 = 1 → r.seasoned.val = satAdd b.seasoned.val b.b0.val ∧ r.b0.val = 0 ∧ r.b1 = b.b1 ∧ r.b2 = b.b2 ∧ r.b3 = b.b3) ∧
-  (b.epoch.val % 4 = 2 → r.seasoned.val = satAdd b.seasoned.val b.b1.val ∧ r.b0 = b.b0 ∧ r.b1.val = 0 ∧ r.b2 = b.b2 ∧ r.b3 = b.b3) ∧
-  (b.epoch.val % 4 = 3 → r.seasoned.val = satAdd b.seasoned.val b.b2.val ∧ r.b0 = b.b0 ∧ r.b1 = b.b1 ∧ r.b2.val = 0 ∧ r.b3 = b.b3) ∧
-  (b.epoch.val % 4 = 0 → r.seasoned.val = satAdd b.seasoned.val b.b3.val ∧ r.b0 = b.b0 ∧ r.b1 = b.b1 ∧ r.b2 = b.b2 ∧ r.b3.val = 0)
-
-theorem turn_one_says (b : Buckets) (hlt : b.epoch.val < U32.max) :
-    admission_rules.turn_one b ⦃ r => TurnOneSpec b r ⦄ := by
-  have hm := max_u32_val
-  unfold admission_rules.turn_one
-  split <;> rename_i heq
-  · have : b.epoch.val = U32.max := by rw [heq, hm]
-    omega
-  step as ⟨m, hm4⟩
-  have hm4' : m.val = b.epoch.val % 4 := by simpa using hm4
-  step as ⟨ne, hne⟩
-  have hne' : ne.val = b.epoch.val + 1 := by simpa using hne
-  split <;> rename_i h1
-  · have hm1 : b.epoch.val % 4 = 1 := by rw [← hm4', h1]; simp
-    step with sat_add_u32_says as ⟨s, hs⟩
-    unfold TurnOneSpec; simp only
-    refine ⟨hne', fun _ => ⟨hs, by simp, by simp, by simp, by simp⟩,
-      fun c => by omega, fun c => by omega, fun c => by omega⟩
-  split <;> rename_i h2
-  · have hm2 : b.epoch.val % 4 = 2 := by rw [← hm4', h2]; simp
-    step with sat_add_u32_says as ⟨s, hs⟩
-    unfold TurnOneSpec; simp only
-    refine ⟨hne', fun c => by omega, fun _ => ⟨hs, by simp, by simp, by simp, by simp⟩,
-      fun c => by omega, fun c => by omega⟩
-  split <;> rename_i h3
-  · have hm3 : b.epoch.val % 4 = 3 := by rw [← hm4', h3]; simp
-    step with sat_add_u32_says as ⟨s, hs⟩
-    unfold TurnOneSpec; simp only
-    refine ⟨hne', fun c => by omega, fun c => by omega,
-      fun _ => ⟨hs, by simp, by simp, by simp, by simp⟩, fun c => by omega⟩
-  · have hm0 : b.epoch.val % 4 = 0 := by
-      have hn1 : m.val ≠ 1 := by scalar_tac
-      have hn2 : m.val ≠ 2 := by scalar_tac
-      have hn3 : m.val ≠ 3 := by scalar_tac
-      omega
-    step with sat_add_u32_says as ⟨s, hs⟩
-    unfold TurnOneSpec; simp only
-    refine ⟨hne', fun c => by omega, fun c => by omega,
-      fun c => by omega, fun _ => ⟨hs, by simp, by simp, by simp, by simp⟩⟩
-
-/-- Applying `turn_one` `n` times sequentially. -/
-def turnIter : Nat → Buckets → Result Buckets
-  | 0, b => ok b
-  | n + 1, b => do
-    let b1 ← admission_rules.turn_one b
-    turnIter n b1
-
-private theorem turnIter_zeros (k : Nat) (b : Buckets)
-    (hz : b.b0.val = 0 ∧ b.b1.val = 0 ∧ b.b2.val = 0 ∧ b.b3.val = 0)
-    (h : b.epoch.val + k ≤ U32.max) :
-    turnIter k b ⦃ r =>
-      r.epoch.val = b.epoch.val + k ∧ r.seasoned.val = b.seasoned.val ∧
-      r.b0.val = 0 ∧ r.b1.val = 0 ∧ r.b2.val = 0 ∧ r.b3.val = 0 ⦄ := by
-  induction k generalizing b with
-  | zero => simp [turnIter, WP.spec_ok, hz]
-  | succ k ih =>
-    obtain ⟨hz0, hz1, hz2, hz3⟩ := hz
-    unfold turnIter
-    step with turn_one_says b (by omega) as ⟨b1, hb1⟩
-    have hsb : b.seasoned.val ≤ U32.max := by scalar_tac
-    have hz1_next : b1.seasoned.val = b.seasoned.val ∧
-        b1.b0.val = 0 ∧ b1.b1.val = 0 ∧ b1.b2.val = 0 ∧ b1.b3.val = 0 := by
-      rcases (show b.epoch.val % 4 = 0 ∨ b.epoch.val % 4 = 1 ∨ b.epoch.val % 4 = 2 ∨ b.epoch.val % 4 = 3 by omega)
-        with h0 | h1 | h2 | h3
-      · obtain ⟨hs, c0, c1, c2, c3⟩ := hb1.2.2.2.2 h0
-        unfold satAdd at hs
-        exact ⟨by omega, by rw [c0]; exact hz0, by rw [c1]; exact hz1, by rw [c2]; exact hz2, c3⟩
-      · obtain ⟨hs, c0, c1, c2, c3⟩ := hb1.2.1 h1
-        unfold satAdd at hs
-        exact ⟨by omega, c0, by rw [c1]; exact hz1, by rw [c2]; exact hz2, by rw [c3]; exact hz3⟩
-      · obtain ⟨hs, c0, c1, c2, c3⟩ := hb1.2.2.1 h2
-        unfold satAdd at hs
-        exact ⟨by omega, by rw [c0]; exact hz0, c1, by rw [c2]; exact hz2, by rw [c3]; exact hz3⟩
-      · obtain ⟨hs, c0, c1, c2, c3⟩ := hb1.2.2.2.1 h3
-        unfold satAdd at hs
-        exact ⟨by omega, by rw [c0]; exact hz0, by rw [c1]; exact hz1, c2, by rw [c3]; exact hz3⟩
-    obtain ⟨hzs, hz1_b⟩ := hz1_next
-    step with ih b1 hz1_b (by have := hb1.1; omega) as ⟨r, hre, hrs, hr0, hr1, hr2, hr3⟩
-    exact ⟨by have := hb1.1; omega, by omega, hr0, hr1, hr2, hr3⟩
-
-private theorem turnIter_ge4 (b : Buckets) (n : Nat) (h4 : 4 ≤ n) (h : b.epoch.val + n ≤ U32.max) :
-    turnIter n b ⦃ r =>
-      r.epoch.val = b.epoch.val + n ∧
-      r.seasoned.val = satAdd (satAdd (satAdd (satAdd b.seasoned.val b.b0.val) b.b1.val) b.b2.val) b.b3.val ∧
-      r.b0.val = 0 ∧ r.b1.val = 0 ∧ r.b2.val = 0 ∧ r.b3.val = 0 ⦄ := by
-  obtain ⟨k, rfl⟩ : ∃ k, n = k + 4 := ⟨n - 4, by omega⟩
-  change (do
-    let b1 ← admission_rules.turn_one b
-    let b2 ← admission_rules.turn_one b1
-    let b3 ← admission_rules.turn_one b2
-    let b4 ← admission_rules.turn_one b3
-    turnIter k b4) ⦃ _ ⦄
-  step with turn_one_says b (by omega) as ⟨b1, hb1⟩
-  step with turn_one_says b1 (by have := hb1.1; omega) as ⟨b2, hb2⟩
-  step with turn_one_says b2 (by have := hb1.1; have := hb2.1; omega) as ⟨b3, hb3⟩
-  step with turn_one_says b3 (by have := hb1.1; have := hb2.1; have := hb3.1; omega) as ⟨b4, hb4⟩
-  have h4spec : b4.epoch.val = b.epoch.val + 4 ∧
-      b4.seasoned.val = satAdd (satAdd (satAdd (satAdd b.seasoned.val b.b0.val) b.b1.val) b.b2.val) b.b3.val ∧
-      b4.b0.val = 0 ∧ b4.b1.val = 0 ∧ b4.b2.val = 0 ∧ b4.b3.val = 0 := by
-    have he1 := hb1.1; have he2 := hb2.1; have he3 := hb3.1; have he4 := hb4.1
-    rcases (show b.epoch.val % 4 = 0 ∨ b.epoch.val % 4 = 1 ∨ b.epoch.val % 4 = 2 ∨ b.epoch.val % 4 = 3 by omega)
-      with hm0 | hm1 | hm2 | hm3
-    · obtain ⟨s1, a0, a1, a2, a3⟩ := hb1.2.2.2.2 hm0
-      obtain ⟨s2, c0, c1, c2, c3⟩ := hb2.2.1 (by omega)
-      obtain ⟨s3, d0, d1, d2, d3⟩ := hb3.2.2.1 (by omega)
-      obtain ⟨s4, e0, e1, e2, e3⟩ := hb4.2.2.2.1 (by omega)
-      rw [a0] at s2; rw [c1, a1] at s3; rw [d2, c2, a2] at s4
-      have hs : b4.seasoned.val = satAdd (satAdd (satAdd (satAdd b.seasoned.val b.b0.val) b.b1.val) b.b2.val) b.b3.val := by
-        rw [s4, s3, s2, s1]; try (unfold satAdd; omega)
-      exact ⟨by omega, hs, by rw [e0, d0]; exact c0, by rw [e1]; exact d1, e2, by rw [e3, d3, c3]; exact a3⟩
-    · obtain ⟨s1, a0, a1, a2, a3⟩ := hb1.2.1 hm1
-      obtain ⟨s2, c0, c1, c2, c3⟩ := hb2.2.2.1 (by omega)
-      obtain ⟨s3, d0, d1, d2, d3⟩ := hb3.2.2.2.1 (by omega)
-      obtain ⟨s4, e0, e1, e2, e3⟩ := hb4.2.2.2.2 (by omega)
-      rw [a1] at s2; rw [c2, a2] at s3; rw [d3, c3, a3] at s4
-      have hs : b4.seasoned.val = satAdd (satAdd (satAdd (satAdd b.seasoned.val b.b0.val) b.b1.val) b.b2.val) b.b3.val := by
-        rw [s4, s3, s2, s1]; try (unfold satAdd; omega)
-      exact ⟨by omega, hs, by rw [e0, d0, c0]; exact a0, by rw [e1, d1]; exact c1, by rw [e2]; exact d2, e3⟩
-    · obtain ⟨s1, a0, a1, a2, a3⟩ := hb1.2.2.1 hm2
-      obtain ⟨s2, c0, c1, c2, c3⟩ := hb2.2.2.2.1 (by omega)
-      obtain ⟨s3, d0, d1, d2, d3⟩ := hb3.2.2.2.2 (by omega)
-      obtain ⟨s4, e0, e1, e2, e3⟩ := hb4.2.1 (by omega)
-      rw [a2] at s2; rw [c3, a3] at s3; rw [d0, c0, a0] at s4
-      have hs : b4.seasoned.val = satAdd (satAdd (satAdd (satAdd b.seasoned.val b.b0.val) b.b1.val) b.b2.val) b.b3.val := by
-        rw [s4, s3, s2, s1]; try (unfold satAdd; omega)
-      exact ⟨by omega, hs, e0, by rw [e1, d1, c1]; exact a1, by rw [e2, d2]; exact c2, by rw [e3]; exact d3⟩
-    · obtain ⟨s1, a0, a1, a2, a3⟩ := hb1.2.2.2.1 hm3
-      obtain ⟨s2, c0, c1, c2, c3⟩ := hb2.2.2.2.2 (by omega)
-      obtain ⟨s3, d0, d1, d2, d3⟩ := hb3.2.1 (by omega)
-      obtain ⟨s4, e0, e1, e2, e3⟩ := hb4.2.2.1 (by omega)
-      rw [a3] at s2; rw [c0, a0] at s3; rw [d1, c1, a1] at s4
-      have hs : b4.seasoned.val = satAdd (satAdd (satAdd (satAdd b.seasoned.val b.b0.val) b.b1.val) b.b2.val) b.b3.val := by
-        rw [s4, s3, s2, s1]; try (unfold satAdd; omega)
-      exact ⟨by omega, hs, by rw [e0]; exact d0, e1, by rw [e2, d2, c2]; exact a2, by rw [e3, d3]; exact c3⟩
-  obtain ⟨he4', hs4', h4z⟩ := h4spec
-  step with turnIter_zeros k b4 h4z (by omega) as ⟨r, hre, hrs, hr0, hr1, hr2, hr3⟩
-  exact ⟨by omega, by omega, hr0, hr1, hr2, hr3⟩
-
-private theorem turn_says_eq (b : Buckets) (to_epoch : U32) :
-    admission_rules.turn b to_epoch ⦃ r => turnIter (to_epoch.val - b.epoch.val) b = ok r ⦄ := by
-  unfold admission_rules.turn
-  split <;> rename_i hle
-  · have hz : to_epoch.val - b.epoch.val = 0 := by scalar_tac
-    simp [WP.spec_ok, hz, turnIter]
-  have hlt : b.epoch.val < to_epoch.val := by scalar_tac
-  have hto : to_epoch.val ≤ U32.max := by scalar_tac
-  step as ⟨delta, hdelta⟩
-  split <;> rename_i hge4
-  · have hd4 : 4 ≤ to_epoch.val - b.epoch.val := by scalar_tac
-    have hfit : b.epoch.val + (to_epoch.val - b.epoch.val) ≤ U32.max := by omega
-    step with sat_add_u32_says as ⟨s1, hs1⟩
-    step with sat_add_u32_says as ⟨s2, hs2⟩
-    step with sat_add_u32_says as ⟨s3, hs3⟩
-    step with sat_add_u32_says as ⟨s4, hs4⟩
-    obtain ⟨r', hr', hspec⟩ := ends (turnIter_ge4 b (to_epoch.val - b.epoch.val) hd4 hfit)
-    obtain ⟨he', hs', h0', h1', h2', h3'⟩ := hspec
-    have heq : r' = ({ epoch := to_epoch, seasoned := s4, b0 := 0#u32, b1 := 0#u32, b2 := 0#u32, b3 := 0#u32 } : Buckets) :=
-      buckets_eq_of_vals (by simp; omega) (by rw [hs4, hs3, hs2, hs1]; exact hs')
-        (by simp [h0']) (by simp [h1']) (by simp [h2']) (by simp [h3'])
-    rw [hr', heq]
-  split <;> rename_i hd1
-  · have h1 : to_epoch.val - b.epoch.val = 1 := by
-      have : delta.val = 1 := by simp [hd1]
-      omega
-    obtain ⟨r, hr, _⟩ := ends (turn_one_says b (by omega))
-    rw [h1]; simp [turnIter, hr, WP.spec_ok]
-  split <;> rename_i hd2
-  · have h2 : to_epoch.val - b.epoch.val = 2 := by
-      have : delta.val = 2 := by simp [hd2]
-      omega
-    obtain ⟨b1, hb1, hs1⟩ := ends (turn_one_says b (by omega))
-    obtain ⟨b2, hb2, _⟩ := ends (turn_one_says b1 (by have := hs1.1; omega))
-    rw [h2]; simp [turnIter, hb1, hb2, WP.spec_ok]
-  · have h3 : to_epoch.val - b.epoch.val = 3 := by
-      have hlt4 : delta.val < 4 := by scalar_tac
-      have hn1 : delta.val ≠ 1 := by scalar_tac
-      have hn2 : delta.val ≠ 2 := by scalar_tac
-      omega
-    obtain ⟨b1, hb1, hs1⟩ := ends (turn_one_says b (by omega))
-    obtain ⟨b2, hb2, hs2⟩ := ends (turn_one_says b1 (by have := hs1.1; omega))
-    obtain ⟨b3, hb3, _⟩ := ends (turn_one_says b2 (by have := hs1.1; have := hs2.1; omega))
-    rw [h3]; simp [turnIter, hb1, hb2, hb3, WP.spec_ok]
-
-/-- **`turn` of `n` epochs equals `n` single-epoch turns (`turn_one`),** for every bucket state and
-    every target epoch (including backward clocks where `n = 0` and arbitrarily large jumps). -/
-theorem turn_eq_iter (b : Buckets) (to_epoch : U32) :
-    admission_rules.turn b to_epoch = turnIter (to_epoch.val - b.epoch.val) b := by
-  obtain ⟨r, hr, heq⟩ := ends (turn_says_eq b to_epoch)
-  rw [hr, heq]
-
-/-- A backward or equal target epoch leaves buckets unchanged. -/
-theorem turn_backward_noop (b : Buckets) (to_epoch : U32) (h : to_epoch.val ≤ b.epoch.val) :
-    admission_rules.turn b to_epoch = ok b := by
-  rw [turn_eq_iter, show to_epoch.val - b.epoch.val = 0 by omega]; rfl
-
-/-- Jumping at least 4 epochs clears all four unseasoned buckets. -/
-theorem turn_zeroes_after_four (b : Buckets) (to_epoch : U32) (h : b.epoch.val + 4 ≤ to_epoch.val) :
-    admission_rules.turn b to_epoch ⦃ r =>
-      r.epoch = to_epoch ∧ r.b0.val = 0 ∧ r.b1.val = 0 ∧ r.b2.val = 0 ∧ r.b3.val = 0 ⦄ := by
-  rw [turn_eq_iter]
-  have hd : 4 ≤ to_epoch.val - b.epoch.val := by omega
-  have hf : b.epoch.val + (to_epoch.val - b.epoch.val) ≤ U32.max := by scalar_tac
-  obtain ⟨r, hr, hre, _, hrz⟩ := ends (turnIter_ge4 b (to_epoch.val - b.epoch.val) hd hf)
-  rw [hr]
-  simp only [WP.spec_ok]
-  exact ⟨UScalar.eq_of_val_eq (by omega), hrz⟩
-
-/-! ## 5. Place state transitions -/
-
 def fillsSpec : PlaceState → Bool
   | .Live => true
   | .Dormant => true
@@ -739,11 +531,7 @@ def fillsSpec : PlaceState → Bool
   | .Left => false
   | .Struck => false
 
-theorem fills_says (st : PlaceState) :
-    admission_rules.fills st ⦃ b => b = fillsSpec st ⦄ := by
-  cases st <;> simp [admission_rules.fills, fillsSpec, WP.spec_ok]
-
-/-- Every accepted place transition keeps `filling_delta` exact with respect to `fills`. -/
+/-- Every accepted place transition keeps `filling_delta` exact with respect to `fillsSpec`. -/
 theorem transition_filling_consistent (st : PlaceState) (has_case : Bool) (ev : PlaceEvent) :
     admission_rules.transition_place st has_case ev ⦃ r => ∀ tr, r = some tr →
       (fillsSpec st = true ∧ fillsSpec tr.next_state = false ↔ tr.filling_delta = .Leave) ∧
@@ -796,7 +584,7 @@ theorem left_silent_and_lapse (has_case : Bool) :
   constructor <;> simp [admission_rules.transition_place]
 
 /-- `Lapse` only succeeds from `Dormant` or `Left`, transitioning both to `Lapsed`,
-    forfeiting the bond to the pool, and clearing silence (§3.3.1 rules 4–5, §4.2, Law 9). -/
+    forfeiting the bond to the pool, and clearing silence (§3.3.1 rules 4–5, §4.2, Law 8). -/
 theorem lapse_only_from_dormant_or_left (st : PlaceState) (has_case : Bool) {tr : PlaceTransition}
     (h : admission_rules.transition_place st has_case .Lapse = ok (some tr)) :
     ((st = .Dormant ∧ tr.filling_delta = .Leave) ∨
@@ -1030,6 +818,122 @@ theorem is_tenured_says (st : PlaceState) (admitted_epoch current_epoch : U32)
               simp [hpenge]
               scalar_tac
 
+/-! ## 5. Non-locking config bounds (§6.4) -/
+
+/-- **`min_pool_most` computes `6 * inspector + 32 * juror` without overflow iff it fits in `u128` (§6.4).** -/
+theorem min_pool_most_says (inspector_pay juror_pay : U128) :
+    admission_rules.min_pool_most inspector_pay juror_pay ⦃ r => match r with
+      | none => U128.max < 6 * inspector_pay.val + 32 * juror_pay.val
+      | some need => 6 * inspector_pay.val + 32 * juror_pay.val ≤ U128.max ∧
+          need.val = 6 * inspector_pay.val + 32 * juror_pay.val ⦄ := by
+  have hmax : U128.max = 2 ^ 128 - 1 := by simp [U128.max, U128.numBits]
+  have hm := max_u128_val
+  have h6 := sixth_u128_val
+  have h32 := thirtysecond_u128_val
+  unfold admission_rules.min_pool_most
+  split <;> rename_i hi
+  · have hi' : 56713727820156410577229101238628035242 < inspector_pay.val := by
+      rw [← h6]; scalar_tac
+    simp only [WP.spec_ok]; rw [hmax]; omega
+  have hi_le : inspector_pay.val ≤ 56713727820156410577229101238628035242 := by
+    rw [← h6]; scalar_tac
+  split <;> rename_i hj
+  · have hj' : 10633823966279326983230456482242756607 < juror_pay.val := by
+      rw [← h32]; scalar_tac
+    simp only [WP.spec_ok]; rw [hmax]; omega
+  have hj_le : juror_pay.val ≤ 10633823966279326983230456482242756607 := by
+    rw [← h32]; scalar_tac
+  have hins_fit : 6 * inspector_pay.val ≤ U128.max := by rw [hmax]; omega
+  step as ⟨ins, hins⟩
+  have hins' : ins.val = 6 * inspector_pay.val := by simpa using hins
+  have hjur_fit : 32 * juror_pay.val ≤ U128.max := by rw [hmax]; omega
+  step as ⟨jur, hjur⟩
+  have hjur' : jur.val = 32 * juror_pay.val := by simpa using hjur
+  have hjur_le : jur.val ≤ admission_rules.MAX_U128.val := by rw [hm]; scalar_tac
+  step as ⟨rem, hrem⟩
+  have hrem' : rem.val = U128.max - jur.val := by rw [hrem, hm]
+  split <;> rename_i hov
+  · have hov' : rem.val < ins.val := by scalar_tac
+    simp only [WP.spec_ok]; omega
+  · have hok : ins.val ≤ rem.val := by scalar_tac
+    have hsum_fit : ins.val + jur.val ≤ U128.max := by omega
+    step as ⟨need, hneed⟩
+    exact ⟨by omega, by omega⟩
+
+/-- **`pool_most_valid` holds iff `pool_most >= 6 * inspector + 32 * juror` (§6.4).** -/
+theorem pool_most_valid_says (pool_most inspector_pay juror_pay : U128) :
+    admission_rules.pool_most_valid pool_most inspector_pay juror_pay ⦃ b =>
+      b = true ↔ 6 * inspector_pay.val + 32 * juror_pay.val ≤ pool_most.val ⦄ := by
+  unfold admission_rules.pool_most_valid
+  step with min_pool_most_says inspector_pay juror_pay as ⟨o, ho⟩
+  cases o with
+  | none =>
+    have hpm : pool_most.val ≤ U128.max := by scalar_tac
+    simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+  | some need =>
+    obtain ⟨hfit, hneed⟩ := ho
+    dsimp only
+    split <;> rename_i hlt
+    · have hlt' : pool_most.val < need.val := by scalar_tac
+      simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+    · have hge : need.val ≤ pool_most.val := by scalar_tac
+      simp only [WP.spec_ok]
+      exact ⟨fun _ => by omega, fun _ => trivial⟩
+
+/-- **`epoch_ms_valid` holds iff `epoch_ms` is in `[1 day, 56 days]` (§6.4).** -/
+theorem epoch_ms_valid_says (epoch_ms : U64) :
+    admission_rules.epoch_ms_valid epoch_ms ⦃ b =>
+      b = true ↔ 86400000 ≤ epoch_ms.val ∧ epoch_ms.val ≤ 4838400000 ⦄ := by
+  have hlo := min_epoch_ms_val
+  have hhi := max_epoch_ms_val
+  unfold admission_rules.epoch_ms_valid
+  split <;> rename_i h1
+  · have h1' : epoch_ms.val < 86400000 := by rw [← hlo]; scalar_tac
+    simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+  · have h1' : 86400000 ≤ epoch_ms.val := by rw [← hlo]; scalar_tac
+    split <;> rename_i h2
+    · have h2' : 4838400000 < epoch_ms.val := by rw [← hhi]; scalar_tac
+      simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+    · have h2' : epoch_ms.val ≤ 4838400000 := by rw [← hhi]; scalar_tac
+      simp only [WP.spec_ok]
+      exact ⟨fun _ => ⟨h1', h2'⟩, fun _ => trivial⟩
+
+/-- **`config_notice_valid` holds iff `config_notice_ms` is in `[4 days, 28 days]` (§6.4).** -/
+theorem config_notice_valid_says (notice_ms : U64) :
+    admission_rules.config_notice_valid notice_ms ⦃ b =>
+      b = true ↔ 345600000 ≤ notice_ms.val ∧ notice_ms.val ≤ 2419200000 ⦄ := by
+  have hlo := min_config_notice_ms_val
+  have hhi := max_config_notice_ms_val
+  unfold admission_rules.config_notice_valid
+  split <;> rename_i h1
+  · have h1' : notice_ms.val < 345600000 := by rw [← hlo]; scalar_tac
+    simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+  · have h1' : 345600000 ≤ notice_ms.val := by rw [← hlo]; scalar_tac
+    split <;> rename_i h2
+    · have h2' : 2419200000 < notice_ms.val := by rw [← hhi]; scalar_tac
+      simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+    · have h2' : notice_ms.val ≤ 2419200000 := by rw [← hhi]; scalar_tac
+      simp only [WP.spec_ok]
+      exact ⟨fun _ => ⟨h1', h2'⟩, fun _ => trivial⟩
+
+/-- **`zk_root_age_valid` holds iff `zk.max_root_age_ms` is in `[1 hour, 14 days]` (§6.4).** -/
+theorem zk_root_age_valid_says (max_root_age_ms : U64) :
+    admission_rules.zk_root_age_valid max_root_age_ms ⦃ b =>
+      b = true ↔ 3600000 ≤ max_root_age_ms.val ∧ max_root_age_ms.val ≤ 1209600000 ⦄ := by
+  have hlo := min_zk_root_age_ms_val
+  have hhi := max_zk_root_age_ms_val
+  unfold admission_rules.zk_root_age_valid
+  split <;> rename_i h1
+  · have h1' : max_root_age_ms.val < 3600000 := by rw [← hlo]; scalar_tac
+    simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+  · have h1' : 3600000 ≤ max_root_age_ms.val := by rw [← hlo]; scalar_tac
+    split <;> rename_i h2
+    · have h2' : 1209600000 < max_root_age_ms.val := by rw [← hhi]; scalar_tac
+      simp only [WP.spec_ok, Bool.false_eq_true, false_iff]; omega
+    · have h2' : max_root_age_ms.val ≤ 1209600000 := by rw [← hhi]; scalar_tac
+      simp only [WP.spec_ok]
+      exact ⟨fun _ => ⟨h1', h2'⟩, fun _ => trivial⟩
+
 end AdmissionRulesProof
 
 #print axioms AdmissionRulesProof.price_says
@@ -1046,11 +950,6 @@ end AdmissionRulesProof
 #print axioms AdmissionRulesProof.deposit_says
 #print axioms AdmissionRulesProof.deposit_sums_to_amount
 #print axioms AdmissionRulesProof.epoch_of_says
-#print axioms AdmissionRulesProof.turn_one_says
-#print axioms AdmissionRulesProof.turn_eq_iter
-#print axioms AdmissionRulesProof.turn_backward_noop
-#print axioms AdmissionRulesProof.turn_zeroes_after_four
-#print axioms AdmissionRulesProof.fills_says
 #print axioms AdmissionRulesProof.transition_filling_consistent
 #print axioms AdmissionRulesProof.struck_is_absorbing
 #print axioms AdmissionRulesProof.leave_blocked_by_open_case
@@ -1068,3 +967,8 @@ end AdmissionRulesProof
 #print axioms AdmissionRulesProof.can_challenge_says
 #print axioms AdmissionRulesProof.bond_releasable_says
 #print axioms AdmissionRulesProof.is_tenured_says
+#print axioms AdmissionRulesProof.min_pool_most_says
+#print axioms AdmissionRulesProof.pool_most_valid_says
+#print axioms AdmissionRulesProof.epoch_ms_valid_says
+#print axioms AdmissionRulesProof.config_notice_valid_says
+#print axioms AdmissionRulesProof.zk_root_age_valid_says

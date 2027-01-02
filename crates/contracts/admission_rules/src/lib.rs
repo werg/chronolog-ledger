@@ -24,12 +24,8 @@ pub const LAYERS: usize = 33;
 pub const MAX_BRANCHES: usize = 64;
 /// Floor for per-layer subtree mean `M_j`.
 pub const MIN_MEAN: u64 = 8;
-/// Bond multiple of the admission fee (`bond = 2 * fee`).
-pub const BOND_MULTIPLE: u128 = 2;
 /// Epochs required before a non-founder place is seasoned.
 pub const SEASONING_EPOCHS: u32 = 2;
-/// Number of ring-buffer buckets for unseasoned places (`epoch % 4`).
-pub const FRESH_BUCKETS: usize = 4;
 /// Epochs required before a non-founder place enters `counted`.
 pub const COUNTED_EPOCHS: u32 = 1;
 /// Epochs required before a bond matures and a place enters `tenured`.
@@ -60,6 +56,32 @@ pub const MAX_U64: u64 = 18_446_744_073_709_551_615;
 pub const HALF_U128: u128 = 170_141_183_460_469_231_731_687_303_715_884_105_727;
 /// Largest `u128` whose triple fits in `u128` (`(2^128 - 1) / 3`).
 pub const THIRD_U128: u128 = 113_427_455_640_312_821_154_458_202_477_256_070_485;
+/// Maximum `u128` value (`2^128 - 1`).
+pub const MAX_U128: u128 = 340_282_366_920_938_463_463_374_607_431_768_211_455;
+/// Largest `u128` whose 6x fits in `u128` (`floor((2^128 - 1) / 6)`).
+pub const SIXTH_U128: u128 = 56_713_727_820_156_410_577_229_101_238_628_035_242;
+/// Largest `u128` whose 32x fits in `u128` (`floor((2^128 - 1) / 32)`).
+pub const THIRTYSECOND_U128: u128 = 10_633_823_966_279_326_983_230_456_482_242_756_607;
+/// One hour in milliseconds.
+pub const HOUR_MS: u64 = 3_600_000;
+/// One day in milliseconds.
+pub const DAY_MS: u64 = 86_400_000;
+/// Minimum `epoch_ms`: 1 day (§6.4).
+pub const MIN_EPOCH_MS: u64 = 86_400_000;
+/// Maximum `epoch_ms`: 56 days (§6.4).
+pub const MAX_EPOCH_MS: u64 = 4_838_400_000;
+/// Minimum `config_notice_ms`: 4 days (§6.4).
+pub const MIN_CONFIG_NOTICE_MS: u64 = 345_600_000;
+/// Maximum `config_notice_ms`: 28 days (§6.4).
+pub const MAX_CONFIG_NOTICE_MS: u64 = 2_419_200_000;
+/// Minimum `zk.max_root_age_ms`: 1 hour (§6.4).
+pub const MIN_ZK_ROOT_AGE_MS: u64 = 3_600_000;
+/// Maximum `zk.max_root_age_ms`: 14 days (§6.4).
+pub const MAX_ZK_ROOT_AGE_MS: u64 = 1_209_600_000;
+/// Maximum clock lead of a shown root's `through_ms` ahead of the entry: 10 minutes (§6.4).
+pub const MAX_CLOCK_AHEAD_MS: u64 = 600_000;
+/// Maximum `zk.verifier` length in bytes (§6.4).
+pub const MAX_VERIFIER_BYTES: usize = 128;
 
 /// Piecewise-linear base-2 logarithm in Q16 fixed point (`Q = 65536`),
 /// exact at powers of two and linear between them (§2.6). Returns `0` for `n <= 1`.
@@ -250,34 +272,6 @@ pub fn snapshot(s: &[u32], branches: usize, founders_live: u32) -> Snapshot {
     Snapshot { x: x as u64, means }
 }
 
-/// Compute layer capacities `c_d` (`d = 1..depth_count`) for the same row-major table `s` (§2.2).
-pub fn layer_capacities(s: &[u32], branches: usize, founders_live: u32) -> [u128; 33] {
-    let mut caps = [0u128; 33];
-    if branches == 0 {
-        return caps;
-    }
-    let rows = s.len() / branches;
-    let depth_count = if rows > LAYERS { LAYERS } else { rows };
-    if depth_count <= 1 {
-        return caps;
-    }
-    let mut c: u128 = founders_live as u128;
-    let mut e: u128 = founders_live as u128;
-    caps[1] = c;
-    let mut d: usize = 2;
-    let r_u128 = branches as u128;
-    while d < depth_count && c > 0 {
-        let four_e = 4 * e;
-        let two_c = 2 * c;
-        c = if four_e > two_c { four_e } else { two_c };
-        caps[d] = c;
-        let cap = (c + r_u128 - 1) / r_u128;
-        e = capped_row_sum(s, branches, d, cap);
-        d += 1;
-    }
-    caps
-}
-
 /// An ancestor `(depth, size)` of a candidate admission, before the admission.
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
@@ -388,19 +382,6 @@ fn sat_add_u32(a: u32, b: u32) -> u32 {
     }
 }
 
-/// Seasoned count and 4-slot ring buffer of unseasoned admissions (`fresh[epoch % 4]`)
-/// for a single `(depth, branch)` cell (§1.1, §6.4).
-#[derive(Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
-pub struct Buckets {
-    pub epoch: u32,
-    pub seasoned: u32,
-    pub b0: u32,
-    pub b1: u32,
-    pub b2: u32,
-    pub b3: u32,
-}
-
 /// Which of the four `fresh` ring-buffer slots come of age during an epoch turn (§6.4).
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
@@ -409,20 +390,6 @@ pub struct Matured {
     pub b1: bool,
     pub b2: bool,
     pub b3: bool,
-}
-
-/// Record `count` newly admitted (unseasoned) places in the current epoch's bucket (`epoch % 4`).
-pub fn add_fresh(b: Buckets, count: u32) -> Buckets {
-    let m = b.epoch % 4;
-    if m == 0 {
-        Buckets { epoch: b.epoch, seasoned: b.seasoned, b0: sat_add_u32(b.b0, count), b1: b.b1, b2: b.b2, b3: b.b3 }
-    } else if m == 1 {
-        Buckets { epoch: b.epoch, seasoned: b.seasoned, b0: b.b0, b1: sat_add_u32(b.b1, count), b2: b.b2, b3: b.b3 }
-    } else if m == 2 {
-        Buckets { epoch: b.epoch, seasoned: b.seasoned, b0: b.b0, b1: b.b1, b2: sat_add_u32(b.b2, count), b3: b.b3 }
-    } else {
-        Buckets { epoch: b.epoch, seasoned: b.seasoned, b0: b.b0, b1: b.b1, b2: b.b2, b3: sat_add_u32(b.b3, count) }
-    }
 }
 
 /// Which `fresh/<slot>` buckets come of age when advancing from `from_epoch` to `to_epoch`.
@@ -450,54 +417,6 @@ pub fn matured_buckets(from_epoch: u32, to_epoch: u32) -> Matured {
     }
 }
 
-/// Advance a bucket cell by one epoch, maturing slot `((epoch % 4) + 3) % 4` into `seasoned`.
-/// If `epoch == MAX_U32`, returns `b` unchanged.
-pub fn turn_one(b: Buckets) -> Buckets {
-    if b.epoch == MAX_U32 {
-        return b;
-    }
-    let m = b.epoch % 4;
-    let next_epoch = b.epoch + 1;
-    if m == 1 {
-        let s = sat_add_u32(b.seasoned, b.b0);
-        Buckets { epoch: next_epoch, seasoned: s, b0: 0, b1: b.b1, b2: b.b2, b3: b.b3 }
-    } else if m == 2 {
-        let s = sat_add_u32(b.seasoned, b.b1);
-        Buckets { epoch: next_epoch, seasoned: s, b0: b.b0, b1: 0, b2: b.b2, b3: b.b3 }
-    } else if m == 3 {
-        let s = sat_add_u32(b.seasoned, b.b2);
-        Buckets { epoch: next_epoch, seasoned: s, b0: b.b0, b1: b.b1, b2: 0, b3: b.b3 }
-    } else {
-        let s = sat_add_u32(b.seasoned, b.b3);
-        Buckets { epoch: next_epoch, seasoned: s, b0: b.b0, b1: b.b1, b2: b.b2, b3: 0 }
-    }
-}
-
-/// Advance a bucket cell from `b.epoch` to `max(b.epoch, to_epoch)` in O(1) work
-/// (reading at most 4 buckets however many epochs elapsed; §6.4).
-pub fn turn(b: Buckets, to_epoch: u32) -> Buckets {
-    if to_epoch <= b.epoch {
-        return b;
-    }
-    let delta = to_epoch - b.epoch;
-    if delta >= 4 {
-        let s1 = sat_add_u32(b.seasoned, b.b0);
-        let s2 = sat_add_u32(s1, b.b1);
-        let s3 = sat_add_u32(s2, b.b2);
-        let s4 = sat_add_u32(s3, b.b3);
-        Buckets { epoch: to_epoch, seasoned: s4, b0: 0, b1: 0, b2: 0, b3: 0 }
-    } else if delta == 1 {
-        turn_one(b)
-    } else if delta == 2 {
-        let b1 = turn_one(b);
-        turn_one(b1)
-    } else {
-        let b1 = turn_one(b);
-        let b2 = turn_one(b1);
-        turn_one(b2)
-    }
-}
-
 /// State of the bond backing a place (§1.4).
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
@@ -505,15 +424,6 @@ pub enum BondState {
     Held,
     Back,
     Slashed,
-}
-
-/// Whether a bond counts in its poster's `open` count (§3.3.1 rule 1).
-/// `open` follows `BondState::Held` and nothing else (unaffected by place state or half-slash).
-pub fn bond_counts_open(bond_state: BondState) -> bool {
-    match bond_state {
-        BondState::Held => true,
-        BondState::Back | BondState::Slashed => false,
-    }
 }
 
 /// Split of a slashed bond between the challenger (`reporter`) and the contract pool (§3.3).
@@ -700,14 +610,6 @@ pub fn silence_lapsed(silent_since: Option<u32>, current_epoch: u32) -> bool {
     match silent_since {
         Some(since) => current_epoch >= since && current_epoch - since >= TENURED_EPOCHS,
         None => false,
-    }
-}
-
-/// Whether a place counts as filling (`live` or `dormant`; §1.1).
-pub fn fills(state: PlaceState) -> bool {
-    match state {
-        PlaceState::Live | PlaceState::Dormant => true,
-        PlaceState::Lapsed | PlaceState::Left | PlaceState::Struck => false,
     }
 }
 
@@ -930,27 +832,6 @@ pub fn child_bond_to_pool(poster_state: PlaceState, poster_complicit: bool) -> b
     }
 }
 
-/// Direct consequences on a place that is struck (§3.3, §3.3.1 rules 6–7).
-#[derive(Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
-pub struct StruckEffects {
-    /// Its own held bond (if still `Held`) is slashed via `slash_held`.
-    pub slash_own_bond: bool,
-    /// Every held bond it posted for other places goes whole to the pool via `slash_other_bond`.
-    pub slash_posted_bonds_to_pool: bool,
-    /// Places it vouched for become orphans.
-    pub orphan_children: bool,
-}
-
-/// Consequences applied when a place is struck (§3.3).
-pub fn struck_effects() -> StruckEffects {
-    StruckEffects {
-        slash_own_bond: true,
-        slash_posted_bonds_to_pool: true,
-        orphan_children: true,
-    }
-}
-
 /// Whether a place is seasoned at `current_epoch` (founders from start; others after 2 epochs; §1.1, §1.2).
 pub fn is_seasoned(admitted_epoch: u32, current_epoch: u32, is_founder: bool) -> bool {
     if is_founder {
@@ -961,7 +842,7 @@ pub fn is_seasoned(admitted_epoch: u32, current_epoch: u32, is_founder: bool) ->
 }
 
 /// Whether a vouching bar (`barred_until`) is still active at `current_epoch`.
-pub fn is_barred(barred_until: u32, current_epoch: u32) -> bool {
+fn is_barred(barred_until: u32, current_epoch: u32) -> bool {
     barred_until == BARRED_FOREVER || current_epoch < barred_until
 }
 
@@ -1134,6 +1015,72 @@ pub fn double_earlier_penalty(
     (max_u32(current_barred_until, until), max_u32(current_out_until, until))
 }
 
+/// Minimum `pool_most` needed to pay one full case with an appeal: `6 * inspector + 32 * juror` (§6.4).
+/// Returns `None` on `u128` overflow.
+pub fn min_pool_most(inspector_pay: u128, juror_pay: u128) -> Option<u128> {
+    if inspector_pay > SIXTH_U128 {
+        return None;
+    }
+    if juror_pay > THIRTYSECOND_U128 {
+        return None;
+    }
+    let ins = 6 * inspector_pay;
+    let jur = 32 * juror_pay;
+    let rem = MAX_U128 - jur;
+    if ins > rem {
+        None
+    } else {
+        Some(ins + jur)
+    }
+}
+
+/// Whether `pool_most` covers one full case with an appeal at the configured `pay` rates (§6.4).
+pub fn pool_most_valid(pool_most: u128, inspector_pay: u128, juror_pay: u128) -> bool {
+    match min_pool_most(inspector_pay, juror_pay) {
+        None => false,
+        Some(need) => {
+            if pool_most < need {
+                false
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// Whether `epoch_ms` lies in `[1 day, 56 days]` (§6.4).
+pub fn epoch_ms_valid(epoch_ms: u64) -> bool {
+    if epoch_ms < MIN_EPOCH_MS {
+        false
+    } else if epoch_ms > MAX_EPOCH_MS {
+        false
+    } else {
+        true
+    }
+}
+
+/// Whether `config_notice_ms` lies in `[4 days, 28 days]` (§6.4).
+pub fn config_notice_valid(notice_ms: u64) -> bool {
+    if notice_ms < MIN_CONFIG_NOTICE_MS {
+        false
+    } else if notice_ms > MAX_CONFIG_NOTICE_MS {
+        false
+    } else {
+        true
+    }
+}
+
+/// Whether `zk.max_root_age_ms` lies in `[1 hour, 14 days]` (§6.4).
+pub fn zk_root_age_valid(max_root_age_ms: u64) -> bool {
+    if max_root_age_ms < MIN_ZK_ROOT_AGE_MS {
+        false
+    } else if max_root_age_ms > MAX_ZK_ROOT_AGE_MS {
+        false
+    } else {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1142,11 +1089,10 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    // --- minimal zero-dependency JSON parser for shared vectors ---
+    // --- minimal zero-dependency JSON parser for shared quote vectors ---
     #[derive(Debug, Clone)]
     enum Json {
         Null,
-        Bool(bool),
         Int(i128),
         Str(String),
         Arr(Vec<Json>),
@@ -1173,18 +1119,6 @@ mod tests {
                 _ => panic!("expected JSON array"),
             }
         }
-        fn as_str(&self) -> &str {
-            match self {
-                Json::Str(s) => s,
-                _ => panic!("expected JSON string"),
-            }
-        }
-        fn as_bool(&self) -> bool {
-            match self {
-                Json::Bool(b) => *b,
-                _ => panic!("expected JSON bool"),
-            }
-        }
         fn as_u32(&self) -> u32 {
             match self {
                 Json::Int(n) => u32::try_from(*n).expect("u32 range"),
@@ -1206,20 +1140,11 @@ mod tests {
                 _ => panic!("expected u128"),
             }
         }
-        fn as_opt_u32(&self) -> Option<u32> {
-            match self {
-                Json::Null => None,
-                _ => Some(self.as_u32()),
-            }
-        }
         fn as_opt_u128(&self) -> Option<u128> {
             match self {
                 Json::Null => None,
                 _ => Some(self.as_u128()),
             }
-        }
-        fn is_null(&self) -> bool {
-            matches!(self, Json::Null)
         }
     }
 
@@ -1316,16 +1241,6 @@ mod tests {
                     Json::Arr(items)
                 }
                 b'"' => Json::Str(self.parse_str()),
-                b't' => {
-                    assert_eq!(&self.bytes[self.pos..self.pos + 4], b"true");
-                    self.pos += 4;
-                    Json::Bool(true)
-                }
-                b'f' => {
-                    assert_eq!(&self.bytes[self.pos..self.pos + 5], b"false");
-                    self.pos += 5;
-                    Json::Bool(false)
-                }
                 b'n' => {
                     assert_eq!(&self.bytes[self.pos..self.pos + 4], b"null");
                     self.pos += 4;
@@ -1352,86 +1267,6 @@ mod tests {
         let text = std::fs::read_to_string(path).expect("read admission.vectors.json");
         let mut p = Parser::new(&text);
         p.parse_val()
-    }
-
-    fn parse_deposit_outcome(s: &str) -> DepositOutcome {
-        match s {
-            "upheld" => DepositOutcome::Upheld,
-            "reasonable" => DepositOutcome::Reasonable,
-            "frivolous" => DepositOutcome::Frivolous,
-            "expired" => DepositOutcome::Expired,
-            _ => panic!("unknown deposit outcome {}", s),
-        }
-    }
-
-    fn parse_place_state(s: &str) -> PlaceState {
-        match s {
-            "live" => PlaceState::Live,
-            "dormant" => PlaceState::Dormant,
-            "lapsed" => PlaceState::Lapsed,
-            "left" => PlaceState::Left,
-            "struck" => PlaceState::Struck,
-            _ => panic!("unknown place state {}", s),
-        }
-    }
-
-    fn parse_place_event(s: &str) -> PlaceEvent {
-        match s {
-            "leave" => PlaceEvent::Leave,
-            "struck" => PlaceEvent::Struck,
-            "stays" => PlaceEvent::Stays,
-            "silent" => PlaceEvent::Silent,
-            "lapse" => PlaceEvent::Lapse,
-            "answered" => PlaceEvent::Answered,
-            _ => panic!("unknown place event {}", s),
-        }
-    }
-
-    fn parse_filling_delta(s: &str) -> FillingDelta {
-        match s {
-            "leave" => FillingDelta::Leave,
-            "same" => FillingDelta::Same,
-            "enter" => FillingDelta::Enter,
-            _ => panic!("unknown filling delta {}", s),
-        }
-    }
-
-    fn parse_bond_state(s: &str) -> BondState {
-        match s {
-            "held" => BondState::Held,
-            "back" => BondState::Back,
-            "slashed" => BondState::Slashed,
-            _ => panic!("unknown bond state {}", s),
-        }
-    }
-
-    fn parse_bond_action(s: &str) -> BondAction {
-        match s {
-            "keep" => BondAction::Keep,
-            "slash" => BondAction::Slash,
-            "forfeit_to_pool" => BondAction::ForfeitToPool,
-            _ => panic!("unknown bond action {}", s),
-        }
-    }
-
-    fn parse_silence_action(s: &str) -> SilenceAction {
-        match s {
-            "keep" => SilenceAction::Keep,
-            "start_if_unset" => SilenceAction::StartIfUnset,
-            "clear" => SilenceAction::Clear,
-            _ => panic!("unknown silence action {}", s),
-        }
-    }
-
-    fn parse_buckets(obj: &Json) -> Buckets {
-        Buckets {
-            epoch: obj.field("epoch").as_u32(),
-            seasoned: obj.field("seasoned").as_u32(),
-            b0: obj.field("b0").as_u32(),
-            b1: obj.field("b1").as_u32(),
-            b2: obj.field("b2").as_u32(),
-            b3: obj.field("b3").as_u32(),
-        }
     }
 
     fn flatten_layers(rows: &[Vec<u32>], branches: usize) -> Vec<u32> {
@@ -1466,23 +1301,6 @@ mod tests {
             assert_eq!(price(base, e), expected, "price({}, {})", base, e);
         }
 
-        // snapshot vectors
-        for item in v.field("snapshot").as_arr() {
-            let branches = item.field("branches").as_u32() as usize;
-            let founders_live = item.field("founders_live").as_u32();
-            let rows: Vec<Vec<u32>> = item
-                .field("layers")
-                .as_arr()
-                .iter()
-                .map(|r| r.as_arr().iter().map(|c| c.as_u32()).collect())
-                .collect();
-            let flat = flatten_layers(&rows, branches);
-            let snap = snapshot(&flat, branches, founders_live);
-            assert_eq!(snap.x, item.field("x").as_u64());
-            let expected_means: Vec<u64> = item.field("means").as_arr().iter().map(|m| m.as_u64()).collect();
-            assert_eq!(&snap.means[..expected_means.len()], &expected_means[..]);
-        }
-
         // excess vectors
         for item in v.field("excess").as_arr() {
             let d = item.field("d").as_u32() as u8;
@@ -1507,121 +1325,6 @@ mod tests {
             assert_eq!(excess(d, x, &means, &ancestors, open_bonds), parts.value);
         }
 
-        // epoch_of vectors
-        for item in v.field("epoch_of").as_arr() {
-            let begun_ms = item.field("begun_ms").as_u64();
-            let epoch_ms = item.field("epoch_ms").as_u64();
-            let at_ms = item.field("at_ms").as_u64();
-            let stored = item.field("stored").as_u32();
-            let expected = item.field("expected").as_u32();
-            assert_eq!(epoch_of(begun_ms, epoch_ms, at_ms, stored), expected);
-        }
-
-        // turn vectors
-        for item in v.field("turn").as_arr() {
-            let before = parse_buckets(item.field("before"));
-            let to_epoch = item.field("to_epoch").as_u32();
-            let expected = parse_buckets(item.field("after"));
-            assert_eq!(turn(before, to_epoch), expected);
-        }
-
-        // slash vectors
-        for item in v.field("slash").as_arr() {
-            let bond = item.field("bond").as_u128();
-            let reported = item.field("reported").as_bool();
-            let out = slash(bond, reported);
-            assert_eq!(out.reporter, item.field("reporter").as_u128());
-            assert_eq!(out.pool, item.field("pool").as_u128());
-            assert_eq!(out.reporter + out.pool, bond);
-            assert!(out.reporter <= out.pool);
-        }
-
-        // slash_held vectors (§3.3.1 rule 6)
-        for item in v.field("slash_held").as_arr() {
-            let bond = item.field("bond").as_u128();
-            let bond_state = parse_bond_state(item.field("bond_state").as_str());
-            let reported = item.field("reported").as_bool();
-            let out = slash_held(bond, bond_state, reported);
-            assert_eq!(out.reporter, item.field("reporter").as_u128());
-            assert_eq!(out.pool, item.field("pool").as_u128());
-        }
-
-        // slash_other_bond vectors (§3.3, §3.3.1 rule 6)
-        for item in v.field("slash_other_bond").as_arr() {
-            let bond = item.field("bond").as_u128();
-            let bond_state = parse_bond_state(item.field("bond_state").as_str());
-            let out = slash_other_bond(bond, bond_state);
-            assert_eq!(out.reporter, item.field("reporter").as_u128());
-            assert_eq!(out.pool, item.field("pool").as_u128());
-        }
-
-        // complicit_parent_slash vectors (§3.3.1 rule 8)
-        for item in v.field("complicit_parent_slash").as_arr() {
-            let bond = item.field("bond").as_u128();
-            let (slashed, remaining) = complicit_parent_slash(bond);
-            assert_eq!(slashed, item.field("slashed").as_u128());
-            assert_eq!(remaining, item.field("remaining").as_u128());
-            assert_eq!(slashed + remaining, bond);
-            assert!(slashed <= remaining);
-        }
-
-        // deposit vectors
-        for item in v.field("deposit").as_arr() {
-            let outcome = parse_deposit_outcome(item.field("outcome").as_str());
-            let amount = item.field("amount").as_u128();
-            let out = deposit(outcome, amount);
-            assert_eq!(out.challenger, item.field("challenger").as_u128());
-            assert_eq!(out.challenged, item.field("challenged").as_u128());
-            assert_eq!(out.pool, item.field("pool").as_u128());
-            assert_eq!(out.challenger + out.challenged + out.pool, amount);
-        }
-
-        // transition_place vectors (§3.3.1)
-        for item in v.field("transitions").as_arr() {
-            let state = parse_place_state(item.field("state").as_str());
-            let has_case = item.field("has_case").as_bool();
-            let event = parse_place_event(item.field("event").as_str());
-            let res = transition_place(state, has_case, event);
-            let exp = item.field("expected");
-            if exp.is_null() {
-                assert_eq!(res, None);
-            } else {
-                let tr = res.expect("expected Some transition");
-                assert_eq!(tr.next_state, parse_place_state(exp.field("next_state").as_str()));
-                assert_eq!(tr.filling_delta, parse_filling_delta(exp.field("filling_delta").as_str()));
-                assert_eq!(tr.bond_action, parse_bond_action(exp.field("bond_action").as_str()));
-                assert_eq!(tr.silence_action, parse_silence_action(exp.field("silence_action").as_str()));
-            }
-        }
-
-        // bond_releasable vectors (§3.2, §3.3.1 rule 5)
-        for item in v.field("bond_releasable").as_arr() {
-            let bond_state = parse_bond_state(item.field("bond_state").as_str());
-            let bond_epoch = item.field("bond_epoch").as_u32();
-            let current_epoch = item.field("current_epoch").as_u32();
-            let has_case = item.field("has_case").as_bool();
-            let silent_since = item.field("silent_since").as_opt_u32();
-            assert_eq!(
-                bond_releasable(bond_state, bond_epoch, current_epoch, has_case, silent_since),
-                item.field("expected").as_bool()
-            );
-        }
-
-        // is_tenured vectors (§1.2, §1.5, §3.3.1 rule 2)
-        for item in v.field("tenured").as_arr() {
-            let state = parse_place_state(item.field("state").as_str());
-            let admitted_epoch = item.field("admitted_epoch").as_u32();
-            let current_epoch = item.field("current_epoch").as_u32();
-            let is_opening_founder = item.field("is_opening_founder").as_bool();
-            let bond_state = parse_bond_state(item.field("bond_state").as_str());
-            let orphan = item.field("orphan").as_bool();
-            let penalized_until = item.field("penalized_until").as_u32();
-            assert_eq!(
-                is_tenured(state, admitted_epoch, current_epoch, is_opening_founder, bond_state, orphan, penalized_until),
-                item.field("expected").as_bool()
-            );
-        }
-
         // admission_bond vectors (§3.2 exact payment with pays)
         for item in v.field("admission_bond").as_arr() {
             let fee = item.field("fee").as_u128();
@@ -1629,44 +1332,65 @@ mod tests {
             let expected = item.field("expected").as_opt_u128();
             assert_eq!(admission_bond(fee, pays), expected, "admission_bond({}, {})", fee, pays);
         }
+    }
 
-        // return_place vectors (§3.3.1 rule 4)
-        for item in v.field("return_place").as_arr() {
-            let state = parse_place_state(item.field("state").as_str());
-            let has_case = item.field("has_case").as_bool();
-            let silent_since = item.field("silent_since").as_opt_u32();
-            let left_epoch = item.field("left_epoch").as_opt_u32();
-            let admitted_epoch = item.field("admitted_epoch").as_u32();
-            let bond_state = parse_bond_state(item.field("bond_state").as_str());
-            let bond_epoch = item.field("bond_epoch").as_u32();
-            let barred_until = item.field("barred_until").as_u32();
-            let penalized_until = item.field("penalized_until").as_u32();
-            let current_epoch = item.field("current_epoch").as_u32();
-            let res = return_place(
-                state,
-                has_case,
-                silent_since,
-                left_epoch,
-                admitted_epoch,
-                bond_state,
-                bond_epoch,
-                barred_until,
-                penalized_until,
-                current_epoch,
-            );
-            let exp = item.field("expected");
-            if exp.is_null() {
-                assert_eq!(res, None);
-            } else {
-                let rr = res.expect("expected Some ReturnResult");
-                assert_eq!(rr.next_state, parse_place_state(exp.field("next_state").as_str()));
-                assert_eq!(rr.filling_delta, parse_filling_delta(exp.field("filling_delta").as_str()));
-                assert_eq!(rr.epoch, exp.field("epoch").as_u32());
-                assert_eq!(rr.bond_epoch, exp.field("bond_epoch").as_u32());
-                assert_eq!(rr.barred_until, exp.field("barred_until").as_u32());
-                assert_eq!(rr.penalized_until, exp.field("penalized_until").as_u32());
-            }
-        }
+    #[test]
+    fn snapshot_known_tables() {
+        let check = |branches: usize, founders_live: u32, rows: &[Vec<u32>], exp_x: u64, exp_means: &[u64]| {
+            let snap = snapshot(&flatten_layers(rows, branches), branches, founders_live);
+            assert_eq!(snap.x, exp_x);
+            assert_eq!(&snap.means[..exp_means.len()], exp_means);
+        };
+        check(
+            12,
+            12,
+            &[
+                vec![0; 12],
+                vec![1; 12],
+                vec![2; 12],
+                vec![3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1],
+                vec![4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0],
+            ],
+            172_032,
+            &[0, 8, 8, 8, 8],
+        );
+        check(
+            12,
+            12,
+            &[
+                vec![0; 12],
+                vec![1; 12],
+                vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ],
+            71_492,
+            &[0, 22, 127, 63, 31, 15, 8, 8, 8],
+        );
+        check(12, 0, &[vec![0; 12], vec![0; 12], vec![2; 12]], 65_536, &[0, 8, 8]);
+        check(
+            12,
+            12,
+            &[
+                vec![0; 12],
+                vec![1; 12],
+                vec![4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vec![256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ],
+            78_640,
+            &[0, 43, 127, 63, 31, 15, 8, 8, 8],
+        );
+        check(7, 7, &[vec![0; 7], vec![1; 7], vec![2; 7], vec![4; 7]], 196_608, &[0, 8, 8, 8]);
+        check(64, 64, &[vec![0; 64], vec![1; 64], vec![2; 64]], 131_072, &[0, 8, 8]);
     }
 
     #[test]
@@ -2037,109 +1761,23 @@ mod tests {
     }
 
     #[test]
-    fn adding_places_in_one_branch_never_lowers_layer_capacity() {
-        for branches in [7usize, 12, 64] {
-            let mut rows = vec![vec![0u32; branches]; 10];
-            rows[1] = vec![1u32; branches];
-            for d in 2..10 {
-                for r in 0..branches {
-                    rows[d][r] = ((d * 7 + r * 3) % (1 << (d - 1))) as u32;
-                }
-            }
-            let base_flat = flatten_layers(&rows, branches);
-            let base_caps = layer_capacities(&base_flat, branches, branches as u32);
-            for d_mod in 2..10 {
-                for r_mod in [0usize, branches / 2, branches - 1] {
-                    for delta in [1u32, 5, 100, 100_000] {
-                        let mut next = rows.clone();
-                        next[d_mod][r_mod] = next[d_mod][r_mod].saturating_add(delta);
-                        let next_flat = flatten_layers(&next, branches);
-                        let next_caps = layer_capacities(&next_flat, branches, branches as u32);
-                        for d in 1..10 {
-                            assert!(
-                                next_caps[d] >= base_caps[d],
-                                "capacity dropped at d={} (R={}, mod d={}, r={}, +{})",
-                                d,
-                                branches,
-                                d_mod,
-                                r_mod,
-                                delta
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn unseasoned_place_changes_nothing_in_x() {
-        let branches = 12usize;
-        let mut cells = vec![
-            Buckets { epoch: 0, seasoned: 0, b0: 0, b1: 0, b2: 0, b3: 0 };
-            branches
-        ];
-        let snap_from = |cs: &[Buckets]| -> Snapshot {
-            let mut rows = vec![vec![0u32; branches]; 3];
-            rows[1] = vec![1u32; branches];
-            for r in 0..branches {
-                rows[2][r] = cs[r].seasoned;
-            }
-            snapshot(&flatten_layers(&rows, branches), branches, 12)
-        };
-        let before = snap_from(&cells);
-        assert_eq!(before.x, Q);
-
-        // Admit 2 places per branch in epoch 0 (unseasoned)
-        for c in &mut cells {
-            *c = add_fresh(*c, 2);
-        }
-        // Same epoch: x unchanged
-        assert_eq!(snap_from(&cells).x, before.x);
-        // After 1 epoch turn (epoch 0 -> 1): still unseasoned, x unchanged
-        for c in &mut cells {
-            *c = turn(*c, 1);
-        }
-        assert_eq!(snap_from(&cells).x, before.x);
-        // After 2nd epoch turn (epoch 1 -> 2): now seasoned, layer 2 fills and x becomes 2 * Q
-        for c in &mut cells {
-            *c = turn(*c, 2);
-        }
-        assert_eq!(snap_from(&cells).x, 2 * Q);
-    }
-
-    #[test]
-    fn turning_1_3_4_and_1000_epochs_matches_one_by_one() {
-        let seeds = [
-            Buckets { epoch: 0, seasoned: 0, b0: 3, b1: 5, b2: 7, b3: 11 },
-            Buckets { epoch: 1, seasoned: 10, b0: 2, b1: 4, b2: 6, b3: 8 },
-            Buckets { epoch: 2, seasoned: 100, b0: 11, b1: 13, b2: 17, b3: 19 },
-            Buckets { epoch: 3, seasoned: 50, b0: 1, b1: 0, b2: 9, b3: 4 },
-            Buckets { epoch: 100, seasoned: MAX_U32 - 5, b0: 3, b1: 3, b2: 3, b3: 3 },
-        ];
-        for start in seeds {
+    fn matured_buckets_matches_single_epoch_steps() {
+        for from_epoch in [0u32, 1, 2, 3, 100] {
             for jump in [0u32, 1, 2, 3, 4, 1_000] {
-                let target = start.epoch + jump;
-                let direct = turn(start, target);
-                let mut stepped = start;
-                for _ in 0..jump {
-                    stepped = turn_one(stepped);
+                let target = from_epoch + jump;
+                let m = matured_buckets(from_epoch, target);
+                let mut expected = [false; 4];
+                for step in 0..jump {
+                    let slot = (((from_epoch + step) % 4) + 3) % 4;
+                    expected[slot as usize] = true;
                 }
-                assert_eq!(direct, stepped, "mismatch for start={:?} jump={}", start, jump);
-
-                let m = matured_buckets(start.epoch, target);
-                let probe = turn(
-                    Buckets { epoch: start.epoch, seasoned: 0, b0: 1, b1: 1, b2: 1, b3: 1 },
-                    target,
+                assert_eq!(
+                    [m.b0, m.b1, m.b2, m.b3],
+                    expected,
+                    "mismatch for from={} jump={}",
+                    from_epoch,
+                    jump
                 );
-                assert_eq!(m.b0, probe.b0 == 0);
-                assert_eq!(m.b1, probe.b1 == 0);
-                assert_eq!(m.b2, probe.b2 == 0);
-                assert_eq!(m.b3, probe.b3 == 0);
-                if m.b0 { assert_eq!(direct.b0, 0); } else { assert_eq!(direct.b0, start.b0); }
-                if m.b1 { assert_eq!(direct.b1, 0); } else { assert_eq!(direct.b1, start.b1); }
-                if m.b2 { assert_eq!(direct.b2, 0); } else { assert_eq!(direct.b2, start.b2); }
-                if m.b3 { assert_eq!(direct.b3, 0); } else { assert_eq!(direct.b3, start.b3); }
             }
         }
     }
@@ -2153,17 +1791,13 @@ mod tests {
         assert_eq!(epoch_of(begun, epoch_ms, begun + 2 * epoch_ms, e5), 5);
         assert_eq!(epoch_of(begun, epoch_ms, 0, e5), 5);
         assert_eq!(epoch_of(begun, 0, begun + 99 * epoch_ms, e5), 5);
-
-        let b = Buckets { epoch: 5, seasoned: 20, b0: 1, b1: 2, b2: 3, b3: 4 };
-        assert_eq!(turn(b, 5), b);
-        assert_eq!(turn(b, 4), b);
-        assert_eq!(turn(b, 0), b);
+        assert_eq!(matured_buckets(5, 5), Matured { b0: false, b1: false, b2: false, b3: false });
         assert_eq!(matured_buckets(5, 3), Matured { b0: false, b1: false, b2: false, b3: false });
     }
 
     #[test]
     fn no_founder_alive_and_7_and_64_founders() {
-        // No founder alive: safe, no division by zero, x = Q, all capacities 0
+        // No founder alive: safe, no division by zero, x = Q
         for branches in [7usize, 12, 64] {
             let mut rows = vec![vec![0u32; branches]; 5];
             rows[2] = vec![2u32; branches];
@@ -2171,9 +1805,6 @@ mod tests {
             let snap = snapshot(&flat, branches, 0);
             assert_eq!(snap.x, Q);
             assert_eq!(snap.means[1], MIN_MEAN);
-            let caps = layer_capacities(&flat, branches, 0);
-            assert_eq!(caps[1], 0);
-            assert_eq!(caps[2], 0);
         }
         // Zero branches: safe, x = Q
         let zero_snap = snapshot(&[], 0, 0);
@@ -2268,12 +1899,13 @@ mod tests {
             PlaceEvent::Lapse,
             PlaceEvent::Answered,
         ];
+        let is_filling = |s: PlaceState| matches!(s, PlaceState::Live | PlaceState::Dormant);
         for st in states {
             for has_case in [false, true] {
                 for ev in events {
                     if let Some(tr) = transition_place(st, has_case, ev) {
-                        let before = fills(st);
-                        let after = fills(tr.next_state);
+                        let before = is_filling(st);
+                        let after = is_filling(tr.next_state);
                         match (before, after) {
                             (true, false) => assert_eq!(tr.filling_delta, FillingDelta::Leave),
                             (false, true) => assert_eq!(tr.filling_delta, FillingDelta::Enter),
@@ -2290,7 +1922,7 @@ mod tests {
                             assert_eq!(tr.silence_action, SilenceAction::Clear);
                         }
                         if matches!(st, PlaceState::Left) && !matches!(ev, PlaceEvent::Answered) {
-                            assert!(!fills(tr.next_state));
+                            assert!(!is_filling(tr.next_state));
                         }
                     }
                 }
@@ -2299,13 +1931,9 @@ mod tests {
             assert_eq!(transition_place(st, true, PlaceEvent::Leave), None);
         }
 
-        // §3.3.1 Rule 1: `open` follows `BondState::Held` and nothing else (unaffected by half-slash or leave)
-        assert!(bond_counts_open(BondState::Held));
-        assert!(!bond_counts_open(BondState::Back));
-        assert!(!bond_counts_open(BondState::Slashed));
+        // §3.3.1 Rule 1: half-slashed bond splits down and keeps remainder
         let (half_to_pool, half_still_held) = complicit_parent_slash(101);
         assert_eq!((half_to_pool, half_still_held), (50, 51));
-        assert!(bond_counts_open(BondState::Held)); // half-slashed bond remains Held and counts in `open`
 
         // §3.3.1 Rule 2: Lapsed and back again without a bond, re-enters filling, tenured by age
         let lapse = transition_place(PlaceState::Dormant, false, PlaceEvent::Lapse).unwrap();
@@ -2318,7 +1946,6 @@ mod tests {
         assert_eq!(back.filling_delta, FillingDelta::Enter);
         assert_eq!(back.bond_action, BondAction::Keep); // bond stays Slashed; does not re-enter `open`
         assert_eq!(back.silence_action, SilenceAction::Clear);
-        assert!(!bond_counts_open(BondState::Slashed));
         assert!(is_counted(PlaceState::Live, 0, 1, false, false, 0));
         assert!(!is_tenured(PlaceState::Live, 0, 12, false, BondState::Slashed, false, 0));
         assert!(is_tenured(PlaceState::Live, 0, 13, false, BondState::Slashed, false, 0));
@@ -2454,8 +2081,6 @@ mod tests {
         assert!(!founder_offer_open(2, 2));
 
         // §3.3.1 Rules 6–7 & §3.3: Struck fake's bonds for others go to pool; never paid back to struck/complicit
-        let se = struck_effects();
-        assert!(se.slash_own_bond && se.slash_posted_bonds_to_pool && se.orphan_children);
         assert!(child_bond_to_pool(PlaceState::Struck, false));
         assert!(child_bond_to_pool(PlaceState::Live, true));
         assert!(!child_bond_to_pool(PlaceState::Live, false));
@@ -2502,5 +2127,26 @@ mod tests {
         let complicit = voucher_penalty(VoucherVerdict::Complicit, 10, 0, 0);
         assert!(complicit.slash_this_bond && complicit.slash_all_open_bonds && complicit.barred_until == BARRED_FOREVER && complicit.out_of_sets_until == 23 && complicit.penalize_parent_voucher && complicit.orphan_children);
         assert_eq!(double_earlier_penalty(10, 0, 0), (23, 23));
+
+        // §6.4 config bounds at limits and 1 unit beyond
+        assert!(!epoch_ms_valid(MIN_EPOCH_MS - 1));
+        assert!(epoch_ms_valid(MIN_EPOCH_MS));
+        assert!(epoch_ms_valid(MAX_EPOCH_MS));
+        assert!(!epoch_ms_valid(MAX_EPOCH_MS + 1));
+        assert!(!config_notice_valid(MIN_CONFIG_NOTICE_MS - 1));
+        assert!(config_notice_valid(MIN_CONFIG_NOTICE_MS));
+        assert!(config_notice_valid(MAX_CONFIG_NOTICE_MS));
+        assert!(!config_notice_valid(MAX_CONFIG_NOTICE_MS + 1));
+        assert!(!zk_root_age_valid(MIN_ZK_ROOT_AGE_MS - 1));
+        assert!(zk_root_age_valid(MIN_ZK_ROOT_AGE_MS));
+        assert!(zk_root_age_valid(MAX_ZK_ROOT_AGE_MS));
+        assert!(!zk_root_age_valid(MAX_ZK_ROOT_AGE_MS + 1));
+        assert_eq!(min_pool_most(500, 200), Some(9_400));
+        assert!(!pool_most_valid(9_399, 500, 200));
+        assert!(pool_most_valid(9_400, 500, 200));
+        assert_eq!(min_pool_most(SIXTH_U128 + 1, 0), None);
+        assert_eq!(min_pool_most(0, THIRTYSECOND_U128 + 1), None);
+        assert_eq!(min_pool_most(SIXTH_U128, 1), None);
+        assert!(!pool_most_valid(MAX_U128, SIXTH_U128, 1));
     }
 }

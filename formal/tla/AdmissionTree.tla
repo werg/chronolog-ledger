@@ -9,23 +9,18 @@
      state including `left` and `struck`) owns a distinct permanent identity key
      in `whoMap`, and no two places share one;
    - Law7_PenaltiesStay: no ask makes a penalty shorter or clears `complicit`;
-   - Law8_Succession: while the contract has not ended its money stays in its own
-     account (`succBal = 0`), and once it has ended its successor is live with all
-     rows imported and all of its money (closing, begin, import, release and resume
-     in any order);
-   - Law9_VerdictRequired: no place is `struck` without a shown `struck` verdict,
+   - Law8_VerdictRequired: no place is `struck` without a shown `struck` verdict,
      and no bond is `slashed` except by a shown `struck` verdict, 13 epochs of
      silence begun by a shown `silent` verdict, or a struck/complicit poster.
 
    Each mutant config leaves one guard out
-   (`Fault \in {"law1", "law2", "law3", "law7", "law8", "law9"}`)
+   (`Fault \in {"law1", "law2", "law3", "law7", "law8"}`)
    and must violate its corresponding invariant in both TLC and TLA-ts. *)
 EXTENDS Integers, FiniteSets
 
-CONSTANTS Fault
+CONSTANTS Fault, Places
 
-Places == 1..3
-Keys == 1..3
+Keys == Places
 Fee == 1
 Bond == 2
 Deposit == 2
@@ -48,23 +43,19 @@ VARIABLES
   balance,      \* contract asset balance
   bonds,        \* total held bonds tracked in money state
   deposits,     \* total open challenge deposits tracked in money state
-  pool,         \* pool funds available for payouts
-  phase,        \* contract lifecycle: "live" | "closing" | "ended"
-  succ,         \* successor lifecycle: "none" | "importing" | "live"
-  imported,     \* successor row import progress: "none" | "some" | "all"
-  succBal,      \* successor asset balance
-  endedBal      \* ghost: predecessor balance at the moment `release` ended it
+  pool          \* pool funds available for payouts
 
 vars == <<st, parent, who, whoMap, bst, silent, hasCase, size, open,
-          complicit, wasComp, pen, maxPen, verdictShown, balance, bonds,
-          deposits, pool, phase, succ, imported, succBal, endedBal>>
+          complicit, wasComp, pen, maxPen, verdictShown,
+          balance, bonds, deposits, pool>>
 
-ASSUME Fault \in {"none", "law1", "law2", "law3", "law7", "law8", "law9"}
+ASSUME Fault \in {"none", "law1", "law2", "law3", "law7", "law8"}
+ASSUME 1 \in Places /\ 2 \in Places
 
 IsHeld(p) == bst[p] \in {"young", "mature"}
 IsFilling(s) == s \in {"live", "dormant"}
 
-\* For a 3-place tree rooted at founder 1, max path length is 2 edges
+\* For a tree of up to 3 places rooted at founder 1, max path length is 2 edges
 IsDesc(a, q) ==
   \/ q = a
   \/ parent[q] = a
@@ -92,14 +83,8 @@ Init ==
   /\ bonds = 0
   /\ deposits = 0
   /\ pool = 0
-  /\ phase = "live"
-  /\ succ = "none"
-  /\ imported = "none"
-  /\ succBal = 0
-  /\ endedBal = 0
 
 Admit(v, p, k) ==
-  /\ phase = "live"
   /\ st[p] = "none"
   /\ (p = 2 \/ (p = 3 /\ st[2] # "none"))
   /\ (p = 2 => k \in {1, 2})
@@ -119,22 +104,19 @@ Admit(v, p, k) ==
   /\ balance' = balance + Fee + Bond
   /\ bonds' = bonds + Bond
   /\ pool' = pool + Fee
-  /\ UNCHANGED <<silent, hasCase, complicit, wasComp, pen, maxPen, verdictShown,
-                 deposits, phase, succ, imported, succBal, endedBal>>
+  /\ UNCHANGED <<silent, hasCase, complicit, wasComp, pen, maxPen, verdictShown, deposits>>
 
 Leave(p) ==
-  /\ phase = "live"
   /\ p # 1
   /\ st[p] = "live"
   /\ ~hasCase[p]
   /\ st' = [st EXCEPT ![p] = "left"]
   /\ size' = AddSize(p, -1)
   /\ UNCHANGED <<parent, who, whoMap, bst, silent, hasCase, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, balance, bonds,
-                 deposits, pool, phase, succ, imported, succBal, endedBal>>
+                 complicit, wasComp, pen, maxPen, verdictShown,
+                 balance, bonds, deposits, pool>>
 
 Return(p) ==
-  /\ phase = "live"
   /\ st[p] = "left"
   /\ ~hasCase[p]
   /\ silent[p] = "none"
@@ -147,11 +129,9 @@ Return(p) ==
               ELSE [pen EXCEPT ![p] = IF @ < 1 THEN 1 ELSE @]
   /\ maxPen' = [maxPen EXCEPT ![p] = IF @ < 1 THEN 1 ELSE @]
   /\ UNCHANGED <<parent, who, whoMap, silent, hasCase, open, wasComp,
-                 verdictShown, balance, bonds, deposits, pool,
-                 phase, succ, imported, succBal, endedBal>>
+                 verdictShown, balance, bonds, deposits, pool>>
 
 Challenge(p) ==
-  /\ phase = "live"
   /\ ~hasCase[p]
   /\ (p = 1 => st[2] # "none")
   /\ (st[p] \in {"live", "dormant", "lapsed"} \/ (st[p] = "left" /\ IsHeld(p)))
@@ -159,11 +139,9 @@ Challenge(p) ==
   /\ balance' = balance + Deposit
   /\ deposits' = deposits + Deposit
   /\ UNCHANGED <<st, parent, who, whoMap, bst, silent, size, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, bonds, pool,
-                 phase, succ, imported, succBal, endedBal>>
+                 complicit, wasComp, pen, maxPen, verdictShown, bonds, pool>>
 
 VerdictStruck(p, isComp) ==
-  /\ phase = "live"
   /\ hasCase[p]
   /\ st[p] # "struck"
   /\ (isComp => (parent[p] # 0 /\ st[parent[p]] # "struck" /\ ~complicit[parent[p]]))
@@ -186,10 +164,9 @@ VerdictStruck(p, isComp) ==
      /\ deposits' = deposits - Deposit
      /\ bonds' = IF held THEN bonds - Bond ELSE bonds
      /\ pool' = IF held THEN pool + (Bond - half) ELSE pool
-     /\ UNCHANGED <<parent, who, whoMap, phase, succ, imported, succBal, endedBal>>
+     /\ UNCHANGED <<parent, who, whoMap>>
 
 VerdictSilent(p) ==
-  /\ phase = "live"
   /\ p # 1
   /\ hasCase[p]
   /\ st[p] \in {"live", "dormant", "left"}
@@ -200,10 +177,9 @@ VerdictSilent(p) ==
   /\ balance' = balance - Deposit
   /\ deposits' = deposits - Deposit
   /\ UNCHANGED <<parent, who, whoMap, bst, size, open, complicit, wasComp, pen, maxPen,
-                 bonds, pool, phase, succ, imported, succBal, endedBal>>
+                 bonds, pool>>
 
 VerdictAnswered(p) ==
-  /\ phase = "live"
   /\ p # 1
   /\ hasCase[p]
   /\ st[p] \in {"live", "dormant", "lapsed", "left"}
@@ -214,23 +190,20 @@ VerdictAnswered(p) ==
   /\ balance' = balance - Deposit
   /\ deposits' = deposits - Deposit
   /\ UNCHANGED <<parent, who, whoMap, bst, open, complicit, wasComp, pen, maxPen,
-                 verdictShown, bonds, pool, phase, succ, imported, succBal, endedBal>>
+                 verdictShown, bonds, pool>>
 
 Tick ==
-  /\ phase = "live"
   /\ \E p \in Places : bst[p] = "young" \/ silent[p] = "waiting"
   /\ bst' = [p \in Places |-> IF bst[p] = "young" THEN "mature" ELSE bst[p]]
   /\ silent' = [p \in Places |-> IF silent[p] = "waiting" THEN "due" ELSE silent[p]]
   /\ UNCHANGED <<st, parent, who, whoMap, hasCase, size, open, complicit, wasComp,
-                 pen, maxPen, verdictShown, balance, bonds, deposits, pool,
-                 phase, succ, imported, succBal, endedBal>>
+                 pen, maxPen, verdictShown, balance, bonds, deposits, pool>>
 
 SettleLapse(p) ==
-  /\ phase = "live"
   /\ ~hasCase[p]
   /\ st[p] \in {"dormant", "left"}
-  /\ (Fault = "law9" => (silent[p] = "due" \/ (st[p] = "left" /\ IsHeld(p))))
-  /\ (Fault # "law9" => silent[p] = "due")
+  /\ (Fault = "law8" => (silent[p] = "due" \/ (st[p] = "left" /\ IsHeld(p))))
+  /\ (Fault # "law8" => silent[p] = "due")
   /\ LET held == IsHeld(p)
          par == parent[p]
      IN
@@ -242,10 +215,9 @@ SettleLapse(p) ==
      /\ bonds' = IF held THEN bonds - Bond ELSE bonds
      /\ pool' = IF held THEN pool + Bond ELSE pool
      /\ UNCHANGED <<parent, who, whoMap, hasCase, complicit, wasComp, pen, maxPen,
-                    verdictShown, balance, deposits, phase, succ, imported, succBal, endedBal>>
+                    verdictShown, balance, deposits>>
 
 SettleBond(p) ==
-  /\ phase = "live"
   /\ ~hasCase[p]
   /\ bst[p] = "mature"
   /\ silent[p] = "none"
@@ -258,10 +230,9 @@ SettleBond(p) ==
   /\ bonds' = bonds - Bond
   /\ balance' = balance - Bond
   /\ UNCHANGED <<parent, who, whoMap, silent, hasCase, size, complicit, wasComp,
-                 pen, maxPen, verdictShown, deposits, pool, phase, succ, imported, succBal, endedBal>>
+                 pen, maxPen, verdictShown, deposits, pool>>
 
 MarkChild(p) ==
-  /\ phase = "live"
   /\ parent[p] # 0
   /\ IsHeld(p)
   /\ (st[parent[p]] = "struck" \/ complicit[parent[p]])
@@ -271,66 +242,15 @@ MarkChild(p) ==
   /\ bonds' = bonds - Bond
   /\ pool' = pool + Bond
   /\ UNCHANGED <<parent, who, whoMap, silent, hasCase, size, complicit, wasComp,
-                 pen, maxPen, verdictShown, balance, deposits, phase, succ, imported, succBal, endedBal>>
+                 pen, maxPen, verdictShown, balance, deposits>>
 
 PayPool ==
-  /\ phase = "live"
   /\ balance >= 1
   /\ (Fault # "law1" => pool >= 1)
   /\ balance' = balance - 1
   /\ pool' = IF pool >= 1 THEN pool - 1 ELSE 0
   /\ UNCHANGED <<st, parent, who, whoMap, bst, silent, hasCase, size, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, bonds, deposits,
-                 phase, succ, imported, succBal, endedBal>>
-
-Close ==
-  /\ phase = "live"
-  /\ phase' = "closing"
-  /\ succ' = "none"
-  /\ imported' = "none"
-  /\ UNCHANGED <<st, parent, who, whoMap, bst, silent, hasCase, size, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, balance, bonds,
-                 deposits, pool, succBal, endedBal>>
-
-SuccBegin ==
-  /\ phase = "closing"
-  /\ succ = "none"
-  /\ succ' = "importing"
-  /\ imported' = "none"
-  /\ UNCHANGED <<st, parent, who, whoMap, bst, silent, hasCase, size, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, balance, bonds,
-                 deposits, pool, phase, succBal, endedBal>>
-
-SuccImport ==
-  /\ phase = "closing"
-  /\ succ = "importing"
-  /\ imported \in {"none", "some"}
-  /\ imported' = IF imported = "none" THEN "some" ELSE "all"
-  /\ UNCHANGED <<st, parent, who, whoMap, bst, silent, hasCase, size, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, balance, bonds,
-                 deposits, pool, phase, succ, succBal, endedBal>>
-
-Resume ==
-  /\ phase = "closing"
-  /\ phase' = "live"
-  /\ succ' = "none"
-  /\ imported' = "none"
-  /\ UNCHANGED <<st, parent, who, whoMap, bst, silent, hasCase, size, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, balance, bonds,
-                 deposits, pool, succBal, endedBal>>
-
-FinishAndRelease ==
-  /\ phase = "closing"
-  /\ succ = "importing"
-  /\ (Fault # "law8" => imported = "all")
-  /\ phase' = "ended"
-  /\ succ' = "live"
-  /\ succBal' = balance
-  /\ endedBal' = balance
-  /\ balance' = 0
-  /\ UNCHANGED <<st, parent, who, whoMap, bst, silent, hasCase, size, open,
-                 complicit, wasComp, pen, maxPen, verdictShown, bonds, deposits,
-                 pool, imported>>
+                 complicit, wasComp, pen, maxPen, verdictShown, bonds, deposits>>
 
 Next ==
   \/ \E v \in Places, p \in Places, k \in Keys : Admit(v, p, k)
@@ -345,17 +265,12 @@ Next ==
   \/ \E p \in Places : SettleBond(p)
   \/ \E p \in Places : MarkChild(p)
   \/ PayPool
-  \/ Close
-  \/ SuccBegin
-  \/ SuccImport
-  \/ Resume
-  \/ FinishAndRelease
 
 Spec == Init /\ [][Next]_vars
 
 \* Law 1: solvency & exact segregation of bonds, deposits, and pool
 Law1_Solvent ==
-  /\ (IF phase = "ended" THEN succBal ELSE balance) >= bonds + deposits + pool
+  /\ balance >= bonds + deposits + pool
   /\ bonds = Cardinality({p \in Places : IsHeld(p)}) * Bond
   /\ deposits = Cardinality({p \in Places : hasCase[p]}) * Deposit
 
@@ -378,13 +293,8 @@ Law7_PenaltiesStay ==
     /\ (wasComp[p] => complicit[p])
     /\ pen[p] >= maxPen[p]
 
-\* Law 8: money stays until ended; when ended, successor is live with all rows and all money
-Law8_Succession ==
-  /\ (phase # "ended" => (succBal = 0 /\ succ # "live"))
-  /\ (phase = "ended" => (succ = "live" /\ imported = "all" /\ balance = 0 /\ succBal = endedBal))
-
-\* Law 9: without a shown verdict nobody is struck, and no bond is slashed
-Law9_VerdictRequired ==
+\* Law 8: without a shown verdict nobody is struck, and no bond is slashed
+Law8_VerdictRequired ==
   \A p \in Places :
     /\ (st[p] = "struck" => verdictShown[p] = "struck")
     /\ (bst[p] = "slashed" =>

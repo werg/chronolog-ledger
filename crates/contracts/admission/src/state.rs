@@ -1,7 +1,9 @@
 //! Canonical state schema, keys, error codes, and tree/set/epoch helpers for `admission`.
 use admission_rules::{
-    epoch_of, is_counted, is_seasoned, is_tenured, matured_buckets, snapshot, BondState,
-    FillingDelta, PlaceState, VoucherVerdict, LAYERS, MAX_BRANCHES, MAX_DEPTH, MIN_MEAN, Q,
+    config_notice_valid, epoch_ms_valid, epoch_of, is_counted, is_seasoned, is_tenured,
+    matured_buckets, pool_most_valid, snapshot, zk_root_age_valid, BondState, FillingDelta,
+    PlaceState, VoucherVerdict, DAY_MS, LAYERS, MAX_BASE, MAX_BRANCHES, MAX_CLOCK_AHEAD_MS,
+    MAX_DEPTH, MAX_VERIFIER_BYTES, MIN_MEAN, Q,
 };
 use contract::{
     choice, decode, encode, names, prefixed, record, Amount, Id, No, PathStep, Question,
@@ -11,22 +13,16 @@ use std::rc::Rc;
 
 // ---- Fixed protocol constants (§1.2, §4.1, §4.2, §6.4) ----
 
-/// Minimum number of founders required in a fresh opening and before admissions open (§1.2, §6.4).
+/// Minimum number of founders required in an opening and before admissions open (§1.2, §6.4).
 pub const MIN_FOUNDERS: usize = 7;
 /// Maximum open named challenges per counted place (§4.1).
 pub const MAX_OPEN_CHALLENGES: u32 = 3;
 /// Number of Z2 unnamed challenge slots per counted seat per epoch (`0..3`; §5.4).
 pub const MAX_ZK_SLOTS: u16 = 3;
-/// Maximum rows imported in one `import` call (matches `book::ask::MAX_OF_ASK`).
-pub const MAX_IMPORT_BATCH: usize = 16;
 /// Maximum path steps in a configured `Judge.prefix` or `ZkConfig.anchor_path`.
 pub const MAX_PATH_STEPS: usize = 16;
 /// Challenge expiration window: 26 weeks in milliseconds (§4.2, §6.4).
-pub const EXPIRE_MS: u64 = 26 * 7 * 86_400_000;
-/// Minimum notice for `succeed`: 14 days in milliseconds (§6.4).
-pub const SUCCEED_NOTICE_MS: u64 = 14 * 86_400_000;
-/// Wait before `resume` may cancel a stalled `closing` state: 7 days in milliseconds (§6.4).
-pub const RESUME_WAIT_MS: u64 = 7 * 86_400_000;
+pub const EXPIRE_MS: u64 = 26 * 7 * DAY_MS;
 /// Chronolog `zk-seat` sentinel meaning an optional age bound was not asked (`0xffff_ffff`).
 pub const ZK_NOT_ASKED: u64 = 0xffff_ffff;
 
@@ -34,8 +30,6 @@ pub const ZK_NOT_ASKED: u64 = 0xffff_ffff;
 
 pub const NOT_ALLOWED: No = No(3);
 pub const CAN_BE_FROZEN: No = No(4);
-pub const ENDED: No = No(5);
-pub const IMPORTING: No = No(6);
 pub const NO_PLACE: No = No(7);
 pub const WHO_TAKEN: No = No(8);
 pub const KEY_TAKEN: No = No(9);
@@ -78,12 +72,9 @@ pub const CANNOT_RETURN: No = No(45);
 pub const TOO_FEW_FOUNDERS: No = No(46);
 pub const TOO_LATE: No = No(47);
 pub const WRONG_DECISION: No = No(48);
-pub const CLOSING: No = No(49);
-pub const NOT_CLOSING: No = No(50);
 pub const ALREADY_APPEALED: No = No(51);
-
-// ---- Singleton meta row keys (not counted in `tree.rows` and not imported via `import`) ----
-
+pub const FUTURE_ROOT: No = No(52);
+pub const NO_JUDGE: No = No(53);
 
 // ---- Wire & state schema ----
 
@@ -267,29 +258,27 @@ record! {
         base: Amount = "base" as "The least fee" (sum "asset"),
         sink: Sink = "sink" as "Where fees go that the pool has no room for",
         asset: Id = "asset" as "Fees and bonds are paid in" (asset),
-        judge: Judge = "judge" as "Whose decisions count",
+        judge: Judge = "judge" as "Whose decisions count once it answers",
         epoch_ms: u64 = "epochMs" as "How long an epoch is" (span),
         founders: Vec<FounderOpening> = "founders" as "The first members",
         pool_most: Amount = "poolMost" as "At most so much in the pool" (sum "asset"),
-        predecessor: Option<Id> = "predecessor" as "The contract that it follows",
         config_notice_ms: u64 = "configNoticeMs" as "How long a change is announced" (span),
     }
 }
 
 record! {
     /// Live contract configuration stored under `b"config"`.
+    /// `judge` is `None` on opening until the offered opening judge answers via `seat_judge` (§6.4).
     Config {
         zk: Option<ZkConfig> = "zk",
         pay: PayCaps = "pay",
         base: Amount = "base" as "The least fee" (sum "asset"),
         sink: Sink = "sink",
         asset: Id = "asset" as "Fees and bonds are paid in" (asset),
-        judge: Judge = "judge",
+        judge: Option<Judge> = "judge" as "Whose decisions count",
         begun_ms: u64 = "begunMs" (time),
         epoch_ms: u64 = "epochMs" (span),
         pool_most: Amount = "poolMost" (sum "asset"),
-        base_epoch: u32 = "baseEpoch",
-        base_epoch_start: Amount = "baseEpochStart",
         config_notice_ms: u64 = "configNoticeMs" (span),
     }
 }
@@ -298,7 +287,6 @@ record! {
     /// Global tree snapshot and counters stored under `b"tree"` (§6.4).
     TreeState {
         x: u64 = "x",
-        rows: u32 = "rows",
         epoch: u32 = "epoch",
         means: Vec<u64> = "means",
         places: u32 = "places",
@@ -306,6 +294,7 @@ record! {
         max_depth: u16 = "maxDepth",
         last_decision: u32 = "lastDecision",
         next_branches: u32 = "nextBranches",
+        base_epoch_start: Amount = "baseEpochStart" (sum "config:asset"),
         judge_through_ms: u64 = "judgeThroughMs" (time),
     }
 }
@@ -322,31 +311,6 @@ record! {
 impl MoneyState {
     pub fn total(&self) -> Option<u128> {
         self.bonds.low().checked_add(self.deposits.low())?.checked_add(self.pool.low())
-    }
-}
-
-record! {
-    /// Written under `b"closing"` by a `succeed` decision while awaiting `finish` + `release` or `resume` (§6.4).
-    ClosingState {
-        next: Id = "next" as "The contract that goes on",
-        since_ms: u64 = "sinceMs" (time),
-    }
-}
-
-record! {
-    /// Written under `b"ended"` when `release` pays out and closes this contract instance (§6.4).
-    EndedState {
-        at_ms: u64 = "atMs" (time),
-        next: Id = "next" as "The contract that goes on",
-        total: Amount = "total" (sum "config:asset"),
-    }
-}
-
-record! {
-    /// Present under `b"importing"` while a successor contract copies rows from its closing predecessor (§6.4).
-    ImportState {
-        from: Id = "from",
-        imported_rows: u32 = "importedRows",
     }
 }
 
@@ -463,6 +427,7 @@ record! {
         clear_zk: bool = "clearZk",
         pool_most: Option<Amount> = "poolMost",
         config_notice_ms: Option<u64> = "configNoticeMs",
+        clear_judge_offer: bool = "clearJudgeOffer",
     }
 }
 
@@ -471,7 +436,6 @@ choice! {
     DecisionWhat {
         Config = "config" { patch: ConfigPatch = "patch" },
         Founder = "founder" { founder: FounderOpening = "founder" },
-        Succeed = "succeed" { next: Id = "next" },
     }
 }
 
@@ -529,10 +493,7 @@ choice! {
         },
         Decide = "decide" as "Carry out the next decision of those who govern" { n: u32 = "number" as "Which decision, by its number" },
         Found = "found" as "Take a place that was kept for a founder" { who: Id = "founder" as "The account of the founder" (row "founder/") },
-        Release = "release" as "Hand all the money over to the contract that goes on" {},
-        Resume = "resume" as "Go on here, since the other contract did not take over" {},
-        Import = "import" as "Copy rows from the contract before this one" { keys: Vec<Rc<[u8]>> = "rowKeys" },
-        Finish = "finish" as "End the copying" {},
+        SeatJudge = "seatJudge" as "Seat the judge that was offered, once it has answered" {},
         PruneMark = "pruneMark" as "Drop a mark that has run out" { mark: Id = "mark" as "The mark" (row "mark/") },
     }
 }
@@ -543,9 +504,7 @@ contract::rows! { pub ROWS;
     CONFIG_KEY = "config": Config as "How it is set",
     TREE_KEY = "tree": TreeState,
     MONEY_KEY = "money": MoneyState as "What it holds",
-    ENDED_KEY = "ended": EndedState as "It has ended",
-    IMPORTING_KEY = "importing": ImportState,
-    CLOSING_KEY = "closing": ClosingState as "It is being handed over",
+    JUDGE_OFFER_KEY = "judge_offer": Judge as "The judge that was offered",
     place_key(u32) = "place/": Place as "A place",
     who_key(id) = "who/": u32 as "The place of an account",
     key_key(id) = "key/": u32 as "The place of a key",
@@ -557,7 +516,6 @@ contract::rows! { pub ROWS;
     rekeyed_key(id) = "rekeyed/": u64 as "A case that gave a place another key",
     decided_key(u32) = "decided/": DecisionStatus as "A decision that was carried out, or came to nothing",
     founder_key(id) = "founder/": FounderOffer as "A place that is kept for a founder",
-    tried_key(id) = "tried/": u32 as "A contract that did not take over",
     mark_key(id) = "mark/": u32 as "A seat that has challenged in this epoch",
     _(id) = "paid/": Amount as "Somebody who was paid for a case",
     set_admitted_key(id) = "sets/admitted/": SetEntry as "Somebody who has a place",
@@ -650,10 +608,11 @@ pub fn validate_judge(j: &Judge) -> Result<(), No> {
 pub fn validate_zk_config(z: &ZkConfig) -> Result<(), No> {
     if matches!(z.of, ShownFrom::None {})
         || z.verifier.is_empty()
+        || z.verifier.len() > MAX_VERIFIER_BYTES
         || z.anchor_path.is_empty()
         || z.anchor_path.len() > MAX_PATH_STEPS
         || z.counted_cohort_mask.count_ones() != 1
-        || z.max_root_age_ms == 0
+        || !zk_root_age_valid(z.max_root_age_ms)
     {
         return Err(MALFORMED);
     }
@@ -674,49 +633,42 @@ pub fn validate_sink(s: &Sink, me: &Id) -> Result<(), No> {
     Ok(())
 }
 
-// ---- State accessors and invariants ----
-
-/// Write a non-meta state row, maintaining `tree.rows` for exact succession verification.
-pub fn set_row<T: contract::Cbor>(
-    state: &mut State,
-    tree: &mut TreeState,
-    key: &[u8],
-    val: &T,
-) -> Result<(), No> {
-    if !state.has(key) {
-        tree.rows = tree.rows.checked_add(1).ok_or(OVERFLOW)?;
+/// Validate the whole `Config` against all non-locking bounds of §6.4 (`base`, `epoch_ms`,
+/// `config_notice_ms`, `pay`, `pool_most >= 6*inspector + 32*juror`, `sink`, `zk`, `judge`).
+pub fn validate_whole_config(cfg: &Config, me: &Id) -> Result<(), No> {
+    if !cfg.base.is_u128() || cfg.base.low() == 0 || cfg.base.low() > MAX_BASE {
+        return Err(MALFORMED);
     }
-    state.set(key, val)
-}
-
-/// Write raw bytes to a non-meta state row, maintaining `tree.rows`.
-pub fn set_row_bytes(
-    state: &mut State,
-    tree: &mut TreeState,
-    key: &[u8],
-    val: &[u8],
-) -> Result<(), No> {
-    if !state.has(key) {
-        tree.rows = tree.rows.checked_add(1).ok_or(OVERFLOW)?;
+    if !epoch_ms_valid(cfg.epoch_ms) {
+        return Err(MALFORMED);
     }
-    state.set_bytes(key, val)
-}
-
-/// Drop a non-meta state row if present, maintaining `tree.rows`.
-pub fn drop_row(state: &mut State, tree: &mut TreeState, key: &[u8]) -> Result<(), No> {
-    if state.has(key) {
-        tree.rows = tree.rows.checked_sub(1).ok_or(MALFORMED)?;
-        state.drop(key);
+    if !config_notice_valid(cfg.config_notice_ms) {
+        return Err(MALFORMED);
+    }
+    validate_pay_caps(&cfg.pay)?;
+    if !cfg.pool_most.is_u128()
+        || !pool_most_valid(cfg.pool_most.low(), cfg.pay.inspector.low(), cfg.pay.juror.low())
+    {
+        return Err(MALFORMED);
+    }
+    validate_sink(&cfg.sink, me)?;
+    if let Some(zk) = &cfg.zk {
+        validate_zk_config(zk)?;
+    }
+    if let Some(judge) = &cfg.judge {
+        validate_judge(judge)?;
     }
     Ok(())
 }
+
+// ---- State accessors and tree/set/epoch helpers ----
 
 pub fn load_place(state: &State, id: u32) -> Result<Place, No> {
     state.get::<Place>(&place_key(id))?.ok_or(NO_PLACE)
 }
 
-pub fn save_place(state: &mut State, tree: &mut TreeState, id: u32, p: &Place) -> Result<(), No> {
-    set_row(state, tree, &place_key(id), p)
+pub fn save_place(state: &mut State, id: u32, p: &Place) -> Result<(), No> {
+    state.set(&place_key(id), p)
 }
 
 pub fn load_layer(state: &State, key: &[u8], branches: usize) -> Result<Vec<u32>, No> {
@@ -727,16 +679,12 @@ pub fn load_layer(state: &State, key: &[u8], branches: usize) -> Result<Vec<u32>
     Ok(row)
 }
 
-pub fn save_layer(
-    state: &mut State,
-    tree: &mut TreeState,
-    key: &[u8],
-    row: &[u32],
-) -> Result<(), No> {
+pub fn save_layer(state: &mut State, key: &[u8], row: &[u32]) -> Result<(), No> {
     if row.iter().all(|&v| v == 0) {
-        drop_row(state, tree, key)
+        state.drop(key);
+        Ok(())
     } else {
-        set_row(state, tree, key, &row.to_vec())
+        state.set(key, &row.to_vec())
     }
 }
 
@@ -763,7 +711,7 @@ pub fn is_effectively_orphan(state: &State, p: &Place) -> Result<bool, No> {
 /// Returns `true` if any set row was added or removed.
 pub fn sync_sets(
     state: &mut State,
-    tree: &mut TreeState,
+    tree: &TreeState,
     place_id: u32,
     p: &Place,
     at_ms: u64,
@@ -788,11 +736,11 @@ pub fn sync_sets(
     let ck = set_counted_key(&p.key);
     let has_c = state.has(&ck);
     if want_counted && !has_c {
-        set_row(state, tree, &ck, &entry)?;
+        state.set(&ck, &entry)?;
         changed = true;
     } else if !want_counted && has_c {
         if state.get::<SetEntry>(&ck)?.is_some_and(|e| e.place == place_id) {
-            drop_row(state, tree, &ck)?;
+            state.drop(&ck);
             changed = true;
         }
     }
@@ -800,11 +748,11 @@ pub fn sync_sets(
     let tk = set_tenured_key(&p.key);
     let has_t = state.has(&tk);
     if want_tenured && !has_t {
-        set_row(state, tree, &tk, &entry)?;
+        state.set(&tk, &entry)?;
         changed = true;
     } else if !want_tenured && has_t {
         if state.get::<SetEntry>(&tk)?.is_some_and(|e| e.place == place_id) {
-            drop_row(state, tree, &tk)?;
+            state.drop(&tk);
             changed = true;
         }
     }
@@ -812,42 +760,32 @@ pub fn sync_sets(
 }
 
 /// Drop `sets/counted/<key>` and `sets/tenured/<key>` if owned by `place_id`.
-pub fn drop_counted_and_tenured(
-    state: &mut State,
-    tree: &mut TreeState,
-    place_id: u32,
-    key: &Id,
-) -> Result<(), No> {
+pub fn drop_counted_and_tenured(state: &mut State, place_id: u32, key: &Id) -> Result<(), No> {
     let ck = set_counted_key(key);
     if state.get::<SetEntry>(&ck)?.is_some_and(|e| e.place == place_id) {
-        drop_row(state, tree, &ck)?;
+        state.drop(&ck);
     }
     let tk = set_tenured_key(key);
     if state.get::<SetEntry>(&tk)?.is_some_and(|e| e.place == place_id) {
-        drop_row(state, tree, &tk)?;
+        state.drop(&tk);
     }
     Ok(())
 }
 
 /// Drop `sets/admitted/<key>`, `sets/counted/<key>`, `sets/tenured/<key>` if owned by `place_id`.
-pub fn drop_all_sets(
-    state: &mut State,
-    tree: &mut TreeState,
-    place_id: u32,
-    key: &Id,
-) -> Result<(), No> {
+pub fn drop_all_sets(state: &mut State, place_id: u32, key: &Id) -> Result<(), No> {
     let ak = set_admitted_key(key);
     if state.get::<SetEntry>(&ak)?.is_some_and(|e| e.place == place_id) {
-        drop_row(state, tree, &ak)?;
+        state.drop(&ak);
     }
-    drop_counted_and_tenured(state, tree, place_id, key)
+    drop_counted_and_tenured(state, place_id, key)
 }
 
 /// Adjust `size` on `target` and every ancestor, and adjust `layer` or `fresh` bucket count
 /// for `target`'s `(depth, branch)` cell according to `delta` (Law 2).
 pub fn adjust_filling(
     state: &mut State,
-    tree: &mut TreeState,
+    tree: &TreeState,
     target: &mut Place,
     delta: FillingDelta,
 ) -> Result<(), No> {
@@ -873,7 +811,7 @@ pub fn adjust_filling(
         } else {
             anc.size = anc.size.checked_sub(1).ok_or(MALFORMED)?;
         }
-        save_place(state, tree, anc_id, &anc)?;
+        save_place(state, anc_id, &anc)?;
         cur = anc.voucher;
         steps += 1;
     }
@@ -895,14 +833,14 @@ pub fn adjust_filling(
     } else {
         row[branch_idx] = row[branch_idx].checked_sub(1).ok_or(MALFORMED)?;
     }
-    save_layer(state, tree, &lkey, &row)
+    save_layer(state, &lkey, &row)
 }
 
 /// Execute an epoch turn from `tree.epoch` to `new_epoch > tree.epoch` (O(1) per layer, at most
 /// 32 layers and 4 fresh buckets regardless of elapsed time; §6.4).
 pub fn run_turn(
     state: &mut State,
-    cfg: &mut Config,
+    cfg: &Config,
     tree: &mut TreeState,
     new_epoch: u32,
 ) -> Result<(), No> {
@@ -920,10 +858,8 @@ pub fn run_turn(
         tree.epoch = new_epoch;
         tree.x = Q;
         tree.means = means;
-        cfg.base_epoch = new_epoch;
-        cfg.base_epoch_start = cfg.base;
+        tree.base_epoch_start = cfg.base;
         state.set(TREE_KEY, tree)?;
-        state.set(CONFIG_KEY, cfg)?;
         return Ok(());
     }
     let max_d = usize::from(tree.max_depth).min(MAX_DEPTH);
@@ -954,11 +890,11 @@ pub fn run_turn(
                         layer_changed = true;
                     }
                 }
-                drop_row(state, tree, &fk)?;
+                state.drop(&fk);
             }
         }
         if layer_changed {
-            save_layer(state, tree, &lk, &layer)?;
+            save_layer(state, &lk, &layer)?;
         }
         for b in 0..r {
             flat[d * r + b] = layer[b];
@@ -969,17 +905,15 @@ pub fn run_turn(
     tree.epoch = new_epoch;
     tree.x = snap.x;
     tree.means = snap.means.to_vec();
-    cfg.base_epoch = new_epoch;
-    cfg.base_epoch_start = cfg.base;
+    tree.base_epoch_start = cfg.base;
     state.set(TREE_KEY, tree)?;
-    state.set(CONFIG_KEY, cfg)?;
     Ok(())
 }
 
 /// Advance the epoch if `at_ms` has moved past `tree.epoch`; returns `true` iff a turn ran.
 pub fn maybe_turn(
     state: &mut State,
-    cfg: &mut Config,
+    cfg: &Config,
     tree: &mut TreeState,
     at_ms: u64,
 ) -> Result<bool, No> {
@@ -993,19 +927,22 @@ pub fn maybe_turn(
 }
 
 /// Read the raw bytes of an authenticated row from `judge` at `[...judge.prefix, ...suffix]`
-/// under a final, non-regressing root (`through_ms >= tree.judge_through_ms`).
+/// under a final root whose clock is at most 10 minutes ahead of `q.at_ms`, and (when
+/// `min_through_ms` is `Some`) non-regressing (`through_ms >= min_ms`).
 pub fn read_judge_raw<'a>(
     q: &'a Question,
     judge: &Judge,
-    tree: &TreeState,
+    min_through_ms: Option<u64>,
     suffix: &[PathStep],
 ) -> Result<(&'a [u8], u64), No> {
     let mut expected = Vec::with_capacity(judge.prefix.len() + suffix.len());
     expected.extend_from_slice(&judge.prefix);
     expected.extend_from_slice(suffix);
 
+    let max_through = q.at_ms.saturating_add(MAX_CLOCK_AHEAD_MS);
     let mut saw_source = false;
     let mut saw_unfinal = false;
+    let mut saw_future = false;
     let mut saw_stale = false;
     for part in &q.shown {
         if part.zk.is_some() || part.of != judge.of {
@@ -1016,9 +953,15 @@ pub fn read_judge_raw<'a>(
             saw_unfinal = true;
             continue;
         };
-        if through_ms < tree.judge_through_ms {
-            saw_stale = true;
+        if through_ms > max_through {
+            saw_future = true;
             continue;
+        }
+        if let Some(min_ms) = min_through_ms {
+            if through_ms < min_ms {
+                saw_stale = true;
+                continue;
+            }
         }
         for row in &part.rows {
             if row.path == expected {
@@ -1031,6 +974,8 @@ pub fn read_judge_raw<'a>(
         Err(BAD_JUDGE)
     } else if saw_unfinal {
         Err(NOT_FINAL)
+    } else if saw_future {
+        Err(FUTURE_ROOT)
     } else if saw_stale {
         Err(STALE_ROOT)
     } else {
@@ -1042,21 +987,20 @@ pub fn read_judge_raw<'a>(
 pub fn read_judge_row<T: contract::Cbor>(
     q: &Question,
     judge: &Judge,
-    tree: &TreeState,
+    min_through_ms: Option<u64>,
     suffix: &[PathStep],
 ) -> Result<(T, u64), No> {
-    let (bytes, through_ms) = read_judge_raw(q, judge, tree, suffix)?;
+    let (bytes, through_ms) = read_judge_raw(q, judge, min_through_ms, suffix)?;
     let val: T = decode(bytes).map_err(|_| MALFORMED)?;
     Ok((val, through_ms))
 }
 
 /// Build the initial `TreeState` before any founders have signed `found` (`epoch = 0`).
-pub fn initial_tree() -> TreeState {
+pub fn initial_tree(base: Amount) -> TreeState {
     let mut means = vec![MIN_MEAN; LAYERS];
     means[0] = 0;
     TreeState {
         x: Q,
-        rows: 0,
         epoch: 0,
         means,
         places: 0,
@@ -1064,6 +1008,7 @@ pub fn initial_tree() -> TreeState {
         max_depth: 1,
         last_decision: 0,
         next_branches: 0,
+        base_epoch_start: base,
         judge_through_ms: 0,
     }
 }

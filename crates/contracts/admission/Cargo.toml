@@ -2,7 +2,7 @@
 name = "admission"
 version = "0.1.0"
 edition = "2021"
-description = "Identity tree admission contract: supralinear difficulty-adjusted admission pricing, bonds, challenges, verdicts, sets, and governance succession (Spec 31)"
+description = "Identity tree admission contract: supralinear difficulty-adjusted admission pricing, bonds, challenges, verdicts, sets, and governance decisions (Spec 31)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

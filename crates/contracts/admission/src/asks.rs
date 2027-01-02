@@ -6,13 +6,13 @@ use admission_rules::{
     founder_offer_open, is_counted, price, return_place, silence_lapsed, slash_held,
     slash_other_bond, state_after_bond_end, transition_place, voucher_penalty, Ancestor,
     BondAction, DepositOutcome, PlaceEvent, APPEAL_DEPOSIT_MULTIPLE, COOLING_DEPOSIT_MULTIPLE,
-    COOLING_EPOCHS, DEPOSIT_MULTIPLE, FOUNDER_CLAIM_EPOCHS, MAX_BASE, MAX_BRANCHES, MAX_DEPTH,
+    COOLING_EPOCHS, DEPOSIT_MULTIPLE, FOUNDER_CLAIM_EPOCHS, MAX_BASE, MAX_BRANCHES,
+    MAX_CLOCK_AHEAD_MS, MAX_DEPTH,
 };
 use contract::{
-    can_freeze, decode, yes, Agrees, Amount, Id, Look, Mine, MineLook, No, PathStep, Question,
-    Source, State, To, Word, WordExt, MALFORMED,
+    can_freeze, decode, encode, yes, Amount, Id, Look, Mine, No, PathStep, Question, Source,
+    State, To, Word, WordExt, MALFORMED, MAX_VALUE_BYTES,
 };
-use std::rc::Rc;
 
 /// Sum of the signers' own `gives` in `asset` directed to `me` (Spec 04 §3, Design T §3.2).
 /// Used to refuse any ask with `pays` when the signers' gives to the contract exceed `pays`.
@@ -39,81 +39,13 @@ fn incoming_signer_gives(q: &Question, me: &Id, asset: &Id) -> Result<u128, No> 
     Ok(sum)
 }
 
-/// Initialize a fresh identity tree (writing founder offers to be claimed via `found`)
-/// or a successor contract importing from a closing predecessor (§1.2, §6.4).
+/// Initialize an identity tree, writing founder offers to be claimed via `found` and
+/// the opening judge as `judge_offer` until `seat_judge` answers (§1.2, §6.4).
 pub fn begin(o: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     if can_freeze(&o.asset) {
         return Err(CAN_BE_FROZEN);
     }
-    if !o.base.is_u128() || o.base.low() == 0 || o.base.low() > MAX_BASE {
-        return Err(MALFORMED);
-    }
-    if o.epoch_ms == 0 || o.config_notice_ms == 0 || !o.pool_most.is_u128() {
-        return Err(MALFORMED);
-    }
     validate_judge(&o.judge)?;
-    validate_pay_caps(&o.pay)?;
-    validate_sink(&o.sink, &mine.me)?;
-    if let Some(zk) = &o.zk {
-        validate_zk_config(zk)?;
-    }
-
-    if let Some(old_id) = o.predecessor {
-        if !o.founders.is_empty() || old_id == mine.me {
-            return Err(MALFORMED);
-        }
-        let closing = mine.read::<ClosingState>(&old_id, CLOSING_KEY)?.ok_or(NOT_FOUND)?;
-        if closing.next != mine.me {
-            return Err(NOT_ALLOWED);
-        }
-        let old_tree = mine.read::<TreeState>(&old_id, TREE_KEY)?.ok_or(NOT_FOUND)?;
-        let old_money = mine.read::<MoneyState>(&old_id, MONEY_KEY)?.ok_or(NOT_FOUND)?;
-        let old_cfg = mine.read::<Config>(&old_id, CONFIG_KEY)?.ok_or(NOT_FOUND)?;
-        if old_cfg.asset != o.asset {
-            return Err(MALFORMED);
-        }
-        let _ = old_money.total().ok_or(OVERFLOW)?;
-        // Every row counts its age in epoch numbers (§1.1). With another epoch length the count goes on
-        // from the stored number, so that no bond matures at once and the number never stands still.
-        let begun_ms = if o.epoch_ms == old_cfg.epoch_ms {
-            old_cfg.begun_ms
-        } else {
-            let since = u64::from(old_tree.epoch).checked_mul(o.epoch_ms).ok_or(OVERFLOW)?;
-            q.at_ms.checked_sub(since).ok_or(MALFORMED)?
-        };
-        let base_epoch_start = if o.base == old_cfg.base && old_cfg.base_epoch == old_tree.epoch {
-            old_cfg.base_epoch_start
-        } else {
-            o.base
-        };
-        let judge_through_ms = if o.judge == old_cfg.judge {
-            old_tree.judge_through_ms
-        } else {
-            0
-        };
-        let cfg = Config {
-            zk: o.zk,
-            pay: o.pay,
-            base: o.base,
-            sink: o.sink,
-            asset: o.asset,
-            judge: o.judge,
-            begun_ms,
-            epoch_ms: o.epoch_ms,
-            pool_most: o.pool_most,
-            base_epoch: old_tree.epoch,
-            base_epoch_start,
-            config_notice_ms: o.config_notice_ms,
-        };
-        let tree = TreeState { judge_through_ms, ..old_tree };
-        state.set(CONFIG_KEY, &cfg)?;
-        state.set(TREE_KEY, &tree)?;
-        state.set(MONEY_KEY, &old_money)?;
-        state.set(IMPORTING_KEY, &ImportState { from: old_id, imported_rows: 0 })?;
-        // Successor begins with no money; funds move only in the atomic `finish` + `release` entry (§6.4).
-        return Ok(yes());
-    }
-
     if o.founders.len() < MIN_FOUNDERS || o.founders.len() > MAX_BRANCHES {
         return Err(MALFORMED);
     }
@@ -126,8 +58,31 @@ pub fn begin(o: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result
         }
     }
 
-    // Opening only names founders; each takes their place by signing `found` within 2 epochs (§1.2, §6.4).
-    let mut tree = initial_tree();
+    // The judge of the opening is an offer until `seat_judge` answers (§6.4).
+    let cfg = Config {
+        zk: o.zk,
+        pay: o.pay,
+        base: o.base,
+        sink: o.sink,
+        asset: o.asset,
+        judge: None,
+        begun_ms: q.at_ms,
+        epoch_ms: o.epoch_ms,
+        pool_most: o.pool_most,
+        config_notice_ms: o.config_notice_ms,
+    };
+    validate_whole_config(&cfg, &mine.me)?;
+    let cfg_bytes = encode(&cfg);
+    let seated_cfg = Config { judge: Some(o.judge.clone()), ..cfg.clone() };
+    if cfg_bytes.len() > MAX_VALUE_BYTES
+        || encode(&seated_cfg).len() > MAX_VALUE_BYTES
+        || encode(&o.judge).len() > MAX_VALUE_BYTES
+    {
+        return Err(MALFORMED);
+    }
+
+    // Opening only names founders and offers the judge; each founder signs `found` within 2 epochs (§1.2, §6.4).
+    let tree = initial_tree(o.base);
     for f in &o.founders {
         let offer = FounderOffer {
             key: f.key,
@@ -135,58 +90,18 @@ pub fn begin(o: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result
             opening: true,
             until_epoch: FOUNDER_CLAIM_EPOCHS,
         };
-        set_row(state, &mut tree, &founder_key(&f.who), &offer)?;
+        state.set(&founder_key(&f.who), &offer)?;
     }
+    state.set(JUDGE_OFFER_KEY, &o.judge)?;
 
     let money = MoneyState { pool: Amount::ZERO, bonds: Amount::ZERO, deposits: Amount::ZERO };
-    let cfg = Config {
-        zk: o.zk,
-        pay: o.pay,
-        base: o.base,
-        sink: o.sink,
-        asset: o.asset,
-        judge: o.judge,
-        begun_ms: q.at_ms,
-        epoch_ms: o.epoch_ms,
-        pool_most: o.pool_most,
-        base_epoch: 0,
-        base_epoch_start: o.base,
-        config_notice_ms: o.config_notice_ms,
-    };
-    state.set(CONFIG_KEY, &cfg)?;
+    state.set_bytes(CONFIG_KEY, &cfg_bytes)?;
     state.set(TREE_KEY, &tree)?;
     state.set(MONEY_KEY, &money)?;
     Ok(yes())
 }
 
 pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    if state.has(ENDED_KEY) {
-        return Err(ENDED);
-    }
-
-    if let Some(imp) = state.get::<ImportState>(IMPORTING_KEY)? {
-        return match wish {
-            Wish::Import { keys } => handle_import(mine, state, imp, keys),
-            Wish::Finish {} => handle_finish(q, mine, state, imp),
-            _ => Err(IMPORTING),
-        };
-    }
-
-    if let Some(closing) = state.get::<ClosingState>(CLOSING_KEY)? {
-        return match wish {
-            Wish::Release {} => handle_release(q, mine, state, closing),
-            Wish::Resume {} => handle_resume(q, state, closing),
-            _ => Err(CLOSING),
-        };
-    }
-
-    if matches!(wish, Wish::Release {} | Wish::Resume {}) {
-        return Err(NOT_CLOSING);
-    }
-    if matches!(wish, Wish::Import { .. } | Wish::Finish {}) {
-        return Err(MALFORMED);
-    }
-
     let mut cfg = state.get::<Config>(CONFIG_KEY)?.ok_or(MALFORMED)?;
     let mut tree = state.get::<TreeState>(TREE_KEY)?.ok_or(MALFORMED)?;
     let mut money = state.get::<MoneyState>(MONEY_KEY)?.ok_or(MALFORMED)?;
@@ -196,32 +111,31 @@ pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<W
         if now <= tree.epoch {
             return Err(EPOCH_NOT_MOVED);
         }
-        run_turn(state, &mut cfg, &mut tree, now)?;
+        run_turn(state, &cfg, &mut tree, now)?;
         return Ok(yes());
     }
 
     // Every other ask turns the epoch first if it has moved (§6.4).
-    maybe_turn(state, &mut cfg, &mut tree, q.at_ms)?;
+    maybe_turn(state, &cfg, &mut tree, q.at_ms)?;
 
     match wish {
         Wish::Admit { pays, key, who, voucher, card } => {
             handle_admit(q, mine, state, &cfg, &mut tree, &mut money, voucher, who, key, card, pays)
         }
-        Wish::Turn {} => unreachable!(),
         Wish::Settle { place } => {
-            handle_settle(q, mine, state, &cfg, &mut tree, &mut money, place)
+            handle_settle(q, mine, state, &cfg, &tree, &mut money, place)
         }
         Wish::Leave { place } => {
-            handle_leave(q, mine, state, &mut tree, place)
+            handle_leave(q, mine, state, &tree, place)
         }
         Wish::Return { place } => {
-            handle_return(q, mine, state, &mut tree, place)
+            handle_return(q, mine, state, &tree, place)
         }
         Wish::Mark { place } => {
-            handle_mark(state, &mut tree, &mut money, place)
+            handle_mark(state, &mut money, place)
         }
         Wish::Adopt { pays, guard, place } => {
-            handle_adopt(q, mine, state, &cfg, &mut tree, &mut money, place, guard, pays)
+            handle_adopt(q, mine, state, &cfg, &tree, &mut money, place, guard, pays)
         }
         Wish::Fund { amount } => {
             handle_fund(q, mine, &cfg, state, &mut money, amount)
@@ -230,7 +144,7 @@ pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<W
             handle_spill(q, mine, &cfg, state, &mut money)
         }
         Wish::Challenge { pays, text, payer, place, ground, by } => {
-            handle_challenge(q, mine, state, &cfg, &mut tree, &mut money, place, ground, text, payer, by, pays)
+            handle_challenge(q, mine, state, &cfg, &tree, &mut money, place, ground, text, payer, by, pays)
         }
         Wish::Verdict { case } => {
             handle_verdict(q, mine, state, &cfg, &mut tree, &mut money, case)
@@ -245,7 +159,7 @@ pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<W
             handle_pay(q, mine, state, &cfg, &mut tree, &mut money, case, payee)
         }
         Wish::Expire { case } => {
-            handle_expire(q, mine, state, &cfg, &mut tree, &mut money, case)
+            handle_expire(q, mine, state, &cfg, &mut money, case)
         }
         Wish::Rekey { place, case, key, who } => {
             handle_rekey(q, mine, state, &cfg, &mut tree, &mut money, case, place, who, key)
@@ -256,10 +170,13 @@ pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<W
         Wish::Found { who } => {
             handle_found(q, mine, state, &mut tree, who)
         }
-        Wish::PruneMark { mark } => {
-            handle_prune_mark(state, &mut tree, mark)
+        Wish::SeatJudge {} => {
+            handle_seat_judge(q, mine, state, &mut cfg, &mut tree)
         }
-        Wish::Release {} | Wish::Resume {} | Wish::Import { .. } | Wish::Finish {} => unreachable!(),
+        Wish::PruneMark { mark } => {
+            handle_prune_mark(state, &tree, mark)
+        }
+        Wish::Turn {} => unreachable!(),
     }
 }
 
@@ -268,7 +185,6 @@ pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<W
 /// Returns `true` iff a bond was slashed.
 fn slash_bad_poster_bond(
     state: &mut State,
-    tree: &mut TreeState,
     money: &mut MoneyState,
     p: &mut Place,
 ) -> Result<bool, No> {
@@ -290,7 +206,7 @@ fn slash_bad_poster_bond(
         p.left_epoch = None;
     }
     poster.open = poster.open.checked_sub(1).ok_or(MALFORMED)?;
-    save_place(state, tree, poster_id, &poster)?;
+    save_place(state, poster_id, &poster)?;
     let next_bonds = money.bonds.low().checked_sub(shares.pool).ok_or(MALFORMED)?;
     let next_pool = money.pool.low().checked_add(shares.pool).ok_or(OVERFLOW)?;
     money.bonds = Amount::from_u128(next_bonds);
@@ -315,9 +231,12 @@ fn handle_admit(
     if !pays.is_u128() {
         return Err(MALFORMED);
     }
-    // Nobody is admitted before 7 founders have taken their places (§6.4).
+    // Nobody is admitted before 7 founders have taken their places and the judge has answered (§6.4).
     if (tree.next_branches as usize) < MIN_FOUNDERS {
         return Err(TOO_FEW_FOUNDERS);
+    }
+    if cfg.judge.is_none() {
+        return Err(NO_JUDGE);
     }
     let v = load_place(state, voucher)?;
     if state.has(&who_key(&who)) {
@@ -398,7 +317,7 @@ fn handle_admit(
         if idx == 0 {
             anc.open = anc.open.checked_add(1).ok_or(OVERFLOW)?;
         }
-        save_place(state, tree, anc_id, &anc)?;
+        save_place(state, anc_id, &anc)?;
     }
 
     let now_min = minute_of(q.at_ms);
@@ -431,13 +350,11 @@ fn handle_admit(
         opening_founder: false,
         penalized_until: 0,
     };
-    save_place(state, tree, place_id, &new_place)?;
-    set_row(state, tree, &who_key(&who), &place_id)?;
-    set_row(state, tree, &key_key(&key), &place_id)?;
-    set_row_bytes(state, tree, &kid_key(voucher, place_id), &[])?;
-    set_row(
-        state,
-        tree,
+    save_place(state, place_id, &new_place)?;
+    state.set(&who_key(&who), &place_id)?;
+    state.set(&key_key(&key), &place_id)?;
+    state.set_bytes(&kid_key(voucher, place_id), &[])?;
+    state.set(
         &set_admitted_key(&key),
         &SetEntry { place: place_id, since_minute: now_min },
     )?;
@@ -446,7 +363,7 @@ fn handle_admit(
     let mut fresh = load_layer(state, &fk, tree.next_branches as usize)?;
     let b_idx = usize::from(voucher_branch);
     fresh[b_idx] = fresh[b_idx].checked_add(1).ok_or(OVERFLOW)?;
-    save_layer(state, tree, &fk, &fresh)?;
+    save_layer(state, &fk, &fresh)?;
 
     money.bonds = Amount::from_u128(next_bonds);
     money.pool = Amount::from_u128(next_pool);
@@ -460,7 +377,7 @@ fn handle_settle(
     mine: &Mine,
     state: &mut State,
     cfg: &Config,
-    tree: &mut TreeState,
+    tree: &TreeState,
     money: &mut MoneyState,
     place: u32,
 ) -> Result<Word, No> {
@@ -469,7 +386,7 @@ fn handle_settle(
     let mut changed = false;
 
     // §3.3.1 rules 4 & 7: never pay a bond back to a struck or complicit poster; slash it to pool first.
-    if slash_bad_poster_bond(state, tree, money, &mut p)? {
+    if slash_bad_poster_bond(state, money, &mut p)? {
         if !p.confirmed && !p.orphan {
             p.orphan = true;
         }
@@ -490,7 +407,7 @@ fn handle_settle(
                 let amt = p.bond.low();
                 p.bond_state = BondStatus::Slashed;
                 poster.open = poster.open.checked_sub(1).ok_or(MALFORMED)?;
-                save_place(state, tree, poster_id, &poster)?;
+                save_place(state, poster_id, &poster)?;
                 money.bonds = Amount::from_u128(money.bonds.low().checked_sub(amt).ok_or(MALFORMED)?);
                 money.pool = Amount::from_u128(money.pool.low().checked_add(amt).ok_or(OVERFLOW)?);
             }
@@ -517,7 +434,7 @@ fn handle_settle(
             p.left_epoch = None;
         }
         poster.open = poster.open.checked_sub(1).ok_or(MALFORMED)?;
-        save_place(state, tree, poster_id, &poster)?;
+        save_place(state, poster_id, &poster)?;
         money.bonds = Amount::from_u128(money.bonds.low().checked_sub(amt).ok_or(MALFORMED)?);
         if amt > 0 {
             said.pays_out(q.mine(&mine.me, &cfg.asset)?, amt, To::Account { owner: poster.who });
@@ -533,9 +450,8 @@ fn handle_settle(
     if !changed {
         return Err(NOTHING_TO_DO);
     }
-    save_place(state, tree, place, &p)?;
+    save_place(state, place, &p)?;
     state.set(MONEY_KEY, money)?;
-    state.set(TREE_KEY, tree)?;
     Ok(said)
 }
 
@@ -543,7 +459,7 @@ fn handle_leave(
     q: &Question,
     mine: &Mine,
     state: &mut State,
-    tree: &mut TreeState,
+    tree: &TreeState,
     place: u32,
 ) -> Result<Word, No> {
     let mut p = load_place(state, place)?;
@@ -559,17 +475,15 @@ fn handle_leave(
         if !state.has(&ak) {
             return Err(NOTHING_TO_DO);
         }
-        drop_all_sets(state, tree, place, &p.key)?;
-        state.set(TREE_KEY, tree)?;
+        drop_all_sets(state, place, &p.key)?;
         return Ok(said);
     }
     p.state = PlaceStatus::from_rules(tr.next_state);
     p.left_epoch = Some(tree.epoch);
     adjust_filling(state, tree, &mut p, tr.filling_delta)?;
-    drop_all_sets(state, tree, place, &p.key)?;
+    drop_all_sets(state, place, &p.key)?;
     // §3.3.1 rule 4 & Law 3: `who/<who>` and `key/<key>` stay bound to this place for life.
-    save_place(state, tree, place, &p)?;
-    state.set(TREE_KEY, tree)?;
+    save_place(state, place, &p)?;
     Ok(said)
 }
 
@@ -577,7 +491,7 @@ fn handle_return(
     q: &Question,
     mine: &Mine,
     state: &mut State,
-    tree: &mut TreeState,
+    tree: &TreeState,
     place: u32,
 ) -> Result<Word, No> {
     let mut p = load_place(state, place)?;
@@ -609,24 +523,13 @@ fn handle_return(
     adjust_filling(state, tree, &mut p, res.filling_delta)?;
     let ak = set_admitted_key(&p.key);
     if !state.has(&ak) {
-        set_row(
-            state,
-            tree,
-            &ak,
-            &SetEntry { place, since_minute: p.admitted_minute },
-        )?;
+        state.set(&ak, &SetEntry { place, since_minute: p.admitted_minute })?;
     }
-    save_place(state, tree, place, &p)?;
-    state.set(TREE_KEY, tree)?;
+    save_place(state, place, &p)?;
     Ok(said)
 }
 
-fn handle_mark(
-    state: &mut State,
-    tree: &mut TreeState,
-    money: &mut MoneyState,
-    place: u32,
-) -> Result<Word, No> {
+fn handle_mark(state: &mut State, money: &mut MoneyState, place: u32) -> Result<Word, No> {
     let mut p = load_place(state, place)?;
     if p.voucher.is_none()
         || p.state == PlaceStatus::Struck
@@ -646,18 +549,17 @@ fn handle_mark(
     let mut changed = false;
     if !p.orphan {
         p.orphan = true;
-        drop_counted_and_tenured(state, tree, place, &p.key)?;
+        drop_counted_and_tenured(state, place, &p.key)?;
         changed = true;
     }
-    if slash_bad_poster_bond(state, tree, money, &mut p)? {
+    if slash_bad_poster_bond(state, money, &mut p)? {
         changed = true;
     }
     if !changed {
         return Err(NOTHING_TO_DO);
     }
-    save_place(state, tree, place, &p)?;
+    save_place(state, place, &p)?;
     state.set(MONEY_KEY, money)?;
-    state.set(TREE_KEY, tree)?;
     Ok(yes())
 }
 
@@ -667,7 +569,7 @@ fn handle_adopt(
     mine: &Mine,
     state: &mut State,
     cfg: &Config,
-    tree: &mut TreeState,
+    tree: &TreeState,
     money: &mut MoneyState,
     place: u32,
     guard: u32,
@@ -710,7 +612,7 @@ fn handle_adopt(
     }
 
     // If the old struck/complicit poster's bond was not yet slashed by `mark`, slash it first.
-    let _ = slash_bad_poster_bond(state, tree, money, &mut p)?;
+    let _ = slash_bad_poster_bond(state, money, &mut p)?;
 
     let new_bond = pays.low();
     let next_bonds = money.bonds.low().checked_add(new_bond).ok_or(OVERFLOW)?;
@@ -722,7 +624,7 @@ fn handle_adopt(
     // Re-load guard in case `slash_bad_poster_bond` modified state.
     let mut g = load_place(state, guard)?;
     g.open = g.open.checked_add(1).ok_or(OVERFLOW)?;
-    save_place(state, tree, guard, &g)?;
+    save_place(state, guard, &g)?;
 
     p.guard = Some(guard);
     p.bond = Amount::from_u128(new_bond);
@@ -731,11 +633,10 @@ fn handle_adopt(
     p.orphan = false;
     p.confirmed = false;
     let _ = sync_sets(state, tree, place, &p, q.at_ms)?;
-    save_place(state, tree, place, &p)?;
+    save_place(state, place, &p)?;
 
     money.bonds = Amount::from_u128(next_bonds);
     state.set(MONEY_KEY, money)?;
-    state.set(TREE_KEY, tree)?;
     said.want(mine.me, cfg.asset, new_bond);
     Ok(said)
 }
@@ -796,7 +697,7 @@ fn handle_challenge(
     mine: &Mine,
     state: &mut State,
     cfg: &Config,
-    tree: &mut TreeState,
+    tree: &TreeState,
     money: &mut MoneyState,
     place: u32,
     ground: Ground,
@@ -807,6 +708,10 @@ fn handle_challenge(
 ) -> Result<Word, No> {
     if !pays.is_u128() {
         return Err(MALFORMED);
+    }
+    // No money goes into a contract that nobody can judge yet (§6.4).
+    if cfg.judge.is_none() {
+        return Err(NO_JUDGE);
     }
     let mut target = load_place(state, place)?;
     if !can_challenge(target.state.to_rules(), target.bond_state.to_rules(), target.case.is_some()) {
@@ -863,7 +768,7 @@ fn handle_challenge(
                 return Err(TOO_MANY_CHALLENGES);
             }
             ch.open_challenges += 1;
-            save_place(state, tree, by_place, &ch)?;
+            save_place(state, by_place, &ch)?;
             Some(by_place)
         }
         Challenger::Zk { slot } => {
@@ -879,6 +784,10 @@ fn handle_challenge(
                 return Err(BAD_ZK);
             }
             let through_ms = part.through_ms.ok_or(BAD_ZK)?;
+            // §6.4 clock guard: a root whose `through_ms` is more than 10 minutes ahead of the entry is refused.
+            if through_ms > q.at_ms.saturating_add(MAX_CLOCK_AHEAD_MS) {
+                return Err(FUTURE_ROOT);
+            }
             if q.at_ms > through_ms.saturating_add(zk_cfg.max_root_age_ms) {
                 return Err(OLD_ZK_ROOT);
             }
@@ -906,7 +815,7 @@ fn handle_challenge(
                 return Err(MARK_USED);
             }
             let epoch = tree.epoch;
-            set_row(state, tree, &mk, &epoch)?;
+            state.set(&mk, &epoch)?;
             None
         }
     };
@@ -937,11 +846,10 @@ fn handle_challenge(
         challenger: named_challenger,
     };
     target.case = Some(cid);
-    save_place(state, tree, place, &target)?;
-    set_row(state, tree, &ck, &rec)?;
+    save_place(state, place, &target)?;
+    state.set(&ck, &rec)?;
     money.deposits = Amount::from_u128(next_deposits);
     state.set(MONEY_KEY, money)?;
-    state.set(TREE_KEY, tree)?;
     said.want(mine.me, cfg.asset, dep);
     Ok(said)
 }
@@ -960,6 +868,7 @@ fn handle_appeal(
     if !pays.is_u128() {
         return Err(MALFORMED);
     }
+    let judge = cfg.judge.as_ref().ok_or(NO_JUDGE)?;
     let ck = case_key(&case);
     let mut case_rec = state.get::<CaseRecord>(&ck)?.ok_or(NO_CASE)?;
     let payer = case_rec.payer.ok_or(NOT_ALLOWED)?;
@@ -976,7 +885,7 @@ fn handle_appeal(
         PathStep::Bytes { value: case.as_slice().into() },
     ];
     let (first, through_ms): (ShownFirstDecision, u64) =
-        read_judge_row(q, &cfg.judge, tree, &suffix)?;
+        read_judge_row(q, judge, Some(tree.judge_through_ms), &suffix)?;
     if through_ms < case_rec.opened_ms {
         return Err(STALE_ROOT);
     }
@@ -1013,7 +922,7 @@ fn handle_appeal(
 
     case_rec.deposit = Amount::from_u128(new_case_dep);
     case_rec.appealed = true;
-    set_row(state, tree, &ck, &case_rec)?;
+    state.set(&ck, &case_rec)?;
     money.deposits = Amount::from_u128(next_deposits);
     tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
     state.set(MONEY_KEY, money)?;
@@ -1029,6 +938,7 @@ fn handle_inspect(
     tree: &mut TreeState,
     case: Id,
 ) -> Result<Word, No> {
+    let judge = cfg.judge.as_ref().ok_or(NO_JUDGE)?;
     let ck = case_key(&case);
     if state.has(&ck) || state.has(&taken_key(&case)) {
         return Err(ALREADY_TAKEN);
@@ -1037,7 +947,8 @@ fn handle_inspect(
         PathStep::Text { value: "inspect".into() },
         PathStep::Bytes { value: case.as_slice().into() },
     ];
-    let (insp, through_ms): (ShownInspect, u64) = read_judge_row(q, &cfg.judge, tree, &suffix)?;
+    let (insp, through_ms): (ShownInspect, u64) =
+        read_judge_row(q, judge, Some(tree.judge_through_ms), &suffix)?;
     if through_ms < insp.issued_ms {
         return Err(NOT_FINAL);
     }
@@ -1064,11 +975,41 @@ fn handle_inspect(
         challenger: None,
     };
     target.case = Some(case);
-    save_place(state, tree, insp.place, &target)?;
-    set_row(state, tree, &ck, &rec)?;
+    save_place(state, insp.place, &target)?;
+    state.set(&ck, &rec)?;
     tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
     state.set(TREE_KEY, tree)?;
     Ok(yes())
+}
+
+/// Apply an `answered` revival to `p` (`verdict` `Answered` or `rekey`): move to `Live`, clear
+/// silence and `left_epoch`, update filling counts, confirm an orphan (slashing a bad poster's
+/// held bond first), ensure `sets/admitted`, sync `sets/{counted,tenured}`, and persist `p`.
+fn apply_answered_place(
+    state: &mut State,
+    tree: &TreeState,
+    money: &mut MoneyState,
+    place_id: u32,
+    p: &mut Place,
+    at_ms: u64,
+    refusal: No,
+) -> Result<(), No> {
+    let tr = transition_place(p.state.to_rules(), false, PlaceEvent::Answered).ok_or(refusal)?;
+    p.state = PlaceStatus::from_rules(tr.next_state);
+    p.left_epoch = None;
+    p.silent_since = apply_silence(p.silent_since, tr.silence_action, tree.epoch);
+    adjust_filling(state, tree, p, tr.filling_delta)?;
+    if is_effectively_orphan(state, p)? {
+        let _ = slash_bad_poster_bond(state, money, p)?;
+        p.orphan = false;
+        p.confirmed = true;
+    }
+    let ak = set_admitted_key(&p.key);
+    if !state.has(&ak) {
+        state.set(&ak, &SetEntry { place: place_id, since_minute: p.admitted_minute })?;
+    }
+    let _ = sync_sets(state, tree, place_id, p, at_ms)?;
+    save_place(state, place_id, p)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1081,6 +1022,7 @@ fn handle_verdict(
     money: &mut MoneyState,
     case: Id,
 ) -> Result<Word, No> {
+    let judge = cfg.judge.as_ref().ok_or(NO_JUDGE)?;
     let tk = taken_key(&case);
     if state.has(&tk) {
         return Err(ALREADY_TAKEN);
@@ -1091,7 +1033,8 @@ fn handle_verdict(
         PathStep::Text { value: "cases".into() },
         PathStep::Bytes { value: case.as_slice().into() },
     ];
-    let (v, through_ms): (ShownVerdict, u64) = read_judge_row(q, &cfg.judge, tree, &suffix)?;
+    let (v, through_ms): (ShownVerdict, u64) =
+        read_judge_row(q, judge, Some(tree.judge_through_ms), &suffix)?;
     if v.round != 1 && v.round != 2 {
         return Err(MALFORMED);
     }
@@ -1121,7 +1064,7 @@ fn handle_verdict(
     if let Some(ch_id) = case_rec.challenger {
         let mut ch = load_place(state, ch_id)?;
         ch.open_challenges = ch.open_challenges.checked_sub(1).ok_or(MALFORMED)?;
-        save_place(state, tree, ch_id, &ch)?;
+        save_place(state, ch_id, &ch)?;
     }
 
     let mut said = yes();
@@ -1176,7 +1119,7 @@ fn handle_verdict(
             adjust_filling(state, tree, &mut target, tr.filling_delta)?;
 
             // Out of all sets; `who/` and `key/` stay bound to this place for life (§3.3.1 rule 4, Law 3).
-            drop_all_sets(state, tree, place_id, &target.key)?;
+            drop_all_sets(state, place_id, &target.key)?;
 
             // Slash target's own bond (single reporter reward only if still Held; §3.3, §3.3.1 rule 6).
             let own_was_held = target.bond_state == BondStatus::Held;
@@ -1194,7 +1137,7 @@ fn handle_verdict(
                 }
             }
             let sponsor_opt = target.guard.or(target.voucher);
-            save_place(state, tree, place_id, &target)?;
+            save_place(state, place_id, &target)?;
 
             // Apply sponsor open-bond decrement & voucher penalty (§3.3).
             if let Some(sponsor_id) = sponsor_opt {
@@ -1214,7 +1157,7 @@ fn handle_verdict(
                     // Half of sponsor's own held bond is taken once, by the first `complicit` finding (§3.3).
                     let first_finding = !sponsor.complicit;
                     sponsor.complicit = true;
-                    drop_counted_and_tenured(state, tree, sponsor_id, &sponsor.key)?;
+                    drop_counted_and_tenured(state, sponsor_id, &sponsor.key)?;
                     if first_finding
                         && vp.penalize_parent_voucher
                         && sponsor.bond_state == BondStatus::Held
@@ -1229,7 +1172,7 @@ fn handle_verdict(
                         );
                     }
                 }
-                save_place(state, tree, sponsor_id, &sponsor)?;
+                save_place(state, sponsor_id, &sponsor)?;
             }
 
             // Two accounts of one person (§3.3): earlier stays as it is; if not struck, barred & out of sets 13 epochs.
@@ -1243,8 +1186,8 @@ fn handle_verdict(
                     );
                     earlier.barred_until = new_bar;
                     earlier.penalized_until = new_out;
-                    drop_counted_and_tenured(state, tree, other, &earlier.key)?;
-                    save_place(state, tree, other, &earlier)?;
+                    drop_counted_and_tenured(state, other, &earlier.key)?;
+                    save_place(state, other, &earlier)?;
                 }
             }
         }
@@ -1257,7 +1200,7 @@ fn handle_verdict(
                 target.cleared_until =
                     target.cleared_until.max(tree.epoch.saturating_add(COOLING_EPOCHS));
                 if is_effectively_orphan(state, &target)? {
-                    let _ = slash_bad_poster_bond(state, tree, money, &mut target)?;
+                    let _ = slash_bad_poster_bond(state, money, &mut target)?;
                     target.orphan = false;
                     target.confirmed = true;
                 }
@@ -1268,7 +1211,7 @@ fn handle_verdict(
                 }
                 let _ = sync_sets(state, tree, place_id, &target, q.at_ms)?;
             }
-            save_place(state, tree, place_id, &target)?;
+            save_place(state, place_id, &target)?;
         }
         VerdictOutcome::Silent => {
             // A lapsed place has been silent to the end already and its bond is gone: the verdict only
@@ -1279,39 +1222,18 @@ fn handle_verdict(
                 target.state = PlaceStatus::from_rules(tr.next_state);
                 target.silent_since =
                     apply_silence(target.silent_since, tr.silence_action, tree.epoch);
-                drop_counted_and_tenured(state, tree, place_id, &target.key)?;
+                drop_counted_and_tenured(state, place_id, &target.key)?;
             }
-            save_place(state, tree, place_id, &target)?;
+            save_place(state, place_id, &target)?;
         }
         VerdictOutcome::Answered => {
             // §3.3.1 rule 4: `answered` brings both `Lapsed` and `Left` places back to `Live` at once.
-            let tr = transition_place(target.state.to_rules(), false, PlaceEvent::Answered)
-                .ok_or(CANNOT_ANSWER)?;
-            target.state = PlaceStatus::from_rules(tr.next_state);
-            target.left_epoch = None;
-            target.silent_since = apply_silence(target.silent_since, tr.silence_action, tree.epoch);
-            adjust_filling(state, tree, &mut target, tr.filling_delta)?;
-            if is_effectively_orphan(state, &target)? {
-                let _ = slash_bad_poster_bond(state, tree, money, &mut target)?;
-                target.orphan = false;
-                target.confirmed = true;
-            }
-            let ak = set_admitted_key(&target.key);
-            if !state.has(&ak) {
-                set_row(
-                    state,
-                    tree,
-                    &ak,
-                    &SetEntry { place: place_id, since_minute: target.admitted_minute },
-                )?;
-            }
-            let _ = sync_sets(state, tree, place_id, &target, q.at_ms)?;
-            save_place(state, tree, place_id, &target)?;
+            apply_answered_place(state, tree, money, place_id, &mut target, q.at_ms, CANNOT_ANSWER)?;
         }
     }
 
-    drop_row(state, tree, &ck)?;
-    set_row(state, tree, &tk, &q.at_ms)?;
+    state.drop(&ck);
+    state.set(&tk, &q.at_ms)?;
     tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
     state.set(TREE_KEY, tree)?;
     state.set(MONEY_KEY, money)?;
@@ -1329,6 +1251,7 @@ fn handle_pay(
     case: Id,
     to: Id,
 ) -> Result<Word, No> {
+    let judge = cfg.judge.as_ref().ok_or(NO_JUDGE)?;
     let pk = paid_key(&case, &to);
     if state.has(&pk) {
         return Err(ALREADY_PAID);
@@ -1338,7 +1261,8 @@ fn handle_pay(
         PathStep::Bytes { value: case.as_slice().into() },
         PathStep::Bytes { value: to.as_slice().into() },
     ];
-    let (sp, through_ms): (ShownPay, u64) = read_judge_row(q, &cfg.judge, tree, &suffix)?;
+    let (sp, through_ms): (ShownPay, u64) =
+        read_judge_row(q, judge, Some(tree.judge_through_ms), &suffix)?;
     if sp.case != case || sp.to != to || !sp.amount.is_u128() || sp.amount == Amount::ZERO {
         return Err(CASE_MISMATCH);
     }
@@ -1358,7 +1282,7 @@ fn handle_pay(
 
     let mut said = yes();
     said.pays_out(q.mine(&mine.me, &cfg.asset)?, amt, To::Account { owner: to });
-    set_row(state, tree, &pk, &sp.amount)?;
+    state.set(&pk, &sp.amount)?;
     tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
     state.set(TREE_KEY, tree)?;
     state.set(MONEY_KEY, money)?;
@@ -1370,7 +1294,6 @@ fn handle_expire(
     mine: &Mine,
     state: &mut State,
     cfg: &Config,
-    tree: &mut TreeState,
     money: &mut MoneyState,
     case: Id,
 ) -> Result<Word, No> {
@@ -1384,12 +1307,12 @@ fn handle_expire(
         return Err(CASE_MISMATCH);
     }
     target.case = None;
-    save_place(state, tree, case_rec.place, &target)?;
+    save_place(state, case_rec.place, &target)?;
 
     if let Some(ch_id) = case_rec.challenger {
         let mut ch = load_place(state, ch_id)?;
         ch.open_challenges = ch.open_challenges.checked_sub(1).ok_or(MALFORMED)?;
-        save_place(state, tree, ch_id, &ch)?;
+        save_place(state, ch_id, &ch)?;
     }
 
     let mut said = yes();
@@ -1400,10 +1323,9 @@ fn handle_expire(
         let payer = case_rec.payer.ok_or(MALFORMED)?;
         said.pays_out(q.mine(&mine.me, &cfg.asset)?, ds.challenger, To::Account { owner: payer });
     }
-    drop_row(state, tree, &ck)?;
-    set_row(state, tree, &taken_key(&case), &q.at_ms)?;
+    state.drop(&ck);
+    state.set(&taken_key(&case), &q.at_ms)?;
     state.set(MONEY_KEY, money)?;
-    state.set(TREE_KEY, tree)?;
     Ok(said)
 }
 
@@ -1420,6 +1342,7 @@ fn handle_rekey(
     new_who: Id,
     new_key: Id,
 ) -> Result<Word, No> {
+    let judge = cfg.judge.as_ref().ok_or(NO_JUDGE)?;
     let rk = rekeyed_key(&case);
     if state.has(&rk) {
         return Err(ALREADY_TAKEN);
@@ -1432,7 +1355,8 @@ fn handle_rekey(
         PathStep::Text { value: "cases".into() },
         PathStep::Bytes { value: case.as_slice().into() },
     ];
-    let (v, through_ms): (ShownVerdict, u64) = read_judge_row(q, &cfg.judge, tree, &suffix)?;
+    let (v, through_ms): (ShownVerdict, u64) =
+        read_judge_row(q, judge, Some(tree.judge_through_ms), &suffix)?;
     if v.round != 1 && v.round != 2 {
         return Err(MALFORMED);
     }
@@ -1462,55 +1386,31 @@ fn handle_rekey(
 
     // Move identity mappings and set rows from old keys to new keys (Law 3).
     if state.get::<u32>(&who_key(&p.who))? == Some(place) {
-        drop_row(state, tree, &who_key(&p.who))?;
+        state.drop(&who_key(&p.who));
     }
     if state.get::<u32>(&key_key(&p.key))? == Some(place) {
-        drop_row(state, tree, &key_key(&p.key))?;
-        drop_all_sets(state, tree, place, &p.key)?;
+        state.drop(&key_key(&p.key));
+        drop_all_sets(state, place, &p.key)?;
     }
 
     p.who = new_who;
     p.key = new_key;
-    if p.state != PlaceStatus::Live {
-        let tr = transition_place(p.state.to_rules(), false, PlaceEvent::Answered)
-            .ok_or(CANNOT_REKEY)?;
-        p.state = PlaceStatus::from_rules(tr.next_state);
-        p.left_epoch = None;
-        p.silent_since = apply_silence(p.silent_since, tr.silence_action, tree.epoch);
-        adjust_filling(state, tree, &mut p, tr.filling_delta)?;
-    } else {
-        p.left_epoch = None;
-        p.silent_since = None;
-    }
-    if is_effectively_orphan(state, &p)? {
-        let _ = slash_bad_poster_bond(state, tree, money, &mut p)?;
-        p.orphan = false;
-        p.confirmed = true;
-    }
-
     // If this recovery answered an open deposit-free inspection case on `place`, close it cleanly.
     if p.case == Some(case) {
         let ck = case_key(&case);
         if let Some(case_rec) = state.get::<CaseRecord>(&ck)? {
             if case_rec.deposit == Amount::ZERO && case_rec.challenger.is_none() {
                 p.case = None;
-                drop_row(state, tree, &ck)?;
-                set_row(state, tree, &taken_key(&case), &q.at_ms)?;
+                state.drop(&ck);
+                state.set(&taken_key(&case), &q.at_ms)?;
             }
         }
     }
 
-    set_row(state, tree, &who_key(&new_who), &place)?;
-    set_row(state, tree, &key_key(&new_key), &place)?;
-    set_row(
-        state,
-        tree,
-        &set_admitted_key(&new_key),
-        &SetEntry { place, since_minute: p.admitted_minute },
-    )?;
-    let _ = sync_sets(state, tree, place, &p, q.at_ms)?;
-    save_place(state, tree, place, &p)?;
-    set_row(state, tree, &rk, &q.at_ms)?;
+    state.set(&who_key(&new_who), &place)?;
+    state.set(&key_key(&new_key), &place)?;
+    apply_answered_place(state, tree, money, place, &mut p, q.at_ms, CANNOT_REKEY)?;
+    state.set(&rk, &q.at_ms)?;
     tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
     state.set(TREE_KEY, tree)?;
     state.set(MONEY_KEY, money)?;
@@ -1524,59 +1424,98 @@ fn mark_decision_void(
     n: u32,
     through_ms: u64,
 ) -> Result<Word, No> {
-    set_row(state, tree, &decided_key(n), &DecisionStatus::Void)?;
+    state.set(&decided_key(n), &DecisionStatus::Void)?;
     tree.last_decision = n;
     tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
     state.set(TREE_KEY, tree)?;
     Ok(yes())
 }
 
-/// Check whether a `ConfigPatch` is intrinsically void by its content and current `cfg.base` (§6.4).
-fn is_config_patch_void(patch: &ConfigPatch, cfg: &Config, me: &Id) -> bool {
+enum OfferUpdate {
+    Keep,
+    Drop,
+    Set(Judge),
+}
+
+/// Build and validate the whole `Config` and `judge_offer` as they would be after `patch` (§6.4).
+/// Returns `None` if any value is out of bounds or encoded `Config` / `judge_offer` exceeds 4,096 bytes.
+fn build_next_config(
+    patch: &ConfigPatch,
+    cfg: &Config,
+    existing_offer: Option<Judge>,
+    me: &Id,
+) -> Option<(Config, Vec<u8>, OfferUpdate)> {
     if patch.clear_zk && patch.zk.is_some() {
-        return true;
+        return None;
+    }
+    if patch.clear_judge_offer && patch.judge.is_some() {
+        return None;
     }
     if let Some(new_base) = patch.base {
         if !new_base.is_u128() || new_base.low() == 0 || new_base.low() > MAX_BASE {
-            return true;
+            return None;
         }
         let cur = cfg.base.low();
         let nb = new_base.low();
         if nb.saturating_mul(2) < cur || nb > cur.saturating_mul(2) {
-            return true;
+            return None;
         }
+    }
+    let mut next = cfg.clone();
+    if let Some(new_base) = patch.base {
+        next.base = new_base;
     }
     if let Some(sink) = &patch.sink {
-        if validate_sink(sink, me).is_err() {
-            return true;
-        }
+        next.sink = sink.clone();
     }
     if let Some(pool_most) = patch.pool_most {
-        if !pool_most.is_u128() {
-            return true;
-        }
+        next.pool_most = pool_most;
     }
     if let Some(pay) = &patch.pay {
-        if validate_pay_caps(pay).is_err() {
-            return true;
+        next.pay = pay.clone();
+    }
+    if let Some(new_notice) = patch.config_notice_ms {
+        next.config_notice_ms = new_notice;
+    }
+    if patch.clear_zk {
+        next.zk = None;
+    } else if let Some(zk) = &patch.zk {
+        next.zk = Some(zk.clone());
+    }
+
+    // Check every rule of §6.4 on the whole config as it would be afterwards.
+    validate_whole_config(&next, me).ok()?;
+
+    // A new judge answers first: write `judge_offer` (never immediately changing `cfg.judge`),
+    // or take back the offer if `clear_judge_offer` is set or the current judge is re-named (§6.4).
+    let (offer_update, effective_offer) = if patch.clear_judge_offer {
+        (OfferUpdate::Drop, None)
+    } else if let Some(j) = &patch.judge {
+        validate_judge(j).ok()?;
+        if next.judge.as_ref() == Some(j) {
+            (OfferUpdate::Drop, None)
+        } else {
+            (OfferUpdate::Set(j.clone()), Some(j.clone()))
+        }
+    } else {
+        (OfferUpdate::Keep, existing_offer)
+    };
+
+    // Encode whole config before anything is written; too large -> void (§6.4).
+    let next_bytes = encode(&next);
+    if next_bytes.len() > MAX_VALUE_BYTES {
+        return None;
+    }
+    if let Some(offer) = effective_offer {
+        if encode(&offer).len() > MAX_VALUE_BYTES {
+            return None;
+        }
+        let seated = Config { judge: Some(offer), ..next.clone() };
+        if encode(&seated).len() > MAX_VALUE_BYTES {
+            return None;
         }
     }
-    if patch.config_notice_ms == Some(0) {
-        return true;
-    }
-    if !patch.clear_zk {
-        if let Some(zk) = &patch.zk {
-            if validate_zk_config(zk).is_err() {
-                return true;
-            }
-        }
-    }
-    if let Some(judge) = &patch.judge {
-        if validate_judge(judge).is_err() {
-            return true;
-        }
-    }
-    false
+    Some((next, next_bytes, offer_update))
 }
 
 fn handle_decide(
@@ -1587,6 +1526,7 @@ fn handle_decide(
     tree: &mut TreeState,
     n: u32,
 ) -> Result<Word, No> {
+    let judge = cfg.judge.as_ref().ok_or(NO_JUDGE)?.clone();
     let expected_n = tree.last_decision.checked_add(1).ok_or(OVERFLOW)?;
     if n != expected_n {
         return Err(WRONG_DECISION);
@@ -1595,72 +1535,50 @@ fn handle_decide(
         PathStep::Text { value: "decision".into() },
         PathStep::Bytes { value: n.to_be_bytes().as_slice().into() },
     ];
-    let (raw, through_ms) = read_judge_raw(q, &cfg.judge, tree, &suffix)?;
+    let (raw, through_ms) = read_judge_raw(q, &judge, Some(tree.judge_through_ms), &suffix)?;
 
     // Something that can't be read is void and uses up its number (§6.4).
     let Ok(d) = decode::<ShownDecision>(raw) else {
         return mark_decision_void(state, tree, n, through_ms);
     };
 
-    if through_ms < d.decided_ms {
-        return Err(NOT_FINAL);
+    // §6.4: `decided_ms` later than the state that shows it (`through_ms`): void at once.
+    if d.decided_ms > through_ms {
+        return mark_decision_void(state, tree, n, through_ms);
     }
-    let notice = match &d.what {
-        DecisionWhat::Succeed { .. } => cfg.config_notice_ms.max(SUCCEED_NOTICE_MS),
-        DecisionWhat::Config { .. } | DecisionWhat::Founder { .. } => cfg.config_notice_ms,
-    };
-    if q.at_ms < d.decided_ms.saturating_add(notice) {
+
+    if q.at_ms < d.decided_ms.saturating_add(cfg.config_notice_ms) {
         return Err(NOT_READY);
     }
 
     match d.what {
         DecisionWhat::Config { patch } => {
+            let existing_offer = state.get::<Judge>(JUDGE_OFFER_KEY)?;
             // Void is decided by content and prior decisions alone; carried out whole or not at all (§6.4).
-            if is_config_patch_void(&patch, cfg, &mine.me) {
+            let Some((next_cfg, next_cfg_bytes, offer_update)) =
+                build_next_config(&patch, cfg, existing_offer, &mine.me)
+            else {
                 return mark_decision_void(state, tree, n, through_ms);
-            }
+            };
             // Within 2x of current base, but outside 2x of epoch-start base -> not void, waits for next epoch (§6.4).
             if let Some(new_base) = patch.base {
-                let start = cfg.base_epoch_start.low();
+                let start = tree.base_epoch_start.low();
                 let nb = new_base.low();
                 if nb.saturating_mul(2) < start || nb > start.saturating_mul(2) {
                     return Err(BASE_STEP_TOO_LARGE);
                 }
             }
 
-            if let Some(new_base) = patch.base {
-                cfg.base = new_base;
+            *cfg = next_cfg;
+            match offer_update {
+                OfferUpdate::Keep => {}
+                OfferUpdate::Drop => state.drop(JUDGE_OFFER_KEY),
+                OfferUpdate::Set(j) => state.set(JUDGE_OFFER_KEY, &j)?,
             }
-            if let Some(sink) = patch.sink {
-                cfg.sink = sink;
-            }
-            if let Some(pool_most) = patch.pool_most {
-                cfg.pool_most = pool_most;
-            }
-            if let Some(pay) = patch.pay {
-                cfg.pay = pay;
-            }
-            if let Some(new_notice) = patch.config_notice_ms {
-                cfg.config_notice_ms = new_notice;
-            }
-            if patch.clear_zk {
-                cfg.zk = None;
-            } else if let Some(zk) = patch.zk {
-                cfg.zk = Some(zk);
-            }
-            let mut judge_changed = false;
-            if let Some(judge) = patch.judge {
-                if judge != cfg.judge {
-                    cfg.judge = judge;
-                    judge_changed = true;
-                }
-            }
-
-            set_row(state, tree, &decided_key(n), &DecisionStatus::Done)?;
+            state.set(&decided_key(n), &DecisionStatus::Done)?;
             tree.last_decision = n;
-            // If `judge` changes, the decision numbers go on under the new one (§6.4).
-            tree.judge_through_ms = if judge_changed { 0 } else { tree.judge_through_ms.max(through_ms) };
-            state.set(CONFIG_KEY, cfg)?;
+            tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
+            state.set_bytes(CONFIG_KEY, &next_cfg_bytes)?;
             state.set(TREE_KEY, tree)?;
             Ok(yes())
         }
@@ -1674,23 +1592,11 @@ fn handle_decide(
                 opening: false,
                 until_epoch: tree.epoch.saturating_add(FOUNDER_CLAIM_EPOCHS),
             };
-            set_row(state, tree, &founder_key(&founder.who), &offer)?;
-            set_row(state, tree, &decided_key(n), &DecisionStatus::Done)?;
+            state.set(&founder_key(&founder.who), &offer)?;
+            state.set(&decided_key(n), &DecisionStatus::Done)?;
             tree.last_decision = n;
             tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
             state.set(TREE_KEY, tree)?;
-            Ok(yes())
-        }
-        DecisionWhat::Succeed { next } => {
-            if next == mine.me || state.has(&tried_key(&next)) {
-                return mark_decision_void(state, tree, n, through_ms);
-            }
-            set_row(state, tree, &tried_key(&next), &n)?;
-            set_row(state, tree, &decided_key(n), &DecisionStatus::Done)?;
-            tree.last_decision = n;
-            tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
-            state.set(TREE_KEY, tree)?;
-            state.set(CLOSING_KEY, &ClosingState { next, since_ms: q.at_ms })?;
             Ok(yes())
         }
     }
@@ -1758,139 +1664,57 @@ fn handle_found(
         opening_founder: offer.opening,
         penalized_until: 0,
     };
-    save_place(state, tree, place_id, &founder)?;
-    set_row(state, tree, &who_key(&who), &place_id)?;
-    set_row(state, tree, &key_key(&offer.key), &place_id)?;
+    save_place(state, place_id, &founder)?;
+    state.set(&who_key(&who), &place_id)?;
+    state.set(&key_key(&offer.key), &place_id)?;
     let entry = SetEntry { place: place_id, since_minute: now_min };
-    set_row(state, tree, &set_admitted_key(&offer.key), &entry)?;
-    set_row(state, tree, &set_counted_key(&offer.key), &entry)?;
+    state.set(&set_admitted_key(&offer.key), &entry)?;
+    state.set(&set_counted_key(&offer.key), &entry)?;
     if offer.opening {
-        set_row(state, tree, &set_tenured_key(&offer.key), &entry)?;
+        state.set(&set_tenured_key(&offer.key), &entry)?;
     }
 
     let mut l1 = load_layer(state, &layer_key(1), tree.next_branches as usize)?;
     l1[usize::from(branch)] = 1;
-    save_layer(state, tree, &layer_key(1), &l1)?;
+    save_layer(state, &layer_key(1), &l1)?;
 
-    drop_row(state, tree, &fk)?;
+    state.drop(&fk);
     state.set(TREE_KEY, tree)?;
     Ok(said)
 }
 
-fn handle_release(
+/// Seat the pending `judge_offer` once it shows `accepts/<contract>` under a final root (§6.4).
+fn handle_seat_judge(
     q: &Question,
     mine: &Mine,
     state: &mut State,
-    closing: ClosingState,
+    cfg: &mut Config,
+    tree: &mut TreeState,
 ) -> Result<Word, No> {
-    let mut said = yes();
-    // Successor must be asked before this contract in the same entry and agree to it (§6.4).
-    if !q.speaks(&closing.next, mine, &mut said) {
-        return Err(NOT_ALLOWED);
-    }
-    let cfg = state.get::<Config>(CONFIG_KEY)?.ok_or(MALFORMED)?;
-    let money = state.get::<MoneyState>(MONEY_KEY)?.ok_or(MALFORMED)?;
-    let total = money.total().ok_or(OVERFLOW)?;
-    if total > 0 {
-        said.pays_out(q.mine(&mine.me, &cfg.asset)?, total, To::Account { owner: closing.next });
-    }
-    state.drop(CLOSING_KEY);
-    state.set(
-        ENDED_KEY,
-        &EndedState { at_ms: q.at_ms, next: closing.next, total: Amount::from_u128(total) },
-    )?;
-    Ok(said)
-}
-
-fn handle_resume(
-    q: &Question,
-    state: &mut State,
-    closing: ClosingState,
-) -> Result<Word, No> {
-    if q.at_ms < closing.since_ms.saturating_add(RESUME_WAIT_MS) {
-        return Err(TOO_EARLY);
-    }
-    state.drop(CLOSING_KEY);
-    Ok(yes())
-}
-
-fn handle_import(
-    mine: &Mine,
-    state: &mut State,
-    mut imp: ImportState,
-    keys: Vec<Rc<[u8]>>,
-) -> Result<Word, No> {
-    if keys.is_empty() || keys.len() > MAX_IMPORT_BATCH {
+    let offered = state.get::<Judge>(JUDGE_OFFER_KEY)?.ok_or(NOT_FOUND)?;
+    let suffix = [
+        PathStep::Text { value: "accepts".into() },
+        PathStep::Bytes { value: mine.me.as_slice().into() },
+    ];
+    let (_raw, through_ms) = read_judge_raw(q, &offered, None, &suffix)?;
+    cfg.judge = Some(offered);
+    let cfg_bytes = encode(cfg);
+    if cfg_bytes.len() > MAX_VALUE_BYTES {
         return Err(MALFORMED);
     }
-    for k in keys {
-        let key: &[u8] = &k;
-        if key == CONFIG_KEY
-            || key == TREE_KEY
-            || key == MONEY_KEY
-            || key == ENDED_KEY
-            || key == IMPORTING_KEY
-            || key == CLOSING_KEY
-        {
-            return Err(MALFORMED);
-        }
-        if state.has(key) {
-            return Err(ALREADY_TAKEN);
-        }
-        let val = mine.read_bytes(&imp.from, key)?.ok_or(NOT_FOUND)?;
-        state.set_bytes(key, val)?;
-        imp.imported_rows = imp.imported_rows.checked_add(1).ok_or(OVERFLOW)?;
-    }
-    state.set(IMPORTING_KEY, &imp)?;
+    state.drop(JUDGE_OFFER_KEY);
+    tree.judge_through_ms = through_ms;
+    state.set_bytes(CONFIG_KEY, &cfg_bytes)?;
+    state.set(TREE_KEY, tree)?;
     Ok(yes())
 }
 
-fn handle_finish(
-    q: &Question,
-    mine: &Mine,
-    state: &mut State,
-    imp: ImportState,
-) -> Result<Word, No> {
-    let cfg = state.get::<Config>(CONFIG_KEY)?.ok_or(MALFORMED)?;
-    let tree = state.get::<TreeState>(TREE_KEY)?.ok_or(MALFORMED)?;
-    let money = state.get::<MoneyState>(MONEY_KEY)?.ok_or(MALFORMED)?;
-    if imp.imported_rows != tree.rows {
-        return Err(NOT_READY);
-    }
-    // §6.4: one entry asks first `next`: `finish`, then the predecessor: `release`.
-    let my_pos = q.asks.iter().position(|a| a.at == mine.me).ok_or(MALFORMED)?;
-    let old_pos = q.asks.iter().position(|a| a.at == imp.from).ok_or(NOT_ALLOWED)?;
-    if old_pos <= my_pos {
-        return Err(NOT_ALLOWED);
-    }
-    let old_ask = &q.asks[old_pos];
-    if old_ask.first.is_some() {
-        return Err(NOT_ALLOWED);
-    }
-    let old_input = old_ask.input.as_deref().ok_or(NOT_ALLOWED)?;
-    let old_wish: Wish = decode(old_input).map_err(|_| NOT_ALLOWED)?;
-    if !matches!(old_wish, Wish::Release {}) {
-        return Err(NOT_ALLOWED);
-    }
-
-    let total = money.total().ok_or(OVERFLOW)?;
-    let mut said = yes();
-    if total > 0 {
-        let _ = q.mine(&mine.me, &cfg.asset)?;
-        said.keep(cfg.asset, total);
-    }
-    said.agrees = Agrees::To { accounts: vec![imp.from] };
-    state.drop(IMPORTING_KEY);
-    Ok(said)
-}
-
-fn handle_prune_mark(state: &mut State, tree: &mut TreeState, mark: Id) -> Result<Word, No> {
+fn handle_prune_mark(state: &mut State, tree: &TreeState, mark: Id) -> Result<Word, No> {
     let mk = mark_key(&mark);
     let used_epoch = state.get::<u32>(&mk)?.ok_or(NOTHING_TO_DO)?;
     if used_epoch >= tree.epoch {
         return Err(TOO_EARLY);
     }
-    drop_row(state, tree, &mk)?;
-    state.set(TREE_KEY, tree)?;
+    state.drop(&mk);
     Ok(yes())
 }

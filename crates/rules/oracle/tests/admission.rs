@@ -1,33 +1,35 @@
 //! End-to-end integration and 2,000-ask randomized invariant tests for `crates/contracts/admission`
 //! running the compiled `admission.wasm` through the full 3-layer ledger (`rules` + `book` + `wasmi`),
-//! covering every ask and refusal in Design T §6.4 & §3.3.1 (including `return`, `appeal`, exact `pays`
-//! with `fund`/`spill`, two-step `release`/`finish`/`resume`, self-signed `found`, ordered `decide`),
-//! 16-field `ShownZk` (U-B), and all 9 laws.
+//! covering every ask and refusal in Design T §6.4 & §3.3.1 (including `return`, `appeal`,
+//! exact `pays` with `fund`/`spill`, non-locking config bounds & 4,096 B limit, `judge_offer` &
+//! `seat_judge`, 10-minute clock guard, self-signed `found`, ordered `decide`), 16-field `ShownZk`
+//! (U-B), and all 8 laws.
 mod common;
 
 use admission::{
     case_key, challenge_case_id, challenge_purpose, challenge_scope, decided_key, founder_key,
     fresh_key, key_key, kid_key, layer_key, mark_key, paid_key, place_key, set_admitted_key,
-    set_counted_key, set_tenured_key, tried_key, who_key, BondStatus, CaseRecord, Challenger,
-    ClosingState, Config, ConfigPatch, DecisionStatus, DecisionWhat, EndedState, FounderOffer,
-    FounderOpening, Ground, Judge, MoneyState, Opening, PayCaps, PayRole, Place, PlaceStatus,
-    SetEntry, ShownDecision, ShownFirstDecision, ShownInspect, ShownPay, ShownVerdict, Sink,
-    TreeState, VerdictOutcome, VoucherTag, Wish, ZkConfig, ALREADY_APPEALED, ALREADY_CONFIRMED,
-    ALREADY_PAID, ALREADY_TAKEN, BAD_JUDGE, BAD_VERDICT, BAD_ZK, BASE_STEP_TOO_LARGE,
-    CANNOT_CHALLENGE, CANNOT_LEAVE, CANNOT_REKEY, CANNOT_RETURN, CANNOT_VOUCH, CAN_BE_FROZEN,
-    CASE_MISMATCH, CLOSING, CLOSING_KEY, CONFIG_KEY, DEPOSIT_TOO_LOW, ENDED, ENDED_KEY,
-    EPOCH_NOT_MOVED, EXPIRE_MS, IMPORTING, KEY_MISMATCH, KEY_TAKEN, MARK_USED, MONEY_KEY,
-    NOTHING_TO_DO, NOT_ALLOWED, NOT_CLOSING, NOT_COUNTED, NOT_FINAL, NOT_FOUND, NOT_ORPHAN,
-    NOT_READY, NO_CASE, NO_PLACE, OLD_ZK_ROOT, OVERPAID, PAYS_TOO_LOW, PAY_OVER_CAP, POOL_SHORT,
-    RESUME_WAIT_MS, STALE_ROOT, SUCCEED_NOTICE_MS, TOO_DEEP, TOO_EARLY, TOO_FEW_FOUNDERS,
+    set_counted_key, set_tenured_key, who_key, BondStatus, CaseRecord, Challenger, Config,
+    ConfigPatch, DecisionStatus, DecisionWhat, FounderOffer, FounderOpening, Ground, Judge,
+    MoneyState, Opening, PayCaps, PayRole, Place, PlaceStatus, SetEntry, ShownDecision,
+    ShownFirstDecision, ShownInspect, ShownPay, ShownVerdict, Sink, TreeState, VerdictOutcome,
+    VoucherTag, Wish, ZkConfig, ALREADY_APPEALED, ALREADY_CONFIRMED, ALREADY_PAID, ALREADY_TAKEN,
+    BAD_JUDGE, BAD_VERDICT, BAD_ZK, BASE_STEP_TOO_LARGE, CANNOT_CHALLENGE, CANNOT_LEAVE,
+    CANNOT_REKEY, CANNOT_RETURN, CANNOT_VOUCH, CAN_BE_FROZEN, CASE_MISMATCH, CONFIG_KEY,
+    DEPOSIT_TOO_LOW, EPOCH_NOT_MOVED, EXPIRE_MS, FUTURE_ROOT, JUDGE_OFFER_KEY, KEY_MISMATCH,
+    KEY_TAKEN, MARK_USED, MONEY_KEY, NOTHING_TO_DO, NOT_ALLOWED, NOT_COUNTED, NOT_FINAL,
+    NOT_FOUND, NOT_ORPHAN, NOT_READY, NO_CASE, NO_JUDGE, NO_PLACE, OLD_ZK_ROOT, OVERPAID,
+    PAYS_TOO_LOW, PAY_OVER_CAP, POOL_SHORT, STALE_ROOT, TOO_DEEP, TOO_EARLY, TOO_FEW_FOUNDERS,
     TOO_LATE, TOO_MANY_CHALLENGES, TREE_KEY, WHO_TAKEN, WRONG_DECISION, ZK_DISABLED, ZK_NOT_ASKED,
 };
 use admission_rules::{
-    excess, fills, is_counted, is_seasoned, price, Ancestor, BARRED_FOREVER, MAX_BASE,
+    excess, is_counted, is_seasoned, min_pool_most, price, Ancestor, BARRED_FOREVER,
+    HOUR_MS, MAX_BASE, MAX_CLOCK_AHEAD_MS, MAX_CONFIG_NOTICE_MS, MAX_EPOCH_MS, MAX_VERIFIER_BYTES,
+    MAX_ZK_ROOT_AGE_MS, MIN_CONFIG_NOTICE_MS, MIN_EPOCH_MS, MIN_ZK_ROOT_AGE_MS,
 };
 use book::imports::{PathStep, ShownEntryRow, ShownFrom, ShownPart, ShownZk};
 use common::*;
-use contract::No;
+use contract::{No, MAX_VALUE_BYTES};
 use std::collections::{BTreeMap, BTreeSet};
 
 const DAY_MS: u64 = 86_400_000;
@@ -36,7 +38,7 @@ const CONFIG_NOTICE_MS: u64 = 7 * DAY_MS;
 const BASE: u128 = 1_000;
 const POOL_MOST: u128 = 50_000;
 const COUNTED_COHORT_MASK: u64 = 1u64 << 3;
-const ASK_FUEL: u32 = 5_000;
+const ASK_FUEL: u32 = 20_000;
 
 fn no(code: No) -> String {
     format!("no:{}", code.0)
@@ -78,7 +80,7 @@ fn default_zk_config() -> ZkConfig {
         of: ShownFrom::SelfDomain { domain_id: DomainId::new("authority").unwrap() },
         verifier: "plonky3/v1".into(),
         anchor_path: vec![PathStep::Text { value: "seats".into() }],
-        max_root_age_ms: EPOCH_MS,
+        max_root_age_ms: 14 * DAY_MS,
         counted_cohort_mask: COUNTED_COHORT_MASK,
     }
 }
@@ -92,6 +94,20 @@ fn default_pay_caps() -> PayCaps {
 fn founders(n: u32) -> Vec<FounderOpening> {
     (0..n).map(|i| FounderOpening { who: person_who(i), key: person_key(i), card: person_card(i) }).collect()
 }
+fn default_opening(asset: Id, judge: Judge) -> Opening {
+    Opening {
+        zk: Some(default_zk_config()),
+        pay: default_pay_caps(),
+        base: Amount::from_u128(BASE),
+        sink: Sink::Account { owner: sink_owner() },
+        asset,
+        judge,
+        epoch_ms: EPOCH_MS,
+        founders: founders(7),
+        pool_most: Amount::from_u128(POOL_MOST),
+        config_notice_ms: CONFIG_NOTICE_MS,
+    }
+}
 fn empty_patch() -> ConfigPatch {
     ConfigPatch {
         zk: None,
@@ -102,6 +118,7 @@ fn empty_patch() -> ConfigPatch {
         clear_zk: false,
         pool_most: None,
         config_notice_ms: None,
+        clear_judge_offer: false,
     }
 }
 
@@ -173,6 +190,14 @@ fn show_decision_raw(judge: &Judge, n: u32, raw: Vec<u8>, through_ms: Option<u64
         through_ms,
     )
 }
+fn show_accepts(judge: &Judge, contract_id: Id, through_ms: Option<u64>) -> ShownPart {
+    show_judge_row(
+        judge,
+        vec![PathStep::Text { value: "accepts".into() }, PathStep::Bytes { value: contract_id.as_slice().into() }],
+        &true,
+        through_ms,
+    )
+}
 
 fn make_zk_part(
     of: ShownFrom,
@@ -226,7 +251,7 @@ struct Harness {
 }
 
 impl Harness {
-    /// Open a fresh contract without claiming any founders yet (for testing `found` directly).
+    /// Open an admission contract without claiming any founders or seating the offered judge yet.
     fn new_unclaimed(opening_override: Option<Opening>, salt: u8) -> Self {
         let program = module("admission");
         let obedient = module("obedient");
@@ -239,20 +264,8 @@ impl Harness {
             let row = Balance { amount: Amount::from_u128(100_000_000_000_000u128) }.row().unwrap();
             ledger.is.state.book.insert((Topic::Account(person_who(i)), Table::Balances, asset.to_vec()), row);
         }
-        let judge = gov_judge();
-        let opening = opening_override.unwrap_or_else(|| Opening {
-            zk: Some(default_zk_config()),
-            pay: default_pay_caps(),
-            base: Amount::from_u128(BASE),
-            sink: Sink::Account { owner: sink_owner() },
-            asset,
-            judge: judge.clone(),
-            epoch_ms: EPOCH_MS,
-            founders: founders(7),
-            pool_most: Amount::from_u128(POOL_MOST),
-            predecessor: None,
-            config_notice_ms: CONFIG_NOTICE_MS,
-        });
+        let opening = opening_override.unwrap_or_else(|| default_opening(asset, gov_judge()));
+        let judge = opening.judge.clone();
         let first_bytes: Bytes = encode(&opening).into();
         let salt_id = [salt; 32];
         let at = account_id(&First { salt: salt_id, input: first_bytes.clone(), program: program_id });
@@ -271,21 +284,23 @@ impl Harness {
             for_signers: None,
         };
         let code = h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![open_ask], &[]);
-        assert_eq!(code, "accepted", "fresh opening must succeed");
+        assert_eq!(code, "accepted", "opening must succeed");
         h
     }
 
-    /// Open a fresh contract and have every named opening founder sign `found`.
+    /// Open a contract, have every named opening founder sign `found`, and seat the opening judge via `seat_judge`.
     fn new(opening_override: Option<Opening>, salt: u8) -> Self {
-        let count = opening_override.as_ref().map_or(7, |o| o.founders.len()) as u32;
         let founder_list = opening_override
             .as_ref()
             .map(|o| o.founders.clone())
-            .unwrap_or_else(|| founders(count));
+            .unwrap_or_else(|| founders(7));
         let mut h = Self::new_unclaimed(opening_override, salt);
         for f in &founder_list {
             assert_eq!(h.found(f.who, f.key), "accepted", "opening founder must claim via found");
         }
+        let j = h.judge.clone();
+        let now = h.ledger.now;
+        assert_eq!(h.seat_judge(&j, Some(now)), "accepted", "opening judge must seat via seat_judge");
         h
     }
 
@@ -361,14 +376,14 @@ impl Harness {
         self.submit_with_tx(once_at, signers, from, gives, asks, shown).0
     }
 
-    fn ask_wish(&self, wish: &Wish, pays: Vec<Pays>, reads: Vec<StateKey>) -> Ask {
+    fn ask_wish(&self, wish: &Wish, pays: Vec<Pays>) -> Ask {
         Ask {
             at: self.at,
             fuel: ASK_FUEL,
             pays,
             first: None,
             input: Some(encode(wish).into()),
-            reads,
+            reads: vec![],
             brings: None,
             program: self.program_id,
             max_gives: None,
@@ -378,7 +393,7 @@ impl Harness {
 
     fn ask_by(&mut self, signers: Vec<Id>, wish: Wish, shown: &[ShownPart]) -> String {
         let once = signers[0];
-        let ask = self.ask_wish(&wish, vec![], vec![]);
+        let ask = self.ask_wish(&wish, vec![]);
         self.submit(once, signers, vec![], vec![], vec![ask], shown)
     }
 
@@ -443,7 +458,7 @@ impl Harness {
                 vec![v.who, person_who(n), person_key(n)],
                 vec![],
                 vec![],
-                vec![self.ask_wish(&wish, vec![], vec![])],
+                vec![self.ask_wish(&wish, vec![])],
                 &[],
             );
         };
@@ -466,7 +481,7 @@ impl Harness {
             vec![v.who, person_who(n), person_key(n)],
             from,
             gives,
-            vec![self.ask_wish(&wish, vec![], vec![])],
+            vec![self.ask_wish(&wish, vec![])],
             &[],
         )
     }
@@ -489,7 +504,7 @@ impl Harness {
             vec![person_who(0)],
             from,
             vec![],
-            vec![self.ask_wish(&Wish::Settle { place }, pays, vec![])],
+            vec![self.ask_wish(&Wish::Settle { place }, pays)],
             &[],
         )
     }
@@ -522,7 +537,7 @@ impl Harness {
             vec![g.who, p.who],
             from,
             gives,
-            vec![self.ask_wish(&Wish::Adopt { pays: Amount::from_u128(pays), guard, place }, vec![], vec![])],
+            vec![self.ask_wish(&Wish::Adopt { pays: Amount::from_u128(pays), guard, place }, vec![])],
             &[],
         )
     }
@@ -544,7 +559,7 @@ impl Harness {
             vec![payer],
             from,
             gives,
-            vec![self.ask_wish(&Wish::Fund { amount: Amount::from_u128(amount) }, vec![], vec![])],
+            vec![self.ask_wish(&Wish::Fund { amount: Amount::from_u128(amount) }, vec![])],
             &[],
         )
     }
@@ -566,7 +581,7 @@ impl Harness {
             vec![person_who(0)],
             from,
             vec![],
-            vec![self.ask_wish(&Wish::Spill {}, pays, vec![])],
+            vec![self.ask_wish(&Wish::Spill {}, pays)],
             &[],
         )
     }
@@ -586,7 +601,7 @@ impl Harness {
             vec![payer, ch_who],
             vec![free(payer, self.asset)],
             vec![Give { to: To::Account { owner: self.at }, from: 0, owed: false, amount: Amount::from_u128(pays) }],
-            vec![self.ask_wish(&wish, vec![], vec![])],
+            vec![self.ask_wish(&wish, vec![])],
             &[],
         );
         (code, challenge_case_id(&tx, place))
@@ -607,7 +622,7 @@ impl Harness {
             vec![payer],
             vec![free(payer, self.asset)],
             vec![Give { to: To::Account { owner: self.at }, from: 0, owed: false, amount: Amount::from_u128(pays) }],
-            vec![self.ask_wish(&Wish::Appeal { pays: Amount::from_u128(pays), case }, vec![], vec![])],
+            vec![self.ask_wish(&Wish::Appeal { pays: Amount::from_u128(pays), case }, vec![])],
             &shown,
         )
     }
@@ -621,7 +636,7 @@ impl Harness {
             vec![person_who(0)],
             from,
             vec![],
-            vec![self.ask_wish(&Wish::Verdict { case }, pays, vec![])],
+            vec![self.ask_wish(&Wish::Verdict { case }, pays)],
             &shown,
         )
     }
@@ -649,112 +664,20 @@ impl Harness {
         self.ask_by(vec![person_who(0)], Wish::Decide { n }, &shown)
     }
 
-    fn opening_after(&self, epoch_ms: u64) -> Opening {
-        Opening {
-            zk: Some(default_zk_config()),
-            pay: default_pay_caps(),
-            base: self.cfg().base,
-            sink: self.cfg().sink,
-            asset: self.asset,
-            judge: self.cfg().judge,
-            epoch_ms,
-            founders: vec![],
-            pool_most: self.cfg().pool_most,
-            predecessor: Some(self.at),
-            config_notice_ms: self.cfg().config_notice_ms,
-        }
-    }
-
-    fn non_meta_keys(&self, target: Id) -> Vec<Vec<u8>> {
-        self.ledger
-            .is
-            .state
-            .book
-            .keys()
-            .filter(|(t, tab, _)| *t == Topic::State(target) && *tab == Table::State)
-            .map(|(_, _, k)| k.clone())
-            .filter(|k| {
-                ![CONFIG_KEY, TREE_KEY, MONEY_KEY, ENDED_KEY, CLOSING_KEY].contains(&k.as_slice())
-            })
-            .collect()
-    }
-
-    /// Two-step handover: `decide(Succeed { next })`, `next.begin`, `import` 16 at a time,
-    /// and atomic `[next: finish, old: release]`. Updates `self.at = next`.
-    fn hand_over(&mut self, epoch_ms: u64, salt: u8) {
-        let first: Bytes = encode(&self.opening_after(epoch_ms)).into();
-        let salt_id = [salt; 32];
-        let next = account_id(&First { salt: salt_id, input: first.clone(), program: self.program_id });
-        let old = self.at;
-        let n = self.tree().last_decision + 1;
-        let t0 = self.ledger.now;
-        let notice = self.cfg().config_notice_ms.max(SUCCEED_NOTICE_MS);
-        let d = ShownDecision { what: DecisionWhat::Succeed { next }, decided_ms: t0 };
-        let judge = self.cfg().judge;
-        self.set_time(t0 + notice);
-        let t_ready = self.ledger.now;
-        assert_eq!(self.decide_gov(n, &d, &judge, Some(t_ready)), "accepted");
-
-        let keys = self.non_meta_keys(old);
-        let begin = Ask {
-            at: next,
-            fuel: ASK_FUEL,
-            pays: vec![],
-            first: Some(Begins { salt: salt_id, input: first }),
-            input: None,
-            reads: [CLOSING_KEY, TREE_KEY, MONEY_KEY, CONFIG_KEY]
-                .iter()
-                .map(|k| StateKey { at: old, key: bytes(k) })
-                .collect(),
-            brings: None,
-            program: self.program_id,
-            max_gives: None,
-            for_signers: None,
-        };
-        assert_eq!(self.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![begin], &[]), "accepted");
-
-        self.at = next;
-        for chunk in keys.chunks(16) {
-            let reads = chunk.iter().map(|k| StateKey { at: old, key: k.as_slice().into() }).collect();
-            let wish = Wish::Import { keys: chunk.iter().map(|k| k.as_slice().into()).collect() };
-            let ask = self.ask_wish(&wish, vec![], reads);
-            assert_eq!(self.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![ask], &[]), "accepted");
-        }
-
-        let total = self.money().total().unwrap();
-        let finish_ask = self.ask_wish(&Wish::Finish {}, vec![], vec![]);
-        let release_pays = if total > 0 { vec![Pays { of: self.asset, to: next }] } else { vec![] };
-        let release_ask = Ask {
-            at: old,
-            fuel: ASK_FUEL,
-            pays: release_pays,
-            first: None,
-            input: Some(encode(&Wish::Release {}).into()),
-            reads: vec![],
-            brings: None,
-            program: self.program_id,
-            max_gives: None,
-            for_signers: None,
-        };
-        let from = if total > 0 {
-            vec![free(next, self.asset), free(old, self.asset)]
-        } else {
-            vec![]
-        };
-        assert_eq!(
-            self.submit(person_who(0), vec![person_who(0)], from, vec![], vec![finish_ask, release_ask], &[]),
-            "accepted"
-        );
+    fn seat_judge(&mut self, judge: &Judge, through_ms: Option<u64>) -> String {
+        let shown = [show_accepts(judge, self.at, through_ms)];
+        self.ask_by(vec![person_who(0)], Wish::SeatJudge {}, &shown)
     }
 }
 
 #[test]
 fn opening_found_and_refusals() {
-    // 1. Fresh opening only writes founder offers; 0 places until founders sign `found`!
+    // 1. Opening only writes founder offers and `judge_offer`; 0 places until founders sign `found`!
     let mut h = Harness::new_unclaimed(None, 1);
     assert_eq!(h.tree().places, 0);
     assert_eq!(h.tree().next_branches, 0);
-    assert_eq!(h.tree().rows, 7);
+    assert_eq!(h.cfg().judge, None);
+    assert_eq!(h.get_row::<Judge>(JUDGE_OFFER_KEY), Some(gov_judge()));
     for i in 0..7u32 {
         let offer: FounderOffer = h.get_row(&founder_key(&person_who(i))).unwrap();
         assert_eq!(offer.key, person_key(i));
@@ -775,7 +698,7 @@ fn opening_found_and_refusals() {
     assert_eq!(h.admit(0, 20, None), no(TOO_FEW_FOUNDERS));
     assert_eq!(h.bal(h.at), 0); // no money entered before 7 founders!
 
-    // Claim 7th founder -> now `admit` succeeds!
+    // Claim 7th founder -> `admit` is STILL refused with `NO_JUDGE` until the opening judge answers!
     assert_eq!(h.found(person_who(6), person_key(6)), "accepted");
     assert_eq!(h.tree().places, 7);
     assert_eq!(h.tree().next_branches, 7);
@@ -792,6 +715,14 @@ fn opening_found_and_refusals() {
         assert!(h.has_row(&set_tenured_key(&person_key(i))));
         assert!(!h.has_row(&founder_key(&person_who(i))));
     }
+    assert_eq!(h.admit(0, 20, None), no(NO_JUDGE));
+    assert_eq!(h.bal(h.at), 0); // no money enters before the judge has answered!
+
+    // Seat the opening judge via `seat_judge` -> now `admit` succeeds!
+    let now = h.ledger.now;
+    assert_eq!(h.seat_judge(&gov_judge(), Some(now)), "accepted");
+    assert_eq!(h.cfg().judge, Some(gov_judge()));
+    assert!(!h.has_row(JUDGE_OFFER_KEY));
     assert_eq!(h.admit(0, 20, None), "accepted");
 
     // `found` too late (after 2 epochs) is refused with TOO_LATE!
@@ -827,19 +758,7 @@ fn opening_found_and_refusals() {
         l.code(ALICE, Deal { asks: vec![a], ..deal(ALICE, 1) })
     };
 
-    let base_open = || Opening {
-        zk: Some(default_zk_config()),
-        pay: default_pay_caps(),
-        base: Amount::from_u128(BASE),
-        sink: Sink::Account { owner: sink_owner() },
-        asset: gold(),
-        judge: gov_judge(),
-        epoch_ms: EPOCH_MS,
-        founders: founders(7),
-        pool_most: Amount::from_u128(POOL_MOST),
-        predecessor: None,
-        config_notice_ms: CONFIG_NOTICE_MS,
-    };
+    let base_open = || default_opening(gold(), gov_judge());
 
     let mut freezable_def = defined(99, who(0), MintedBy::Nobody);
     freezable_def.freezer = Some(who(0));
@@ -877,7 +796,8 @@ fn opening_found_and_refusals() {
 fn admit_pays_surplus_spill_fund_and_recoup() {
     let opening = Opening {
         zk: None,
-        pay: default_pay_caps(),
+        // 6*10 + 32*10 = 380 <= pool_most (500)
+        pay: PayCaps { inspector: Amount::of(10), juror: Amount::of(10), random: Amount::of(10) },
         base: Amount::from_u128(BASE),
         sink: Sink::Account { owner: sink_owner() },
         asset: gold(),
@@ -885,7 +805,6 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
         epoch_ms: EPOCH_MS,
         founders: founders(7),
         pool_most: Amount::from_u128(500),
-        predecessor: None,
         config_notice_ms: CONFIG_NOTICE_MS,
     };
     let mut h = Harness::new(Some(opening), 10);
@@ -904,7 +823,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
             vec![person_who(0), person_key(7)],
             vec![free(person_who(0), h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) }],
-            vec![h.ask_wish(&wish7, vec![], vec![])],
+            vec![h.ask_wish(&wish7, vec![])],
             &[],
         ),
         no(NOT_ALLOWED)
@@ -915,7 +834,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
             vec![person_who(0), person_who(7)],
             vec![free(person_who(0), h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) }],
-            vec![h.ask_wish(&wish7, vec![], vec![])],
+            vec![h.ask_wish(&wish7, vec![])],
             &[],
         ),
         no(NOT_ALLOWED)
@@ -930,7 +849,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
         vec![person_who(0), person_who(7), person_key(7)],
         vec![free(person_who(0), h.asset)],
         vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE + 1) }],
-        vec![h.ask_wish(&wish7, vec![], vec![])],
+        vec![h.ask_wish(&wish7, vec![])],
         &[],
     );
     assert_eq!(code, no(OVERPAID));
@@ -954,7 +873,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
             Give { to: To::Account { owner: person_who(0) }, from: 1, owed: false, amount: Amount::from_u128(BASE) },
             Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE - 1) },
         ],
-        vec![h.ask_wish(&bad_recoup, vec![], vec![])],
+        vec![h.ask_wish(&bad_recoup, vec![])],
         &[],
     );
     assert_eq!(code, no(PAYS_TOO_LOW));
@@ -970,7 +889,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
                 Give { to: To::Account { owner: person_who(0) }, from: 1, owed: false, amount: Amount::from_u128(BASE) },
                 Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) },
             ],
-            vec![h.ask_wish(&wish7, vec![], vec![])],
+            vec![h.ask_wish(&wish7, vec![])],
             &[],
         ),
         "accepted"
@@ -1058,7 +977,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
             vec![person_who(2), person_who(9), person_key(9)],
             vec![free(ob_id, h.asset)],
             vec![],
-            vec![ob_ask, h.ask_wish(&admit9, vec![], vec![])],
+            vec![ob_ask, h.ask_wish(&admit9, vec![])],
             &[],
         ),
         "accepted"
@@ -1082,7 +1001,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
         card: person_card(12),
     };
     let fund = Wish::Fund { amount: Amount::from_u128(3 * BASE) };
-    let (held, fund_ask, admit_ask) = (h.money(), h.ask_wish(&fund, vec![], vec![]), h.ask_wish(&admit12, vec![], vec![]));
+    let (held, fund_ask, admit_ask) = (h.money(), h.ask_wish(&fund, vec![]), h.ask_wish(&admit12, vec![]));
     for asks in [vec![fund_ask.clone(), admit_ask.clone()], vec![admit_ask, fund_ask]] {
         assert_eq!(
             h.submit(
@@ -1112,7 +1031,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
             vec![person_who(1), person_who(10), person_key(7)],
             vec![free(person_who(1), h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) }],
-            vec![h.ask_wish(&dup_key, vec![], vec![])],
+            vec![h.ask_wish(&dup_key, vec![])],
             &[],
         ),
         no(KEY_TAKEN)
@@ -1130,7 +1049,7 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
             vec![person_who(1), person_who(7), person_key(10)],
             vec![free(person_who(1), h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) }],
-            vec![h.ask_wish(&dup_who, vec![], vec![])],
+            vec![h.ask_wish(&dup_who, vec![])],
             &[],
         ),
         no(WHO_TAKEN)
@@ -1147,7 +1066,8 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
     // 11. `spill` with `Sink::Destroy` burns surplus directly to supply!
     let burn_opening = Opening {
         zk: None,
-        pay: default_pay_caps(),
+        // 6*0 + 32*0 = 0 <= pool_most (0)
+        pay: PayCaps { inspector: Amount::ZERO, juror: Amount::ZERO, random: Amount::ZERO },
         base: Amount::from_u128(BASE),
         sink: Sink::Destroy {},
         asset: gold(),
@@ -1155,7 +1075,6 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
         epoch_ms: EPOCH_MS,
         founders: founders(7),
         pool_most: Amount::ZERO,
-        predecessor: None,
         config_notice_ms: CONFIG_NOTICE_MS,
     };
     let mut hb = Harness::new(Some(burn_opening), 11);
@@ -1215,7 +1134,7 @@ fn turn_and_too_deep_chain() {
                 vec![v.who, person_who(next_person), person_key(next_person)],
                 vec![],
                 vec![],
-                vec![h.ask_wish(&wish, vec![], vec![])],
+                vec![h.ask_wish(&wish, vec![])],
                 &[],
             );
             assert_eq!(code, no(TOO_DEEP));
@@ -1414,7 +1333,7 @@ fn leave_return_lapsed_rekey_and_one_place_for_life() {
             vec![person_who(1), person_who(90), person_key(7)],
             vec![free(person_who(1), h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) }],
-            vec![h.ask_wish(&dup_key, vec![], vec![])],
+            vec![h.ask_wish(&dup_key, vec![])],
             &[],
         ),
         no(KEY_TAKEN)
@@ -1459,7 +1378,7 @@ fn leave_return_lapsed_rekey_and_one_place_for_life() {
     assert_eq!(h.settle(7), "accepted");
     assert_eq!(h.place(7).bond_state, BondStatus::Back);
 
-    // A complicit voucher who leaves and returns STILL cannot vouch (Law 7)!
+    // A complicit voucher who leaves and returns STILL cannot vouch (Law 7), and may leave again in the same epoch!
     assert_eq!(h.admit(1, 20, None), "accepted"); // place 8 at epoch 18
     h.set_epoch(20);
     assert_eq!(h.turn(), "accepted");
@@ -1476,6 +1395,9 @@ fn leave_return_lapsed_rekey_and_one_place_for_life() {
     assert_eq!(h.return_place(8), "accepted");
     assert!(h.place(8).complicit);
     assert_eq!(h.place(8).barred_until, BARRED_FOREVER);
+    assert_eq!(h.leave(8, person_who(20)), "accepted");
+    h.set_epoch(24);
+    assert_eq!(h.return_place(8), "accepted");
     h.set_epoch(40);
     assert_eq!(h.admit(8, 22, None), no(CANNOT_VOUCH));
 
@@ -1620,7 +1542,7 @@ fn leave_return_lapsed_rekey_and_one_place_for_life() {
                 vec![person_who(1), person_who(fresh_n), reused_key],
                 vec![free(person_who(1), h.asset)],
                 vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) }],
-                vec![h.ask_wish(&wish_dup, vec![], vec![])],
+                vec![h.ask_wish(&wish_dup, vec![])],
                 &[],
             ),
             no(KEY_TAKEN)
@@ -1685,7 +1607,7 @@ fn mark_adopt_and_orphan_confirmation() {
             vec![person_who(1), person_who(9)],
             vec![free(person_who(1), h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(2 * BASE + 1) }],
-            vec![h.ask_wish(&over_adopt, vec![], vec![])],
+            vec![h.ask_wish(&over_adopt, vec![])],
             &[],
         ),
         no(OVERPAID)
@@ -1749,7 +1671,7 @@ fn verdicts_appeal_double_cooling_off_and_struck_account_still_pays() {
             vec![person_who(0)],
             vec![free(person_who(0), h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(4 * BASE + 1) }],
-            vec![h.ask_wish(&Wish::Appeal { pays: Amount::from_u128(4 * BASE), case: cid1 }, vec![], vec![])],
+            vec![h.ask_wish(&Wish::Appeal { pays: Amount::from_u128(4 * BASE), case: cid1 }, vec![])],
             &[show_first(&gov_judge(), cid1, &first_stays, Some(t_now))],
         ),
         no(OVERPAID)
@@ -1919,7 +1841,7 @@ fn zk_challenge_16_fields_appeal_by_payer_and_every_zk_refusal() {
             vec![payer],
             vec![free(payer, h.asset)],
             vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(2 * BASE) }],
-            vec![h.ask_wish(&wish, vec![], vec![])],
+            vec![h.ask_wish(&wish, vec![])],
             &[part],
         );
         (code, challenge_case_id(&tx, place))
@@ -1939,15 +1861,18 @@ fn zk_challenge_16_fields_appeal_by_payer_and_every_zk_refusal() {
     assert_eq!(send_zk(&mut h, 7, 0, bad_purpose).0, no(BAD_ZK));
     let bad_anchor = make_zk_part(auth_of.clone(), Some(now), "plonky3/v1", "lasting", vec![PathStep::Text { value: "other".into() }], COUNTED_COHORT_MASK, now_min, ZK_NOT_ASKED, ZK_NOT_ASKED, scope0, purpose7, mark0);
     assert_eq!(send_zk(&mut h, 7, 0, bad_anchor).0, no(BAD_ZK));
-    let old_root = make_zk_part(auth_of.clone(), Some(now - EPOCH_MS - 1), "plonky3/v1", "lasting", seats_path.clone(), COUNTED_COHORT_MASK, now_min, ZK_NOT_ASKED, ZK_NOT_ASKED, scope0, purpose7, mark0);
+    let old_root = make_zk_part(auth_of.clone(), Some(now - 14 * DAY_MS - 1), "plonky3/v1", "lasting", seats_path.clone(), COUNTED_COHORT_MASK, now_min, ZK_NOT_ASKED, ZK_NOT_ASKED, scope0, purpose7, mark0);
     assert_eq!(send_zk(&mut h, 7, 0, old_root).0, no(OLD_ZK_ROOT));
+    // §6.4 clock guard: > 10 min ahead refused with `FUTURE_ROOT`; exactly 10 min ahead accepted!
+    let future_root = make_zk_part(auth_of.clone(), Some(now + MAX_CLOCK_AHEAD_MS + 1), "plonky3/v1", "lasting", seats_path.clone(), COUNTED_COHORT_MASK, now_min, ZK_NOT_ASKED, ZK_NOT_ASKED, scope0, purpose7, mark0);
+    assert_eq!(send_zk(&mut h, 7, 0, future_root).0, no(FUTURE_ROOT));
     let bad_ub = make_zk_part(auth_of.clone(), Some(now), "plonky3/v1", "lasting", seats_path.clone(), COUNTED_COHORT_MASK, now_min, now_min + 5, ZK_NOT_ASKED, scope0, purpose7, mark0);
     assert_eq!(send_zk(&mut h, 7, 0, bad_ub).0, no(BAD_ZK));
     let bad_slot = make_zk_part(auth_of.clone(), Some(now), "plonky3/v1", "lasting", seats_path.clone(), COUNTED_COHORT_MASK, now_min, ZK_NOT_ASKED, ZK_NOT_ASKED, challenge_scope(&h.at, 0, 3), purpose7, mark0);
     assert_eq!(send_zk(&mut h, 7, 3, bad_slot).0, no(TOO_MANY_CHALLENGES));
 
-    // Valid 16-field `ShownZk` proof -> ACCEPTED; `payer` can also speak for unnamed challenger to `appeal`!
-    let good = make_zk_part(auth_of.clone(), Some(now), "plonky3/v1", "lasting", seats_path.clone(), COUNTED_COHORT_MASK, now_min, now_min - 100, now_min - 50, scope0, purpose7, mark0);
+    // Valid 16-field `ShownZk` proof (at exact +10 min clock guard limit) -> ACCEPTED; `payer` can also speak for unnamed challenger to `appeal`!
+    let good = make_zk_part(auth_of.clone(), Some(now + MAX_CLOCK_AHEAD_MS), "plonky3/v1", "lasting", seats_path.clone(), COUNTED_COHORT_MASK, now_min, now_min - 100, now_min - 50, scope0, purpose7, mark0);
     let (code, zk_case) = send_zk(&mut h, 7, 0, good);
     assert_eq!(code, "accepted");
     assert!(h.has_row(&mark_key(&mark0)));
@@ -1974,16 +1899,7 @@ fn zk_challenge_16_fields_appeal_by_payer_and_every_zk_refusal() {
     // ZK disabled -> ZK_DISABLED
     let no_zk_open = Opening {
         zk: None,
-        pay: default_pay_caps(),
-        base: Amount::from_u128(BASE),
-        sink: Sink::Account { owner: sink_owner() },
-        asset: gold(),
-        judge: gov_judge(),
-        epoch_ms: EPOCH_MS,
-        founders: founders(7),
-        pool_most: Amount::from_u128(POOL_MOST),
-        predecessor: None,
-        config_notice_ms: CONFIG_NOTICE_MS,
+        ..default_opening(gold(), gov_judge())
     };
     let mut h2 = Harness::new(Some(no_zk_open), 71);
     assert_eq!(h2.admit(0, 7, None), "accepted");
@@ -2012,7 +1928,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Pay { payee, case: icase }, vec![Pays { of: h.asset, to: payee }], vec![])],
+            vec![h.ask_wish(&Wish::Pay { payee, case: icase }, vec![Pays { of: h.asset, to: payee }])],
             &[show_pay(&h.judge, icase, payee, &over_pay, Some(t0))],
         ),
         no(PAY_OVER_CAP)
@@ -2027,7 +1943,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Pay { payee, case: icase }, vec![Pays { of: h.asset, to: payee }], vec![])],
+            vec![h.ask_wish(&Wish::Pay { payee, case: icase }, vec![Pays { of: h.asset, to: payee }])],
             &p1_s,
         ),
         "accepted"
@@ -2040,7 +1956,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Pay { payee, case: icase }, vec![Pays { of: h.asset, to: payee }], vec![])],
+            vec![h.ask_wish(&Wish::Pay { payee, case: icase }, vec![Pays { of: h.asset, to: payee }])],
             &p1_s,
         ),
         no(ALREADY_PAID)
@@ -2053,7 +1969,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Pay { payee: person_who(6), case: icase }, vec![Pays { of: h.asset, to: person_who(6) }], vec![])],
+            vec![h.ask_wish(&Wish::Pay { payee: person_who(6), case: icase }, vec![Pays { of: h.asset, to: person_who(6) }])],
             &[show_pay(&h.judge, icase, person_who(6), &p2, Some(t0))],
         ),
         "accepted"
@@ -2070,7 +1986,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Pay { payee: person_who(4), case: icase }, vec![Pays { of: h.asset, to: person_who(4) }], vec![])],
+            vec![h.ask_wish(&Wish::Pay { payee: person_who(4), case: icase }, vec![Pays { of: h.asset, to: person_who(4) }])],
             &p3_s,
         ),
         no(POOL_SHORT)
@@ -2086,7 +2002,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Pay { payee: person_who(4), case: icase }, vec![Pays { of: h.asset, to: person_who(4) }], vec![])],
+            vec![h.ask_wish(&Wish::Pay { payee: person_who(4), case: icase }, vec![Pays { of: h.asset, to: person_who(4) }])],
             &p3_s,
         ),
         "accepted"
@@ -2113,7 +2029,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Expire { case: c8 }, vec![Pays { of: h.asset, to: person_who(2) }], vec![])],
+            vec![h.ask_wish(&Wish::Expire { case: c8 }, vec![Pays { of: h.asset, to: person_who(2) }])],
             &[],
         ),
         no(TOO_EARLY)
@@ -2126,7 +2042,7 @@ fn inspect_pay_pool_short_fund_and_expire() {
             vec![person_who(0)],
             vec![free(h.at, h.asset)],
             vec![],
-            vec![h.ask_wish(&Wish::Expire { case: c8 }, vec![Pays { of: h.asset, to: person_who(2) }], vec![])],
+            vec![h.ask_wish(&Wish::Expire { case: c8 }, vec![Pays { of: h.asset, to: person_who(2) }])],
             &[],
         ),
         "accepted"
@@ -2263,18 +2179,25 @@ fn rekey_and_ordered_decisions() {
     assert_eq!(h.settle(8), "accepted");
     assert!(h.has_row(&set_tenured_key(&person_key(110))));
 
-    // Decision 6: change `judge` to `other_judge()` -> decision 7 continues under new judge!
+    // Decision 6: offer `other_judge()` -> writes `judge_offer`, old judge stays in office until `seat_judge`!
     let t15 = h.ledger.now;
     let d6_judge = ShownDecision {
         what: DecisionWhat::Config { patch: ConfigPatch { judge: Some(other_judge()), ..empty_patch() } },
         decided_ms: t1,
     };
     assert_eq!(h.decide_gov(6, &d6_judge, &gov_judge(), Some(t15)), "accepted");
-    assert_eq!(h.cfg().judge, other_judge());
+    assert_eq!(h.cfg().judge, Some(gov_judge()));
+    assert_eq!(h.get_row::<Judge>(JUDGE_OFFER_KEY), Some(other_judge()));
+    // Before `seat_judge`, `other_judge` cannot decide!
     let d7 = ShownDecision {
         what: DecisionWhat::Config { patch: ConfigPatch { clear_zk: true, ..empty_patch() } },
         decided_ms: t1,
     };
+    assert_eq!(h.decide_gov(7, &d7, &other_judge(), Some(t15)), no(BAD_JUDGE));
+    // Once `other_judge` answers with `accepts/<contract>`, `seat_judge` installs it and numbers go on!
+    assert_eq!(h.seat_judge(&other_judge(), Some(t15)), "accepted");
+    assert_eq!(h.cfg().judge, Some(other_judge()));
+    assert!(!h.has_row(JUDGE_OFFER_KEY));
     assert_eq!(h.decide_gov(7, &d7, &gov_judge(), Some(t15)), no(BAD_JUDGE));
     assert_eq!(h.decide_gov(7, &d7, &other_judge(), Some(t15)), "accepted");
     assert_eq!(h.cfg().zk, None);
@@ -2282,309 +2205,371 @@ fn rekey_and_ordered_decisions() {
 }
 
 #[test]
-fn succession_two_step_release_resume_and_unbeginnable_successor() {
-    let mut h = Harness::new(None, 100);
-    assert_eq!(h.admit(0, 7, None), "accepted");
-    assert_eq!(h.admit(1, 8, None), "accepted");
-    let expected_total = h.money().total().unwrap();
-    assert_eq!(expected_total, 6 * BASE);
-
-    let old_id = h.at;
-
-    // 1. Prepare successor 1 (`next1`)
-    let next1_open = h.opening_after(EPOCH_MS);
-    let next1_first: Bytes = encode(&next1_open).into();
-    let next1_salt = [101u8; 32];
-    let next1_id = account_id(&First { salt: next1_salt, input: next1_first.clone(), program: h.program_id });
-
-    // `release` and `resume` refused when NOT closing!
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Release {}, &[]), no(NOT_CLOSING));
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Resume {}, &[]), no(NOT_CLOSING));
-
-    // `succeed` before 14-day notice -> NOT_READY!
-    let t0 = h.ledger.now;
-    let d_succ1 = ShownDecision { what: DecisionWhat::Succeed { next: next1_id }, decided_ms: t0 };
-    h.set_time(t0 + SUCCEED_NOTICE_MS - 1);
-    assert_eq!(h.decide_gov(1, &d_succ1, &gov_judge(), Some(t0)), no(NOT_READY));
-
-    // At 14 days: `decide(1)` enters `closing` — money STAYS in `old_id`!
-    h.set_time(t0 + SUCCEED_NOTICE_MS);
-    let t_close = h.ledger.now;
-    assert_eq!(h.decide_gov(1, &d_succ1, &gov_judge(), Some(t_close)), "accepted");
-    let closing: ClosingState = h.get_row(CLOSING_KEY).unwrap();
-    assert_eq!(closing.next, next1_id);
-    assert_eq!(closing.since_ms, t_close);
-    assert_eq!(h.bal(old_id), expected_total);
-    assert_eq!(h.bal(next1_id), 0);
-    assert!(h.has_row(&tried_key(&next1_id)));
-
-    // Every ordinary ask while closing -> CLOSING!
-    assert_eq!(h.turn(), no(CLOSING));
-    assert_eq!(h.settle(7), no(CLOSING));
-    assert_eq!(h.leave(7, person_who(7)), no(CLOSING));
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Return { place: 7 }, &[]), no(CLOSING));
-    assert_eq!(h.mark(7), no(CLOSING));
-    assert_eq!(h.spill(), no(CLOSING));
-    assert_eq!(h.fund_with(person_who(0), 10, 10), no(CLOSING));
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Found { who: person_who(0) }, &[]), no(CLOSING));
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Decide { n: 2 }, &[]), no(CLOSING));
-
-    // `release` without `next1` -> NOT_ALLOWED
-    let release_only = h.ask_wish(&Wish::Release {}, vec![Pays { of: h.asset, to: next1_id }], vec![]);
-    assert_eq!(
-        h.submit(person_who(0), vec![person_who(0)], vec![free(old_id, h.asset)], vec![], vec![release_only], &[]),
-        no(NOT_ALLOWED)
-    );
-
-    // `next1` begins (reading `closing`, `tree`, `money`, `config`), with NO money!
-    let begin1 = Ask {
-        at: next1_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: Some(Begins { salt: next1_salt, input: next1_first }),
-        input: None,
-        reads: [CLOSING_KEY, TREE_KEY, MONEY_KEY, CONFIG_KEY]
-            .iter()
-            .map(|k| StateKey { at: old_id, key: bytes(k) })
-            .collect(),
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
-    };
-    assert_eq!(h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![begin1], &[]), "accepted");
-    assert_eq!(h.bal(next1_id), 0);
-
-    let all_keys = h.non_meta_keys(old_id);
-    assert!(all_keys.len() > 16, "must exercise multi-batch 16-at-a-time import");
-    assert_eq!(all_keys.len() as u32, h.tree().rows);
-
-    // Importing `closing` meta key into `next1` -> MALFORMED
-    let bad_imp = Ask {
-        at: next1_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: None,
-        input: Some(encode(&Wish::Import { keys: vec![bytes(CLOSING_KEY)] }).into()),
-        reads: vec![StateKey { at: old_id, key: bytes(CLOSING_KEY) }],
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
-    };
-    assert_eq!(h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![bad_imp], &[]), no(contract::MALFORMED));
-
-    // Ordinary ask on `next1` while importing -> IMPORTING!
-    let next1_turn = Ask {
-        at: next1_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: None,
-        input: Some(encode(&Wish::Turn {}).into()),
-        reads: vec![],
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
-    };
-    assert_eq!(h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![next1_turn], &[]), no(IMPORTING));
-
-    // `release` with `next1` asked something else (`import` instead of `finish`) -> refused (`word:not_agreed`)!
-    let first_key = all_keys[0].clone();
-    let next1_imp1 = Ask {
-        at: next1_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: None,
-        input: Some(encode(&Wish::Import { keys: vec![first_key.as_slice().into()] }).into()),
-        reads: vec![StateKey { at: old_id, key: first_key.as_slice().into() }],
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
-    };
-    let old_rel = Ask {
-        at: old_id,
-        fuel: ASK_FUEL,
-        pays: vec![Pays { of: h.asset, to: next1_id }],
-        first: None,
-        input: Some(encode(&Wish::Release {}).into()),
-        reads: vec![],
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
-    };
-    assert_eq!(
-        h.submit(
-            person_who(0),
-            vec![person_who(0)],
-            vec![free(old_id, h.asset)],
-            vec![],
-            vec![next1_imp1, old_rel.clone()],
-            &[],
-        ),
-        "word:not_agreed"
-    );
-
-    // Import ALL rows except ONE into `next1` -> `finish` + `release` refused with NOT_READY!
-    for chunk in all_keys[..all_keys.len() - 1].chunks(16) {
-        let imp = Ask {
-            at: next1_id,
+fn config_bounds_size_future_decided_and_clock_guard() {
+    // Helper to attempt an opening and return its ledger result code.
+    let try_open_at = |opening: Opening, salt: u8, at_ms: u64| -> String {
+        let program = module("admission");
+        let pid = sha256(&program);
+        let mut l = Ledger::new(std::slice::from_ref(&program));
+        l.now = at_ms;
+        let first_bytes: Bytes = encode(&opening).into();
+        let salt_id = [salt; 32];
+        let at = account_id(&First { salt: salt_id, input: first_bytes.clone(), program: pid });
+        let a = Ask {
+            at,
             fuel: ASK_FUEL,
             pays: vec![],
-            first: None,
-            input: Some(encode(&Wish::Import { keys: chunk.iter().map(|k| k.as_slice().into()).collect() }).into()),
-            reads: chunk.iter().map(|k| StateKey { at: old_id, key: k.as_slice().into() }).collect(),
+            first: Some(Begins { salt: salt_id, input: first_bytes }),
+            input: None,
+            reads: vec![],
             brings: None,
-            program: h.program_id,
+            program: pid,
             max_gives: None,
             for_signers: None,
         };
-        assert_eq!(h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![imp], &[]), "accepted");
-    }
-    let next1_fin = Ask {
-        at: next1_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: None,
-        input: Some(encode(&Wish::Finish {}).into()),
-        reads: vec![],
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
+        l.code(ALICE, Deal { asks: vec![a], ..deal(ALICE, 1) })
     };
-    assert_eq!(
-        h.submit(
-            person_who(0),
-            vec![person_who(0)],
-            vec![free(next1_id, h.asset), free(old_id, h.asset)],
-            vec![],
-            vec![next1_fin.clone(), old_rel.clone()],
-            &[],
-        ),
-        no(NOT_READY)
+
+    // Helper to pad `zk.anchor_path` so the encoded `Config` with `judge` seated is `target_len` bytes exact.
+    let pad_zk_for_exact_config_len = |base_cfg: &Config, judge: &Judge, target_len: usize| -> ZkConfig {
+        let mut zk = base_cfg.zk.clone().unwrap_or_else(default_zk_config);
+        zk.anchor_path = vec![PathStep::Bytes { value: vec![0xab; 500].into() }];
+        let probe = Config { zk: Some(zk.clone()), judge: Some(judge.clone()), ..base_cfg.clone() };
+        let probe_len = encode(&probe).len();
+        assert!(target_len >= probe_len, "target_len {target_len} < probe_len {probe_len}");
+        let pad_len = 500 + (target_len - probe_len);
+        zk.anchor_path = vec![PathStep::Bytes { value: vec![0xab; pad_len].into() }];
+        let exact = Config { zk: Some(zk.clone()), judge: Some(judge.clone()), ..base_cfg.clone() };
+        assert_eq!(encode(&exact).len(), target_len);
+        zk
+    };
+
+    let t_open = 1_000 * DAY_MS;
+    let base_open = || default_opening(gold(), gov_judge());
+
+    // 1. `config_notice_ms`: 4 to 28 days in opening (limits and 1 ms beyond)
+    let mut o = base_open();
+    o.config_notice_ms = MIN_CONFIG_NOTICE_MS - 1;
+    assert_eq!(try_open_at(o, 1, t_open), no(contract::MALFORMED));
+    let mut o = base_open();
+    o.config_notice_ms = MIN_CONFIG_NOTICE_MS;
+    assert_eq!(try_open_at(o, 2, t_open), "accepted");
+    let mut o = base_open();
+    o.config_notice_ms = MAX_CONFIG_NOTICE_MS;
+    assert_eq!(try_open_at(o, 3, t_open), "accepted");
+    let mut o = base_open();
+    o.config_notice_ms = MAX_CONFIG_NOTICE_MS + 1;
+    assert_eq!(try_open_at(o, 4, t_open), no(contract::MALFORMED));
+
+    // 2. `epoch_ms`: 1 to 56 days in opening (limits and 1 ms beyond)
+    let mut o = base_open();
+    o.epoch_ms = MIN_EPOCH_MS - 1;
+    assert_eq!(try_open_at(o, 5, t_open), no(contract::MALFORMED));
+    let mut o = base_open();
+    o.epoch_ms = MIN_EPOCH_MS;
+    assert_eq!(try_open_at(o, 6, t_open), "accepted");
+    let mut o = base_open();
+    o.epoch_ms = MAX_EPOCH_MS;
+    assert_eq!(try_open_at(o, 7, t_open), "accepted");
+    let mut o = base_open();
+    o.epoch_ms = MAX_EPOCH_MS + 1;
+    assert_eq!(try_open_at(o, 8, t_open), no(contract::MALFORMED));
+
+    // 3. `pool_most`: >= 6 * inspector + 32 * juror in opening (limit and 1 unit below)
+    let min_pm = min_pool_most(500, 200).unwrap();
+    assert_eq!(min_pm, 9_400);
+    let mut o = base_open();
+    o.pool_most = Amount::from_u128(min_pm - 1);
+    assert_eq!(try_open_at(o, 9, t_open), no(contract::MALFORMED));
+    let mut o = base_open();
+    o.pool_most = Amount::from_u128(min_pm);
+    assert_eq!(try_open_at(o, 10, t_open), "accepted");
+
+    // 4. `zk.max_root_age_ms`: 1 hour to 14 days in opening (limits and 1 ms beyond)
+    let mut o = base_open();
+    o.zk.as_mut().unwrap().max_root_age_ms = MIN_ZK_ROOT_AGE_MS - 1;
+    assert_eq!(try_open_at(o, 11, t_open), no(contract::MALFORMED));
+    let mut o = base_open();
+    o.zk.as_mut().unwrap().max_root_age_ms = MIN_ZK_ROOT_AGE_MS;
+    assert_eq!(try_open_at(o, 12, t_open), "accepted");
+    let mut o = base_open();
+    o.zk.as_mut().unwrap().max_root_age_ms = MAX_ZK_ROOT_AGE_MS;
+    assert_eq!(try_open_at(o, 13, t_open), "accepted");
+    let mut o = base_open();
+    o.zk.as_mut().unwrap().max_root_age_ms = MAX_ZK_ROOT_AGE_MS + 1;
+    assert_eq!(try_open_at(o, 14, t_open), no(contract::MALFORMED));
+
+    // 5. `zk.verifier` <= 128 bytes in opening
+    let mut o = base_open();
+    o.zk.as_mut().unwrap().verifier = "v".repeat(MAX_VERIFIER_BYTES).into();
+    assert_eq!(try_open_at(o, 15, t_open), "accepted");
+    let mut o = base_open();
+    o.zk.as_mut().unwrap().verifier = "v".repeat(MAX_VERIFIER_BYTES + 1).into();
+    assert_eq!(try_open_at(o, 16, t_open), no(contract::MALFORMED));
+
+    // 6. Encoded `Config` size in opening: exact 4,096 B accepted, exact 4,097 B refused
+    let probe_open = base_open();
+    let probe_cfg = Config {
+        zk: probe_open.zk.clone(),
+        pay: probe_open.pay.clone(),
+        base: probe_open.base,
+        sink: probe_open.sink.clone(),
+        asset: probe_open.asset,
+        judge: None,
+        begun_ms: t_open,
+        epoch_ms: probe_open.epoch_ms,
+        pool_most: probe_open.pool_most,
+        config_notice_ms: probe_open.config_notice_ms,
+    };
+    let mut o4096 = base_open();
+    o4096.zk = Some(pad_zk_for_exact_config_len(&probe_cfg, &probe_open.judge, MAX_VALUE_BYTES));
+    assert_eq!(try_open_at(o4096, 17, t_open), "accepted");
+    let mut o4097 = base_open();
+    o4097.zk = Some(pad_zk_for_exact_config_len(&probe_cfg, &probe_open.judge, MAX_VALUE_BYTES + 1));
+    assert_eq!(try_open_at(o4097, 18, t_open), no(contract::MALFORMED));
+
+    // ---- Now test every bound, 4,096/4,097 B, `decided_ms` in future, void replacement, and clock guard on `decide` ----
+    let mut h = Harness::new(None, 95);
+    let mut next_n = 1u32;
+    let mut run_patch = |h: &mut Harness, patch: ConfigPatch, expect: DecisionStatus| {
+        let n = next_n;
+        next_n += 1;
+        let t0 = h.ledger.now;
+        let notice = h.cfg().config_notice_ms;
+        h.set_time(t0 + notice);
+        let now = h.ledger.now;
+        let d = ShownDecision { what: DecisionWhat::Config { patch }, decided_ms: t0 };
+        assert_eq!(h.decide_gov(n, &d, &gov_judge(), Some(now)), "accepted");
+        assert_eq!(h.get_row::<DecisionStatus>(&decided_key(n)), Some(expect));
+    };
+
+    // `config_notice_ms` in `decide`
+    run_patch(&mut h, ConfigPatch { config_notice_ms: Some(MIN_CONFIG_NOTICE_MS - 1), ..empty_patch() }, DecisionStatus::Void);
+    run_patch(&mut h, ConfigPatch { config_notice_ms: Some(MAX_CONFIG_NOTICE_MS + 1), ..empty_patch() }, DecisionStatus::Void);
+    run_patch(&mut h, ConfigPatch { config_notice_ms: Some(MIN_CONFIG_NOTICE_MS), ..empty_patch() }, DecisionStatus::Done);
+    assert_eq!(h.cfg().config_notice_ms, MIN_CONFIG_NOTICE_MS);
+    run_patch(&mut h, ConfigPatch { config_notice_ms: Some(MAX_CONFIG_NOTICE_MS), ..empty_patch() }, DecisionStatus::Done);
+    assert_eq!(h.cfg().config_notice_ms, MAX_CONFIG_NOTICE_MS);
+    run_patch(&mut h, ConfigPatch { config_notice_ms: Some(CONFIG_NOTICE_MS), ..empty_patch() }, DecisionStatus::Done);
+
+    // `pool_most` and raising `pay` without raising `pool_most`
+    run_patch(&mut h, ConfigPatch { pool_most: Some(Amount::from_u128(min_pm - 1)), ..empty_patch() }, DecisionStatus::Void);
+    run_patch(&mut h, ConfigPatch { pool_most: Some(Amount::from_u128(min_pm)), ..empty_patch() }, DecisionStatus::Done);
+    assert_eq!(h.cfg().pool_most.low(), min_pm);
+    // Raising `pay.inspector` from 500 -> 1000 needs 6*1000 + 32*200 = 12,400 > 9,400 -> Void!
+    let higher_pay = PayCaps { inspector: Amount::of(1_000), juror: Amount::of(200), random: Amount::of(300) };
+    run_patch(&mut h, ConfigPatch { pay: Some(higher_pay.clone()), ..empty_patch() }, DecisionStatus::Void);
+    assert_eq!(h.cfg().pay.inspector.low(), 500);
+    // Raising both `pay` and `pool_most` together to exact 12,400 -> Done!
+    run_patch(
+        &mut h,
+        ConfigPatch { pay: Some(higher_pay), pool_most: Some(Amount::from_u128(12_400)), ..empty_patch() },
+        DecisionStatus::Done,
     );
-    // Import the last row into `next1`, then test `finish` WITHOUT `old` asked `release` -> NOT_ALLOWED!
-    let last_k = all_keys.last().unwrap();
-    let imp_last = Ask {
-        at: next1_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: None,
-        input: Some(encode(&Wish::Import { keys: vec![last_k.as_slice().into()] }).into()),
-        reads: vec![StateKey { at: old_id, key: last_k.as_slice().into() }],
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
+    assert_eq!(h.cfg().pay.inspector.low(), 1_000);
+    assert_eq!(h.cfg().pool_most.low(), 12_400);
+
+    // `zk.max_root_age_ms` and `zk.verifier` in `decide`
+    let mut zk_low = default_zk_config();
+    zk_low.max_root_age_ms = MIN_ZK_ROOT_AGE_MS - 1;
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_low), ..empty_patch() }, DecisionStatus::Void);
+    let mut zk_high = default_zk_config();
+    zk_high.max_root_age_ms = MAX_ZK_ROOT_AGE_MS + 1;
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_high), ..empty_patch() }, DecisionStatus::Void);
+    let mut zk_min = default_zk_config();
+    zk_min.max_root_age_ms = MIN_ZK_ROOT_AGE_MS;
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_min), ..empty_patch() }, DecisionStatus::Done);
+    assert_eq!(h.cfg().zk.unwrap().max_root_age_ms, MIN_ZK_ROOT_AGE_MS);
+    let mut zk_max = default_zk_config();
+    zk_max.max_root_age_ms = MAX_ZK_ROOT_AGE_MS;
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_max), ..empty_patch() }, DecisionStatus::Done);
+    assert_eq!(h.cfg().zk.unwrap().max_root_age_ms, MAX_ZK_ROOT_AGE_MS);
+
+    let mut zk_v128 = default_zk_config();
+    zk_v128.verifier = "x".repeat(MAX_VERIFIER_BYTES).into();
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_v128), ..empty_patch() }, DecisionStatus::Done);
+    let mut zk_v129 = default_zk_config();
+    zk_v129.verifier = "x".repeat(MAX_VERIFIER_BYTES + 1).into();
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_v129), ..empty_patch() }, DecisionStatus::Void);
+
+    // Exact 4,096 B vs 4,097 B `Config` in `decide`
+    let cur_cfg = h.cfg();
+    let cur_judge = cur_cfg.judge.clone().unwrap();
+    let zk_4097 = pad_zk_for_exact_config_len(&cur_cfg, &cur_judge, MAX_VALUE_BYTES + 1);
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_4097), ..empty_patch() }, DecisionStatus::Void);
+    let zk_4096 = pad_zk_for_exact_config_len(&cur_cfg, &cur_judge, MAX_VALUE_BYTES);
+    run_patch(&mut h, ConfigPatch { zk: Some(zk_4096), ..empty_patch() }, DecisionStatus::Done);
+    assert_eq!(encode(&h.cfg()).len(), MAX_VALUE_BYTES);
+
+    // Offering a slightly larger judge while `Config` is already 4,096 B would exceed 4,096 B on `seat_judge` -> Void!
+    let longer_judge = Judge {
+        of: ShownFrom::SelfDomain { domain_id: DomainId::new("gov-longer-domain-name").unwrap() },
+        prefix: vec![PathStep::Text { value: "topic".into() }, PathStep::Text { value: "gov-long".into() }],
     };
-    assert_eq!(h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![imp_last], &[]), "accepted");
-    assert_eq!(
-        h.submit(person_who(0), vec![person_who(0)], vec![free(next1_id, h.asset)], vec![], vec![next1_fin.clone()], &[]),
-        no(NOT_ALLOWED)
-    );
+    run_patch(&mut h, ConfigPatch { judge: Some(longer_judge), ..empty_patch() }, DecisionStatus::Void);
+    assert!(!h.has_row(JUDGE_OFFER_KEY));
+    // Reset `zk` to compact config for subsequent checks
+    run_patch(&mut h, ConfigPatch { zk: Some(default_zk_config()), ..empty_patch() }, DecisionStatus::Done);
 
-    // 2. `resume` too early (7d - 1ms) -> TOO_EARLY; at 7d -> ACCEPTED, and `next1` can NEVER finish!
-    h.set_time(t_close + RESUME_WAIT_MS - 1);
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Resume {}, &[]), no(TOO_EARLY));
-    h.set_time(t_close + RESUME_WAIT_MS);
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Resume {}, &[]), "accepted");
-    assert!(!h.has_row(CLOSING_KEY));
-    // Now `next1`'s `finish` + `release` is REFUSED (old is NOT_CLOSING)!
-    assert_eq!(
-        h.submit(
-            person_who(0),
-            vec![person_who(0)],
-            vec![free(next1_id, h.asset), free(old_id, h.asset)],
-            vec![],
-            vec![next1_fin, old_rel],
-            &[],
-        ),
-        no(NOT_CLOSING)
-    );
-    // Re-targeting abandoned `next1_id` in decision 2 -> marked `Void`!
-    let t_res = h.ledger.now;
-    let d_retry_same = ShownDecision { what: DecisionWhat::Succeed { next: next1_id }, decided_ms: t_res };
-    h.set_time(t_res + SUCCEED_NOTICE_MS);
-    assert_eq!(h.decide_gov(2, &d_retry_same, &gov_judge(), Some(h.ledger.now)), "accepted");
-    assert_eq!(h.get_row::<DecisionStatus>(&decided_key(2)), Some(DecisionStatus::Void));
-    assert!(!h.has_row(CLOSING_KEY));
-
-    // 3. A successor that CANNOT begin (`base == 0`): `decide(3)` enters closing -> `begin` fails ->
-    //    after 7 days `resume` -> every bond can STILL be paid back!
-    let mut bad_open = h.opening_after(EPOCH_MS);
-    bad_open.base = Amount::ZERO;
-    let bad_first: Bytes = encode(&bad_open).into();
-    let bad_salt = [102u8; 32];
-    let bad_next_id = account_id(&First { salt: bad_salt, input: bad_first.clone(), program: h.program_id });
-    let t_d3 = h.ledger.now;
-    let d3_bad = ShownDecision { what: DecisionWhat::Succeed { next: bad_next_id }, decided_ms: t_d3 };
-    h.set_time(t_d3 + SUCCEED_NOTICE_MS);
-    assert_eq!(h.decide_gov(3, &d3_bad, &gov_judge(), Some(h.ledger.now)), "accepted");
-    let bad_begin = Ask {
-        at: bad_next_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: Some(Begins { salt: bad_salt, input: bad_first }),
-        input: None,
-        reads: [CLOSING_KEY, TREE_KEY, MONEY_KEY, CONFIG_KEY]
-            .iter()
-            .map(|k| StateKey { at: old_id, key: bytes(k) })
-            .collect(),
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
-    };
-    assert_eq!(h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![bad_begin], &[]), no(contract::MALFORMED));
-    // Resume after 7 days -> bonds settle cleanly!
-    h.set_time(h.ledger.now + RESUME_WAIT_MS);
-    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Resume {}, &[]), "accepted");
-    h.set_epoch(13);
-    let b0_before = h.bal(person_who(0));
-    assert_eq!(h.settle(7), "accepted");
-    assert_eq!(h.bal(person_who(0)), b0_before + 2 * BASE);
-    assert_eq!(h.place(7).bond_state, BondStatus::Back);
-
-    // 4. Full atomic handover to a fresh successor (`next2`, starting with ZERO balance!) via `hand_over`:
-    //    verifies `keep` counts money arriving at an account with no balance yet!
-    let rem_total = h.money().total().unwrap();
-    assert_eq!(rem_total, 4 * BASE);
-    h.hand_over(EPOCH_MS, 103);
-    let next2_id = h.at;
-    assert_eq!(h.bal(old_id), 0);
-    assert_eq!(h.bal(next2_id), rem_total);
-    let old_ended: EndedState = decode(h.ledger.row(Topic::State(old_id), Table::State, ENDED_KEY).unwrap()).unwrap();
-    assert_eq!(old_ended.next, next2_id);
-    assert_eq!(old_ended.total.low(), rem_total);
-    // Old refuses further asks with ENDED
-    let old_turn = Ask {
-        at: old_id,
-        fuel: ASK_FUEL,
-        pays: vec![],
-        first: None,
-        input: Some(encode(&Wish::Turn {}).into()),
-        reads: vec![],
-        brings: None,
-        program: h.program_id,
-        max_gives: None,
-        for_signers: None,
-    };
-    assert_eq!(h.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![old_turn], &[]), no(ENDED));
-
-    // Successor `next2` settles remaining bond of place 8 seamlessly AND continues decision numbering!
-    let b1_before = h.bal(person_who(1));
-    assert_eq!(h.settle(8), "accepted");
-    assert_eq!(h.bal(person_who(1)), b1_before + 2 * BASE);
-    assert_eq!(h.place(8).bond_state, BondStatus::Back);
-    let next_n = h.tree().last_decision + 1;
-    let d_after = ShownDecision {
+    // `decided_ms` in the future (`decided_ms > through_ms`): VOID AT ONCE before notice, does not block next decision!
+    let n_fut = next_n;
+    next_n += 1;
+    let now = h.ledger.now;
+    let d_future = ShownDecision {
         what: DecisionWhat::Config { patch: ConfigPatch { clear_zk: true, ..empty_patch() } },
-        decided_ms: h.ledger.now - CONFIG_NOTICE_MS,
+        decided_ms: now + 1,
     };
-    assert_eq!(h.decide_gov(next_n, &d_after, &gov_judge(), Some(h.ledger.now)), "accepted");
+    assert_eq!(h.decide_gov(n_fut, &d_future, &gov_judge(), Some(now)), "accepted");
+    assert_eq!(h.get_row::<DecisionStatus>(&decided_key(n_fut)), Some(DecisionStatus::Void));
+    assert!(h.cfg().zk.is_some()); // not applied
+
+    // Replacing an unexecuted decision row (waiting for notice) with a void one at a newer root: last shown state counts!
+    let n_rep = next_n;
+    next_n += 1;
+    let d_wait = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { clear_zk: true, ..empty_patch() } },
+        decided_ms: now,
+    };
+    assert_eq!(h.decide_gov(n_rep, &d_wait, &gov_judge(), Some(now)), no(NOT_READY));
+    h.set_time(now + HOUR_MS);
+    let t_rep = h.ledger.now;
+    let d_replaced_void = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { clear_zk: true, ..empty_patch() } },
+        decided_ms: t_rep + 1, // replaced by governance with a void decision
+    };
+    assert_eq!(h.decide_gov(n_rep, &d_replaced_void, &gov_judge(), Some(t_rep)), "accepted");
+    assert_eq!(h.get_row::<DecisionStatus>(&decided_key(n_rep)), Some(DecisionStatus::Void));
+
+    // Clock guard (`through_ms > q.at_ms + 10 min` -> `FUTURE_ROOT`, exact `+ 10 min` accepted) on judge rows!
+    let n_clk = next_n;
+    let t_clk = h.ledger.now;
+    let d_ok = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { clear_zk: true, ..empty_patch() } },
+        decided_ms: t_clk - h.cfg().config_notice_ms,
+    };
+    assert_eq!(
+        h.decide_gov(n_clk, &d_ok, &gov_judge(), Some(t_clk + MAX_CLOCK_AHEAD_MS + 1)),
+        no(FUTURE_ROOT)
+    );
+    assert_eq!(
+        h.decide_gov(n_clk, &d_ok, &gov_judge(), Some(t_clk + MAX_CLOCK_AHEAD_MS)),
+        "accepted"
+    );
+    assert_eq!(h.cfg().zk, None);
+}
+
+#[test]
+fn judge_offer_never_answers_answers_and_taken_back() {
+    // 1. Fresh opening: judge starts as `judge_offer`, `cfg.judge == None`.
+    let mut h = Harness::new_unclaimed(None, 96);
+    for i in 0..7u32 {
+        assert_eq!(h.found(person_who(i), person_key(i)), "accepted");
+    }
+    let now = h.ledger.now;
+    // Before `seat_judge`: `admit`, `decide`, `inspect` and `challenge` are all refused with `NO_JUDGE`.
+    assert_eq!(h.admit(0, 7, None), no(NO_JUDGE));
+    let early = h.challenge_named(1, Ground::Nobody {}, 0, person_who(0), 2 * BASE).0;
+    assert_eq!(early, no(NO_JUDGE));
+    let dummy_dec = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { clear_zk: true, ..empty_patch() } },
+        decided_ms: now - CONFIG_NOTICE_MS,
+    };
+    assert_eq!(h.decide_gov(1, &dummy_dec, &gov_judge(), Some(now)), no(NO_JUDGE));
+    let insp = ShownInspect { place: 0, ground: Ground::Nobody {}, issued_ms: now };
+    assert_eq!(
+        h.ask_by(vec![person_who(0)], Wish::Inspect { case: id_of(96, 1) }, &[show_inspect(&gov_judge(), id_of(96, 1), &insp, Some(now))]),
+        no(NO_JUDGE)
+    );
+
+    // `seat_judge` refusals: wrong judge, unfinal root, future root (> 10 min), missing row
+    assert_eq!(h.seat_judge(&other_judge(), Some(now)), no(BAD_JUDGE));
+    assert_eq!(h.seat_judge(&gov_judge(), None), no(NOT_FINAL));
+    assert_eq!(h.seat_judge(&gov_judge(), Some(now + MAX_CLOCK_AHEAD_MS + 1)), no(FUTURE_ROOT));
+    let wrong_accepts = [show_accepts(&gov_judge(), id_of(96, 99), Some(now))];
+    assert_eq!(h.ask_by(vec![person_who(0)], Wish::SeatJudge {}, &wrong_accepts), no(NOT_FOUND));
+
+    // Seat the opening judge at exact +10 min clock guard limit -> accepted; second `seat_judge` -> NOT_FOUND
+    assert_eq!(h.seat_judge(&gov_judge(), Some(now + MAX_CLOCK_AHEAD_MS)), "accepted");
+    assert_eq!(h.cfg().judge, Some(gov_judge()));
+    assert!(!h.has_row(JUDGE_OFFER_KEY));
+    assert_eq!(h.seat_judge(&gov_judge(), Some(now + MAX_CLOCK_AHEAD_MS)), no(NOT_FOUND));
+    assert_eq!(h.admit(0, 7, None), "accepted");
+
+    let judge_silent = Judge {
+        of: ShownFrom::SelfDomain { domain_id: DomainId::new("silent-gov").unwrap() },
+        prefix: vec![PathStep::Text { value: "topic".into() }, PathStep::Text { value: "gov".into() }],
+    };
+    let judge_b = Judge {
+        of: ShownFrom::SelfDomain { domain_id: DomainId::new("gov-b").unwrap() },
+        prefix: vec![PathStep::Text { value: "topic".into() }, PathStep::Text { value: "gov".into() }],
+    };
+
+    // 2. A judge that NEVER answers: old judge stays in office and its decisions go on!
+    let t1 = h.ledger.now + MAX_CLOCK_AHEAD_MS;
+    h.set_time(t1 + CONFIG_NOTICE_MS);
+    let t2 = h.ledger.now;
+    let d1 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { judge: Some(judge_silent.clone()), ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(1, &d1, &gov_judge(), Some(t2)), "accepted");
+    assert_eq!(h.cfg().judge, Some(gov_judge()));
+    assert_eq!(h.get_row::<Judge>(JUDGE_OFFER_KEY), Some(judge_silent.clone()));
+    // `judge_silent` never answered -> cannot decide; `gov_judge` STILL decides decision 2!
+    let d2 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { pool_most: Some(Amount::from_u128(60_000)), ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(2, &d2, &judge_silent, Some(t2)), no(BAD_JUDGE));
+    assert_eq!(h.decide_gov(2, &d2, &gov_judge(), Some(t2)), "accepted");
+    assert_eq!(h.cfg().pool_most.low(), 60_000);
+
+    // 3. Taking back the offer via `clear_judge_offer: true` drops `judge_offer`!
+    let d3 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { clear_judge_offer: true, ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(3, &d3, &gov_judge(), Some(t2)), "accepted");
+    assert!(!h.has_row(JUDGE_OFFER_KEY));
+    assert_eq!(h.seat_judge(&judge_silent, Some(t2)), no(NOT_FOUND));
+
+    // Replacing an offer (`judge_silent` -> `judge_b`), then taking it back by re-naming current `gov_judge`
+    let d4 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { judge: Some(judge_silent.clone()), ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(4, &d4, &gov_judge(), Some(t2)), "accepted");
+    let d5 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { judge: Some(judge_b.clone()), ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(5, &d5, &gov_judge(), Some(t2)), "accepted");
+    assert_eq!(h.get_row::<Judge>(JUDGE_OFFER_KEY), Some(judge_b.clone()));
+    assert_eq!(h.seat_judge(&judge_silent, Some(t2)), no(BAD_JUDGE));
+    let d6 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { judge: Some(gov_judge()), ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(6, &d6, &gov_judge(), Some(t2)), "accepted");
+    assert!(!h.has_row(JUDGE_OFFER_KEY));
+
+    // 4. A judge that DOES answer (`judge_b`): takes over and decision numbers go on!
+    let d7 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { judge: Some(judge_b.clone()), ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(7, &d7, &gov_judge(), Some(t2)), "accepted");
+    assert_eq!(h.seat_judge(&judge_b, Some(t2)), "accepted");
+    assert_eq!(h.cfg().judge, Some(judge_b.clone()));
+    assert!(!h.has_row(JUDGE_OFFER_KEY));
+    let d8 = ShownDecision {
+        what: DecisionWhat::Config { patch: ConfigPatch { clear_zk: true, ..empty_patch() } },
+        decided_ms: t1,
+    };
+    assert_eq!(h.decide_gov(8, &d8, &gov_judge(), Some(t2)), no(BAD_JUDGE));
+    assert_eq!(h.decide_gov(8, &d8, &judge_b, Some(t2)), "accepted");
+    assert_eq!(h.cfg().zk, None);
+    assert_eq!(h.tree().last_decision, 8);
 }
 
 #[test]
@@ -2676,9 +2661,10 @@ fn what_is_not_there_and_who_is_not_the_judge() {
 #[test]
 fn the_most_founders_there_can_be() {
     let mut h = Harness::new(None, 113);
-    let mut opening = h.opening_after(EPOCH_MS);
-    opening.predecessor = None;
-    opening.founders = founders(64);
+    let opening = Opening {
+        founders: founders(64),
+        ..default_opening(gold(), gov_judge())
+    };
     let mut most = Harness::new(Some(opening), 114);
     assert_eq!(most.tree().next_branches, 64);
     assert_eq!(most.admit(63, 100, None), "accepted");
@@ -2741,27 +2727,6 @@ fn a_silent_verdict_on_a_lapsed_place_closes_the_case() {
     assert_eq!(h.place(1).open_challenges, 0);
 }
 
-#[test]
-fn a_successor_with_another_epoch_length_goes_on_from_the_same_number() {
-    for (epoch_ms, salt) in [(DAY_MS, 117), (3 * EPOCH_MS, 119)] {
-        let mut h = Harness::new(None, salt);
-        assert_eq!(h.admit(0, 7, None), "accepted");
-        h.set_epoch(5);
-        assert_eq!(h.turn(), "accepted");
-        h.hand_over(epoch_ms, salt + 1);
-        let began = h.ledger.now;
-        assert_eq!(h.turn(), no(EPOCH_NOT_MOVED));
-        assert_eq!(h.tree().epoch, 5);
-        h.set_time(began + 8 * epoch_ms - 1);
-        assert_eq!(h.settle(7), "accepted");
-        assert_eq!(h.place(7).bond_state, BondStatus::Held);
-        assert_eq!(h.tree().epoch, 12);
-        h.set_time(began + 8 * epoch_ms);
-        assert_eq!(h.settle(7), "accepted");
-        assert_eq!(h.place(7).bond_state, BondStatus::Back);
-    }
-}
-
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -2776,8 +2741,8 @@ impl Rng {
     }
 }
 
-/// Assert all 9 laws of §6.4 on `h` against tracked ghost history.
-fn assert_all_nine_laws(
+/// Assert all 8 laws of §6.4 on `h` against tracked ghost history.
+fn assert_all_eight_laws(
     h: &Harness,
     immutable: &BTreeMap<u32, (u16, Option<u32>, u16)>,
     verdicts: &BTreeMap<u32, BTreeSet<&'static str>>,
@@ -2788,12 +2753,11 @@ fn assert_all_nine_laws(
     let money = h.money();
     let places: Vec<Place> = (0..tree.places).map(|i| h.place(i)).collect();
 
-    // Law 1 & Law 8 (unended): balance >= bonds + deposits + pool, exact held bonds & open deposits, no bond both back & slashed.
+    // Law 1: balance >= bonds + deposits + pool, exact held bonds & open deposits, no bond both back & slashed.
     let total_tracked = money.total().expect("money total fits u128");
-    assert!(!h.has_row(ENDED_KEY), "Law 8: live contract must not have ended");
     assert!(
         h.bal(h.at) >= total_tracked,
-        "Law 1/8 violated: balance {} < tracked {}",
+        "Law 1 violated: balance {} < tracked {}",
         h.bal(h.at),
         total_tracked
     );
@@ -2830,7 +2794,7 @@ fn assert_all_nine_laws(
     let mut expected_fresh = vec![vec![vec![0u32; r]; usize::from(tree.max_depth) + 1]; 4];
 
     for (i, p) in places.iter().enumerate() {
-        if fills(p.state.to_rules()) {
+        if matches!(p.state, PlaceStatus::Live | PlaceStatus::Dormant) {
             let mut cur = Some(i as u32);
             while let Some(id) = cur {
                 expected_size[id as usize] += 1;
@@ -2874,13 +2838,9 @@ fn assert_all_nine_laws(
         assert_eq!(h.get_row::<u32>(&who_key(&p.who)), Some(pid), "Law 3: missing who index at place {pid}");
         assert_eq!(h.get_row::<u32>(&key_key(&p.key)), Some(pid), "Law 3: missing key index at place {pid}");
     }
-    let mut non_meta_rows: u32 = 0;
     for ((topic, table, key), val) in &h.ledger.is.state.book {
         if *topic != Topic::State(h.at) || *table != Table::State {
             continue;
-        }
-        if ![CONFIG_KEY, TREE_KEY, MONEY_KEY, ENDED_KEY, CLOSING_KEY].contains(&key.as_slice()) {
-            non_meta_rows += 1;
         }
         if let Some(w) = key.strip_prefix(b"who/") {
             let wid: Id = w.try_into().unwrap();
@@ -2902,7 +2862,6 @@ fn assert_all_nine_laws(
             );
         }
     }
-    assert_eq!(tree.rows, non_meta_rows, "exact non-meta row count mismatch");
 
     // Law 6: depth, voucher and branch of every place never change.
     for (i, p) in places.iter().enumerate() {
@@ -2927,12 +2886,12 @@ fn assert_all_nine_laws(
         penalty_hwm.insert(pid, (p.complicit, p.barred_until, p.penalized_until));
     }
 
-    // Law 9: without a shown verdict nobody is struck, and no bond is slashed except by verdict or silence or bad poster.
+    // Law 8: without a shown verdict nobody is struck, and no bond is slashed except by verdict or silence or bad poster.
     for (i, p) in places.iter().enumerate() {
         let pid = i as u32;
         let seen = verdicts.get(&pid);
         if p.state == PlaceStatus::Struck {
-            assert!(seen.is_some_and(|s| s.contains("struck")), "Law 9: place {pid} struck without verdict");
+            assert!(seen.is_some_and(|s| s.contains("struck")), "Law 8: place {pid} struck without verdict");
         }
         if p.bond_state == BondStatus::Slashed {
             let by_own_verdict = seen.is_some_and(|s| s.contains("struck") || s.contains("silent"));
@@ -2940,24 +2899,24 @@ fn assert_all_nine_laws(
                 .guard
                 .or(p.voucher)
                 .is_some_and(|poster_id| places[poster_id as usize].state == PlaceStatus::Struck || places[poster_id as usize].complicit);
-            assert!(by_own_verdict || by_poster, "Law 9: bond of place {pid} slashed without verdict");
+            assert!(by_own_verdict || by_poster, "Law 8: bond of place {pid} slashed without verdict");
         }
     }
 }
 
 #[test]
-fn random_2000_asks_preserve_all_nine_laws() {
+fn random_2000_asks_preserve_all_eight_laws() {
     let opening = Opening {
         zk: Some(default_zk_config()),
-        pay: default_pay_caps(),
+        // 6*100 + 32*100 = 3,800 <= pool_most (4 * BASE = 4,000)
+        pay: PayCaps { inspector: Amount::of(100), juror: Amount::of(100), random: Amount::of(100) },
         base: Amount::from_u128(BASE),
         sink: Sink::Account { owner: sink_owner() },
         asset: gold(),
         judge: gov_judge(),
         epoch_ms: EPOCH_MS,
         founders: founders(7),
-        pool_most: Amount::from_u128(3 * BASE),
-        predecessor: None,
+        pool_most: Amount::from_u128(4 * BASE),
         config_notice_ms: CONFIG_NOTICE_MS,
     };
     let mut h = Harness::new(Some(opening), 120);
@@ -3138,7 +3097,7 @@ fn random_2000_asks_preserve_all_nine_laws() {
                     vec![person_who(0)],
                     vec![free(h.at, h.asset)],
                     vec![],
-                    vec![h.ask_wish(&Wish::Pay { payee, case: ic }, vec![Pays { of: h.asset, to: payee }], vec![])],
+                    vec![h.ask_wish(&Wish::Pay { payee, case: ic }, vec![Pays { of: h.asset, to: payee }])],
                     &s,
                 );
                 if code == "accepted" {
@@ -3254,7 +3213,7 @@ fn random_2000_asks_preserve_all_nine_laws() {
                         vec![person_who(0)],
                         from,
                         vec![],
-                        vec![h.ask_wish(&Wish::Expire { case: cid }, payees, vec![])],
+                        vec![h.ask_wish(&Wish::Expire { case: cid }, payees)],
                         &[],
                     );
                     if code == "accepted" {
@@ -3273,21 +3232,11 @@ fn random_2000_asks_preserve_all_nine_laws() {
         assert_eq!(h.bal(bystander), bystander_start, "Law 5 violated at step {step}");
         per_op[op] += accepted - before;
         if step % 25 == 24 || step == 1_999 {
-            assert_all_nine_laws(&h, &immutable, &verdicts, &mut bond_seen_terminal, &mut penalty_hwm);
+            assert_all_eight_laws(&h, &immutable, &verdicts, &mut bond_seen_terminal, &mut penalty_hwm);
         }
     }
 
     assert!(accepted >= 200, "fuzz run must exercise many accepted transitions (got {accepted})");
     assert!(per_op.iter().all(|&n| n > 0), "every kind of ask must be taken at least once: {per_op:?}");
-    assert_all_nine_laws(&h, &immutable, &verdicts, &mut bond_seen_terminal, &mut penalty_hwm);
-
-    // Law 8 end-to-end on the fuzzed state: hand over all rows and all money to a fresh successor!
-    let pre_old = h.at;
-    let pre_rows = h.tree().rows;
-    let pre_total = h.money().total().unwrap();
-    h.hand_over(EPOCH_MS, 121);
-    assert_eq!(h.bal(pre_old), 0);
-    assert_eq!(h.bal(h.at), pre_total);
-    assert_eq!(h.tree().rows, pre_rows + 2); // +tried/<next>, +decided/<n>
-    assert_all_nine_laws(&h, &immutable, &verdicts, &mut bond_seen_terminal, &mut penalty_hwm);
+    assert_all_eight_laws(&h, &immutable, &verdicts, &mut bond_seen_terminal, &mut penalty_hwm);
 }
