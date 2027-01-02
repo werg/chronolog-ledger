@@ -55,6 +55,14 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
         if total > 0 {
             said.keep(o.asset, total);
         }
+        // Every row counts its age in epoch numbers (§1.1). With another epoch length the count goes on
+        // from the stored number, so that no bond matures at once and the number never stands still.
+        let begun_ms = if o.epoch_ms == old_cfg.epoch_ms {
+            old_cfg.begun_ms
+        } else {
+            let since = u64::from(old_tree.epoch).checked_mul(o.epoch_ms).ok_or(OVERFLOW)?;
+            q.at_ms.checked_sub(since).ok_or(MALFORMED)?
+        };
         let cfg = Config {
             zk: o.zk,
             pay: o.pay,
@@ -62,7 +70,7 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
             sink: o.sink,
             asset: o.asset,
             judge: o.judge,
-            begun_ms: old_cfg.begun_ms,
+            begun_ms,
             epoch_ms: o.epoch_ms,
             pool_most: o.pool_most,
             base_epoch: old_tree.epoch,
@@ -755,7 +763,8 @@ fn handle_challenge(
             if state.has(&mk) {
                 return Err(MARK_USED);
             }
-            set_row(state, tree, &mk, &tree.epoch)?;
+            let epoch = tree.epoch;
+            set_row(state, tree, &mk, &epoch)?;
             None
         }
     };
@@ -987,10 +996,13 @@ fn handle_verdict(
                 sponsor.barred_until = vp.barred_until;
                 sponsor.penalized_until = vp.out_of_sets_until;
                 if matches!(v.voucher, VoucherTag::Complicit) {
+                    // "Half of the bond that stands behind that voucher" (§3.3) is taken once, by the first
+                    // such finding: else every further fake of theirs would halve what is left again.
+                    let first_finding = !sponsor.complicit;
                     sponsor.complicit = true;
                     drop_counted_and_tenured(state, tree, sponsor_id, &sponsor.key)?;
                     // One step up: half of sponsor's own held bond goes to pool, rest stays Held (§3.3, §3.3.1 rules 1 & 8).
-                    if vp.penalize_parent_voucher && sponsor.bond_state == BondStatus::Held {
+                    if first_finding && vp.penalize_parent_voucher && sponsor.bond_state == BondStatus::Held {
                         let (to_pool, remaining) = complicit_parent_slash(sponsor.bond.low());
                         sponsor.bond = Amount::from_u128(remaining);
                         money.bonds = Amount::from_u128(
@@ -1041,11 +1053,15 @@ fn handle_verdict(
             save_place(state, tree, place_id, &target)?;
         }
         VerdictOutcome::Silent => {
-            let tr = transition_place(target.state.to_rules(), false, PlaceEvent::Silent)
-                .ok_or(MALFORMED)?;
-            target.state = PlaceStatus::from_rules(tr.next_state);
-            target.silent_since = apply_silence(target.silent_since, tr.silence_action, tree.epoch);
-            drop_counted_and_tenured(state, tree, place_id, &target.key)?;
+            // A lapsed place has been silent to the end already and its bond is gone: the verdict only
+            // closes the case. Refusing it would leave the case, and the deposit, waiting for `expire`.
+            if target.state != PlaceStatus::Lapsed {
+                let tr = transition_place(target.state.to_rules(), false, PlaceEvent::Silent)
+                    .ok_or(MALFORMED)?;
+                target.state = PlaceStatus::from_rules(tr.next_state);
+                target.silent_since = apply_silence(target.silent_since, tr.silence_action, tree.epoch);
+                drop_counted_and_tenured(state, tree, place_id, &target.key)?;
+            }
             save_place(state, tree, place_id, &target)?;
         }
         VerdictOutcome::Answered => {

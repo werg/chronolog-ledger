@@ -147,9 +147,14 @@ Domain-separated SHA-256 preimages ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):
 3. **Leaving preserves bond responsibility:** `leave` removes the place from `size`, layer counts, all `sets/*`, and `who/`+`key/` indices, while leaving any `Held` bond in `open` until maturity or slash. While the bond is `Held`, the left place may still be challenged or inspected; once no bond is `Held`, challenges are refused.
 4. **Left never returns:** `answered` and `rekey` are refused for `Left`. `who` and `key` are freed immediately for a new admission; later verdicts on the old left place check index ownership before dropping `who`/`key`/`sets` so a newly admitted place is never touched.
 5. **Silence cannot be escaped by leaving:** `leave` is refused while `Dormant`. If a `Left` place is `silent` in a case, it remains `Left` with `silent_since` set, blocking bond release until `stays` clears silence or 13 epochs pass and `settle` forfeits the bond to the pool.
-6. **Single reward:** At most one reporter reward (`floor(bond / 2)`) is ever paid, solely from a struck place's own `Held` bond in a reported challenge. Every other slashed bond or half-bond goes whole to the pool.
+6. **Single reward:** At most one reporter reward (`floor(bond / 2)`) is ever paid, solely from a struck place's own `Held` bond in a reported challenge. Every other slashed bond or half-bond goes whole to the pool. The half of the bond behind a complicit voucher is taken by the first `complicit` finding against them and by no later one.
 7. **Bounded child slashing:** Bonds posted by a `Struck` or `Complicit` place are slashed one child at a time by `mark`, `settle` (checked before any release), or `adopt`.
 8. **Odd-amount rounding:** Reporter reward, frivolous challenged compensation, and complicit parent slash all round down (`n / 2`); the pool or remaining held bond receives `n - n / 2`, so every split conserves the exact sum.
+9. **Silence of a lapsed place:** a `silent` verdict on a `Lapsed` place closes the case (deposit back) and changes nothing else.
+
+### 5.1a Succession
+
+`succeed` pays `money.total()` to `next`, which begins with `predecessor` set, keeps that sum, takes the rows with `import` and ends that state with `finishImport`. Places are dated in epoch numbers, so the successor goes on from the predecessor's number. With the same `epochMs` it keeps `begunMs`; with another one it sets `begunMs = atMs − epoch · epochMs` at `begin`, so that the number neither jumps nor stands still.
 
 ### 5.2 16-Field Checked ZK Proof Format (`ShownZk`, U-B)
 

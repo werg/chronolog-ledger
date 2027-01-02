@@ -14,7 +14,7 @@ use admission::{
     CANNOT_REKEY, CANNOT_VOUCH, CAN_BE_FROZEN, CASE_MISMATCH, CONFIG_KEY, DEPOSIT_TOO_LOW, ENDED,
     ENDED_KEY, EPOCH_NOT_MOVED, EXPIRE_MS, IMPORTING, KEY_MISMATCH, KEY_TAKEN, MARK_USED,
     MONEY_KEY, NOTHING_TO_DO, NOTICE_TOO_SHORT, NOT_ALLOWED, NOT_COUNTED, NOT_FINAL, NOT_ORPHAN,
-    NOT_READY, OLD_ZK_ROOT, PAY_OVER_CAP, POOL_SHORT, PRICE_EXCEEDED, STALE_ROOT,
+    NOT_READY, NOT_FOUND, NO_CASE, NO_PLACE, OLD_ZK_ROOT, PAY_OVER_CAP, POOL_SHORT, PRICE_EXCEEDED, STALE_ROOT,
     SUCCEED_NOTICE_MS, TOO_DEEP, TOO_EARLY, TOO_MANY_CHALLENGES, TREE_KEY, WHO_TAKEN, WRONG_SUM,
     ZK_DISABLED, ZK_NOT_ASKED,
 };
@@ -1824,26 +1824,26 @@ fn rekey_and_config_decisions() {
 
     // Notice too short -> NOTICE_TOO_SHORT
     let d_short = base_dec(t1, t1 + CONFIG_NOTICE_MS - 1, Some(BASE * 2));
-    assert_eq!(run_cfg(&mut h, dec(1), &d_short, &h.judge.clone(), Some(t1 + CONFIG_NOTICE_MS)), no(NOTICE_TOO_SHORT));
+    assert_eq!(run_cfg(&mut h, dec(1), &d_short, &gov_judge(), Some(t1 + CONFIG_NOTICE_MS)), no(NOTICE_TOO_SHORT));
     // Notice not over yet -> NOT_READY
     let d_wait = base_dec(t1, t1 + CONFIG_NOTICE_MS, Some(BASE * 2));
-    assert_eq!(run_cfg(&mut h, dec(2), &d_wait, &h.judge.clone(), Some(t1 + CONFIG_NOTICE_MS)), no(NOT_READY));
+    assert_eq!(run_cfg(&mut h, dec(2), &d_wait, &gov_judge(), Some(t1 + CONFIG_NOTICE_MS)), no(NOT_READY));
 
     h.set_time(t1 + CONFIG_NOTICE_MS);
     let t_ready = h.ledger.now;
     // Base to 0 -> BASE_STEP_TOO_LARGE
-    assert_eq!(run_cfg(&mut h, dec(3), &base_dec(t1, t_ready, Some(0)), &h.judge.clone(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
+    assert_eq!(run_cfg(&mut h, dec(3), &base_dec(t1, t_ready, Some(0)), &gov_judge(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
     // Base > 2x -> BASE_STEP_TOO_LARGE
-    assert_eq!(run_cfg(&mut h, dec(4), &base_dec(t1, t_ready, Some(BASE * 2 + 1)), &h.judge.clone(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
+    assert_eq!(run_cfg(&mut h, dec(4), &base_dec(t1, t_ready, Some(BASE * 2 + 1)), &gov_judge(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
     // Base < 1/2x -> BASE_STEP_TOO_LARGE
-    assert_eq!(run_cfg(&mut h, dec(5), &base_dec(t1, t_ready, Some(BASE / 2 - 1)), &h.judge.clone(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
+    assert_eq!(run_cfg(&mut h, dec(5), &base_dec(t1, t_ready, Some(BASE / 2 - 1)), &gov_judge(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
     // Valid 2x move + add_founder (place 8, branch 7)
     let mut d_ok = base_dec(t1, t_ready, Some(BASE * 2));
     d_ok.add_founder = Some(FounderOpening { who: person_who(110), key: person_key(110), card: person_card(110) });
-    assert_eq!(run_cfg(&mut h, dec(6), &d_ok, &h.judge.clone(), Some(t_ready)), "accepted");
+    assert_eq!(run_cfg(&mut h, dec(6), &d_ok, &gov_judge(), Some(t_ready)), "accepted");
     assert_eq!(h.cfg().base.low(), BASE * 2);
     // Second 2x move in the SAME epoch (trying to reach 4x) -> BASE_STEP_TOO_LARGE!
-    assert_eq!(run_cfg(&mut h, dec(7), &base_dec(t1, t_ready, Some(BASE * 4)), &h.judge.clone(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
+    assert_eq!(run_cfg(&mut h, dec(7), &base_dec(t1, t_ready, Some(BASE * 4)), &gov_judge(), Some(t_ready)), no(BASE_STEP_TOO_LARGE));
 
     // Added founder is counted immediately, NOT tenured until 13 epochs later, and R grows at next epoch (§1.2)!
     assert_eq!(h.tree().branches, 7);
@@ -2047,6 +2047,310 @@ fn succeed_and_import_16_at_a_time() {
     assert_eq!(h.place(7).bond_state, BondStatus::Back);
 }
 
+impl Harness {
+    /// One ask that moves no money, signed by `signers`.
+    fn ask_by(&mut self, signers: Vec<Id>, wish: Wish, shown: &[ShownPart]) -> String {
+        let once = signers[0];
+        let ask = self.ask_wish(&wish, vec![], vec![]);
+        self.submit(once, signers, vec![], vec![], vec![ask], shown)
+    }
+
+    fn patch_row<T: Cbor>(&mut self, key: &[u8], value: &T) {
+        self.ledger.is.state.book.insert((Topic::State(self.at), Table::State, key.to_vec()), encode(value));
+    }
+
+    /// A verdict of now on an open case, from the judge. Both the payer and the challenged person may be paid.
+    fn decide(&mut self, case: Id, place: u32, outcome: VerdictOutcome, voucher: VoucherTag, payees: Vec<Id>) -> String {
+        let rec: CaseRecord = self.get_row(&case_key(&case)).unwrap();
+        let now = self.ledger.now;
+        let v = ShownVerdict {
+            card: None,
+            place,
+            round: 1,
+            ground: rec.ground,
+            new_key: None,
+            new_who: None,
+            final_ms: now,
+            outcome,
+            voucher,
+            frivolous: false,
+        };
+        self.apply_verdict(case, &v, &gov_judge(), Some(now), payees)
+    }
+
+    fn opening_after(&self, epoch_ms: u64) -> Opening {
+        Opening {
+            zk: Some(default_zk_config()),
+            pay: default_pay_caps(),
+            base: Amount::from_u128(BASE),
+            sink: Sink::Account { owner: sink_owner() },
+            asset: self.asset,
+            judge: gov_judge(),
+            epoch_ms,
+            founders: vec![],
+            pool_most: Amount::from_u128(POOL_MOST),
+            predecessor: Some(self.at),
+            config_notice_ms: CONFIG_NOTICE_MS,
+        }
+    }
+
+    /// `succeed`, the successor's `begin`, every row imported, `finishImport`. The harness then speaks to the successor.
+    fn hand_over(&mut self, epoch_ms: u64, salt: u8) {
+        let first: Bytes = encode(&self.opening_after(epoch_ms)).into();
+        let salt_id = [salt; 32];
+        let next = account_id(&First { salt: salt_id, input: first.clone(), program: self.program_id });
+        let old = self.at;
+        let total = self.money().total().unwrap();
+        let decision = id_of(200, u32::from(salt));
+        let t0 = self.ledger.now;
+        let d = ShownSucceedDecision { next, total: None, decided_ms: t0, ready_at_ms: t0 + SUCCEED_NOTICE_MS };
+        let shown = [show_succeed(&gov_judge(), decision, &d, Some(t0 + SUCCEED_NOTICE_MS))];
+        self.set_time(t0 + SUCCEED_NOTICE_MS);
+        let wish = Wish::Succeed { next, total: Amount::from_u128(total), decision };
+        let ask = self.ask_wish(&wish, vec![Pays { of: self.asset, to: next }], vec![]);
+        let code = self.submit(person_who(0), vec![person_who(0)], vec![free(old, self.asset)], vec![], vec![ask], &shown);
+        assert_eq!(code, "accepted");
+        let keys: Vec<Vec<u8>> = self
+            .ledger
+            .is
+            .state
+            .book
+            .keys()
+            .filter(|(t, tab, _)| *t == Topic::State(old) && *tab == Table::State)
+            .map(|(_, _, k)| k.clone())
+            .filter(|k| ![CONFIG_KEY, TREE_KEY, MONEY_KEY, ENDED_KEY].contains(&k.as_slice()))
+            .collect();
+        let begin = Ask {
+            at: next,
+            fuel: ASK_FUEL,
+            pays: vec![],
+            first: Some(Begins { salt: salt_id, input: first }),
+            input: None,
+            reads: [ENDED_KEY, TREE_KEY, MONEY_KEY, CONFIG_KEY].iter().map(|k| StateKey { at: old, key: bytes(k) }).collect(),
+            brings: None,
+            program: self.program_id,
+            max_gives: None,
+            for_signers: None,
+        };
+        let code = self.submit(person_who(0), vec![person_who(0)], vec![free(next, self.asset)], vec![], vec![begin], &[]);
+        assert_eq!(code, "accepted");
+        self.at = next;
+        for chunk in keys.chunks(16) {
+            let reads = chunk.iter().map(|k| StateKey { at: old, key: k.as_slice().into() }).collect();
+            let wish = Wish::Import { keys: chunk.iter().map(|k| k.as_slice().into()).collect() };
+            let ask = self.ask_wish(&wish, vec![], reads);
+            assert_eq!(self.submit(person_who(0), vec![person_who(0)], vec![], vec![], vec![ask], &[]), "accepted");
+        }
+        assert_eq!(self.ask_by(vec![person_who(0)], Wish::FinishImport {}, &[]), "accepted");
+    }
+}
+
+#[test]
+fn vouching_depth_leave_challenge_and_adopt_refusals() {
+    let mut h = Harness::new(None, 110);
+    assert_eq!(h.admit(0, 7, None), "accepted");
+
+    // The voucher didn't sign -> NOT_ALLOWED
+    let wish = Wish::Admit { max_fee: Amount::from_u128(BASE), key: person_key(8), who: person_who(8), voucher: 0, card: person_card(8) };
+    assert_eq!(h.ask_by(vec![person_who(8), person_key(8)], wish, &[]), no(NOT_ALLOWED));
+
+    // The named challenger, and the payer, have to sign the challenge
+    let challenge = |payer: Id, by: u32, place: u32| Wish::Challenge {
+        text: sha256(b"t"),
+        payer,
+        place,
+        ground: Ground::Nobody {},
+        by: Challenger::Named { place: by },
+        max_deposit: Amount::from_u128(8 * BASE),
+    };
+    assert_eq!(h.ask_by(vec![person_who(5)], challenge(person_who(5), 1, 7), &[]), no(NOT_ALLOWED));
+    assert_eq!(h.ask_by(vec![person_who(1)], challenge(person_who(5), 1, 7), &[]), no(NOT_ALLOWED));
+
+    // A voucher with an open case may not vouch, and the place can't be challenged again
+    let (code, c0) = h.challenge_named(0, Ground::Nobody {}, 1, person_who(1), 2 * BASE);
+    assert_eq!(code, "accepted");
+    assert_eq!(h.admit(0, 8, None), no(CANNOT_VOUCH));
+    assert_eq!(h.challenge_named(0, Ground::Nobody {}, 2, person_who(2), 2 * BASE).0, no(CANNOT_CHALLENGE));
+
+    // Nor may a dormant or a left one
+    assert_eq!(h.decide(c0, 0, VerdictOutcome::Silent, VoucherTag::None, vec![person_who(1)]), "accepted");
+    assert_eq!(h.admit(0, 8, None), no(CANNOT_VOUCH));
+    assert_eq!(h.leave(2, person_who(2)), "accepted");
+    assert_eq!(h.admit(2, 8, None), no(CANNOT_VOUCH));
+
+    // A struck place can't leave or be challenged again
+    let (_, c7) = h.challenge_named(7, Ground::Nobody {}, 1, person_who(1), 2 * BASE);
+    assert_eq!(h.decide(c7, 7, VerdictOutcome::Struck, VoucherTag::Fair, vec![person_who(1)]), "accepted");
+    assert_eq!(h.leave(7, person_who(7)), no(CANNOT_LEAVE));
+    assert_eq!(h.challenge_named(7, Ground::Nobody {}, 1, person_who(1), 8 * BASE).0, no(CANNOT_CHALLENGE));
+
+    // Depth 32 is the last one. The frontier and the voucher's depth are set so that the price is the base price and only the depth rule decides
+    let mut tree = h.tree();
+    tree.x = 40 * admission_rules::Q;
+    h.patch_row(TREE_KEY, &tree);
+    let mut deep = h.place(1);
+    deep.depth = 32;
+    h.patch_row(&place_key(1), &deep);
+    assert_eq!(h.admit(1, 9, None), no(TOO_DEEP));
+    deep.depth = 31;
+    h.patch_row(&place_key(1), &deep);
+    assert_eq!(h.admit(1, 9, None), "accepted");
+    assert_eq!(h.place(h.tree().places - 1).depth, 32);
+}
+
+#[test]
+fn adopt_signers_and_guard_who_may_not_vouch() {
+    let mut h = Harness::new(None, 111);
+    assert_eq!(h.admit(0, 7, None), "accepted");
+    h.set_epoch(2);
+    assert_eq!(h.admit(7, 8, None), "accepted");
+    assert_eq!(h.admit(1, 9, None), "accepted"); // not seasoned
+    let (_, c7) = h.challenge_named(7, Ground::Nobody {}, 1, person_who(1), 2 * BASE);
+    assert_eq!(h.decide(c7, 7, VerdictOutcome::Struck, VoucherTag::Fair, vec![person_who(1)]), "accepted");
+
+    assert_eq!(h.adopt(8, 9), no(CANNOT_VOUCH));
+    assert_eq!(h.ask_by(vec![person_who(8)], Wish::Adopt { guard: 1, place: 8 }, &[]), no(NOT_ALLOWED));
+    assert_eq!(h.ask_by(vec![person_who(1)], Wish::Adopt { guard: 1, place: 8 }, &[]), no(NOT_ALLOWED));
+}
+
+#[test]
+fn what_is_not_there_and_who_is_not_the_judge() {
+    let mut h = Harness::new(None, 112);
+    let anybody = vec![person_who(0)];
+    assert_eq!(h.ask_by(anybody.clone(), Wish::Settle { place: 999 }, &[]), no(NO_PLACE));
+    assert_eq!(h.ask_by(anybody.clone(), Wish::Verdict { case: id_of(112, 1) }, &[]), no(NO_CASE));
+    assert_eq!(h.ask_by(anybody.clone(), Wish::Expire { case: id_of(112, 1) }, &[]), no(NO_CASE));
+
+    let now = h.ledger.now;
+    let decision = id_of(112, 2);
+    let config = ShownConfigDecision {
+        zk: None,
+        pay: None,
+        base: None,
+        sink: None,
+        judge: None,
+        clear_zk: true,
+        pool_most: None,
+        decided_ms: now - CONFIG_NOTICE_MS,
+        ready_at_ms: now,
+        add_founder: None,
+        config_notice_ms: None,
+    };
+    // A row of the judge, but of another decision
+    let other = [show_config(&gov_judge(), id_of(112, 3), &config, Some(now))];
+    assert_eq!(h.ask_by(anybody.clone(), Wish::Config { decision }, &other), no(NOT_FOUND));
+    let forged = [show_config(&other_judge(), decision, &config, Some(now))];
+    assert_eq!(h.ask_by(anybody.clone(), Wish::Config { decision }, &forged), no(BAD_JUDGE));
+
+    let payee = person_who(5);
+    let pay = ShownPay { to: payee, case: decision, role: PayRole::Juror, amount: Amount::of(1) };
+    let forged = [show_pay(&other_judge(), decision, payee, &pay, Some(now))];
+    assert_eq!(h.ask_by(anybody.clone(), Wish::Pay { payee, case: decision }, &forged), no(BAD_JUDGE));
+
+    let succeed = ShownSucceedDecision { next: decision, total: None, decided_ms: now - SUCCEED_NOTICE_MS, ready_at_ms: now };
+    let forged = [show_succeed(&other_judge(), decision, &succeed, Some(now))];
+    let wish = Wish::Succeed { next: decision, total: Amount::ZERO, decision };
+    assert_eq!(h.ask_by(anybody, wish, &forged), no(BAD_JUDGE));
+}
+
+#[test]
+fn the_most_founders_there_can_be() {
+    let mut h = Harness::new(None, 113);
+    let mut opening = h.opening_after(EPOCH_MS);
+    opening.predecessor = None;
+    opening.founders = founders(64);
+    let mut most = Harness::new(Some(opening), 114);
+    assert_eq!(most.tree().branches, 64);
+    assert_eq!(most.admit(63, 100, None), "accepted");
+    most.set_epoch(2);
+    assert_eq!(most.turn(), "accepted");
+    assert_eq!(most.settle(64), "accepted");
+
+    // A 65th can't be added
+    let now = h.ledger.now;
+    let mut tree = h.tree();
+    tree.next_branches = 64;
+    h.patch_row(TREE_KEY, &tree);
+    let decision = id_of(113, 1);
+    let config = ShownConfigDecision {
+        zk: None,
+        pay: None,
+        base: None,
+        sink: None,
+        judge: None,
+        clear_zk: false,
+        pool_most: None,
+        decided_ms: now - CONFIG_NOTICE_MS,
+        ready_at_ms: now,
+        add_founder: Some(FounderOpening { who: person_who(150), key: person_key(150), card: person_card(150) }),
+        config_notice_ms: None,
+    };
+    let shown = [show_config(&gov_judge(), decision, &config, Some(now))];
+    assert_eq!(h.ask_by(vec![person_who(0)], Wish::Config { decision }, &shown), no(TOO_DEEP));
+}
+
+#[test]
+fn a_second_complicit_finding_takes_nothing_more_from_the_voucher_above() {
+    let mut h = Harness::new(None, 115);
+    assert_eq!(h.admit(0, 7, None), "accepted");
+    h.set_epoch(2);
+    assert_eq!(h.turn(), "accepted"); // so that the helper quotes by this epoch's tree, and gives exactly what is wanted
+    assert_eq!(h.admit(7, 8, None), "accepted");
+    assert_eq!(h.admit(7, 9, None), "accepted");
+    let (_, c8) = h.challenge_named(8, Ground::Nobody {}, 1, person_who(1), 2 * BASE);
+    let (_, c9) = h.challenge_named(9, Ground::Nobody {}, 2, person_who(2), 2 * BASE);
+    assert_eq!(h.decide(c8, 8, VerdictOutcome::Struck, VoucherTag::Complicit, vec![person_who(1)]), "accepted");
+    assert_eq!(h.place(7).bond.low(), BASE);
+    assert_eq!(h.decide(c9, 9, VerdictOutcome::Struck, VoucherTag::Complicit, vec![person_who(2)]), "accepted");
+    assert_eq!(h.place(7).bond.low(), BASE);
+    assert_eq!(h.place(7).bond_state, BondStatus::Held);
+    assert_eq!(h.money().bonds.low(), BASE);
+    assert_eq!(h.bal(h.at), h.money().total().unwrap());
+}
+
+#[test]
+fn a_silent_verdict_on_a_lapsed_place_closes_the_case() {
+    let mut h = Harness::new(None, 116);
+    assert_eq!(h.admit(0, 7, None), "accepted");
+    let (_, first) = h.challenge_named(7, Ground::Nobody {}, 1, person_who(1), 2 * BASE);
+    assert_eq!(h.decide(first, 7, VerdictOutcome::Silent, VoucherTag::None, vec![person_who(1)]), "accepted");
+    h.set_epoch(13);
+    assert_eq!(h.settle(7), "accepted");
+    assert_eq!(h.place(7).state, PlaceStatus::Lapsed);
+
+    let (code, second) = h.challenge_named(7, Ground::Nobody {}, 1, person_who(1), 2 * BASE);
+    assert_eq!(code, "accepted");
+    let before = h.bal(person_who(1));
+    assert_eq!(h.decide(second, 7, VerdictOutcome::Silent, VoucherTag::None, vec![person_who(1)]), "accepted");
+    assert_eq!(h.bal(person_who(1)), before + 2 * BASE);
+    let p = h.place(7);
+    assert_eq!((p.state, p.case, p.silent_since), (PlaceStatus::Lapsed, None, None));
+    assert_eq!(h.place(1).open_challenges, 0);
+}
+
+#[test]
+fn a_successor_with_another_epoch_length_goes_on_from_the_same_number() {
+    for (epoch_ms, salt) in [(DAY_MS, 117), (3 * EPOCH_MS, 119)] {
+        let mut h = Harness::new(None, salt);
+        assert_eq!(h.admit(0, 7, None), "accepted");
+        h.set_epoch(5);
+        assert_eq!(h.turn(), "accepted");
+        h.hand_over(epoch_ms, salt + 1);
+        // The 14 days of notice are over when the successor begins, but its first epoch is the one that the predecessor stood at
+        let began = h.ledger.now;
+        assert_eq!(h.turn(), no(EPOCH_NOT_MOVED));
+        assert_eq!(h.tree().epoch, 5);
+        // The bond of epoch 0 matures at epoch 13 and not a moment earlier: 8 new epochs on
+        h.set_time(began + 8 * epoch_ms - 1);
+        assert_eq!(h.settle(7), "accepted"); // counted and seasoned, the bond still held
+        assert_eq!(h.place(7).bond_state, BondStatus::Held);
+        assert_eq!(h.tree().epoch, 12);
+        h.set_time(began + 8 * epoch_ms);
+        assert_eq!(h.settle(7), "accepted");
+        assert_eq!(h.place(7).bond_state, BondStatus::Back);
+    }
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -2243,10 +2547,22 @@ fn random_2000_asks_preserve_all_seven_laws() {
     let mut open_cases: Vec<(u32, Id, Ground, Option<Id>)> = Vec::new();
     let mut judge_ms: u64 = h.ledger.now;
     let mut accepted = 0usize;
+    let mut per_op = [0usize; 15];
 
     for step in 0..2_000usize {
         let n_places = h.tree().places as usize;
-        let op = rng.below(12);
+        let op = rng.below(15);
+        let before = accepted;
+        // Places that answer to a struck or complicit one, for `mark` and `adopt` to find
+        let orphans: Vec<u32> = (0..n_places as u32)
+            .filter(|&i| {
+                let p = h.place(i);
+                p.guard.or(p.voucher).is_some_and(|b| {
+                    let b = h.place(b);
+                    b.state == PlaceStatus::Struck || b.complicit
+                })
+            })
+            .collect();
         match op {
             0..=2 if n_places < 60 => {
                 // Admit under a random place
@@ -2264,9 +2580,9 @@ fn random_2000_asks_preserve_all_seven_laws() {
                 }
             }
             3 => {
-                // Advance time by 1 or 2 epochs and turn
-                let delta = 1 + (rng.below(2) as u64);
-                h.set_time(h.ledger.now + delta * EPOCH_MS);
+                // Advance time by a third of an epoch, now and then by a year, and turn if that moved the epoch
+                let by = if rng.below(12) == 0 { 13 * EPOCH_MS } else { EPOCH_MS / 3 };
+                h.set_time(h.ledger.now + by);
                 if h.turn() == "accepted" {
                     accepted += 1;
                 }
@@ -2289,15 +2605,15 @@ fn random_2000_asks_preserve_all_seven_laws() {
                 }
             }
             6 => {
-                // Mark a random place
-                let pid = rng.below(n_places) as u32;
+                // Mark an orphan, or any place
+                let pid = if orphans.is_empty() || rng.below(4) == 0 { rng.below(n_places) as u32 } else { orphans[rng.below(orphans.len())] };
                 if h.mark(pid) == "accepted" {
                     accepted += 1;
                 }
             }
             7 => {
-                // Adopt a random orphan with a random guard
-                let pid = rng.below(n_places) as u32;
+                // Adopt an orphan, or any place, with a random guard
+                let pid = if orphans.is_empty() || rng.below(4) == 0 { rng.below(n_places) as u32 } else { orphans[rng.below(orphans.len())] };
                 let gid = rng.below(n_places) as u32;
                 let g_who = h.place(gid).who;
                 h.fund_account(g_who, 1_000_000_000);
@@ -2392,6 +2708,68 @@ fn random_2000_asks_preserve_all_seven_laws() {
                     accepted += 1;
                 }
             }
+            12 => {
+                // The judge draws a random place for inspection
+                let pid = rng.below(n_places) as u32;
+                let cid = id_of(122, step as u32);
+                judge_ms = judge_ms.max(h.ledger.now);
+                let insp = ShownInspect { place: pid, ground: Ground::Nobody {}, issued_ms: h.ledger.now };
+                let s = [show_inspect(&gov_judge(), cid, &insp, Some(judge_ms))];
+                if h.ask_by(vec![person_who(0)], Wish::Inspect { case: cid }, &s) == "accepted" {
+                    open_cases.push((pid, cid, Ground::Nobody {}, None));
+                    accepted += 1;
+                }
+            }
+            13 => {
+                // Recovery: new keys for a random place
+                let pid = rng.below(n_places) as u32;
+                let cid = id_of(123, step as u32);
+                judge_ms = judge_ms.max(h.ledger.now);
+                let (who, key) = (id_of(124, step as u32), id_of(125, step as u32));
+                let v = ShownVerdict {
+                    card: None,
+                    place: pid,
+                    round: 1,
+                    ground: Ground::Nobody {},
+                    new_key: Some(key),
+                    new_who: Some(who),
+                    final_ms: h.ledger.now,
+                    outcome: VerdictOutcome::Answered,
+                    voucher: VoucherTag::None,
+                    frivolous: false,
+                };
+                let s = [show_verdict(&gov_judge(), cid, &v, Some(judge_ms))];
+                if h.ask_by(vec![who, key], Wish::Rekey { place: pid, case: cid, key, who }, &s) == "accepted" {
+                    accepted += 1;
+                }
+            }
+            14 if h.tree().next_branches < 12 => {
+                // Governance adds a founder
+                let decision = id_of(126, step as u32);
+                let n = next_id;
+                judge_ms = judge_ms.max(h.ledger.now);
+                let d = ShownConfigDecision {
+                    zk: None,
+                    pay: None,
+                    base: None,
+                    sink: None,
+                    judge: None,
+                    clear_zk: false,
+                    pool_most: None,
+                    decided_ms: h.ledger.now - CONFIG_NOTICE_MS,
+                    ready_at_ms: h.ledger.now,
+                    add_founder: Some(FounderOpening { who: person_who(n), key: person_key(n), card: person_card(n) }),
+                    config_notice_ms: None,
+                };
+                let s = [show_config(&gov_judge(), decision, &d, Some(judge_ms))];
+                if h.ask_by(vec![person_who(0)], Wish::Config { decision }, &s) == "accepted" {
+                    let pid = h.tree().places - 1;
+                    let p = h.place(pid);
+                    immutable.insert(pid, (p.depth, p.voucher, p.branch));
+                    next_id += 1;
+                    accepted += 1;
+                }
+            }
             _ => {
                 // Expire an open case if old enough, else fund pool slightly
                 if !open_cases.is_empty() && rng.below(2) == 0 {
@@ -2431,11 +2809,13 @@ fn random_2000_asks_preserve_all_seven_laws() {
 
         // Law 5: bystander account is never touched.
         assert_eq!(h.bal(bystander), bystander_start, "Law 5 violated at step {step}");
+        per_op[op] += accepted - before;
         if step % 25 == 24 || step == 1_999 {
             assert_all_seven_laws(&h, &immutable, &verdicts, &mut bond_seen_terminal);
         }
     }
 
     assert!(accepted >= 200, "fuzz run must exercise many accepted transitions (got {accepted})");
+    assert!(per_op.iter().all(|&n| n > 0), "every kind of ask must be taken at least once: {per_op:?}");
     assert_all_seven_laws(&h, &immutable, &verdicts, &mut bond_seen_terminal);
 }
