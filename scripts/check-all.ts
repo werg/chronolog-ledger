@@ -220,10 +220,21 @@ const TLC_MODELS: readonly TlcModel[] = [
   { spec: 'AdmissionTree', config: 'AdmissionTree-law2', expect: ['Law2_CountsExact'] },
   { spec: 'AdmissionTree', config: 'AdmissionTree-law3', expect: ['Law3_UniqueIdentity'] },
   { spec: 'AdmissionTree', config: 'AdmissionTree-law7', expect: ['Law7_VerdictRequired'] },
+  // Paid standing tasks over several slots and seats (docs/specs/32-STANDING-TASKS.md §7). Each violation leaves one rule out: a bond for each bill, silence that pays nothing, only slots that
+  // were due, one seat for a slot, a grace of two beats, a beat that declares its file, and a challenge for no less than the pay
+  { spec: 'StandingTasks', config: 'StandingTasks', expect: 'ok' },
+  { spec: 'StandingTasks', config: 'StandingTasks-two', expect: 'ok' },
+  { spec: 'StandingTasks', config: 'StandingTasks-onebond', expect: ['LossIsCovered'] },
+  { spec: 'StandingTasks', config: 'StandingTasks-silence', expect: ['MadeUpEarnsNothing'] },
+  { spec: 'StandingTasks', config: 'StandingTasks-unbounded', expect: ['NothingAhead'] },
+  { spec: 'StandingTasks', config: 'StandingTasks-anyseat', expect: ['OnePaid'] },
+  { spec: 'StandingTasks', config: 'StandingTasks-shortgrace', expect: ['NotInVain'] },
+  { spec: 'StandingTasks', config: 'StandingTasks-nofile', expect: ['DeliveredOrNotPaid'] },
+  { spec: 'StandingTasks', config: 'StandingTasks-cheap', expect: ['NoFreeRun'] },
 ]
 
 /** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */
-const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'rust-parity', 'judge-parity', 'size-parity', 'work', 'caps-terms-periods', 'review-parity', 'compute-market'].map(name => `conformance/${name}.test.ts`)
+const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'rust-parity', 'judge-parity', 'size-parity', 'work', 'caps-terms-periods', 'review-parity', 'compute-market', 'tasks-contract'].map(name => `conformance/${name}.test.ts`)
 
 const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 

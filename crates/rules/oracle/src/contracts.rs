@@ -133,6 +133,9 @@ fn link_state(linker: &mut Linker<ContractHost>) {
             n
         },
     );
+    let _ = linker.func_wrap("state", "declared", |caller: Caller<'_, ContractHost>, hptr: u32| -> u32 {
+        read_mem(&caller, hptr, 32).is_some_and(|h| caller.data().declared.iter().any(|d| d[..] == h[..])) as u32
+    });
     let _ = linker.func_wrap("state", "law_shown", |_: Caller<'_, ContractHost>, _p: u32, _l: u32| -> u32 { 0 });
     let _ = linker.func_wrap("state", "zk_verify", |_: Caller<'_, ContractHost>, _c: u32, _pl: u32, _pr: u32, _f: u32| -> i32 { -1 });
 }

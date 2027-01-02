@@ -452,6 +452,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tasks"
+version = "0.1.0"
+dependencies = [
+ "chronolog-tree",
+ "compute_sla",
+ "contract",
+ "rights",
+ "tasks_base",
+]
+
+[[package]]
+name = "tasks_base"
+version = "0.1.0"
+
+[[package]]
 name = "terms"
 version = "0.1.0"
 dependencies = [

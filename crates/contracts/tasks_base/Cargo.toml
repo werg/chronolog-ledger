@@ -1,0 +1,5 @@
+[package]
+name = "tasks_base"
+version = "0.1.0"
+edition = "2021"
+description = "What paid standing tasks go by: who is paid for a slot, which act may come, and who gets what of what was set aside for it"

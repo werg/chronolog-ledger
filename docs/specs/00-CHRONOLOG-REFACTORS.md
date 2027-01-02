@@ -59,6 +59,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 27** | Draft, not built: private value messages between logs. Sealed offers are the contracts of Spec 26: `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
 | **Spec 28** | Until they are built, and then the spec that each belongs to: the share of a person, the rows of `hidden`. |
 | **Spec 31** | Identity tree admission contract schemas (`crates/contracts/admission`): `Opening`, `Config`, `TreeState`, `MoneyState`, `EndedState`, `ImportState`, `SetEntry`, `Place`, `CaseRecord`, `ShownVerdict`, `ShownInspect`, `ShownPay`, `ShownConfigDecision`, `ShownSucceedDecision`, `Wish`, and its refusal codes and hash preimages. |
+| **Spec 32** | Paid standing tasks (`crates/contracts/tasks`): `Terms`, `Exec`, `Seat`, `MayPay`, `Spent`, `Deal`, `Beat`, `Asked`, `Item`, `Line`, `Opening`, `Wish`, and its refusal codes and hash preimages. The leaf, the act's hash and the beat's file are Chronolog's. |
 
 ### 2.2 Hash preimage registry
 

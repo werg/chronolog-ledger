@@ -147,6 +147,7 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 | `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |
 | `agent` | A treasury that an autonomous agent spends from, within limits that its owner set ([22](22-AGENT-ECONOMY.md)) |
 | `compute` | A market for computation, with peers who are drawn to check and judges for what they differ on ([23](23-VERIFIED-COMPUTE.md)) |
+| `tasks` | Tasks that run again and again for pay, with standbys, beats, bills that anybody concerned can ask about, and runs that pay within limits ([32](32-STANDING-TASKS.md)) |
 | `solver_auction`, `solvers` | Sealed bids for one lot, and for who carries out a swap ([26](26-CONFIDENTIAL-MARKETS-AND-SOLVERS.md)) |
 
 *What is only an example* lies in `crates/examples` and isn't released, such as [a fund](../../examples/fund/README.md) for which somebody's proved strategy trades, and the base of [a fund that many pay into](../../crates/examples/mandate/README.md), which no contract uses yet.
@@ -168,6 +169,7 @@ A vault that goes by a [watch](07-DISPUTES.md) has the away ledger's book judged
 | `runway` (`agent`) | Ordinary spends and subtasks preserve `minRunwayReserve` and per-tx/per-epoch caps; compute spends never touch encumbered funds; `amend` forgets nothing spent; `killSwitch` returns `max(0, held - encumbered)` |
 | `powers` (`agent`) | Who may do what with an agent's purse in which state. An owned agent approves nothing for itself and never gets what is left; a stop stops its retirement too; only the agent or whom it pays settles an order for less; what an old owner, key or reviewer approved binds nothing, whatever comes after |
 | `compute_sla` (`compute`) | Every sum is its plain formula; at the end nothing is made or lost, a wrong claim earns nothing and costs its bond, a right one is paid, silence of the judges earns nothing of the escrow, who checks and is right keeps pay and stake, and every job can end |
+| `tasks_base` (`tasks`) | Over any order of steps nothing is made or lost, and every open bill or act has a lock of its own. One unanswered question or wrong leaf takes the whole bill, and whoever shows all that is asked is paid in full. One seat is paid for a slot, none bills it twice, it acts once, and every bill ends |
 | `auction` (`solver_auction`) | Sealed-bid uniform-price clearing matches supply without over-allocation and charges one clearing price to all winners |
 | `offers` (`solvers`) | Turn ordering picks the highest valid opened offer, computes forfeited vs returned bonds, and conserves all posted bonds |
 

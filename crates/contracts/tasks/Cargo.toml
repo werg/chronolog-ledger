@@ -1,0 +1,15 @@
+[package]
+name = "tasks"
+version = "0.1.0"
+edition = "2021"
+description = "Tasks that run again and again for pay: who serves one, what each run is paid, what a run may pay by itself, and who answers for it"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+chronolog-tree = { workspace = true }
+compute_sla = { path = "../compute_sla" }
+contract = { path = "../../contract" }
+rights = { path = "../rights" }
+tasks_base = { path = "../tasks_base" }

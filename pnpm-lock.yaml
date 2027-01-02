@@ -72,6 +72,9 @@ importers:
       '@chronolog-ledger/runtime':
         specifier: workspace:*
         version: link:../packages/runtime
+      '@chronolog/derivations':
+        specifier: 0.26.0
+        version: 0.26.0
       '@chronolog/peer-session':
         specifier: 0.26.0
         version: 0.26.0
