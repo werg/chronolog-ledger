@@ -19,8 +19,8 @@ pub const BYTE: u64 = 1_000;
 pub const SOURCE: u64 = 420 * UNIT;
 /// A give: the balance it goes to.
 pub const GIVE: u64 = 300 * UNIT;
-/// A row of another program's state that is read.
-pub const READ: u64 = 160 * UNIT;
+/// A row of another program's state that is read (up to `MAX_VALUE_BYTES = 18 KiB`).
+pub const READ: u64 = 600 * UNIT;
 /// What a deal has to give somebody, and what is made of it in the ledger's own words: a want, a statement, a contract that is asked.
 pub const PART: u64 = 130 * UNIT;
 /// An asset that is new.
@@ -88,8 +88,8 @@ pub const fn step_evidence_bound(topics: u64, fuel: u64) -> u64 {
 }
 /// The most that this book tells the contracts, with room for the gives and ids of the largest deal: Chronolog's runner hands down 1 MiB for all of them.
 pub const MAX_TOLD_BYTES: u64 = 960 * 1024;
-/// A row of another contract that is read, at its largest.
-pub const READ_BYTES: u64 = 4_300;
+/// A row of another contract that is read, at its largest (`MAX_VALUE_BYTES` + `ShownRead` CBOR framing).
+pub const READ_BYTES: u64 = 18_700;
 /// Whether that is enough for all that a deal of `bytes` has them told: what it says and brings itself, the rows of other logs, and those of other programs.
 pub fn can_be_told(deal: &Deal, bytes: usize) -> bool {
     let reads: usize = deal.asks.iter().map(|x| x.reads.len()).sum();

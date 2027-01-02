@@ -348,7 +348,7 @@ export function contracts(): Scenario[] {
 
   // Its state, which it writes itself. What it was told of others it has from the book
   const keeps = (keeps: Keeps, yes: Partial<Word> = {}, more: Partial<Asking> = {}): Plan => ({ asks: [tell(CHEST, yes, { keeps, ...more })] })
-  s.run('a value of 4,097 bytes', keeps([[NAME, new Uint8Array(4097)]]), 'no:2@4')
+  s.run('a value of 18,433 bytes', keeps([[NAME, 18_433]]), 'no:2@4')
   s.run('it keeps something, and then says no', { asks: [tell(CHEST, {}, { input: answer({ no: 3 }, [[NAME, NAME]]) })] }, 'no:3@4')
   s.run('it keeps something, and the deal comes to nothing', keeps([[NAME, NAME]], { wants: [{ to: CHEST, of: w.gold.resourceId, amount: 5n }] }), 'deal:underpaid@5')
   if (!equalBytes(s.said(CHEST, NAME)!, encode('chest'))) throw new Error('written by a deal that is none')

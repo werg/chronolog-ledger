@@ -61,11 +61,12 @@ function deals(): Scenario[] {
 
 // ---- Contracts ----
 function contracts(): Scenario[] {
-  const all = ids('thing', 16), keys = times(16, i => Uint8Array.from([...new Uint8Array(63).fill(7), i])), money = times(4, i => coin(alice, 'money ' + i)), full = new Uint8Array(4096).fill(9)
+  const all = ids('thing', 16), keys = times(16, i => Uint8Array.from([...new Uint8Array(63).fill(7), i])), money = times(4, i => coin(alice, 'money ' + i)), full = new Uint8Array(18 * 1024).fill(9)
   const s = new Scenario('contracts', { assets: money, standing: all.map(at => ({ at, program: obedient.id, state: keys.slice(0, 4).map(key => [key, full] as const) })), accounts: all.flatMap(t => money.map(m => has(t, m, 100n))) })
-  const at = branched(s), some = (n: number) => all.slice(0, n), reads = (i: number) => keys.slice(0, 4).map(key => ({ at: all[(i + 1) % 16]!, key })), keeps: Keeps = keys.slice(0, 4).map(key => [key, full.slice(0, 4000)]), long = new Uint8Array(16 << 10), statement = (n: number) => signStatement(LEDGER, fixed(n), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)
+  const at = branched(s), some = (n: number) => all.slice(0, n), reads = (i: number, n = 4) => keys.slice(0, n).map(key => ({ at: all[(i + 1) % 16]!, key })), keeps: Keeps = keys.slice(0, 4).map(key => [key, full.slice(0, 4000)]), long = new Uint8Array(16 << 10), statement = (n: number) => signStatement(LEDGER, fixed(n), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)
   return [
     at('16 asked', { asks: some(16).map(t => tell(t)) }),
+    at('16 asked that are each told 3 full rows of another', { asks: some(16).map((t, i) => tell(t, {}, { reads: reads(i, 3) })) }),
     at('16 asked that are each told 4 full rows of another', { asks: some(16).map((t, i) => tell(t, {}, { reads: reads(i) })) }),
     at('16 asked that each write 4 rows of 4,000 bytes', { asks: some(16).map(t => tell(t, {}, { keeps })) }),
     at('16 asked, each told 16 KiB', { asks: some(16).map(t => tell(t, {}, { input: long })) }),

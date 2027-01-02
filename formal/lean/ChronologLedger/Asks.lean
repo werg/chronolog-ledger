@@ -23,7 +23,7 @@ def maxAsks : Nat := 16
 def maxAsked : Nat := 64
 def maxInputBytes : Nat := 16 * 1024
 def maxKeyBytes : Nat := 64
-def maxValueBytes : Nat := 4096
+def maxValueBytes : Nat := 18 * 1024
 def maxAnswerBytes : Nat := 64 * 1024
 
 /-! ## Stage 1: shapes -/

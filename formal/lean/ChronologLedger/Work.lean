@@ -21,8 +21,8 @@ def byteWork : Nat := 1000
 def sourceWork : Nat := 420 * unitWork
 /-- A give: the balance it goes to. -/
 def giveWork : Nat := 300 * unitWork
-/-- A row of another program's state that is read. -/
-def readWork : Nat := 160 * unitWork
+/-- A row of another program's state that is read (up to `maxValueBytes = 18 KiB`). -/
+def readWork : Nat := 600 * unitWork
 /-- A want, a statement, a contract that is asked. -/
 def partWork : Nat := 130 * unitWork
 /-- An asset that is new. -/
@@ -67,8 +67,8 @@ def Deal.bookFuel (d : Deal) (b : Brings) : Nat := inFuel (d.bookInstructions b)
 
 /-- The most that the book tells the contracts, with room for the gives and ids of the largest deal: Chronolog's runner hands down 1 MiB for all of them. -/
 def maxToldBytes : Nat := 960 * 1024
-/-- A row of another contract that is read, at its largest. -/
-def readBytes : Nat := 4300
+/-- A row of another contract that is read, at its largest (`maxValueBytes` + `ShownRead` CBOR framing). -/
+def readBytes : Nat := 18700
 /-- Whether that is enough for all that a deal of `bytes` has them told: what it says and brings itself, the rows of other logs, and those of other contracts. -/
 def Deal.canBeTold (d : Deal) (bytes : Nat) : Prop := bytes + d.shows + readBytes * (d.asks.map (·.reads.length)).sum ≤ maxToldBytes
 instance (d : Deal) (bytes : Nat) : Decidable (d.canBeTold bytes) := by unfold Deal.canBeTold; infer_instance

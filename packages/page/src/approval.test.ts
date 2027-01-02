@@ -145,6 +145,19 @@ describe('a transaction in the approval window', () => {
     // Nested `say` inside `say` is refused
     const nested = openPlan(word, draft(TEST_LEDGER, { ...say(joint, { signers: [me] }, waiting), validUntilMs: untilMs }))
     expect(() => shown(say(joint, { signers: [me] }, nested))).toThrow('another waiting plan')
+    // `change` with a waiting word surfaces the word id and whose word counts, and `say` over a `change` surfaces the new rules and warnings
+    const waitingChange = openPlan(word, draft(TEST_LEDGER, { ...change(joint, {}, rules(group(1, page)), { word }), validUntilMs: untilMs }))
+    const saidChange = shown(say(joint, { signers: [me] }, waitingChange))
+    expect(saidChange.all).toEqual(expect.arrayContaining([
+      `Agrees to a waiting plan: ${toHex(word)}, until 2027-01-15 08:00:00 UTC`,
+      `Waiting plan — Whose word counts: ${toHex(joint.at)} hears whoever signs it in the end, and no account`,
+      `Waiting plan — Uses the waiting word: ${toHex(word)}`,
+    ]))
+    expect(saidChange.warnings).toHaveLength(2)
+    expect(shown(change(joint, { signers: [me] }, rules(group(2, me, page)), { word })).all).toEqual(expect.arrayContaining([
+      `Whose word counts: ${toHex(joint.at)} hears only you, and no account`,
+      `Uses the waiting word: ${toHex(word)}`,
+    ]))
   })
   it('enforces per-ask signature scoping via forSigners (Spec 18 §6)', () => {
     const [alice, mallory] = [testSigner('me'), testSigner('mallory')]

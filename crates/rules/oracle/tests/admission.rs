@@ -17,7 +17,8 @@ use admission::{
     BAD_JUDGE, BAD_VERDICT, BAD_ZK, BASE_STEP_TOO_LARGE, CANNOT_CHALLENGE, CANNOT_LEAVE,
     CANNOT_REKEY, CANNOT_RETURN, CANNOT_VOUCH, CAN_BE_FROZEN, CASE_MISMATCH, CONFIG_KEY,
     DEPOSIT_TOO_LOW, EPOCH_NOT_MOVED, EXPIRE_MS, FUTURE_ROOT, JUDGE_OFFER_KEY, KEY_MISMATCH,
-    KEY_TAKEN, MARK_USED, MONEY_KEY, NOTHING_TO_DO, NOT_ALLOWED, NOT_COUNTED, NOT_FINAL,
+    KEY_TAKEN, MARK_USED, MAX_CONFIG_BYTES, MONEY_KEY, NOTHING_TO_DO, NOT_ALLOWED, NOT_COUNTED,
+    NOT_FINAL,
     NOT_FOUND, NOT_ORPHAN, NOT_READY, NO_CASE, NO_JUDGE, NO_PLACE, OLD_ZK_ROOT, OVERPAID,
     PAYS_TOO_LOW, PAY_OVER_CAP, POOL_SHORT, STALE_ROOT, TOO_DEEP, TOO_EARLY, TOO_FEW_FOUNDERS,
     TOO_LATE, TOO_MANY_CHALLENGES, TREE_KEY, WHO_TAKEN, WRONG_DECISION, ZK_DISABLED, ZK_NOT_ASKED,
@@ -29,7 +30,7 @@ use admission_rules::{
 };
 use book::imports::{PathStep, ShownEntryRow, ShownFrom, ShownPart, ShownZk};
 use common::*;
-use contract::{No, MAX_VALUE_BYTES};
+use contract::No;
 use std::collections::{BTreeMap, BTreeSet};
 
 const DAY_MS: u64 = 86_400_000;
@@ -2322,10 +2323,10 @@ fn config_bounds_size_future_decided_and_clock_guard() {
         config_notice_ms: probe_open.config_notice_ms,
     };
     let mut o4096 = base_open();
-    o4096.zk = Some(pad_zk_for_exact_config_len(&probe_cfg, &probe_open.judge, MAX_VALUE_BYTES));
+    o4096.zk = Some(pad_zk_for_exact_config_len(&probe_cfg, &probe_open.judge, MAX_CONFIG_BYTES));
     assert_eq!(try_open_at(o4096, 17, t_open), "accepted");
     let mut o4097 = base_open();
-    o4097.zk = Some(pad_zk_for_exact_config_len(&probe_cfg, &probe_open.judge, MAX_VALUE_BYTES + 1));
+    o4097.zk = Some(pad_zk_for_exact_config_len(&probe_cfg, &probe_open.judge, MAX_CONFIG_BYTES + 1));
     assert_eq!(try_open_at(o4097, 18, t_open), no(contract::MALFORMED));
 
     // ---- Now test every bound, 4,096/4,097 B, `decided_ms` in future, void replacement, and clock guard on `decide` ----
@@ -2395,11 +2396,11 @@ fn config_bounds_size_future_decided_and_clock_guard() {
     // Exact 4,096 B vs 4,097 B `Config` in `decide`
     let cur_cfg = h.cfg();
     let cur_judge = cur_cfg.judge.clone().unwrap();
-    let zk_4097 = pad_zk_for_exact_config_len(&cur_cfg, &cur_judge, MAX_VALUE_BYTES + 1);
+    let zk_4097 = pad_zk_for_exact_config_len(&cur_cfg, &cur_judge, MAX_CONFIG_BYTES + 1);
     run_patch(&mut h, ConfigPatch { zk: Some(zk_4097), ..empty_patch() }, DecisionStatus::Void);
-    let zk_4096 = pad_zk_for_exact_config_len(&cur_cfg, &cur_judge, MAX_VALUE_BYTES);
+    let zk_4096 = pad_zk_for_exact_config_len(&cur_cfg, &cur_judge, MAX_CONFIG_BYTES);
     run_patch(&mut h, ConfigPatch { zk: Some(zk_4096), ..empty_patch() }, DecisionStatus::Done);
-    assert_eq!(encode(&h.cfg()).len(), MAX_VALUE_BYTES);
+    assert_eq!(encode(&h.cfg()).len(), MAX_CONFIG_BYTES);
 
     // Offering a slightly larger judge while `Config` is already 4,096 B would exceed 4,096 B on `seat_judge` -> Void!
     let longer_judge = Judge {

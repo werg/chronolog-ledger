@@ -76,6 +76,10 @@ pub const ALREADY_APPEALED: No = No(51);
 pub const FUTURE_ROOT: No = No(52);
 pub const NO_JUDGE: No = No(53);
 
+/// Maximum encoded CBOR size of `Config` (stored or with `judge_offer` seated) and `Judge` (Spec 31 §3.3.1).
+pub const MAX_CONFIG_BYTES: usize = 4_096;
+const _: () = assert!(MAX_CONFIG_BYTES <= contract::MAX_VALUE_BYTES);
+
 // ---- Wire & state schema ----
 
 names! {

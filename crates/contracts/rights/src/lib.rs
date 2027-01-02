@@ -122,14 +122,17 @@ pub struct DispatchDecision {
     pub agrees_deal: bool,
     pub emits_wish_gives: bool,
     pub drops_word: bool,
+    pub drops_all_words: bool,
 }
 
 /// Pure authorization and spend-emission gate for `crates/contracts/account`.
 /// Proved in `RightsProof.lean` so that:
-/// - `Act` emits outgoing gives iff `own_ok` holds (closing `Obeys` for `Wish::Act`);
+/// - `Act` emits outgoing gives and drops its open word iff `own_ok` holds (closing `Obeys` for `Wish::Act`);
 /// - Only `Act` (under `own_ok`) or `Take` (under `right_ok`) may ever emit outgoing gives;
 /// - Helpers alone can only `Propose` or `Stop` and never agree to a deal or emit gives;
-/// - `Change` enforces the timelock (`wait_ms == 0 || helpers_ok`) alongside `own_ok`.
+/// - `Change` enforces the timelock (`wait_ms == 0 || helpers_ok`) alongside `own_ok`, and drops its open word
+///   and every open word of the account iff allowed;
+/// - `Finish` installs pending rules when `pending_ready` holds and drops every open word of the account iff allowed.
 pub fn dispatch_wish(
     kind: WishKind,
     own_direct: bool,
@@ -147,24 +150,28 @@ pub fn dispatch_wish(
             agrees_deal: own_ok,
             emits_wish_gives: own_ok,
             drops_word: own_ok,
+            drops_all_words: false,
         },
         WishKind::Take => DispatchDecision {
             allowed: right_ok,
             agrees_deal: false,
             emits_wish_gives: right_ok,
             drops_word: false,
+            drops_all_words: false,
         },
         WishKind::Pass | WishKind::End => DispatchDecision {
             allowed: right_ok,
             agrees_deal: false,
             emits_wish_gives: false,
             drops_word: false,
+            drops_all_words: false,
         },
         WishKind::Join => DispatchDecision {
             allowed: own_ok,
             agrees_deal: own_ok,
             emits_wish_gives: false,
             drops_word: false,
+            drops_all_words: false,
         },
         WishKind::Change => {
             let ok = own_ok && (wait_ms == 0 || helpers_ok);
@@ -172,20 +179,21 @@ pub fn dispatch_wish(
                 allowed: ok,
                 agrees_deal: ok,
                 emits_wish_gives: false,
-                drops_word: false,
+                drops_word: ok,
+                drops_all_words: ok,
             }
         }
         WishKind::Propose | WishKind::Stop => {
             if own_direct {
-                DispatchDecision { allowed: true, agrees_deal: true, emits_wish_gives: false, drops_word: false }
+                DispatchDecision { allowed: true, agrees_deal: true, emits_wish_gives: false, drops_word: false, drops_all_words: false }
             } else if helpers_direct {
-                DispatchDecision { allowed: true, agrees_deal: false, emits_wish_gives: false, drops_word: false }
+                DispatchDecision { allowed: true, agrees_deal: false, emits_wish_gives: false, drops_word: false, drops_all_words: false }
             } else if own_ok {
-                DispatchDecision { allowed: true, agrees_deal: true, emits_wish_gives: false, drops_word: false }
+                DispatchDecision { allowed: true, agrees_deal: true, emits_wish_gives: false, drops_word: false, drops_all_words: false }
             } else if helpers_ok {
-                DispatchDecision { allowed: true, agrees_deal: false, emits_wish_gives: false, drops_word: false }
+                DispatchDecision { allowed: true, agrees_deal: false, emits_wish_gives: false, drops_word: false, drops_all_words: false }
             } else {
-                DispatchDecision { allowed: false, agrees_deal: false, emits_wish_gives: false, drops_word: false }
+                DispatchDecision { allowed: false, agrees_deal: false, emits_wish_gives: false, drops_word: false, drops_all_words: false }
             }
         }
         WishKind::Finish => DispatchDecision {
@@ -193,12 +201,14 @@ pub fn dispatch_wish(
             agrees_deal: own_direct,
             emits_wish_gives: false,
             drops_word: false,
+            drops_all_words: pending_ready,
         },
         WishKind::Say | WishKind::Unsay => DispatchDecision {
             allowed: say_ok,
             agrees_deal: own_direct,
             emits_wish_gives: false,
             drops_word: false,
+            drops_all_words: false,
         },
     }
 }

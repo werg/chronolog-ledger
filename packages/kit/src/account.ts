@@ -66,7 +66,7 @@ export const AccountWish = choice({
   join: { members: list(Member) },
   propose: { rules: AccountRules }, stop: {}, finish: {},
   say: { plan: raw, word: id, untilMs: u64 }, unsay: { word: id },
-  change: { rules: AccountRules, revokes: list(id) },
+  change: { rules: AccountRules, revokes: list(id), word: nullable(id) },
 })
 export type AccountWish = Of<typeof AccountWish>
 
@@ -146,12 +146,13 @@ export const propose = (it: Contract, by: Speaking, next: AccountRules): IntentP
 export const stop = (it: Contract, by: Speaking): IntentPlan => alone(it, by, { kind: 'stop' })
 /** Anybody may, once its time has come. */
 export const finish = (it: Contract, who: Uint8Array): IntentPlan => alone(it, { signers: [who] }, { kind: 'finish' })
-/** Other rules at once. */
-export const change = (it: Contract, by: Speaking, next: AccountRules, more: { readonly revokes?: readonly Uint8Array[] } = {}): IntentPlan => alone(it, by, { kind: 'change', rules: next, revokes: more.revokes ?? [] })
+/** Other rules at once. `word`: where some of them left theirs for it (`openPlan`). Carrying this out drops every open word of the account. */
+export const change = (it: Contract, by: Speaking, next: AccountRules, more: { readonly revokes?: readonly Uint8Array[]; readonly word?: Uint8Array } = {}): IntentPlan =>
+  alone(it, by, { kind: 'change', rules: next, revokes: more.revokes ?? [], word: more.word ?? null })
 
 /**
  * A plan of an account that its members agree to one after the other, each from their own device and when they like. `plan` acts for the account with a `word`
- * (`acting`) and carries its own `once`. Whoever agrees leaves their word in the account (`say`), with the plan for the others to look at; the one whose word is
+ * (`acting` or `change`) and carries its own `once`. Whoever agrees leaves their word in the account (`say`), with the plan for the others to look at; the one whose word is
  * enough enters the plan itself (`goesIn`). It takes one entry for each of them. Where all of them can be reached at once, `approve` brings their words along in one.
  */
 export interface OpenPlan {

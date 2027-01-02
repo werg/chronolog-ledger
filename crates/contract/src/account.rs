@@ -116,6 +116,7 @@ choice! { Wish {
     Say = "say" as "Agree to a plan that waits for others" { plan: Rc<[u8]> = "plan" as "The plan, whole", word: Id = "word" as "The name under which it waits", until_ms: u64 = "untilMs" as "Until when others can agree" (time) },
     /// They don't any more. From its time on any of them may, and it is gone.
     Unsay = "unsay" as "Take back a word for a plan" { word: Id = "word" as "The plan that waits" (row "word/") },
-    /// Other rules, at once.
-    Change = "change" as "Change the rules at once" { rules: Rules = "rules" as "The new rules", ends: Vec<Id> = "revokes" as "Rights that end" (row "right/") },
+    /// Other rules, at once. `word`: where some of them left theirs for it (`OpenWord`).
+    /// Carrying this out drops every open word of the account, since those were agreed under the old rules.
+    Change = "change" as "Change the rules at once" { word: Option<Id> = "word" as "Together with what was said before" (row "word/"), rules: Rules = "rules" as "The new rules", ends: Vec<Id> = "revokes" as "Rights that end" (row "right/") },
 } }

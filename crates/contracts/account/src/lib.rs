@@ -15,7 +15,17 @@ const NO_RIGHT: No = No(6);
 const THERE_ALREADY: No = No(7);
 
 pub const MAX_MEMBERS: usize = 32;
-pub const MAX_PLAN: usize = 1_536;
+/// Maximum encoded `OpenBody` size (bytes) accepted by `Wish::Say`.
+///
+/// Chosen so that:
+/// - `Wish::Say` (`OpenBody` + 74 B CBOR framing) fits within `book`'s `MAX_INPUT_BYTES` (16,384 B);
+/// - `OpenWord { body, said, untilMs }` fits within `book`'s `MAX_VALUE_BYTES` (18,432 B) even when
+///   every possible voter in `everybody(&rules)` (up to `MAX_MEMBERS` own + `MAX_MEMBERS` helpers = 64
+///   members, 2,209 B CBOR overhead) adds their voice;
+/// - 16-give payouts, 32-member two-key operator notes, and 2,000-character UTF-8 notes all fit while
+///   bounding per-call Wasm memory, fuel, and state-row size.
+pub const MAX_PLAN: usize = 16_000;
+const _: () = assert!(MAX_PLAN + 33 + 2 * MAX_MEMBERS * 34 <= contract::MAX_VALUE_BYTES);
 pub const MAX_LINE: usize = 8;
 
 
@@ -182,6 +192,11 @@ impl Account<'_> {
             g.to == To::Account { owner: a.at } && a.program == h.program && a.first.as_ref().is_some_and(|f| decode::<Reserved>(&f.input).is_ok_and(ours))
         })
     }
+    fn drop_words(&mut self) {
+        for key in self.state.list(b"word/") {
+            self.state.drop(&key);
+        }
+    }
     fn apply_decision(&mut self, d: DispatchDecision) -> Result<DispatchDecision, No> {
         self.need(d.allowed)?;
         if d.agrees_deal {
@@ -239,7 +254,16 @@ contract::rows! { ROWS;
 }
 contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS, statements: { APPROVAL => Approval } }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
-    Needs::of(700, first, input)
+    let base = match input.map(decode::<Wish>) {
+        Some(Ok(Wish::Change { ends, .. })) => 3_500 + 150 * ends.len() as u64,
+        Some(Ok(Wish::Finish {})) => 3_500,
+        Some(Ok(Wish::Act { word, ends, rights, notes, .. })) => {
+            700 + if word.is_some() { 500 } else { 0 } + 150 * (ends.len() + rights.len() + notes.len()) as u64
+        }
+        Some(Ok(Wish::Unsay { .. })) => 1_200,
+        _ => 700,
+    };
+    Needs::of(base, first, input)
 }
 fn begin(Opening { notes, rules, rights }: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut a = Account { q, said: Voices::new(q, mine, state, None), state, out: yes() };
@@ -251,7 +275,11 @@ fn begin(Opening { notes, rules, rights }: Opening, q: &Question, mine: &Mine, s
     Ok(a.out)
 }
 pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let said = Voices::new(q, mine, state, if let Wish::Act { word, .. } = &wish { *word } else { None });
+    let word = match &wish {
+        Wish::Act { word, .. } | Wish::Change { word, .. } => *word,
+        _ => None,
+    };
+    let said = Voices::new(q, mine, state, word);
     let mut a = Account { q, said, state, out: yes() };
     match wish {
         Wish::Take { of, uses, gives, right } => a.take(&of, &right, uses, gives)?,
@@ -383,15 +411,18 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             rules.own.members.extend(members);
             a.state.set(RULES, &checked(rules)?)
         }
-        Wish::Change { ends, rules: next } => {
+        Wish::Change { ends, rules: next, .. } => {
             let own_ok = a.said.group(&rules.own);
             let helpers_ok = own_ok && rules.wait_ms > 0 && a.said.helpers(&rules);
-            a.apply_decision(dispatch_wish(WishKind::Change, own_ok, own_ok, false, helpers_ok, rules.wait_ms, false, false, false))?;
+            let d = a.apply_decision(dispatch_wish(WishKind::Change, own_ok, own_ok, false, helpers_ok, rules.wait_ms, false, false, false))?;
             for id in ends {
                 a.end(&id)?;
             }
             a.state.set(RULES, &checked(next)?)?;
             a.state.drop(CHANGE);
+            if d.drops_all_words {
+                a.drop_words();
+            }
             Ok(())
         }
         Wish::Propose { rules: next } => {
@@ -412,9 +443,12 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             if !ready {
                 return Err(NOT_YET);
             }
-            a.apply_decision(dispatch_wish(WishKind::Finish, own_direct, false, false, false, rules.wait_ms, ready, false, false))?;
+            let d = a.apply_decision(dispatch_wish(WishKind::Finish, own_direct, false, false, false, rules.wait_ms, ready, false, false))?;
             a.state.set(RULES, &next.unwrap().rules)?;
             a.state.drop(CHANGE);
+            if d.drops_all_words {
+                a.drop_words();
+            }
             Ok(())
         }
         _ => Err(MALFORMED),

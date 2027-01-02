@@ -33,7 +33,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `marks` | account, supply | the mark, below | `Marked { txId }` |
 | `marks/even` | account | the same, and under the empty key the number of the period | the same |
 | `marks/odd` | account | the same | the same |
-| none | state | what the contract chose, 1 to 64 bytes | what the contract wrote, 1 to 4,096 bytes |
+| none | state | what the contract chose, 1 to 64 bytes | what the contract wrote, 1 to 18,432 bytes |
 | `supply` | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
 | `frozen` | frozen | none | `{ atMs, owner, reason, resourceId }`: since when this holder is frozen in this asset, and why ([Spec 13 §6](13-people.md)). No row while they aren't |
 

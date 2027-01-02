@@ -1,7 +1,7 @@
-import { onceId, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { dealPlan, DealPlan, onceId, Own, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
-import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, goesIn, group, join, newAccount, openPlan, openPlans, passOn, propose, right, RULES_KEY, rules, say, stop, unsay, votesOf, wordKey } from './account.js'
-import { pay } from './accounts.js'
+import { AccountRules, acting, approve, byRight, change, decide, endRight, escrow, ESCROW_RIGHTS, finish, goesIn, group, join, newAccount, noteKey, OpenBody, openPlan, openPlans, passOn, propose, right, rightKey, RULES_KEY, rules, say, stop, unsay, votesOf, wordKey } from './account.js'
+import { pay, payAll } from './accounts.js'
 import { defineAsset, issue } from './assets.js'
 import type { IntentPlan, Party, Contract } from './intent.js'
 import { BOOK_KEY, leavePool, newPool, openPool, PoolBook, trade } from './market.js'
@@ -153,13 +153,16 @@ it('gathers their words one after the other, each for just one plan', () => {
   expect(l.enters(goesIn(open, C), true)).toBe('accepted')
   expect([l.balance(dan, usd), left(), l.enters(goesIn(open, C))]).toEqual([20n, [], 'once:done'])
 
-  // Anything that an account does can wait so: here a sale, and other rules. Who left has no say in it any more
+  // Anything that an account does can wait so: here a sale. Changing rules drops every open word so old words never count under new rules
   const other = name('other'), third = name('third'), end = { id: onceId(100, name('sale').slice(4)) }
   const offered = terms.aside(under.id, terms.sale({ owner: joint.at, sum: dollars(100n), price: { resourceId: art.resourceId, amount: 7n }, until: terms.untilMs(9n * DAY) }))
   const sale = openPlan(other, l.draw({ ...terms.setAside(offered, acting(joint, {}, { word: other })), once: end }))
   l.apply(say(joint, by(A, B), sale))
   l.apply(change(joint, by(A, B, C), rules(group(2, A, C))))
-  expect([l.enters(goesIn(sale, B)), l.enters(goesIn(sale, C), true), l.balance(joint.at, usd)]).toEqual([NOT_DECIDED, 'accepted', 380n])
+  expect([left(), l.enters(goesIn(sale, B)), l.enters(goesIn(sale, C))]).toEqual([[], NOT_DECIDED, NOT_DECIDED])
+  // Under the new rules, members agree anew
+  l.apply(say(joint, by(A), sale))
+  expect([l.enters(goesIn(sale, C), true), l.balance(joint.at, usd)]).toEqual(['accepted', 380n])
   // One that nobody needs is cleared away by any member after its time, and by nobody before
   const late = openPlan(third, l.draw({ ...pay({ from: acting(joint, {}, { word: third }), to: D, ...dollars(1n) }), once: { id: onceId(100, name('late').slice(4)) } }))
   l.apply(say(joint, by(A), late))
@@ -168,6 +171,113 @@ it('gathers their words one after the other, each for just one plan', () => {
   expect(l.outcome(say(joint, by(C), late))).toBe('no:2')
   l.apply(unsay(joint, by(C), third))
   expect(left()).toEqual([])
+})
+
+it('changes rules via openPlan (say/goesIn) and drops every open word on any rules change', () => {
+  const R = name('old-right'), wPay = name('w-pay'), wChange = name('w-change'), wBad = name('w-bad'), by = (...signers: Uint8Array[]) => ({ signers })
+  const { l, usd, dollars, joint } = shared(rules(group(3, A, B, C)), { rights: [right(R, start().usd.resourceId, D, { total: 50n })] })
+  const openPay = openPlan(wPay, l.draw({ ...pay({ from: acting(joint, {}, { word: wPay }), to: D, ...dollars(20n) }), once: { id: onceId(100, name('pay-old').slice(4)) } }))
+  const next = rules(group(2, A, B, D))
+  const rotate = openPlan(wChange, l.draw({ ...change(joint, {}, next, { revokes: [R], word: wChange }), once: { id: onceId(100, name('rotate').slice(4)) } }))
+  const altered = openPlan(wChange, l.draw({ ...change(joint, {}, rules(group(2, A, B)), { word: wChange }), once: { id: onceId(100, name('rotate').slice(4)) } }))
+  const noWord = openPlan(wChange, l.draw({ ...change(joint, {}, next, { revokes: [R] }), once: { id: onceId(100, name('rotate').slice(4)) } }))
+  const left = () => openPlans(new Map([wPay, wChange, wBad].flatMap(w => { const key = wordKey(w), row = l.state.said(joint.at, key); return row ? [[toHex(key), row] as const] : [] })))
+
+  // Open payment agreed by A and B (both stay after rotation)
+  l.apply(say(joint, by(A, B), openPay))
+  // Refusals first on Change with word: stranger say, partial voices, wrong plan, missing word, retracted word, failed revoke
+  expect(l.outcome(say(joint, by(D), rotate))).toBe(NOT_DECIDED)
+  l.apply(say(joint, by(A), rotate))
+  expect(l.enters(goesIn(rotate, B))).toBe(NOT_DECIDED)
+  l.apply(say(joint, by(B), rotate))
+  expect([l.enters(goesIn(rotate, D)), l.enters(goesIn(altered, C)), l.enters(goesIn(noWord, C))]).toEqual([NOT_DECIDED, NOT_DECIDED, NOT_DECIDED])
+  l.apply(unsay(joint, by(B), wChange))
+  expect(l.enters(goesIn(rotate, C))).toBe(NOT_DECIDED)
+  l.apply(say(joint, by(B), rotate))
+  // Failed Change (revoking a non-existent right) must leave every open word intact
+  const badRevoke = openPlan(wBad, l.draw({ ...change(joint, {}, next, { revokes: [name('missing')], word: wBad }), once: { id: onceId(100, name('bad-rev').slice(4)) } }))
+  l.apply(say(joint, by(A, B), badRevoke))
+  expect(l.enters(goesIn(badRevoke, C))).toBe(NO_RIGHT)
+  expect(left()).toHaveLength(3)
+
+  // Executing the agreed Change installs new rules, revokes R, and drops EVERY open word
+  expect(l.enters(goesIn(rotate, C), true)).toBe('accepted')
+  expect([AccountRules.decode(l.state.said(joint.at, RULES_KEY)!), l.state.said(joint.at, rightKey(R)), left()]).toEqual([next, null, []])
+  // Old payment agreed by staying members A and B can no longer go in; replay of rotate is once:done
+  expect([l.enters(goesIn(openPay, D)), l.enters(goesIn(openPay, B)), l.enters(goesIn(rotate, C))]).toEqual([NOT_DECIDED, NOT_DECIDED, 'once:done'])
+  // New rules hold: C is out, A + D decide
+  expect(l.outcome(pay({ from: acting(joint, by(A, C)), to: D, ...dollars(5n) }))).toBe(NOT_DECIDED)
+  l.apply(pay({ from: acting(joint, by(A, D)), to: D, ...dollars(5n) }))
+  expect(l.balance(dan, usd)).toBe(5n)
+
+  // Timelocked account (`waitMs > 0`): Change via word enforces helpers, and Finish also drops open words
+  const guardedRules = (...own: Uint8Array[]) => rules(group(2, ...own), { waitMs: 3n * DAY, helpers: group(1, C) })
+  const [gId] = l.apply(pay({ from: A, to: newAccount(account.id, guardedRules(A, B)), ...dollars(100n) }))
+  const guarded = { at: gId!, program: account.id }, wGPay = name('g-pay'), wGCh = name('g-ch'), wGPay2 = name('g-pay2')
+  const gPay = openPlan(wGPay, l.draw({ ...pay({ from: acting(guarded, {}, { word: wGPay }), to: D, ...dollars(10n) }), once: { id: onceId(10_000, name('g-p1').slice(4)) } }))
+  const gCh = openPlan(wGCh, l.draw({ ...change(guarded, {}, guardedRules(A, D), { word: wGCh }), once: { id: onceId(10_000, name('g-c1').slice(4)) } }))
+  l.apply(say(guarded, by(A), gPay))
+  l.apply(say(guarded, by(A), gCh))
+  expect([l.enters(goesIn(gCh, B)), l.enters(goesIn(gCh, C))]).toEqual([NOT_DECIDED, NOT_DECIDED])
+  l.apply(say(guarded, by(C), gCh))
+  expect(l.enters(goesIn(gCh, B), true)).toBe('accepted')
+  expect([l.state.said(guarded.at, wordKey(wGPay)), l.state.said(guarded.at, wordKey(wGCh))]).toEqual([null, null])
+  // Propose + Finish drops waiting words too
+  const gPay2 = openPlan(wGPay2, l.draw({ ...pay({ from: acting(guarded, {}, { word: wGPay2 }), to: D, ...dollars(10n) }), once: { id: onceId(10_000, name('g-p2').slice(4)) } }))
+  l.apply(say(guarded, by(A), gPay2))
+  l.apply(propose(guarded, by(C), guardedRules(B, D)))
+  l.now += 3n * DAY
+  l.apply(finish(guarded, D))
+  expect([l.state.said(guarded.at, wordKey(wGPay2)), l.enters(goesIn(gPay2, D))]).toEqual([null, NOT_DECIDED])
+})
+
+it('fits 16-give payouts, 32 two-key operators notes, and 2,000-character notes in open plans, and refuses over MAX_PLAN', () => {
+  const { l, usd, dollars, joint } = shared(rules(group(2, A, B))), by = (...signers: Uint8Array[]) => ({ signers })
+  const bodyLen = (p: ReturnType<typeof openPlan>) => OpenBody.encode({ own: Own.encode(p.what.own), plan: DealPlan.encode(dealPlan(p.what.deal)) }).length
+  const notePlan = (word: Uint8Array, noteName: string, bytes: Uint8Array) =>
+    openPlan(word, l.draw({ ...decide(joint, {}, { notes: { [noteName]: bytes }, word }), once: { id: onceId(100, word.slice(4)) } }))
+
+  // Refusal first: OpenBody of 16,001 bytes is refused by Wish::Say with no:2; exact 16,000 bytes is accepted
+  const wMax = name('at-max'), wOver = name('over-max')
+  const probe = bodyLen(notePlan(wOver, 'big', new Uint8Array(10_000)))
+  const exactLen = 10_000 + (16_000 - probe)
+  const atMax = notePlan(wMax, 'big', new Uint8Array(exactLen))
+  const overMax = notePlan(wOver, 'big', new Uint8Array(exactLen + 1))
+  expect([bodyLen(atMax), bodyLen(overMax)]).toEqual([16_000, 16_001])
+  expect(l.outcome(say(joint, by(A), overMax))).toBe('no:2')
+  // Full-size OpenWord can also be unsaid (rewriting ~16 KiB with remaining voices) under default fuel
+  l.apply(say(joint, by(A, B), atMax))
+  l.apply(unsay(joint, by(B), wMax))
+  expect(l.enters(goesIn(atMax, B), true)).toBe('accepted')
+  expect(l.state.said(joint.at, noteKey('big'))?.length).toBe(exactLen)
+
+  // 1. 16-give payout (payAll to 16 distinct winners)
+  const wPay = name('pay16'), winners = Array.from({ length: 16 }, (_, i) => name('winner ' + i))
+  const pay16 = openPlan(wPay, l.draw({ ...payAll(acting(joint, {}, { word: wPay }), winners.map((to, i) => ({ to, ...dollars(BigInt(i + 1)) }))), once: { id: onceId(100, wPay.slice(4)) } }))
+  expect(bodyLen(pay16)).toBeGreaterThan(1_536)
+  l.apply(say(joint, by(A), pay16))
+  expect(l.enters(goesIn(pay16, B), true)).toBe('accepted')
+  for (const [i, w] of winners.entries()) expect(l.balance(w, usd)).toBe(BigInt(i + 1))
+
+  // 2. Operators note of 32 members with two keys each (including 64-byte credIds + P-256 COSE keys)
+  const wOps = name('ops32'), cred = 'A'.repeat(86), cose = 'B'.repeat(103)
+  const opsBytes = utf8(JSON.stringify(['operators', 'https://namlu.org', 1_000_000, Array.from({ length: 32 }, (_, i) =>
+    [`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, `operator-${String(i).padStart(2, '0')}-example-handle-name-padded`, [[cred, cose], [cred, cose]]])]))
+  const opsPlan = notePlan(wOps, 'operators', opsBytes)
+  expect(bodyLen(opsPlan)).toBeGreaterThan(12_000)
+  expect(bodyLen(opsPlan)).toBeLessThanOrEqual(16_000)
+  l.apply(say(joint, by(A), opsPlan))
+  expect(l.enters(goesIn(opsPlan, B), true)).toBe('accepted')
+  expect(l.state.said(joint.at, noteKey('operators'))).toEqual(opsBytes)
+
+  // 3. 2,000-character note (4-byte UTF-8 = 8,000 bytes)
+  const wAccept = name('accept2k'), acceptBytes = utf8(JSON.stringify(['accept', 0, '🌍'.repeat(2_000)]))
+  const acceptPlan = notePlan(wAccept, 'accept', acceptBytes)
+  expect(bodyLen(acceptPlan)).toBeGreaterThan(8_000)
+  expect(bodyLen(acceptPlan)).toBeLessThanOrEqual(16_000)
+  l.apply(say(joint, by(A), acceptPlan))
+  expect(l.enters(goesIn(acceptPlan, B), true)).toBe('accepted')
+  expect(l.state.said(joint.at, noteKey('accept'))).toEqual(acceptBytes)
 })
 
 it('lets only those who decide use up an id in its name', () => {

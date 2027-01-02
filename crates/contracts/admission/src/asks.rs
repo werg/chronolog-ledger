@@ -11,7 +11,7 @@ use admission_rules::{
 };
 use contract::{
     can_freeze, decode, encode, yes, Amount, Id, Look, Mine, No, PathStep, Question, Source,
-    State, To, Word, WordExt, MALFORMED, MAX_VALUE_BYTES,
+    State, To, Word, WordExt, MALFORMED,
 };
 
 /// Sum of the signers' own `gives` in `asset` directed to `me` (Spec 04 §3, Design T §3.2).
@@ -74,9 +74,9 @@ pub fn begin(o: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result
     validate_whole_config(&cfg, &mine.me)?;
     let cfg_bytes = encode(&cfg);
     let seated_cfg = Config { judge: Some(o.judge.clone()), ..cfg.clone() };
-    if cfg_bytes.len() > MAX_VALUE_BYTES
-        || encode(&seated_cfg).len() > MAX_VALUE_BYTES
-        || encode(&o.judge).len() > MAX_VALUE_BYTES
+    if cfg_bytes.len() > MAX_CONFIG_BYTES
+        || encode(&seated_cfg).len() > MAX_CONFIG_BYTES
+        || encode(&o.judge).len() > MAX_CONFIG_BYTES
     {
         return Err(MALFORMED);
     }
@@ -1503,15 +1503,15 @@ fn build_next_config(
 
     // Encode whole config before anything is written; too large -> void (§6.4).
     let next_bytes = encode(&next);
-    if next_bytes.len() > MAX_VALUE_BYTES {
+    if next_bytes.len() > MAX_CONFIG_BYTES {
         return None;
     }
     if let Some(offer) = effective_offer {
-        if encode(&offer).len() > MAX_VALUE_BYTES {
+        if encode(&offer).len() > MAX_CONFIG_BYTES {
             return None;
         }
         let seated = Config { judge: Some(offer), ..next.clone() };
-        if encode(&seated).len() > MAX_VALUE_BYTES {
+        if encode(&seated).len() > MAX_CONFIG_BYTES {
             return None;
         }
     }
@@ -1699,7 +1699,7 @@ fn handle_seat_judge(
     let (_raw, through_ms) = read_judge_raw(q, &offered, None, &suffix)?;
     cfg.judge = Some(offered);
     let cfg_bytes = encode(cfg);
-    if cfg_bytes.len() > MAX_VALUE_BYTES {
+    if cfg_bytes.len() > MAX_CONFIG_BYTES {
         return Err(MALFORMED);
     }
     state.drop(JUDGE_OFFER_KEY);

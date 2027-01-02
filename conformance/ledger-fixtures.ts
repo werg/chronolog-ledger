@@ -83,8 +83,8 @@ export const obedient = program('obedient')
 export const YES: Word = { gives: [], keeps: [], wants: [], agrees: { kind: 'no' }, relies: [] }
 /** Everything about its account has been decided, and it agrees to the whole deal. */
 export const DECIDES = { agrees: { kind: 'deal' } } as const
-/** What it writes in its own state, or drops. */
-export type Keeps = readonly (readonly [key: Uint8Array, value: Uint8Array | null])[]
+/** What it writes in its own state, or drops. A number `n` writes `n` zero bytes (up to 64 KiB). */
+export type Keeps = readonly (readonly [key: Uint8Array, value: Uint8Array | number | null])[]
 /** Its input: what it says, a no with its number, or nothing however long one waits (null); and what it keeps. */
 export const answer = (a: Partial<Word> | { readonly no: number } | null, keeps: Keeps = []): Uint8Array =>
   encodeLedgerCbor({ tag: 'array', items: [a === null ? toCbor(null) : 'no' in a ? toCbor(a.no) : Word.write({ ...YES, ...a }), toCbor(keeps.map(([key, value]) => ({ key, value })))] })

@@ -466,10 +466,10 @@ theorem reserves_window_ok_says (now maxMs : U64) (isAt : Bool) (untilMs fromMs 
         rw [hcap, hmin]
         constructor <;> intro h <;> scalar_tac
 
-/-- `WishKind.Act` obeys its wish: it is allowed, agrees to the deal, emits only its wish's gives, and drops any open word iff `own_ok` holds. -/
+/-- `WishKind.Act` obeys its wish: it is allowed, agrees to the deal, emits only its wish's gives, drops its open word iff `own_ok` holds, and never drops all open words. -/
 theorem act_obeys_wish (ownDirect ownOk helpersDirect helpersOk : Bool) (waitMs : U64) (pendingReady rightOk sayOk : Bool) :
     rights.dispatch_wish .Act ownDirect ownOk helpersDirect helpersOk waitMs pendingReady rightOk sayOk ⦃ d =>
-      d.allowed = ownOk ∧ d.agrees_deal = ownOk ∧ d.emits_wish_gives = ownOk ∧ d.drops_word = ownOk ⦄ := by
+      d.allowed = ownOk ∧ d.agrees_deal = ownOk ∧ d.emits_wish_gives = ownOk ∧ d.drops_word = ownOk ∧ d.drops_all_words = false ⦄ := by
   simp [rights.dispatch_wish, WP.spec_ok]
 
 /-- No wish other than `Act` (under `own_ok`) or `Take` (under `right_ok`) may ever emit outgoing gives. -/
@@ -512,6 +512,67 @@ theorem change_respects_timelock (ownDirect ownOk helpersDirect helpersOk : Bool
     split <;> rename_i h <;> simp only [WP.spec_ok] <;> constructor <;> intro hx <;> scalar_tac
   · simp [WP.spec_ok]
 
+/-- `WishKind.Change` agrees to the deal, drops its open word, and drops all open words iff it is allowed, and never emits outgoing gives. -/
+theorem change_obeys_wish (ownDirect ownOk helpersDirect helpersOk : Bool) (waitMs : U64) (pendingReady rightOk sayOk : Bool) :
+    rights.dispatch_wish .Change ownDirect ownOk helpersDirect helpersOk waitMs pendingReady rightOk sayOk ⦃ d =>
+      (d.allowed = true ↔ ownOk = true ∧ (waitMs.val = 0 ∨ helpersOk = true)) ∧
+      d.agrees_deal = d.allowed ∧ d.emits_wish_gives = false ∧ d.drops_word = d.allowed ∧ d.drops_all_words = d.allowed ⦄ := by
+  unfold rights.dispatch_wish
+  cases ownOk <;> cases helpersOk
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp only [↓reduceIte, Bool.false_eq_true, or_false]
+    split <;> rename_i h <;> simp only [WP.spec_ok]
+    · refine ⟨⟨fun _ => ⟨rfl, by scalar_tac⟩, fun _ => rfl⟩, rfl, rfl, rfl, rfl⟩
+    · refine ⟨⟨fun hx => by cases hx, fun hx => by exfalso; have := hx.2; scalar_tac⟩, rfl, rfl, rfl, rfl⟩
+  · simp [WP.spec_ok]
+
+/-- Only an allowed `Act` or `Change` ever drops the plan's open word. -/
+theorem only_act_or_change_drops_word (k : rights.WishKind) (ownDirect ownOk helpersDirect helpersOk : Bool)
+    (waitMs : U64) (pendingReady rightOk sayOk : Bool) :
+    rights.dispatch_wish k ownDirect ownOk helpersDirect helpersOk waitMs pendingReady rightOk sayOk ⦃ d =>
+      d.drops_word = true → (k = .Act ∨ k = .Change) ∧ d.allowed = true ⦄ := by
+  cases k <;> unfold rights.dispatch_wish
+  · cases ownOk <;> simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · cases ownOk <;> cases helpersOk
+    · simp [WP.spec_ok]
+    · simp [WP.spec_ok]
+    · simp only [↓reduceIte]
+      split <;> simp [WP.spec_ok]
+    · simp [WP.spec_ok]
+  · cases ownDirect <;> cases helpersDirect <;> cases ownOk <;> cases helpersOk <;> simp [WP.spec_ok]
+  · cases ownDirect <;> cases helpersDirect <;> cases ownOk <;> cases helpersOk <;> simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+
+/-- Only an allowed `Change` or `Finish` (installing new rules) ever drops all open words, and both always do when allowed. -/
+theorem rules_change_drops_all_words (k : rights.WishKind) (ownDirect ownOk helpersDirect helpersOk : Bool)
+    (waitMs : U64) (pendingReady rightOk sayOk : Bool) :
+    rights.dispatch_wish k ownDirect ownOk helpersDirect helpersOk waitMs pendingReady rightOk sayOk ⦃ d =>
+      d.drops_all_words = true ↔ (k = .Change ∨ k = .Finish) ∧ d.allowed = true ⦄ := by
+  cases k <;> unfold rights.dispatch_wish
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · cases ownOk <;> cases helpersOk
+    · simp [WP.spec_ok]
+    · simp [WP.spec_ok]
+    · simp only [↓reduceIte]
+      split <;> simp [WP.spec_ok]
+    · simp [WP.spec_ok]
+  · cases ownDirect <;> cases helpersDirect <;> cases ownOk <;> cases helpersOk <;> simp [WP.spec_ok]
+  · cases ownDirect <;> cases helpersDirect <;> cases ownOk <;> cases helpersOk <;> simp [WP.spec_ok]
+  · cases pendingReady <;> simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+  · simp [WP.spec_ok]
+
 #print axioms unvested_says
 #print axioms rest_le
 #print axioms locked_before
@@ -538,4 +599,7 @@ theorem change_respects_timelock (ownDirect ownOk helpersDirect helpersOk : Bool
 #print axioms only_act_or_take_emits_gives
 #print axioms helpers_cannot_spend_or_agree_deal
 #print axioms change_respects_timelock
+#print axioms change_obeys_wish
+#print axioms only_act_or_change_drops_word
+#print axioms rules_change_drops_all_words
 end RightsProof

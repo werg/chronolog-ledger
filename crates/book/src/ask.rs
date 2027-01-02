@@ -20,7 +20,11 @@ pub const MAX_ASKED: usize = 64;
 pub const MAX_OF_ASK: usize = 16;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024;
 pub const MAX_KEY_BYTES: usize = 64;
-pub const MAX_VALUE_BYTES: usize = 4096;
+/// Maximum encoded size of one contract state row (18 KiB).
+/// Fits `account`'s `OpenWord` (`MAX_PLAN = 16,000` B `OpenBody` plus up to 64 voices in `said`) and large notes,
+/// while keeping cross-contract `ShownRead` (`<= READ_BYTES`), `can_be_told` (within Chronolog's 1 MiB `given` cap),
+/// and `READ` fuel bounded.
+pub const MAX_VALUE_BYTES: usize = 18 * 1024;
 
 record! {
     /// A row of *another* thing's state (`at` is always another thing — contracts read their own state directly).

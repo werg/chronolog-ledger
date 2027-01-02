@@ -192,7 +192,7 @@ Domain-separated SHA-256 preimages ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):
   - `configNoticeMs`: `4 days ..= 28 days`.
   - `decidedMs > throughMs` (future decision timestamp): **void at once**, before checking notice.
   - `epochMs`: `1 day ..= 56 days`, opening only (cannot be changed on a live contract).
-  - Encoded size of `config`: `<= 4,096` bytes (`MAX_VALUE_BYTES`), checked both for stored `Config` and with any active/offered `judge_offer` seated; `zk.verifier <= 128` bytes. `baseEpochStart` lives in `TreeState` so epoch turns never grow `config`.
+  - Encoded size of `config`: `<= 4,096` bytes (`MAX_CONFIG_BYTES`, within `MAX_VALUE_BYTES = 18,432`), checked both for stored `Config` and with any active/offered `judge_offer` seated; `zk.verifier <= 128` bytes. `baseEpochStart` lives in `TreeState` so epoch turns never grow `config`.
   - `poolMost`: `>= 6 * pay.inspector + 32 * pay.juror` (one case with appeal).
   - `zk.maxRootAgeMs`: `1 hour ..= 14 days`.
   - `base`: `1 ..= 2^64 - 1`, within 2× of current `cfg.base` (void if outside). Within 2× of current `cfg.base` but outside 2× of `tree.baseEpochStart` is *not* void: it refuses (`BASE_STEP_TOO_LARGE`) and waits for the next epoch turn.

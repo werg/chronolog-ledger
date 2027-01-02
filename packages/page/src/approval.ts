@@ -214,7 +214,9 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
         break
       }
       case 'unsay': fact(`Withdraws ${mine ? 'your' : 'somebody\'s'} word from a waiting plan`, toHex(w.word)); break
-      case 'change': break
+      case 'change':
+        if (w.word !== null) fact('Uses the waiting word', toHex(w.word))
+        break
       default: {
         const exhaustive: never = w
         void exhaustive
