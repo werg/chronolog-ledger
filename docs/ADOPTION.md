@@ -4,7 +4,7 @@ At level 1 you keep your interface and prove nothing. At level 2 the page is wri
 
 **Not for real money yet:** there was no outside review.
 
-Checked on 2 January 2027: `@chronolog/ledger` 0.18.0, which needs `@chronolog/peer-session` and `@chronolog/ui` 0.26.0.
+Checked on 2 January 2027: `@chronolog/ledger` 0.19.0, which needs `@chronolog/peer-session` and `@chronolog/ui` 0.26.0.
 
 ## Level 1: the approval window
 
@@ -61,7 +61,7 @@ serveApprovals({
 
 Headers: [APPROVALS.md](https://github.com/werg/chronolog/blob/main/docs/APPROVALS.md#the-window). Passkeys belong to its hostname: choose that for good.
 
-Tendriller serves one at `/passkey/approve`, built from ledger 0.18.0. **A window knows only the programs it was built with** and refuses accounts of a later ledger that changed them.
+Tendriller serves one at `/passkey/approve`, built from a release of this package. **A window knows only the programs it was built with** and refuses accounts of a later ledger that changed them.
 
 ### What the person sees
 
