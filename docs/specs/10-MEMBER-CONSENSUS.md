@@ -44,11 +44,13 @@ The people a ledger belongs to run it. Nobody outside is trusted, and nobody ins
 
 - another committee, other rules, more or fewer voters (`govern`);
 - another program, or another ledger whose word a vault goes by (`bind`);
-- who enters the log and who is put out (`admit`), and who may write (`write`);
+- who enters the log, who is put out, and who gets or loses any right, also the one to write (`admit`);
 - banning a member, or hiding what an entry says (`moderate`);
 - freezing any of this for good (`seal`).
 
 Whoever held the right to put out, silence or ban a member alone could stop that member's payments.
+
+These are two rules of the log at `/` (Chronolog's `docs/AUTHORITY_MODEL.md` §2.7), each met by as many of the log's signers as a step takes: one about `bind`, `govern` and `seal`, which waits ([Spec 12 §4](12-CHANGING-THE-PROGRAM.md)), and one about `admit` and `moderate`, which doesn't. Giving somebody a word takes the rule about that word too.
 
 One voter proposes, the others endorse, and the one who completes the number puts it into force (`LedgerSession.propose`, `endorse`). `changeVoters` gives the acts for a new set of voters, so that voters, number and committee change together. Several devices of one account count once. The voters are named as device keys, so a host that attests a device of its own for somebody's account adds no voter.
 
@@ -60,7 +62,7 @@ One voter proposes, the others endorse, and the one who completes the number put
 | `courier`: starting a key epoch | Only private domains have keys, and the ledger's is not one. A private ledger must first answer how one courier is kept from starting a key and giving it to nobody |
 | `anchor`: signing finality | Counts only where a domain names owners as its signers. The ledger and the authority name the members (under `members({ committee })`, `members({ first, governors })`, and `agreed`, while unrelated domains on the log stay with the owners) |
 | `decide`: vouching for an execution | Lets a replica skip a computation. Replicas of the ledger run every payment themselves |
-| Withdrawing an invitation the voters gave | Chronolog judges it without the quorum. It keeps newcomers out until the voters give another one, and touches no member |
+| Proposing something | Anybody who belongs to the log may. It takes up room that proposals of people without a vote share, and changes nothing |
 | Its own account and key | It pays like anybody else, and the voters cannot remove the creator's key |
 
 - *A newcomer* joins by an invitation the voters agreed to, and pays (tested). Nobody has to agree again.

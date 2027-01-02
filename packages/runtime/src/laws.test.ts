@@ -24,11 +24,11 @@ describe('LedgerSession laws, two-phase LawCheckerRunner, lemmas, conviction, an
     const { net, a, all, m, members, start } = await openLog(BFT)
     await start(genesisOf({}))
 
-    // Enroll all 4 BFT members as law checkers with L = 1 (needs L + 1 = 2 checkers) via quorum governance
+    // Enroll all 4 BFT members as law checkers with L = 1 (needs L + 1 = 2 checkers) by the voters' decision
     const checkers = [...members].sort((x, y) => compareBytes(fromHex(x.publicKeyHex), fromHex(y.publicKeyHex)))
     const policy = { liars: 1, checkers: checkers.map(c => c.publicKeyHex) }
-    // On a voter-governed log, setting law policy requires quorum proposal + endorsement by voters (`m`)
-    await expect(a.setLawPolicy(policy)).rejects.toThrow('AUTHORITY_QUORUM_REQUIRED')
+    // On a voter-governed log, the voters (`m`) have to agree on who checks laws
+    await expect(a.setLawPolicy(policy)).rejects.toThrow('AUTHORITY_RULE_ASKS')
     const pid = await m[0]!.propose([m[0]!.lawPolicyAct(policy)])
     await net.settle()
     for (const r of m) await r.endorse(pid)

@@ -1,6 +1,7 @@
 import Pay
 import Finality
 open Ui ChronologLedger Finality
+open UiKit (Plain Explained youHave NOTHING A_DAY GONE amountField)
 
 /-!
 # Somebody's money, what they set aside of it, and paying others (Spec 19 §4)
@@ -133,11 +134,33 @@ def means (s : State) (_ : Reader) : Command → Option Sentence
   | .takeBack id => (s.byId id).map fun a =>
       if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back"⟩
 
+/-- Why it can't be sent. -/
+def why (s : State) (_ : Reader) : Command → String
+  | .pay to much => if s.dispute.isSome then IN_DISPUTE else match s.byKey to with
+    | none => Pay.NOBODY
+    | some p => if !s.payers.only p then Pay.NOT_ONLY else if much = 0 then NOTHING else youHave s.currency.decimals s.currency.name s.me.has
+  | .offer give least _ => if s.dispute.isSome then IN_DISPUTE else if give = 0 then NOTHING
+    else if give > s.me.has then youHave s.currency.decimals s.currency.name s.me.has
+    else if least = 0 then "Ask for more than nothing in return"
+    else A_DAY
+  | .allow to much _ => if s.dispute.isSome then IN_DISPUTE else match s.byKey to with
+    | none => Pay.NOBODY
+    | some p => if !s.payers.only p then Pay.NOT_ONLY else if much = 0 then NOTHING
+      else if much > s.me.has then youHave s.currency.decimals s.currency.name s.me.has
+      else A_DAY
+  | .takeBack _ => GONE
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  cases c <;> simp only [why] <;> plain_reasons
+
 def rules : Signed where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
   bytes := Command.bytes
+
+/-- **Nobody has to guess:** beside everything that can't be sent stands why. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 /-- **S3 — Halted on dispute:** no outbound payment, offer, or allowance passes the Guard during a dispute, while `takeBack` stays open. -/
 theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.isOutbound := by
@@ -382,7 +405,7 @@ def people (s : State) (m : Model) (label : String) : V :=
 def sendTab (s : State) (m : Model) : V :=
   <Stack spacing={2} sx={{alignItems: "flex-start"}}>
     {people s m "To"}
-    <TextField fullWidth label={"Amount in " ++ s.currency.name} value={m.much} onChange={.much}/>
+    {amountField s.currency.decimals ("Amount in " ++ s.currency.name) m.much .much}
     {match m.payment s with
       | some c => <Button variant="contained" disabled={m.busy} send={c} after={.started}>Pay</Button>
       | none => <Button variant="contained" disabled>Say whom and how much</Button>}
@@ -390,11 +413,11 @@ def sendTab (s : State) (m : Model) : V :=
 def asideTab (s : State) (m : Model) : V :=
   <Stack spacing={2} sx={{alignItems: "flex-start"}}>
     <ToggleButtonGroup exclusive size="small" aria-label="What for" value={m.why.key} onChange={fun k => .why (.of k)}><ToggleButton value="offer">To sell</ToggleButton><ToggleButton value="allowance">For somebody to take</ToggleButton></ToggleButtonGroup>
-    <TextField fullWidth label={"Amount in " ++ s.currency.name} value={m.much} onChange={.much}/>
+    {amountField s.currency.decimals ("Amount in " ++ s.currency.name) m.much .much}
     {match m.why with
-      | .offer => <TextField fullWidth label={"Price in " ++ s.quoteCurrency.name} value={m.price} onChange={.price}/>
+      | .offer => amountField s.quoteCurrency.decimals ("Price in " ++ s.quoteCurrency.name) m.price .price
       | .allowance => people s m "Who"}
-    <TextField label="Days" value={m.days} onChange={.days}/>
+    {amountField 0 "Days" m.days .days}
     {match m.aside s with
       | some c => <Button variant="contained" disabled={m.busy} sendSheet={c} after={.started}>{match m.why with | .offer => "Set aside" | .allowance => "Allow"}</Button>
       | none => <Button variant="contained" disabled>Say how much and for what</Button>}
@@ -506,7 +529,7 @@ theorem keeps : app.KeepsHistory promise := silent.keeps
 #guard_msgs in #print axioms same_effect
 /-- info: 'Account.tells_its_account' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms tells_its_account
-/-- info: 'Account.halted_on_dispute' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Account.halted_on_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms halted_on_dispute
 /-- info: 'Account.truthful_finality' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms truthful_finality

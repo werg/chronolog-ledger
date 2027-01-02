@@ -1,9 +1,10 @@
-import Ui
+import UiKit
 open Ui
 
 /-! # Who can be paid here: everybody says once which passkey is theirs (Spec 19 §3) -/
 
 namespace People
+open UiKit (Plain Explained UNREADABLE)
 
 structure Person where
   who : String
@@ -37,12 +38,28 @@ def means (s : State) (me : Reader) (c : Command) : Option Sentence :=
     some ⟨.sheet, "Let people here pay you", [⟨"They see you as", c.name⟩, ⟨"Your passkey\u2019s number", c.key⟩], some "Let them"⟩
   else none
 
+/-- Why it can't be said. -/
+def why (s : State) (me : Reader) (c : Command) : String :=
+  if c.key ≠ s.mine then "Only the passkey in use here can be given"
+  else if !isKey c.key then "This device has no passkey for this page yet"
+  else if c.name = "" then "Say what you are called"
+  else if !safeText c.name then UNREADABLE
+  else if !isName c.name then "That name is too long"
+  else if !isFree s.people me.who c.key then "Somebody else here is paid at this passkey already"
+  else "People here see you so already"
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  unfold why; plain_reasons
+
 def rules : Rules where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
   start := ⟨[], ""⟩
   apply s tx c := if c.ok s.people tx.who then .ok { s with people := s.people.filter (·.who ≠ tx.who) ++ [⟨tx.who, c.key, c.name⟩] } else .error "This can\u2019t stand here"
+
+/-- **Nobody has to guess:** as long as it can't be said, why stands beside it. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 /-- **On any log, whoever wrote what: each person stands there once, and no two have one key.** So whoever is paid by their name is the one who said so. -/
 def InOrder (s : State) : Prop := s.people.Pairwise fun p q => p.who ≠ q.who ∧ p.key ≠ q.key
@@ -116,7 +133,7 @@ def view (k : Known rules) (m : Model) : View Happens Command :=
         <TextField label="Your name" value={m.name} onChange={.typed} fullWidth={true}/>
         {.when m.trouble.isSome <Alert severity="error"><AlertTitle>Not done</AlertTitle>{m.trouble.getD ""}</Alert>}
       </CardContent>
-      <CardActions><Button variant="contained" disabled={!isName m.name} sendSheet={Command.mk k.state.mine m.name} after={.cleared}>Go on</Button></CardActions>
+      <CardActions><Button variant="contained" sendSheet={Command.mk k.state.mine m.name} after={.cleared}>Go on</Button></CardActions>
     </Card>
   </Container>
 
@@ -153,3 +170,5 @@ end People
 #guard_msgs in #print axioms People.in_order
 /-- info: 'People.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms People.same_effect
+/-- info: 'People.explained' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms People.explained

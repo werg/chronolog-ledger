@@ -1,7 +1,7 @@
 import type { AuthorityAssertion, AuthorityRegisters, GenesisSigners, SequencePolicy, SignerChange } from '@chronolog/peer-session'
-import { encodeKernelCbor, finalityBinding } from '@chronolog/peer-session'
+import { agree, encodeKernelCbor, finalityBinding } from '@chronolog/peer-session'
 import { toHex } from '@chronolog-ledger/core'
-import { NOTICE_MS } from './notice.js'
+import { NOTICE_MS, RULE_WORDS, rulesStand } from './notice.js'
 import { enough } from './quorum.js'
 
 /** A log that these devices (ids) have together, and nobody alone (Chronolog's AUTHORITY_MODEL §2.11). What its state is they sign with as many. */
@@ -12,21 +12,23 @@ export const governedBy = (devices: readonly string[]): Pick<GenesisSigners, 'de
 }
 
 /**
- * What only the voters may do together (Spec 10 §2 goes through all that an owner holds):
- * - `govern`: the rules; `bind`: the programs; `seal`: freezing any of these for good;
- * - `admit`: letting keys in and out of the log and its groups;
- * - `write`: giving or taking the right to pay. Grants are judged by what the role holds, not by `admit`;
+ * What only the voters may do together (Spec 10 §2 goes through all that an owner holds). What changes the rules waits (`RULE_WORDS`), and what concerns people holds at once:
+ * - `admit`: letting keys in and out of the log and its groups, and giving or taking any right, also the one to pay;
  * - `moderate`: banning a member, and withdrawing a payment that is not final.
- * Whoever held one of the last three alone could stop a member's payments. Who votes and who orders only a step changes (`changeVoters`).
+ * Whoever held one of these alone could stop a member's payments. Giving somebody a word takes the rule about that word too, so nobody gets round the wait by being given one.
+ * Who votes and who orders only a step changes (`changeVoters`).
  */
-export const GATED = ['admit', 'bind', 'govern', 'moderate', 'seal', 'write'] as const
+export const PEOPLE_WORDS = ['admit', 'moderate'] as const
 
 /**
- * The act that hands a log to its voters; nothing where one owner has it, or they govern it already. Enough of them must belong to the log by then.
+ * The acts that hand a log to its voters; none where one owner has it, or they govern it already. Enough of them must belong to the log by then.
  * What they decide about the rules holds `noticeMs` later (0: at once), a shorter notice included.
  */
-export const handToVoters = (regs: AuthorityRegisters, noticeMs = NOTICE_MS): AuthorityAssertion[] =>
-  regs.signers.need !== null && regs.quorum === null ? [{ relation: 'quorum', quorum: { gated: GATED, approvers: 'signers', ...(noticeMs > 0 && { noticeMs }) } }] : []
+export const handToVoters = (regs: AuthorityRegisters, noticeMs = NOTICE_MS): AuthorityAssertion[] => {
+  if (regs.signers.need === null || rulesStand(regs).decides === 'voters') return []
+  const asks = (may: readonly string[], waitMs: number): AuthorityAssertion => ({ relation: 'rule', at: '/', may, ways: [agree({ of: ['@signers'], need: 'signers', ...(waitMs > 0 && { waitMs }) })] })
+  return [asks(RULE_WORDS, noticeMs), asks(PEOPLE_WORDS, 0)]
+}
 
 /**
  * What makes `next` (ids of devices that belong to the log) the voters from now on, and `orders` those who order each domain, for `LedgerSession.proposeStep`:

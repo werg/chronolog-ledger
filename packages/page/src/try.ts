@@ -97,9 +97,9 @@ export const over = ({ rules, book, accounts, contract, passkey }: { readonly ru
       }
       if (module === 'Wallet') {
         const over = (currency: About['currency']) => ofAccount(async () => ({ ...await about(), currency, quoteCurrency: currency, everyday: 2000n, termsProgram: contentRef(contract!) }), theirs)
-        return several<WorkerContext>(async () => [
-          { name: 'Club', context, world: over({ name: 'points', asset: points.resourceId }) }, { name: 'Shop', context: { ...context, domain: SHOP }, world: over({ name: 'stamps', asset: stamps.resourceId }) },
-        ])(context, later)
+        // The same each time that it is asked: for another context it would open that ledger anew, and forget what is on its way
+        const those = [{ name: 'Club', context, world: over({ name: 'points', asset: points.resourceId }) }, { name: 'Shop', context: { ...context, domain: SHOP }, world: over({ name: 'stamps', asset: stamps.resourceId }) }]
+        return several<WorkerContext>(async () => those)(context, later)
       }
       return module === 'Account' ? ofAccount(async () => ({ ...await about(), quoteCurrency: { name: 'gold', asset: gold.resourceId }, everyday: 2000n, termsProgram: contentRef(contract!) }), theirs)(context, later) : ofLedger(about, theirs)(context, later)
     }

@@ -13,7 +13,7 @@
  * (`status`, `readFinal`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  BATCH_LIMITS, batchConfig, isLawShown, shownId, type BatchBindingConfig, proposalIdOf, putGenesis, sequenceBatchDigest,
+  BATCH_LIMITS, batchConfig, isLawShown, accountSubject, deviceSubjectOf, shownId, type BatchBindingConfig, proposalIdOf, putGenesis, sequenceBatchDigest,
   type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type Law, type LawClaim, type LawPolicy, type LogApplicationSession, type LogSession, type LogSessionSnapshot, type PrincipalId, type ShownRecord, type SignerChange,
 } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
@@ -29,7 +29,7 @@ import { bookAsked, contentOf, entryPayload, idOf, personOf, RULES_KEY, terms, t
 import { LedgerTables, type ContractFilter } from './tables.js'
 import { bookOf, LEDGER_DOMAIN, ledgerTopics } from './topics.js'
 import { foretell, TRANSITION, type Foretold } from './foretell.js'
-import { rulesStand, type RulesStand, type WaitingChange } from './notice.js'
+import { rulesAbove, rulesStand, type RulesStand, type WaitingChange } from './notice.js'
 import { handToVoters } from './voters.js'
 
 /** How long a proposal waits for the voters unless it says otherwise. */
@@ -280,8 +280,8 @@ export class LedgerSession {
   /** Enrolled law checkers and liar bound `L` (`law_policy`), or null if none. */
   lawPolicy(): LawPolicy | null { return this.session.lawPolicy() }
   /** Authority assertion setting or clearing enrolled law checkers and liar bound `L`, for `propose` or `setLawPolicy`. */
-  lawPolicyAct(policy: LawPolicy | null): AuthorityAssertion { return { relation: 'law_policy', policy } }
-  /** Set or clear enrolled law checkers and liar bound `L` (refused with `AUTHORITY_QUORUM_REQUIRED` once voters govern). */
+  lawPolicyAct(policy: LawPolicy | null): AuthorityAssertion { return { relation: 'law_policy', at: '/', policy } }
+  /** Set or clear enrolled law checkers and liar bound `L` (refused with `AUTHORITY_RULE_ASKS` once voters govern). */
   async setLawPolicy(policy: LawPolicy | null): Promise<void> { await this.act('law policy', [this.lawPolicyAct(policy)]) }
   /** The `ShownRecord` for `(program, law)`, or null if never shown. */
   shownLaw(program: Uint8Array | string, law: Uint8Array | string): ShownRecord | null { return this.session.shownLaw(idHex(program), idHex(law)) }
@@ -359,7 +359,7 @@ export class LedgerSession {
   }
 
   /**
-   * Propose acts that need the voters (`GATED`), as one of them: they apply together, once more than
+   * Propose acts that need the voters (`RULE_WORDS`, `PEOPLE_WORDS`), as one of them: they apply together, once more than
    * two thirds agree. Returns what `endorse` takes. Acts that leave a vault only to close
    * (`strandsVault`) are refused unless the caller says it knows (`closesVault`).
    */
@@ -371,7 +371,7 @@ export class LedgerSession {
   }
 
   /** Who can change the rules, how long everybody sees it before, and what is decided and waits. */
-  get rulesStand(): RulesStand { return rulesStand(this.session.authority!.latest().registers) }
+  get rulesStand(): RulesStand { return rulesStand(this.session.authority!.latest().registers, this.domain) }
   /**
    * What a change that waits makes of entries that are still open here, each tried under the rules of now and under those. They come as they would be entered: with the
    * signatures of others, and null where this device's own key signs (`signDrawn`). `keys`: as for `submit`, those of signers whom the log may not know yet. It says what this device knows now, and is no promise: the state goes on until then.
@@ -386,19 +386,18 @@ export class LedgerSession {
   /** Names the rules in force and who decides about them: another name, other rules (`NoticeWatch`). */
   get rulesName(): string {
     const { programHash, revision } = this.inForce
-    return JSON.stringify([programHash, revision, this.session.authority!.latest().registers.quorum])
+    return JSON.stringify([programHash, revision, rulesAbove(this.session.authority!.latest().registers, this.domain).map(rule => rule.id).sort()])
   }
   /** Put a change that waited out its notice into force: anybody who belongs to the log may. If what it changes is different by now, the voters are asked again. */
   async carryOut(id: string): Promise<void> { await this.act('change', [{ relation: 'carry_out', proposalId: id }]) }
   /**
-   * Have a change withdrawn that is decided and waits, as one of the voters. It takes as many of them as the change did, and no notice. Returns what `endorse` takes;
-   * null if it was only proposed: then whoever proposed it takes it back alone, at once.
+   * Be against a proposal from now on, as one of the voters, also after having agreed and while it waits. If too few are left who agree, it is decided no longer, and waits anew if
+   * enough agree again. What is not decided yet goes altogether once whoever proposed it takes it back.
    */
-  async withdraw(id: string): Promise<string | null> {
-    const act: AuthorityAssertion = { relation: 'withdraw_proposal', proposalId: id }
-    if (this.rulesStand.waiting.some(c => c.id === id)) return this.propose([act])
-    await this.act('withdrawal', [act])
-    return null
+  async withdraw(id: string): Promise<void> {
+    const { proposals, accounts } = this.session.authority!.latest().registers, p = proposals.get(id), me = this.session.identity.id, account = accounts.get(me)
+    const mine = p !== undefined && p.passed === undefined && p.proposerKey === (account === undefined ? deviceSubjectOf(me) : accountSubject(account))
+    await this.act('withdrawal', [mine ? { relation: 'withdraw_proposal', proposalId: id } : { relation: 'voice', proposalId: id, says: 'no' }])
   }
 
   /** Propose, as one of the voters, who votes and who orders from now on (`changeVoters`). Returns what `endorse` takes. A step that somebody else makes first ends it. */
@@ -450,7 +449,7 @@ export class LedgerSession {
     })
     return { relation: 'source', name, domain: this.domain, rule }
   }
-  /** The same, done alone by whoever may. Where voters govern the ledger it is refused with `AUTHORITY_QUORUM_REQUIRED`. */
+  /** The same, done alone by whoever may. Where voters govern the ledger it is refused with `AUTHORITY_RULE_ASKS`. */
   async setSource(name: string, source: SourceOfLedger | null): Promise<void> { await this.act('source', [this.sourceAct(name, source)]) }
 
   /** What a program needs that stands below the ledger's rules and is asked this, as it says itself. A `Wallet` and whoever draws up a deal (`draw`) ask it. */

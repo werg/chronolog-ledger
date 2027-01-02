@@ -16,7 +16,7 @@
     "@chronolog-ledger/core": "workspace:*",
     "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
-    "@chronolog/derivations": "0.23.0",
-    "@chronolog/peer-session": "0.23.0"
+    "@chronolog/derivations": "0.26.0",
+    "@chronolog/peer-session": "0.26.0"
   }
 }

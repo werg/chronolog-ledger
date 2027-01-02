@@ -19,8 +19,7 @@ What somebody agrees to is made here of the words on their sheet, and never of b
 
 namespace Shared
 open Pay (amount typed amount_then)
-open UiKit (Inert each_inert)
-
+open UiKit (Inert each_inert Plain Explained youHave itHas NOTHING GONE amountField)
 
 /-- Somebody who can be paid out of it. -/
 structure Person where
@@ -154,11 +153,29 @@ def means (s : State) (_ : Reader) : Command → Option Sentence
   | .putIn much => if s.dispute.isNone && 0 < much && much ≤ s.myHas then
       some ⟨.sheet, "Put money in", [⟨"Amount", money s much⟩, ⟨"Into", s.accountName⟩, ⟨"What happens", "It belongs to all of them, and they decide about it"⟩], some "Put it in"⟩ else none
 
+/-- Why it can't be sent. -/
+def why (s : State) (_ : Reader) : Command → String
+  | .pay to much => if s.dispute.isSome then IN_DISPUTE else match s.byKey to with
+    | none => Pay.NOBODY
+    | some p => if !s.only p then Pay.NOT_ONLY else if much = 0 then NOTHING else itHas s.decimals s.unitName s.has
+  | .agree id => if s.dispute.isSome then IN_DISPUTE else match s.byId id with
+    | none => GONE
+    | some w => if w.over then "Its time is over" else if w.mine then "You agreed to it already"
+      else if (s.byKey w.to).isNone then "Nobody here knows whom it pays" else Pay.NOT_ONLY
+  | .takeBack id => if (s.byId id).isNone then GONE else "You haven\u2019t agreed to it"
+  | .putIn much => if s.dispute.isSome then IN_DISPUTE else if much = 0 then NOTHING else youHave s.decimals s.unitName s.myHas
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  cases c <;> simp only [why] <;> plain_reasons
+
 def rules : Signed where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
   bytes := Command.bytes
+
+/-- **Nobody has to guess:** beside everything that can't be sent stands why. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 /-- What is said of a command holds. -/
 theorem means_sound {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) : match c with
@@ -309,13 +326,12 @@ def settled (s : State) : String := if s.has = s.final then ALL_FINAL else provi
 /-- What waits, as it is called on the screen. -/
 def Waiting.shown (s : State) (w : Waiting) : String := money s w.much ++ " to " ++ ((s.byKey w.to).map (·.shown)).getD "somebody unknown"
 
-def payment (s : State) (m : Model) : Option Command := (s.people.find? (·.id = m.to)).bind fun p => (typed s.decimals m.much).bind fun n =>
-  if s.dispute.isNone && !m.busy && 0 < n && n ≤ s.has && s.only p then some (.pay p.key n) else none
+def payment (s : State) (m : Model) : Option Command := (s.people.find? (·.id = m.to)).bind fun p => (typed s.decimals m.much).map (.pay p.key)
 def payControl (s : State) (m : Model) : V := match payment s m with
-  | some c => <Button variant="contained" sendSheet={c} after={.started}>{if s.lacks = 0 then "Pay" else "Propose"}</Button>
+  | some c => <Button variant="contained" disabled={m.busy} sendSheet={c} after={.started}>{if s.lacks = 0 then "Pay" else "Propose"}</Button>
   | none => <Button variant="contained" disabled>Say whom and how much</Button>
 def putControl (s : State) (m : Model) : V := match typed s.decimals m.mine with
-  | some n => <Button variant="outlined" disabled={m.busy || s.dispute.isSome || n = 0 || s.myHas < n} sendSheet={Command.putIn n} after={.started}>Put money in</Button>
+  | some n => <Button variant="outlined" disabled={m.busy} sendSheet={Command.putIn n} after={.started}>Put money in</Button>
   | none => <Button variant="outlined" disabled>Put money in</Button>
 def waitingCard (s : State) (m : Model) (w : Waiting) : V :=
   <Card variant="outlined">
@@ -324,8 +340,8 @@ def waitingCard (s : State) (m : Model) (w : Waiting) : V :=
       <Typography variant="body2" color="textSecondary">{"Agreed: " ++ w.said ++ ". " ++ (if w.over then "Its time is over" else "Until " ++ w.until_)}</Typography>
     </CardContent>
     <CardActions>
-      <Button variant="contained" disabled={m.busy || w.mine || w.over || s.dispute.isSome || !(s.byKey w.to).any s.only} sendSheet={Command.agree w.id} after={.started}>Agree</Button>
-      <Button variant="outlined" disabled={m.busy || !(w.mine || w.over)} sendSheet={Command.takeBack w.id} after={.started}>{if w.over then "Clear away" else "Take back"}</Button>
+      <Button variant="contained" disabled={m.busy} sendSheet={Command.agree w.id} after={.started}>Agree</Button>
+      {.when (w.mine || w.over) <Button variant="outlined" disabled={m.busy} sendSheet={Command.takeBack w.id} after={.started}>{if w.over then "Clear away" else "Take back"}</Button>}
     </CardActions>
   </Card>
 def noticeView (m : Model) : V := match m.notice with
@@ -351,7 +367,7 @@ def view (k : Known rules) (m : Model) : V :=
         <CardContent>
           <Stack spacing={2}>
             <Select fullWidth label="To" value={m.to} onChange={.pick}>{.each s.people (·.id) fun p => <MenuItem value={p.id}>{p.shown}</MenuItem>}</Select>
-            <TextField label="Amount" value={m.much} onChange={.setMuch}/>
+            {amountField s.decimals "Amount" m.much .setMuch}
             {payControl s m}
           </Stack>
         </CardContent>
@@ -360,7 +376,7 @@ def view (k : Known rules) (m : Model) : V :=
         <CardHeader title="Put money in" subheader={"You have " ++ money s s.myHas}/>
         <CardContent>
           <Stack spacing={2}>
-            <TextField label="How much" value={m.mine} onChange={.setMine}/>
+            {amountField s.decimals "How much" m.mine .setMine}
             {putControl s m}
           </Stack>
         </CardContent>
@@ -385,7 +401,7 @@ private theorem putControl_inert (s : State) (m : Model) : Inert (putControl s m
 private theorem noticeView_inert (m : Model) : Inert (noticeView m) := by
   unfold noticeView; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
 private theorem waitingCard_inert (s : State) (m : Model) (w : Waiting) : Inert (waitingCard s m w) := by
-  unfold waitingCard; exact ⟨by simp [ui], by simp [ui], rfl⟩
+  unfold waitingCard Inert; cases w.mine || w.over <;> simp [ui, View.when]
 theorem app_quiet : app.Quiet := by
   intro k m
   have hp := payControl_inert k.state m; have hu := putControl_inert k.state m; have hn := noticeView_inert m
@@ -431,7 +447,7 @@ end Shared
 
 /-- info: 'Shared.same_effect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shared.same_effect
-/-- info: 'Shared.halted_on_dispute' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Shared.halted_on_dispute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shared.halted_on_dispute
 /-- info: 'Shared.word_comes_back' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Shared.word_comes_back

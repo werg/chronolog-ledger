@@ -1,4 +1,4 @@
-/** An app that signs in a browser, on a ledger with two devices, taken from a log that checked its proof: `node_modules/.bin/tsx packages/page/test/pay.ts chromium [folder for pictures] [Pay|Account|Wallet|Pool|AgentControl|Shared]`, after `pnpm ui all`. */
+/** An app that signs in a browser, on a ledger with two devices, taken from a log that checked its proof: `node_modules/.bin/tsx packages/page/test/pay.ts chromium [folder for pictures] [Pay|Account|Wallet|Pool|AgentControl|Shared|CrossLedger]`, after `pnpm ui all`. */
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -32,8 +32,9 @@ try {
     await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('50.00 points').waitFor(opens); await b.getByText('Your balance').waitFor() })
     await shot('home')
     await step('Ada enters more than she has', async () => {
-      await press(a, 'Pay someone'); await a.getByText('Bea').click(); await a.getByLabel('Amount').pressSequentially('50.01')
-      assert(await a.getByRole('button', { name: 'Enter an amount that you have' }).isDisabled())
+      await press(a, 'Pay someone'); await a.getByText('Bea').waitFor(); await page.waitForTimeout(260); await a.getByText('Bea').click(); await a.getByLabel('Amount').pressSequentially('50.01')
+      assert(await a.getByRole('button', { name: 'Pay 50.01 points to Bea (directory)' }).isDisabled())
+      await a.getByText('You have 50.00 points', { exact: true }).nth(1).waitFor()
     })
     await step('Ada pays', async () => {
       await a.getByLabel('Amount').fill('12.5')
@@ -51,9 +52,25 @@ try {
       await to.click(); await page.waitForTimeout(300); await page.getByRole('option', { name: 'Bea' }).click(); await page.waitForTimeout(300)
       await a.getByLabel('Amount in stamps').fill('2.5'); await page.waitForTimeout(260); await shot('amount')
       await press(a, 'Shop: Pay 2.50 stamps to Bea (directory)')
-      await a.getByText('6.50 stamps').first().waitFor()
+      await a.getByText('6.50 stamps').first().waitFor(); await a.getByText('Done', { exact: true }).waitFor()
     })
-    await step('the other has lost nothing, and Bea has it', async () => { await a.getByText('50.00 points').first().waitFor(); await b.getByText('2.50 stamps').first().waitFor() })
+    await step('the other has lost nothing, and Bea has it', async () => { await a.getByText('50.00 points').first().waitFor(); await b.getByText('27.50 stamps').first().waitFor() })
+    await shot('done')
+  } else if (app === 'CrossLedger') {
+    await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('50.00 points', { exact: true }).waitFor(opens); await b.getByText('Receive leg · Club').waitFor() })
+    await step('Ada is told why she can\'t set aside what she doesn\'t have', async () => {
+      await a.getByLabel('Amount to lock (points)').fill('50,01'); await a.getByLabel('Expected in return (stamps)').fill('5'); await a.getByText('You have 50.00 points', { exact: true }).waitFor()
+      assert(await a.getByRole('button', { name: 'Lock cross-ledger deal' }).isDisabled())
+    })
+    await step('Ada sets some aside on one ledger', async () => {
+      await a.getByLabel('Amount to lock (points)').fill('10,5'); await shot('amount')
+      await press(a, 'Lock cross-ledger deal'); await agree(['10.50 points', '5.00 stamps', '1 days'], 'Lock funds')
+      await a.getByText('39.50 points', { exact: true }).waitFor(); await a.getByText(/^You can have it back after /u).waitFor(); await shot('locked')
+    })
+    await step('Bea takes it there', async () => {
+      await press(b, 'Claim counterparty lock'); await agree(['10.50 points'], 'Claim funds')
+      await b.getByText('10.50 points', { exact: true }).waitFor()
+    })
     await shot('done')
   } else if (app === 'Pool') {
     await step('open', async () => { await page.goto('http://localhost:8124/'); await a.getByText('10.00 points / 10.00 gold').waitFor(opens); await b.getByText('10.00 points / 10.00 gold').waitFor() })

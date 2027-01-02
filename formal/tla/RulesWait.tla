@@ -1,7 +1,7 @@
 ------------------------------- MODULE RulesWait -------------------------------
 (* A change of a ledger's rules waits (docs/specs/12-CHANGING-THE-PROGRAM.md §4), as Chronolog carries it out (its docs/AUTHORITY_MODEL.md §2.9): what the voters
-   decided stands in the log, anybody carries it out once its notice is over, and until then as many of them withdraw it. Several may wait at once. If what a change is
-   about is different by the time it is due, it is decided anew by the rules in force then.
+   decided stands in the log, anybody carries it out once its notice is over, and until then it falls once too few of them still agree. Several may wait at once. If what a change is
+   about is different by the time it is due, it is judged anew by the rules in force then, and waits again.
 
    The notice is a rule like the others. With `SelfCover = FALSE` (RulesWait-short.cfg) a shorter one covers itself, and nobody can rely on any. *)
 EXTENDS Integers

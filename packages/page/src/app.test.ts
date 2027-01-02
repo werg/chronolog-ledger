@@ -15,13 +15,15 @@ import { enter, genesisOf, signed } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
 import { bundled, provedApp, several, type Asked, type Known, type Shown } from '@chronolog/ui/device'
 import type { Reading } from '@chronolog/ui/guard'
+import type { Part } from '@chronolog/ui/proofs'
 import { checkers } from '@chronolog/ui/lean'
 import { verifyAlternativeUi } from '@chronolog/ui/local-verify'
 import { bindReleases, release, released } from '@chronolog/ui/release'
+import type { SentPage } from '@chronolog/ui/sent'
 import { serveApp } from '@chronolog/ui/serve'
 import { find, labelled, readOf, textsOf, Trial, type Places, type Which } from '@chronolog/ui/testing'
 import type { GuardStepResult } from '@chronolog/ui/workers'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { changeMessage, ofAccount, ofAgent, ofCrossLedger, ofLedger, ofPool, ofShared, type About } from './app.js'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
@@ -65,10 +67,14 @@ const read = (of: Known): Reading => ({ ...of, lang: 'en' })
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
 const key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n))
+/** Of which programs something is proved. */
+const provedOf = (parts: readonly Part[]): readonly string[] => parts.flatMap(p => (p.gives.length > 0 ? [p.name] : []))
 const person = (n: number, name: string, has: number, final = has, source: readonly ['directory'] | readonly ['selfDeclared', string] = ['directory']) => ({ key: hex(n), id: hex(n), name, source, has, final })
 const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null, begun = false): Reading => ({ lang: 'en', me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4), decimals: 2 }, own: { program: hex(8), work: 900, begun }, dispute, change } })
 
 const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending).map(n => n.sending!.sentence.title)
+/** What stands beside the buttons that can't be pressed: why. */
+const reasons = (places: Places) => [...places.values()].flatMap(n => (n.why ? [n.why.text] : []))
 const PAY = 'Pay 12.50 points to Bea (directory)'
 
 const paying = async (by: AppModule, typed: string, of = known()): Promise<Trial> => {
@@ -119,7 +125,28 @@ describe('the app', () => {
     for (const by of [lean, slow]) {
       const rich = known('123456789012345678901' as never)
       for (const [typed, words] of [['12', '12.00'], ['12.5', '12.50'], ['0.07', '0.07'], ['1234567890123456789.01', '1234567890123456789.01']] as const) expect(await offers(by, typed, rich)).toEqual([`Pay ${words} points to Bea (directory)`])
-      for (const typed of ['', '.5', '12.', '12.505', '1x', '-1', '1,5', ' 1', '٣']) expect(await offers(by, typed, rich)).toEqual([])
+      for (const typed of ['', '.5', '12.', '12.505', '1x', '-1', ' 1', '٣']) expect(await offers(by, typed, rich)).toEqual([])
+    }
+  }, 60_000)
+
+  it('takes a comma for a point only where it can be nothing else, and says what is wrong with what it can\'t read', async () => {
+    const rich = known('123456789012345678901' as never)
+    for (const [typed, words] of [['12,5', '12.50'], ['0,07', '0.07'], ['1234567890123456789,01', '1234567890123456789.01']] as const) expect(await offers(lean, typed, rich)).toEqual([`Pay ${words} points to Bea (directory)`])
+    const twoWays = 'This can be read in two ways. Write it with one point and nothing between the thousands, like 1234.5', digits = 'Write it in digits, like 12.50'
+    for (const [typed, why] of [['1,500', twoWays], ['1,500.00', twoWays], ['1.500,00', twoWays], ['1,2,3', twoWays], [',5', digits], ['12,', digits], ['1x', digits], ['12.505', 'It can have no more than 2 digits after the point']] as const) {
+      const it = await paying(lean, typed, rich), [at, field] = [...it.places].find(([, n]) => n.el === 'TextField')!
+      expect([offered(it.places), textsOf(it.places, at).includes(why), field.is.looks]).toEqual([[], true, expect.arrayContaining([['error', ['flag', true]], ['inputMode', ['text', 'decimal']]])])
+    }
+  }, 60_000)
+
+  it('says why something can\'t be paid, and only then', async () => {
+    const dispute = 'Not while this ledger\u2019s signers contradict one another', twice = 'Somebody else here is called just the same, so nobody could tell who gets it'
+    for (const [typed, of, why] of [
+      ['12.5', known(), []], ['50.01', known(), ['You have 50.00 points']], ['0', known(), ['Enter more than nothing']], ['', known(), []],
+      ['12.5', known(5000, [person(2, 'Bea', 0), person(5, 'Bea', 0)]), [twice]], ['12.5', known(5000, undefined, 'Two roots'), [dispute]],
+    ] as const) {
+      const it = await paying(lean, typed, of)
+      expect([typed, reasons(it.places)]).toEqual([typed, why])
     }
   }, 60_000)
 
@@ -155,6 +182,7 @@ async function devices(onLog = false, passkeys = false, decimals = 2) {
     let drawn = 0, count = 0
     const asks: Asked[] = []
     tab.extensions.subscribe(m => {
+      if ('sentOf' in (m as object)) return
       const s = m as Shown
       if ('askedOf' in s) { asks.push(s as unknown as Asked); return }
       for (const at of s.gone) places.delete(at)
@@ -167,6 +195,8 @@ async function devices(onLog = false, passkeys = false, decimals = 2) {
     }
     const sees = (what: string) => expect.poll(() => texts.at(-1), { timeout: 20_000 }).toContain(what)
     return { app, tab, ledger: LedgerSession.on(app, { accountProgram: ACCOUNTS.id }), texts, asks, places, identity, did, sees, open: () => tab.extensions.call('app.open', ['tab']),
+      /** What became of what was sent from this device, the newest first. */
+      became: async () => (await tab.extensions.call<SentPage>('app.sent', ['tab', 20])).entries.map(e => e.outcome),
       async goPay(typed: string, words: string) { await did('Button', 'onClick', ['here'], (_, t) => t.includes('Bea')); await sees('How much?'); await did('TextField', 'onChange', ['tells', ['text', typed]]); await sees(words) } }
   }
   const a = await open(ada), b = await open(bea)
@@ -193,6 +223,29 @@ describe('on a ledger', () => {
     await b.sees('12.50 points')
   }, 60_000)
 
+  it('calls a payment final only once the ledger does, and no longer if its signers contradict one another about it', async () => {
+    const { a, b, who, points, sync } = await devices()
+    // So that Bea has something, whose word about the order of things is none
+    await a.open(); await a.sees('50.00 points'); await a.goPay('12.5', PAY)
+    await a.did('Button', 'onClick', ['here'], (_, t) => t.includes(PAY)); await a.sees('Done'); await sync()
+    await expect.poll(a.became, { timeout: 20_000 }).toEqual([expect.objectContaining({ is: 'final' })])
+    await b.open(); await b.sees('12.50 points')
+    await b.did('Button', 'onClick', ['here'], (_, t) => t.includes('Ada')); await b.sees('How much?'); await b.did('TextField', 'onChange', ['tells', ['text', '2']])
+    const back = 'Pay 2.00 points to Ada (directory)'
+    await b.sees(back); await b.did('Button', 'onClick', ['here'], (_, t) => t.includes(back)); await b.sees('Done')
+    await expect.poll(b.became, { timeout: 20_000 }).toEqual([expect.objectContaining({ is: 'taken', ends: true })])
+    const [{ fact }] = await b.became() as unknown as [{ readonly fact: string }]
+    expect(b.ledger.status(fact)).not.toBe('final')
+    await sync(); await b.app.sync()
+    await expect.poll(b.became, { timeout: 20_000 }).toEqual([expect.objectContaining({ is: 'final', fact })])
+    expect(b.ledger.status(fact)).toBe('final')
+    const dispute = vi.spyOn(LedgerSession.prototype, 'dispute').mockReturnValue({ lost: false, fromHeight: 1, signers: [], facts: [{ factId: fact, outcome: 'accepted' }] })
+    closing.push(() => dispute.mockRestore())
+    await enter(a.ledger, await signed(a.ledger, { ...pay({ from: await from(a.ledger, who[0]), to: mine(who[1]), resourceId: points.resourceId, amount: 1n }), once: { id: newOnce() } }), { commandId: 'more', keys: [a.identity.publicKey] })
+    await sync(); await b.app.sync()
+    await expect.poll(b.became, { timeout: 20_000 }).toEqual([expect.objectContaining({ is: 'taken', fact })])
+  }, 60_000)
+
   it('says so if the ledger refuses it, and nothing changes then', async () => {
     const { a, who, points, has, hold } = await devices(), words = 'Pay 40.00 points to Bea (directory)'
     await a.open(); await a.sees('50.00 points'); await a.goPay('40', words)
@@ -206,6 +259,7 @@ describe('on a ledger', () => {
     }
     // Nothing had begun their account when they pressed, and by then something has
     await overtaken(words, 'The account began just now', 'other')
+    await expect.poll(a.became, { timeout: 20_000 }).toEqual([expect.objectContaining({ is: 'refused', why: expect.stringContaining('The account began just now') })])
     await a.did('Button', 'onClick', ['here'], (_, t) => t.includes('OK')); await a.sees('Pay someone')
     await a.goPay('25', 'Pay 25.00 points to Bea (directory)')
     await overtaken('Pay 25.00 points to Bea (directory)', 'The account does not hold that much', 'another')
@@ -448,6 +502,7 @@ describe('on a ledger', () => {
     const at = { at: begins.asks![0]!.at, program: program.id }, state = async () => AgentState.decode((await ledger.read({ kind: 'state', account: at.at, rowKey: AGENT_KEY }))[0]!)
     const about = async () => ({ accountProgram: ACCOUNTS.id, agentId: at.at, agentProgram: program.id, name: 'Travel agent', currency: { name: 'points', asset: unit }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] })
     const world = await ofAgent(about)({ app, identity: ada }, async () => {})
+    expect(provedOf(await world.proofs!())).toEqual(['The money book', 'Accounts', 'The agent\u2019s purse'])
     closing.push(() => world.close())
     const first = (await world.known())!, work = await workFor(ledger, program.id), it = await Trial.of(agentLean, read(first))
     closing.push(() => it.close())
@@ -488,6 +543,9 @@ describe('on a ledger', () => {
     const other = await Trial.of(agentLean, read((await theirs.known())!))
     closing.push(() => other.close())
     expect(offered(other.places)).toEqual([])
+    expect(reasons(other.places)).toEqual(['Only its owner can pause it', 'Only its owner can stop it'])
+    await other.type('Amount', '1')
+    expect([offered(other.places), reasons(other.places).at(-1)]).toEqual([[], 'You have 0.00 points'])
     // In a dispute nothing gives it room, and it can be stopped
     const known = (await world.known())!
     await it.told(read({ ...known, state: { ...(known.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9' } }))
@@ -543,6 +601,7 @@ describe('on a ledger', () => {
     // In a dispute nobody can agree, and whoever did can take it back
     const b = await device(bea), known = (await b.world.known())!, dispute = { dispute: 'Committee equivocation at height 9' }
     expect(offered(b.it.places)).toEqual(['Agree to a payment'])
+    expect(reasons(a.it.places)).toEqual(['You agreed to it already'])
     await b.it.told(read({ ...known, state: { ...(known.state as Record<string, unknown>), ...dispute } }))
     await a.it.told(read({ ...(await a.world.known())!, state: { ...((await a.world.known())!.state as Record<string, unknown>), ...dispute } }))
     expect([offered(b.it.places), offered(a.it.places)]).toEqual([[], ['Take your word back']])
@@ -611,8 +670,10 @@ describe('on a ledger', () => {
     await it.told(read({ ...kDisputed, state: stateDisputed }))
     const screenTexts = [...it.places.keys()].flatMap(p => textsOf(it.places, p))
     expect(screenTexts).toContain('Ledger equivocation dispute')
-    // Swap is disabled under dispute
+    // Swap is disabled under dispute, and says so
     expect(offered(it.places)).not.toContain('Swap')
+    await it.type('Bring (points)', '2'); await it.type('Minimum (gold)', '0.15')
+    expect([offered(it.places), reasons(it.places)]).toEqual([['Leave pool'], ['Not while this ledger\u2019s signers contradict one another']])
     // Leave pool still opens the Guard sheet and burns all shares to reclaim both reserves!
     const myShares = (await ledger.balances(mine(who[0]))).get(toHex(bookAfterSwap.share))!
     expect(myShares).toBeGreaterThan(0n)
@@ -632,6 +693,7 @@ describe('on a ledger', () => {
     await goes(left, async once => leavePool(slow, atFirst, await from(ledger, who[0]), 1000n, once))
     expect([...it.places.keys()].flatMap(p => textsOf(it.places, p))).toContain('Coming to you')
     expect([offered(it.places).includes('Collect'), (await slowBook()).limit!.lines.map(l => l.through)]).toEqual([false, [500n, 500n]])
+    expect(reasons(it.places)).toEqual(['You have no shares in it', 'Nothing of it is through yet'])
     // An app that is told too early that it is through sends what the kit would, and the pool refuses it
     const early = (await world.known())!, state = early.state as { waiting: { ticket: string } }, ticket = fromHex(state.waiting.ticket)
     await it.told(read({ ...early, state: { ...state, waiting: { ...state.waiting, ready: true } } }))
@@ -715,6 +777,14 @@ describe('on a ledger', () => {
     await itAda.told(read({ ...freshAda, state: disputedState }))
     expect(offered(itAda.places)).not.toContain('Lock cross-ledger deal')
     expect(offered(itAda.places)).toContain('Reclaim expired lock')
+    // One that isn't over yet says when it is, and what was typed says why it can't be set aside
+    const standing = { ...disputedState, giveHold: { ...disputedState.giveHold, expired: false, until_: '2027-02-01' }, getSide: rawState['getSide'] as Record<string, never> }
+    await itAda.told(read({ ...freshAda, state: standing }))
+    await itAda.type('Amount to lock (points)', '40,5'); await itAda.type('Expected in return (gold)', '5'); await itAda.type('Reclaim timeout (days)', '31')
+    expect([offered(itAda.places), reasons(itAda.places)]).toEqual([[], ['You have 40.00 points', 'You can have it back after 2027-02-01']])
+    await itAda.type('Amount to lock (points)', '4,5')
+    expect(reasons(itAda.places)).toContain('It can last for 30 days at most')
+    await itAda.told(read({ ...freshAda, state: disputedState }))
     const reclaimStep = await confirmSheet(itAda, 'Reclaim expired lock', 'Reclaim expired lock')
     const onceReclaim = newOnce(4)
     const reclaimDeal = Deal.decode(reclaimStep.sign(onceReclaim)!)

@@ -9,13 +9,13 @@ const applicationProgram = {
   reduce(state, tx, ctx) {
     const input = tx.payload.arguments, now = { ...EMPTY, ...state };
     if (tx.payload.command === 'introduce') {
-      if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+      if (!ctx.can('write')) return { ok: false, code: 'needs_write' };
       const name = String(input.name).trim();
       if (!name) return { ok: false, code: 'name_required' };
       return { ok: true, state: { ...now, people: { ...now.people, [tx.author]: name } } };
     }
     if (tx.payload.command === 'money') {
-      if (!ctx.can('administrator')) return { ok: false, code: 'administrator_required' };
+      if (!ctx.can('bind')) return { ok: false, code: 'needs_bind' };
       return { ok: true, state: { ...now, money: { resourceId: input.resourceId, name: String(input.name).trim() } } };
     }
     return { ok: false, code: 'unknown_command' };

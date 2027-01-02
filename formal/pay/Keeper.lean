@@ -21,6 +21,9 @@ def acts : Acts where
   means s me
     | .money c => Begin.means s.money me c
     | .page c => Owner.means also s.page me.who c
+  why s me
+    | .money c => some (Begin.why s.money me c)
+    | .page _ => none
 
 /-- **Same words, same act**, for both: no words of the one are words of the other. -/
 theorem same_effect : acts.SameEffect := by

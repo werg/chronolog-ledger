@@ -169,7 +169,7 @@ def requiredTerms (s : State) (_ : Reader) : Command → List Field
 
 def means (s : State) (me : Reader) : Command → Option Sentence
   | .lock give get days =>
-      if s.anyDispute.isNone && give > 0 && give ≤ s.giveSide.has && get > 0 && days > 0 && give ≤ 2^128 - 1 then
+      if s.anyDispute.isNone && give > 0 && give ≤ s.giveSide.has && get > 0 && days > 0 && days ≤ 30 && give < 2^128 then
         some ⟨.sheet, "Lock cross-ledger deal", requiredTerms s me (.lock give get days), some "Lock funds"⟩
       else none
   | .settle =>
@@ -191,15 +191,42 @@ def means (s : State) (me : Reader) : Command → Option Sentence
         else none
       | none => none
 
+/-- Why it can't be sent. -/
+def why (s : State) (_ : Reader) : Command → String
+  | .lock give get days =>
+      if s.anyDispute.isSome then "Not while the signers of one of the two ledgers contradict one another"
+      else if give = 0 then NOTHING
+      else if give > s.giveSide.has then youHave s.giveSide.currency.decimals s.giveSide.currency.name s.giveSide.has
+      else if give ≥ 2^128 then TOO_MUCH
+      else if get = 0 then "Say how much you get for it"
+      else if days = 0 then A_DAY
+      else "It can last for 30 days at most"
+  | .settle => match s.getHold with
+    | none => "Nothing is set aside for you"
+    | some h => if h.mine then "It is your own" else if h.expired then "Its time is over" else if h.much = 0 then "There is nothing in it" else IN_DISPUTE
+  | .reclaim => match s.giveHold with
+    | none => "You have set nothing aside"
+    | some h => if !h.mine then "It isn\u2019t yours" else if h.much = 0 then "There is nothing in it" else "You can have it back after " ++ safeOrDefault h.until_ "its time"
+  | .refund => match s.getHold with
+    | none => "Nothing is set aside for you"
+    | some h => if h.mine then "It is your own" else "There is nothing in it"
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  cases c <;> simp only [why] <;> (repeat' split) <;>
+    first | infer_instance | plain | exact Plain.then_ (by plain) (safe_orDefault _ _ (by simp only [safeText, safeLit]))
+
 def rules : Signed where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
   bytes := Command.bytes
+
+/-- **Nobody has to guess:** beside everything that can't be sent stands why. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 -- ---- Safety & injectivity proofs (concise thanks to `UiKit`)
 
-private theorem safeLines_sideMoney (side : Side) (n : Nat) : safeLines (side.money n) = true := safeLines_unitMoney _ _ n
+private theorem safeLines_sideMoney (side : Side) (n : Nat) : safeLines (side.money n) = true := safe_unitMoney _ _ n
 
 private theorem safeText_sideLabel (side : Side) : safeText side.safeLabel = true :=
   safeText_safeOrDefault _ _ (by simp only [safeText, safeLit])
@@ -214,7 +241,7 @@ private theorem safeLines_cp (s : State) : safeLines s.counterpartyShown = true 
   have h1 := safeLines_of_safeText (safeText_safeOrDefault s.counterpartyName "counterparty" (by simp only [safeText, safeLit]))
   have h2 := safeLines_of_safeText (safeText_safeOrDefault s.counterpartySource.tag "directory" (by simp only [safeText, safeLit]))
   unfold State.counterpartyShown
-  exact safeLines_append (safeLines_append (safeLines_append h1 (by simp only [safeLines, safeLit])) h2) (by simp only [safeLines, safeLit])
+  exact safe_append (safe_append (safe_append h1 (by simp only [safeLit])) h2) (by simp only [safeLit])
 
 private theorem means_title {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) :
     w.title = match c with
@@ -318,7 +345,7 @@ theorem no_hidden_terms : noHiddenTerms rules.toWorld (fun _ => True) requiredTe
       split at hm <;> try exact absurd hm.symm (Option.some_ne_none _)
       rw [← Option.some.inj hm]
       refine ⟨?_, fun _ h => h⟩
-      have hdays : safeLines (days.repr ++ " days") = true := safeLines_append (safeLines_repr days) (by simp only [safeLines, safeLit])
+      have hdays : safeLines (days.repr ++ " days") = true := safe_append (safe_repr days) (by simp only [safeLit])
       simp only [Sentence.safe, requiredTerms, List.all_cons, List.all_nil, hcp, hgm, hrm, hglt, hrlt, hdays, safeText, safeLit, Option.toList_some, Bool.and_self]
   | settle =>
       simp only [rules, means] at hm
@@ -330,7 +357,7 @@ theorem no_hidden_terms : noHiddenTerms rules.toWorld (fun _ => True) requiredTe
           rw [← Option.some.inj hm]
           refine ⟨?_, fun _ hf => hf⟩
           have hid : safeLines (safeOrDefault h.id "hold") = true :=
-            safeLines_orDefault _ _ (by simp only [safeText, safeLit])
+            safe_orDefault _ _ (by simp only [safeText, safeLit])
           simp only [Sentence.safe, requiredTerms, hg, List.all_cons, List.all_nil, hrl, hrm, hid, safeText, safeLit, Option.toList_some, Bool.and_self]
   | reclaim =>
       simp only [rules, means] at hm
@@ -342,7 +369,7 @@ theorem no_hidden_terms : noHiddenTerms rules.toWorld (fun _ => True) requiredTe
           rw [← Option.some.inj hm]
           refine ⟨?_, fun _ hf => hf⟩
           have hid : safeLines (safeOrDefault h.id "hold") = true :=
-            safeLines_orDefault _ _ (by simp only [safeText, safeLit])
+            safe_orDefault _ _ (by simp only [safeText, safeLit])
           simp only [Sentence.safe, requiredTerms, hg, List.all_cons, List.all_nil, hgl, hgm, hid, safeText, safeLit, Option.toList_some, Bool.and_self]
   | refund =>
       simp only [rules, means] at hm
@@ -354,7 +381,7 @@ theorem no_hidden_terms : noHiddenTerms rules.toWorld (fun _ => True) requiredTe
           rw [← Option.some.inj hm]
           refine ⟨?_, fun _ hf => hf⟩
           have hid : safeLines (safeOrDefault h.id "hold") = true :=
-            safeLines_orDefault _ _ (by simp only [safeText, safeLit])
+            safe_orDefault _ _ (by simp only [safeText, safeLit])
           simp only [Sentence.safe, requiredTerms, hg, List.all_cons, List.all_nil, hrl, hrm, hid, safeText, safeLit, Option.toList_some, Bool.and_self]
 
 -- ---- The UI: one unified screen for both legs and both outcomes
@@ -374,11 +401,6 @@ inductive Happens
 
 abbrev V := View Happens Command
 
-def parseDays (s : String) : Option Nat :=
-  match typed 0 s with
-  | some n => if 0 < n && n ≤ 30 then some n else none
-  | none => none
-
 def provisionalSide (side : Side) : String :=
   soFar (side.money side.final) ++ (" on " ++ side.safeLabel)
 
@@ -386,18 +408,14 @@ def settledSide (side : Side) : String :=
   if side.has = side.final then ALL_FINAL else provisionalSide side
 
 def lockControl (s : State) (m : Model) : V :=
-  match typed s.giveSide.currency.decimals m.giveTyped, typed s.getSide.currency.decimals m.getTyped, parseDays m.daysTyped with
-  | some g, some r, some d =>
-      if s.anyDispute.isNone && g > 0 && g ≤ s.giveSide.has && r > 0 && g ≤ 2^128 - 1 then
-        <Button variant="contained" sendSheet={Command.lock g r d} after={.started}>Lock cross-ledger deal</Button>
-      else
-        <Button variant="contained" disabled>Enter valid amounts to lock</Button>
-  | _, _, _ => <Button variant="contained" disabled>Enter valid amounts to lock</Button>
+  match typed s.giveSide.currency.decimals m.giveTyped, typed s.getSide.currency.decimals m.getTyped, typed 0 m.daysTyped with
+  | some g, some r, some d => <Button variant="contained" sendSheet={Command.lock g r d} after={.started}>Lock cross-ledger deal</Button>
+  | _, _, _ => <Button variant="contained" disabled>Enter both amounts and the days</Button>
 
 def settleControl (s : State) : V :=
   match s.getHold with
   | some h =>
-      if s.getSide.dispute.isNone && !h.mine && !h.expired && h.much > 0 then
+      if !h.mine then
         <Button variant="contained" color="success" sendSheet={Command.settle} after={.started}>Claim counterparty lock</Button>
       else .nothing
   | none => .nothing
@@ -405,7 +423,7 @@ def settleControl (s : State) : V :=
 def reclaimControl (s : State) : V :=
   match s.giveHold with
   | some h =>
-      if h.mine && h.expired && h.much > 0 then
+      if h.mine then
         <Button variant="outlined" color="warning" sendSheet={Command.reclaim} after={.started}>Reclaim expired lock</Button>
       else .nothing
   | none => .nothing
@@ -413,7 +431,7 @@ def reclaimControl (s : State) : V :=
 def refundControl (s : State) : V :=
   match s.getHold with
   | some h =>
-      if !h.mine && h.much > 0 then
+      if !h.mine then
         <Button variant="outlined" sendSheet={Command.refund} after={.started}>Return counterparty lock</Button>
       else .nothing
   | none => .nothing
@@ -436,9 +454,9 @@ def view (k : Known rules) (m : Model) : V :=
         <CardContent>
           <Stack spacing={1.5}>
             <Typography variant="h6">{s.giveSide.money s.giveSide.has}</Typography>
-            <TextField fullWidth label={"Amount to lock (" ++ safeOrDefault s.giveSide.currency.name "units" ++ ")"} value={m.giveTyped} onChange={.setGive}/>
-            <TextField fullWidth label={"Expected in return (" ++ safeOrDefault s.getSide.currency.name "units" ++ ")"} value={m.getTyped} onChange={.setGet}/>
-            <TextField fullWidth label="Reclaim timeout (days)" value={m.daysTyped} onChange={.setDays}/>
+            {amountField s.giveSide.currency.decimals ("Amount to lock (" ++ safeOrDefault s.giveSide.currency.name "units" ++ ")") m.giveTyped .setGive}
+            {amountField s.getSide.currency.decimals ("Expected in return (" ++ safeOrDefault s.getSide.currency.name "units" ++ ")") m.getTyped .setGet}
+            {amountField 0 "Reclaim timeout (days)" m.daysTyped .setDays}
             <Stack direction="row" spacing={1}>
               {lockControl s m}
               {reclaimControl s}
@@ -597,7 +615,7 @@ theorem always_can_reclaim :
       have hf := (refundControl_inert s).2.2; have hn := (noticeView_inert m).2.2
       change (view ⟨s, me⟩ m).Did ["Reclaim expired lock"] (.send .sheet .reclaim (some .started))
       unfold view reclaimControl; dsimp only
-      simp [hg, hmine, hexp, hpos, ui, hl, hs, hf, hn]
+      simp [hg, hmine, ui, hl, hs, hf, hn]
 
 /-- **2-run non-interference:** across any two runs of the same length, outbound links and CAS fetches never leak private state. -/
 theorem two_run_non_interference : twoRunNonInterference app (fun tr₁ tr₂ => tr₁.length = tr₂.length) :=
@@ -631,3 +649,5 @@ end CrossLedger
 #guard_msgs in #print axioms CrossLedger.always_can_reclaim
 /-- info: 'CrossLedger.two_run_non_interference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms CrossLedger.two_run_non_interference
+/-- info: 'CrossLedger.explained' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CrossLedger.explained

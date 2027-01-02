@@ -4,6 +4,7 @@ open Ui
 /-! # The owner gives a page its money: one currency, all of it theirs at first (Spec 19 §3) -/
 
 namespace Begin
+open UiKit (Plain Explained NOTHING TOO_MUCH UNREADABLE amountField)
 
 structure State where
   /-- Whoever looks at it may give the log a ledger. -/
@@ -27,10 +28,25 @@ def means (s : State) (_ : Reader) (c : Command) : Option Sentence :=
     some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount s.decimals c.much ++ " " ++ c.currency⟩, ⟨"It goes to your account, number", c.to⟩], some "Begin"⟩
   else none
 
+/-- Why it can't be done. -/
+def why (s : State) (_ : Reader) (c : Command) : String :=
+  if !s.owner then "Only the owner of this page can give it its money"
+  else if s.begun then "It has its money already"
+  else if c.to ≠ s.mine ∨ c.currency ≠ s.currency then "This page or your passkey is another one by now"
+  else if c.much = 0 then NOTHING
+  else if c.much ≥ 2^128 then TOO_MUCH
+  else UNREADABLE
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  unfold why; plain_reasons
+
 def acts : Acts where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
+
+/-- **Nobody has to guess:** as long as it can't be done, why stands beside it. -/
+theorem explained : Explained acts.toWorld := UiKit.explained rfl why_plain
 
 /-- **Same words, same act:** the sheet has all of the command on it. -/
 theorem same_effect : acts.SameEffect := by
@@ -69,11 +85,11 @@ def view (k : Known acts) (m : Model) : View Happens Command :=
     <Card variant="outlined">
       <CardHeader title={"This page has no " ++ k.state.currency ++ " yet"} subheader={if k.state.owner then "Say how much there is to be. That stays so for good." else "Its owner has yet to begin."}/>
       {.when k.state.owner <CardContent>
-        <TextField label="How much" value={m.typed} onChange={.type} fullWidth={true}/>
+        {amountField k.state.decimals "How much" m.typed .type}
         {.when m.trouble.isSome <Alert severity="error"><AlertTitle>Not done</AlertTitle>{m.trouble.getD ""}</Alert>}
       </CardContent>}
       {.when k.state.owner <CardActions>{match Pay.typed k.state.decimals m.typed with
-        | some n => <Button variant="contained" disabled={m.busy || n == 0} sendSheet={Command.mk k.state.mine n k.state.currency} after={.sending}>Go on</Button>
+        | some n => <Button variant="contained" disabled={m.busy} sendSheet={Command.mk k.state.mine n k.state.currency} after={.sending}>Go on</Button>
         | none => <Button variant="contained" disabled>Go on</Button>}</CardActions>}
     </Card>
   </Container>
@@ -100,3 +116,5 @@ example : [means s ⟨"ann", "en"⟩ ⟨"bb", 1, "points"⟩, means s ⟨"ann", 
 end
 
 end Begin
+/-- info: 'Begin.explained' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Begin.explained

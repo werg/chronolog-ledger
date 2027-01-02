@@ -7,10 +7,12 @@ import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, Deal, EMPTY_OWN, EMPTY_OWN_BYTES, equalBytes, fromHex, Own, principalId, toHex, topic, verifyMLDSA65Sync, utf8 } from '@chronolog-ledger/core'
 import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawnFrom, drawUp, formatAmount, GOVERNANCE_KEY, GovernanceState, goesIn, idOf, isReady, newOnce, openPlan, openPlans, pay, personOf, PoolBook, PoolTicket, Right, rightKey, RULES_KEY, toSign, votesOf, type LedgerTerms, type OpenPlan, type Signable, type SignedEntry, type Contract } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LedgerSession, NoticeWatch, type Foretold, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
-import type { MakeWorld } from '@chronolog/ui/device'
+import { followEntry, type MakeWorld } from '@chronolog/ui/device'
+import type { Standing } from '@chronolog/ui/sent'
 import { TRANSACTION } from './asked.js'
+import { ledgerParts } from './attestation.js'
 import { askingFor } from './asking.js'
-import type { AccountState, AgentControlState, CrossLedgerHold, CrossLedgerSide, CrossLedgerState, PayState, PocketState, PoolState, SharedState } from './schemas.js'
+import type { AccountState, AgentControlState, CrossLedgerCommand, CrossLedgerHold, CrossLedgerSide, CrossLedgerState, PayState, PocketState, PoolState, SharedState } from './schemas.js'
 import type { Approved, WorkerContext } from './worker.js'
 
 /** What the ledger doesn't know: which asset the app is about, and what it calls people, by their principals. */
@@ -86,6 +88,7 @@ const WORDS: Readonly<Record<string, string>> = {
   // What was signed still carried what begins it, and nothing begins twice. What is shown next leaves that out
   'program:begun': 'The account began just now, by something else done with it. Nothing was paid: press again',
 }
+const inPlainWords = (code: string): string => WORDS[code] ?? `The ledger says ${code}`
 const nat = (n: bigint) => (n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n))
 
 /** Certified equivocation banner text from `LedgerSession.dispute()`, or null when history is undisputed (Spec 18 S3). */
@@ -139,6 +142,12 @@ const named = (people: readonly { readonly key: Uint8Array; readonly name: strin
 /** The ledger that a world is about. A log can have several, and `several` one app over all of them. */
 const ledgerOf = ({ app, domain = LEDGER_DOMAIN }: WorkerContext): LedgerSession => LedgerSession.on(app, { domain })
 
+/** What is proved of a ledger and of the programs that an app speaks of there (`World.proofs`). Nothing as long as there is none. */
+const proofsOf = (ledger: LedgerSession, programs: () => Promise<Omit<Parameters<typeof ledgerParts>[0], 'book'> | null>) => async () => {
+  const of = await ledger.refusal() === null ? await programs() : null
+  return of === null ? [] : ledgerParts({ ...of, book: ledger.config.book })
+}
+
 /** Shared Guard-backed ledger transport for `ofLedger`, `ofAccount`, `ofPool`, `ofAgent`, and `ofShared`. */
 const ledgerTransport = (
   context: WorkerContext,
@@ -154,7 +163,7 @@ const ledgerTransport = (
       return mark && equalBytes(mark.txId, name) ? null : undefined
     }
     const code = ledger.outcome(factId)
-    return code === undefined || code === 'pending' ? undefined : code === 'accepted' ? null : WORDS[code] ?? `The ledger says ${code}`
+    return code === undefined || code === 'pending' ? undefined : code === 'accepted' ? null : inPlainWords(code)
   }
   const check = async (id: string, it: Sent): Promise<void> => {
     const why = await became(it)
@@ -163,6 +172,14 @@ const ledgerTransport = (
       if (it.waits) { it.waits(why); it.waits = null } else await later(id, why)
     }
     if (it.factId !== null && ledger.status(it.factId) === 'final') sent.delete(id)
+  }
+  /** How an entry stands, as the ledger says it: refused in this page's words, and nothing that its signers contradict each other about is final. */
+  const standing = (is: Standing): Standing => {
+    if (is.is === 'pending' || is.is === 'undetermined') return is
+    const open = ledger.dispute()?.facts.some(f => f.factId === is.fact) ?? false, { fact, before, dated } = is
+    if (is.is !== 'refused') return open ? { fact, before, dated, is: 'taken', ends: true } : is
+    const code = ledger.outcome(is.fact)
+    return { ...is, final: is.final && !open, why: code === undefined || code === 'accepted' || code === 'pending' ? is.why : inPlainWords(code) }
   }
   const stop = app.onChange(() => { for (const [id, it] of sent) check(id, it).catch(() => {}) })
   const watch = new NoticeWatch(app.session.nowMs())
@@ -212,7 +229,7 @@ const ledgerTransport = (
         sent.set(id, it)
         for (const old of [...sent.keys()].slice(0, -SENT)) sent.delete(old)
         try {
-          it.factId = (await ledger.submit(await entered(ledger, what, [signature]), { commandId: toHex(it.once), keys: [key], approved: it.name })).factId
+          it.factId = (await ledger.submit(await entered(ledger, what, [signature]), { commandId: id, keys: [key], approved: it.name })).factId
           if (it.said === undefined) await check(id, it)
         } catch (error) {
           sent.delete(id)
@@ -220,6 +237,15 @@ const ledgerTransport = (
           throw error
         }
         return await answer
+      },
+      /** What became of it, in the ledger's log, also after the page was opened anew: it was written there under this `id`. */
+      follow(id: string, _: unknown, tell: (is: Standing | null) => void): () => void {
+        let last: Standing | null | undefined
+        const say = (): void => { if (last !== undefined) tell(last && standing(last)) }
+        const end = followEntry(app, ledger.domain, id, is => { last = is; say() })
+        // A dispute can begin after an entry was final, and then nothing more is told of that
+        const deaf = app.onChange(say)
+        return () => { deaf(); end() }
       },
       close() {
         stop()
@@ -244,6 +270,7 @@ const ofLedgerWith = (about: (app: LogApplicationSession) => Promise<About | nul
   }, shared), decimals = decimalsIn(ledger)
   return {
     ...base,
+    proofs: proofsOf(ledger, async () => { const of = await about(app); return of && { account: of.accountProgram } }),
     async known() {
       const begun = ledger.binding !== null, of = (begun ? await ledger.refusal() === null : early !== undefined) ? await about(app) : null, key = payer()
       if (!of || !key) return null
@@ -284,7 +311,7 @@ const rightsIn = (state: ReadonlyMap<string, Uint8Array>): { readonly id: string
 export const ofAccount = (about: (app: LogApplicationSession) => Promise<AccountAbout | null>, passkey?: Passkey): MakeWorld<WorkerContext> => async (context, later) => {
   let of: AccountAbout | null = null
   const ledger = ledgerOf(context), work = workOf(ledger), decimals = decimalsIn(ledger), world = await ofLedgerWith(async app => (of = await about(app)), passkey, { shared: ledger })(context, later)
-  return { ...world, async known() {
+  return { ...world, proofs: proofsOf(ledger, async () => { const is = await about(context.app); return is && { account: is.accountProgram, terms: is.termsProgram } }), async known() {
     const is = await world.known(), { quoteCurrency: quote, currency, everyday, termsProgram } = of ?? {}
     if (!is || !quote || !currency || everyday === undefined || !termsProgram) return null
     const state = is.state as unknown as PayState
@@ -324,6 +351,7 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
   }), decimals = decimalsIn(ledger)
   return {
     ...base,
+    proofs: proofsOf(ledger, async () => { const of = await about(app); return of && { account: of.accountProgram, pool: of.poolProgram } }),
     async known() {
       const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
       if (!of || !key) return null
@@ -368,6 +396,7 @@ export const ofAgent = (about: (app: LogApplicationSession) => Promise<AgentAbou
   }), decimals = decimalsIn(ledger)
   return {
     ...base,
+    proofs: proofsOf(ledger, async () => { const of = await about(app); return of && { account: of.accountProgram, agent: of.agentProgram } }),
     async known() {
       const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
       if (!of || !key) return null
@@ -420,6 +449,7 @@ export const ofShared = (about: (app: LogApplicationSession) => Promise<SharedAb
   }), decimals = decimalsIn(ledger)
   return {
     ...base,
+    proofs: proofsOf(ledger, async () => { const of = await about(app); return of && { account: of.accountProgram } }),
     async known() {
       const of = await ledger.refusal() === null ? await about(app) : null, key = payer()
       if (!of || !key) return null
@@ -483,6 +513,7 @@ export const ofPocket = (about: (app: LogApplicationSession) => Promise<About | 
       return { me: is.me, state: pocketState }
     },
     send: async (id, command, sign, ask) => say(await world.send(id, command, sign, ask)),
+    follow: (id, command, tell) => world.follow!(id, command, is => tell(is?.is === 'refused' ? { ...is, why: say(is.why)! } : is)),
   }
 }
 
@@ -560,6 +591,10 @@ export const ofCrossLedger = (about: (app: LogApplicationSession) => Promise<Cro
   }
   return {
     concerns: () => true,
+    async proofs() {
+      const of = await about(app), sides = of === null ? [] : [of.giveSide, of.getSide]
+      return (await Promise.all(sides.map(side => proofsOf(forDomain(side.domain).ledger, async () => ({ account: side.accountProgram, terms: side.termsProgram }))()))).flat()
+    },
     async known() {
       const of = await about(app)
       if (!of) return null
@@ -585,6 +620,14 @@ export const ofCrossLedger = (about: (app: LogApplicationSession) => Promise<Cro
       const domain = Deal.decode(probe).domainId
       if (domain !== of.giveSide.domain && domain !== of.getSide.domain) return 'Unknown target ledger'
       return await forDomain(domain).base.send(id, command, sign, ask)
+    },
+    follow(id, command, tell) {
+      const [kind] = command as CrossLedgerCommand
+      let end: (() => void) | null = null, over = false
+      about(app).then(of => {
+        if (of && !over) end = forDomain((kind === 'lock' || kind === 'reclaim' ? of.giveSide : of.getSide).domain).base.follow(id, command, tell)
+      }).catch(() => {})
+      return () => { over = true; end?.() }
     },
     close() {
       for (const t of transports.values()) t.base.close()

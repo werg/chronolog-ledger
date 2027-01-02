@@ -4,7 +4,7 @@ At level 1 you keep your interface and prove nothing. At level 2 the page is wri
 
 **Not for real money yet:** there was no outside review.
 
-Checked on 2 January 2027 against npm: `@chronolog/ledger` 0.17.0 and `@chronolog/ui` 0.23.0. That ledger needs `@chronolog/peer-session` and `@chronolog/ui` 0.22.6.
+Checked on 2 January 2027 against npm: `@chronolog/ledger` 0.17.0 and `@chronolog/ui` 0.26.0. That ledger needs `@chronolog/peer-session` and `@chronolog/ui` 0.22.6. The source here is on 0.26.0, and its next release will need that.
 
 ## Level 1: the approval window
 
@@ -121,7 +121,7 @@ An ordinary page, with the Guard's own sheet for what binds them. Payments open 
 It stops misleading buttons, covered words and double sends from one press. `promise` adds laws over time. But:
 
 - You still trust the browser, host, libraries and the code around the Guard.
-- No proof says that the owner's words are good.
+- No proof says that the owner's words are good, or that a reason beside a disabled button (`why`) is the right one.
 - Others can write without your page. Only the log's rules bind them.
 
 ## From 1 to 2

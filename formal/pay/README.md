@@ -12,6 +12,8 @@ Written and proved in Lean with [`@chronolog/ui`](https://github.com/werg/chrono
 | `AgentControl.lean` | an agent's purse, for whoever owns it (`agent.wasm`) |
 | `Money.lean` | a page with money of its own, which passkeys pay: over a ledger and a topic at once. Within a daily limit that a passkey set, this device pays alone, by a right in the account (`Pocket.lean`). `People.lean` has who is paid at which key, `Keeper.lean` what the owner does to the page, `Begin.lean` how the ledger begins |
 
+Each app says why something can't be sent (`why`), and proves that it always does (`explained`). `UiKit.lean` has what they share: how amounts are written and typed (a comma with one or two digits after it is a decimal comma, and what can be read in two ways is refused), their fields, and the reasons that several give.
+
 What somebody has lies in their account (`account.wasm`), and `Person.lean` says for all the apps what it is told. `OnLedger.lean` says over the model of the ledger what a press comes to, `Finality.lean` what an app may say about a payment that isn't final, and `PayChecks.lean` applies the theorems.
 
 ```sh

@@ -177,7 +177,7 @@ How it is decided today, and what changes:
 | | Today | With a ballot |
 |---|---|---|
 | An `account` decides | each member's id stands in `word/<id>`, for everybody to read, or they sign the deal | who took part is seen, how they voted isn't |
-| The log's rules, by voices | `voice` in the authority, or `chronolog/votes` at `decision/<vote>`: name by name. The names are hashes, and every voice can be read | §4.6 |
+| The log's rules, by voices | `voice` in the authority, or `chronolog/votes` at `<votes>/<vote>`: name by name. The names are hashes, and every voice can be read | §4.6 |
 | The signers' steps | signatures | stay as they are. Who signs for a log has to be known |
 
 ### 4.2 Records
@@ -276,7 +276,7 @@ pub fn carries(stage: u8, passed: bool, same_plan: bool, now: u64, until: u64) -
 
 ### 4.6 Votes on the log's own rules
 
-The place is there: the quorum's `votes: 'decision'`, where the program at `decision/<vote>` counts and the authority is **shown its outcome** under that domain's final root (Chronolog's `AUTHORITY_MODEL.md`, "How a proposal is decided"). So nothing of the authority changes. **`chronolog/votes` gets a setting `secret: { he, seats }`**, in Chronolog:
+The place is there: a rule's `votes`, the topic below which the voices stand, where the program at `<votes>/<vote>` counts and the authority is **shown its outcome** under that domain's final root (Chronolog's `AUTHORITY_MODEL.md`, "How a proposal is decided"). So nothing of the authority changes. **`chronolog/votes` gets a setting `secret: { he, seats }`**, in Chronolog:
 
 - It is a reducer in JavaScript, and it has to be: only the host's `tx.ballot` says who has a voice, and batch programs aren't told. It takes the steps of §4.3, with `decision/<vote>` as its scope's topic. Contributions of a secret vote stand in that one topic and not in `decision/<vote>/<part>`, since a job takes one topic's rows.
 - It needs the kernel's words `tx.declared(hash)` (H §14.1) and `shownRow` for `['self', he]`, of which the second is there.

@@ -1,4 +1,4 @@
-import Ui
+import UiKit
 open Ui
 
 /-!
@@ -81,5 +81,8 @@ end
 /-- **S3 — Halted on dispute:** while a dispute stands, the Guard (`means`) refuses every outbound command. -/
 def HaltedOnDispute (w : World) (disputeOf : w.State → Option String) (isOutbound : w.Command → Bool) : Prop :=
   ∀ s me c, (disputeOf s).isSome = true → isOutbound c = true → w.means s me c = none
+/-- What stands beside each of them then. What the dispute is stands in the banner. -/
+def IN_DISPUTE : String := "Not while this ledger\u2019s signers contradict one another"
+instance inDispute_plain : UiKit.Plain IN_DISPUTE := by unfold IN_DISPUTE; plain
 
 end Finality

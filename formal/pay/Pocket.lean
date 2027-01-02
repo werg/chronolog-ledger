@@ -12,6 +12,7 @@ window. The limit is no word of this app: the account's program lets no more go 
 
 namespace Pocket
 open ChronologLedger
+open UiKit (Plain Explained NOTHING TOO_MUCH A_DAY UNREADABLE amountField)
 
 /-- That a device may pay out of their account, as it stands on the ledger. -/
 structure Right where
@@ -98,14 +99,31 @@ def means (s : State) (me : Reader) : Command → Option Sentence
   | .stop id => (s.right id).map fun r =>
       ⟨.sheet, "End paying without your passkey", [⟨"Who can pay now", r.whose⟩, ⟨"Each day", s.pay.money r.each⟩, ⟨"Its number", r.id⟩], some "End it"⟩
 
+/-- Why it can't be sent. -/
+def why (s : State) (me : Reader) : Command → String
+  | .pay p => Pay.why s.pay me p
+  | .allow total each days => if s.pay.dispute.isSome then Finality.IN_DISPUTE
+    else if each = 0 then NOTHING
+    else if each > total then "In all it has to be as much as on one day at least"
+    else if total ≥ 2^128 then TOO_MUCH
+    else if days = 0 then A_DAY
+    else UNREADABLE
+  | .stop _ => "It has ended already"
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  cases c <;> simp only [why] <;> first | exact Pay.why_plain .. | plain_reasons
+
 def rules : Signed where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
   bytes := Command.bytes
 
 private theorem money_inj {s : Pay.State} {a b : Nat} (h : s.money a = s.money b) : a = b :=
   (Pay.amount_then (by simpa only [Pay.State.money, Pay.Currency.money, String.append_assoc] using h)).1
+
+/-- **Nobody has to guess:** beside everything that can't be sent stands why. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 /-- **Same words, same bytes.** -/
 theorem same_effect : rules.SameEffect := by
@@ -211,13 +229,13 @@ def DAYS : Nat := 30
 
 /-- Nothing typed for all is as much as each day of it lets go anyway. -/
 def Limit.command (s : State) (l : Limit) : Option Command :=
-  (Pay.typed s.pay.currency.decimals l.day).bind fun each => (if l.all = "" then some (each * DAYS) else Pay.typed s.pay.currency.decimals l.all).bind fun total => if s.sane total each DAYS then some (.allow total each DAYS) else none
+  (Pay.typed s.pay.currency.decimals l.day).bind fun each => (if l.all = "" then some (each * DAYS) else Pay.typed s.pay.currency.decimals l.all).map fun total => .allow total each DAYS
 def limitView (s : State) (l : Limit) : V :=
   <Card variant="outlined">
     <CardHeader title="Pay without your passkey, up to a limit" subheader={"This device can then pay up to that much a day, for " ++ DAYS.repr ++ " days. A day ends at midnight UTC. Your money stays where it is."}/>
     <CardContent><Stack spacing={2}>
-      <TextField fullWidth label="A day" value={l.day} onChange={fun t => .limit (some { l with day := t })}/>
-      <TextField fullWidth label="In all" value={l.all} onChange={fun t => .limit (some { l with all := t })} helperText="Left empty: as much as that is a day, every day"/>
+      {amountField s.pay.currency.decimals "A day" l.day fun t => .limit (some { l with day := t })}
+      {amountField s.pay.currency.decimals "In all" l.all (fun t => .limit (some { l with all := t })) "Left empty: as much as that is a day, every day"}
     </Stack></CardContent>
     <CardActions>
       <Button onClick={.limit none}>Back</Button>
@@ -235,11 +253,11 @@ def devicesView (s : State) : V :=
     <List>{.each s.rights (·.id) (rightView s)}</List>
     <CardActions><Button onClick={.limit (some {})}>Set a daily limit</Button></CardActions>
   </Card>
-/-- What belongs below the screen for payments. -/
+/-- What belongs below the screen for payments. Whose key signs is of no interest as long as there isn't enough, or nothing can be paid. -/
 def below (s : State) (m : Model) : V := match m.pay.last, m.pay.step with
   | none, .home => <Container maxWidth="sm">{match m.limit with | some l => limitView s l | none => devicesView s}</Container>
   | none, .much _ => match Pay.typed s.pay.currency.decimals m.pay.typed with
-    | some n => <Container maxWidth="sm"><Typography color="textSecondary">{if (s.fits n).isSome then "This goes out at once." else "Your passkey is asked for this."}</Typography></Container>
+    | some n => .when (s.pay.dispute.isNone && 0 < n && n ≤ s.pay.me.has) <Container maxWidth="sm"><Typography color="textSecondary">{if (s.fits n).isSome then "This goes out at once." else "Your passkey is asked for this."}</Typography></Container>
     | none => .nothing
   | _, _ => .nothing
 
@@ -265,7 +283,9 @@ theorem silent : app.Quiet := fun k m => by
     · cases m.limit with
       | some l => dsimp only; unfold limitView; cases l.command k.state <;> simp [ui]
       | none => dsimp only; unfold devicesView; simp [ui, View.each, rightView]
-    · cases Pay.typed k.state.pay.currency.decimals m.pay.typed <;> simp [ui]
+    · cases Pay.typed k.state.pay.currency.decimals m.pay.typed with
+      | some n => dsimp only [View.when]; split <;> simp [ui]
+      | none => simp [ui]
     · simp [ui]
   exact ⟨List.append_eq_nil_iff.mpr ⟨(View.map_links _).trans p.1, b.1⟩, List.append_eq_nil_iff.mpr ⟨(View.map_fetches _).trans p.2, b.2⟩⟩
 def promise : HistoryLaw rules := quiet rules
@@ -292,6 +312,8 @@ example : [(s r).fits 50, (s r).fits 51, (s r 40).fits 50, (s { r with left := 4
 example : [means (s r) ⟨"me", "en"⟩ (.pay ⟨⟨#[2]⟩, 50⟩), means (s r) ⟨"me", "en"⟩ (.allow 500 80 30), means (s r) ⟨"me", "en"⟩ (.stop "07")].map (·.isSome) = [true, true, true] := by decide +kernel
 example : [means (s r) ⟨"me", "en"⟩ (.pay ⟨⟨#[2]⟩, 101⟩), means (s r) ⟨"me", "en"⟩ (.allow 79 80 30), means (s r) ⟨"me", "en"⟩ (.allow 1 0 30), means (s r) ⟨"me", "en"⟩ (.allow 1 1 0), means (s r) ⟨"me", "en"⟩ (.stop "08")].map (·.isSome)
     = [false, false, false, false, false] := by decide +kernel
+example : [rules.refusal (s r) ⟨"me", "en"⟩ (.pay ⟨⟨#[2]⟩, 101⟩), rules.refusal (s r) ⟨"me", "en"⟩ (.allow 79 80 30), rules.refusal (s r) ⟨"me", "en"⟩ (.allow 1 0 30), rules.refusal (s r) ⟨"me", "en"⟩ (.pay ⟨⟨#[2]⟩, 50⟩)]
+    = [some "You have 1.00 points", some "In all it has to be as much as on one day at least", some NOTHING, none] := by decide +kernel
 end
 
 end Pocket

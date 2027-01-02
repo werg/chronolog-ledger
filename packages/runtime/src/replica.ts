@@ -76,7 +76,7 @@ const byMembers = (policy: SettlementPolicy | undefined) => typeof policy === 'o
 export function createLedgerLog(options: LedgerLogOptions) {
   const voted = byMembers(options.authorityFinality), finality = options.ledgerFinality ?? options.finality, orders = [...SEQUENCE_REGISTRY]
   // Chronolog's genesis registers the order that the ledger starts with, and only that one. With all of them it can go over to another later: one orderer to a committee
-  const others = orders.filter(([name]) => !(isSequencePolicy(finality) && finality.kind === name)).map(([name, entry]) => ({ relation: 'registry_entry' as const, name, ...entry }))
+  const others = orders.filter(([name]) => !(isSequencePolicy(finality) && finality.kind === name)).map(([name, entry]) => ({ relation: 'registry_entry' as const, at: '/', name, ...entry }))
   const confirms = options.confirms ?? [], invited = confirms.map(c => ({ relation: 'invite' as const, publicKeyHex: c.key, role: voted ? VOTER : 'writer', maxUses: c.most, expiresAtMs: c.untilMs }))
   const more = [...options.initialAuthority ?? [], ...invited], made = buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
     grants: options.grants ?? [], trustedIssuers: confirms.map(c => c.key), ...(options.signers && { signers: options.signers }),

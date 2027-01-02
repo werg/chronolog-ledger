@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
-import { bftPolicy, deviceSubjectOf, inviteIdOf, signInviteRedeem, type AuthorityAssertion } from '@chronolog/peer-session'
+import { agree, bftPolicy, deviceSubjectOf, inviteIdOf, onlyHere, signInviteRedeem, type AuthorityAssertion } from '@chronolog/peer-session'
 import { BookConfig, rulesHash } from '@chronolog-ledger/core'
 import { asset, keySigner, pay, type IntentPlan } from '@chronolog-ledger/kit'
-import { changeVoters, createLedgerLog, createLogIdentity, GATED, governedBy, handToVoters, LEDGER_DOMAIN, NOTICE_MS, NoticeWatch, openLedger, members, runMember, type LedgerSession } from './index.js'
+import { changeVoters, createLedgerLog, createLogIdentity, governedBy, handToVoters, LEDGER_DOMAIN, NOTICE_MS, NoticeWatch, openLedger, members, runMember, type LedgerSession } from './index.js'
 import { compare } from './foretell.js'
 import { BFT, onceNo, openLog, setup, type Member } from './ordered.fixture.js'
 import { enter, genesisOf, signed } from './testing.js'
@@ -24,13 +24,17 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
   const { a, b, alice, bob, members, more, net, clock, send, says } = await setup(BFT, undefined, 4)
   await net.settle()
   clock.t += 10
-  expect(registers(a).quorum).toEqual({ gated: GATED, approvers: 'signers' })
+  const voters = agree({ of: ['@signers'], need: 'signers' })
+  expect([...registers(a).rules.values()].map(({ at, may, ways }) => ({ at, may, ways }))).toEqual([{ at: '/', may: ['bind', 'govern', 'seal'], ways: [voters] }, { at: '/', may: ['admit', 'moderate'], ways: [voters] }])
+  const [rules, people] = [...registers(a).rules.keys()]
   expect(registers(a).signers).toMatchObject({ need: 3, devices: Object.fromEntries(ids(members).map(id => [id, 0])) })
   const takes = (key: string, role: string, target = 'page'): AuthorityAssertion => ({ relation: 'revoke_grant', subject: deviceSubjectOf(key), role, target })
   const waiting = await send(a, 5n)
   const acts: readonly [string, AuthorityAssertion][] = [
     ['another program', await a.change({})],
-    ['no more voters', { relation: 'quorum', quorum: null }],
+    ['no more voters for the rules', { relation: 'end', id: rules! }],
+    ['no more voters for who is here', { relation: 'end', id: people! }],
+    ['the owner beside the voters', { relation: 'rule', at: '/', may: ['govern'], ways: ['here'], instead: rules! }],
     ['a voter out of the log', { relation: 'revoke_device', principalHex: members[0]!.id }],
     ['a member who pays out of the log', { relation: 'revoke_device', principalHex: bob.id }],
     ['a payer banned', { relation: 'ban', subject: deviceSubjectOf(bob.id), banned: true }],
@@ -39,10 +43,10 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
     ['a voter who may not write', takes(members[0]!.id, 'writer')],
     ['a newcomer who writes', { relation: 'grant', subject: deviceSubjectOf(more[0]!.id), role: 'admin', target: `topic:${LEDGER_DOMAIN}` }],
     ['a role with more in it', { relation: 'role', name: 'writer', label: 'Can edit', caps: ['read'] }],
-    ['writing cut off below the page', { relation: 'target_policy', target: `topic:${LEDGER_DOMAIN}`, inherit: false }],
-    ['the rules frozen', { relation: 'seal', action: 'govern', resource: 'page' }],
-    ['who may write frozen', { relation: 'seal', action: 'grants', resource: 'page' }],
-    ['the program frozen', { relation: 'seal', action: 'bind', resource: 'ledger' }],
+    ['writing cut off below the page', { relation: 'rule', ...onlyHere(LEDGER_DOMAIN) }],
+    ['the rules frozen', { relation: 'rule', at: '/', may: ['govern'], ways: [] }],
+    ['who may write frozen', { relation: 'rule', at: '/', may: ['admit'], ways: [] }],
+    ['the program frozen', { relation: 'rule', at: LEDGER_DOMAIN, may: ['rebind'], ways: [] }],
     ['rights from another log', { relation: 'source', name: 'home', rule: { of: [new Uint8Array(32).fill(1), 'authority'], at: [['seats'], ['audience']], need: null, who: null, sample: null, old: null, age: null, stronger: 'follow', from: null } }],
     ['whose word a vault goes by', a.sourceAct('away', { logId: '01'.repeat(32) })],
     ['who reads a branch', { relation: 'branch_policy', branch: 'main', policy: null }],
@@ -53,9 +57,9 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
   const refused: Record<string, string> = {}
   for (const [name, act] of acts) {
     const r = await a.session.submitAuthority([act])
-    refused[name] = r.ok ? 'done' : r.code === 'AUTHORITY_QUORUM_REQUIRED' ? r.code : `${r.code}: ${r.reason}`
+    refused[name] = r.ok ? 'done' : r.code === 'AUTHORITY_RULE_ASKS' ? r.code : `${r.code}: ${r.reason}`
   }
-  expect(refused).toEqual(Object.fromEntries(acts.map(([name]) => [name, 'AUTHORITY_QUORUM_REQUIRED'])))
+  expect(refused).toEqual(Object.fromEntries(acts.map(([name]) => [name, 'AUTHORITY_RULE_ASKS'])))
   // Nor does it get another committee, itself among the voters, or fewer of them
   for (const step of [changeVoters(registers(a), ids(members), committee(more)), changeVoters(registers(a), [alice.id, ...ids(members)]), changeVoters(registers(a), ids(members.slice(1)))])
     await expect(a.proposeStep(step)).rejects.toMatchObject({ code: 'SIGNERS_UNAUTHORIZED' })
@@ -69,7 +73,7 @@ it('has the voters say whose word a vault goes by, and no one of them alone', as
   const from = { logId: '01'.repeat(32) }, goesBy = () => [a, b, ...m].map(r => registers(r).domainSources.size)
   for (const r of [a, b, m[0]!]) {
     clock.t += 10
-    await expect(r.setSource('away', from)).rejects.toMatchObject({ code: expect.stringMatching(r === a ? /^AUTHORITY_QUORUM_REQUIRED$/u : /^AUTHORITY_/u) })
+    await expect(r.setSource('away', from)).rejects.toMatchObject({ code: expect.stringMatching(r === a ? /^AUTHORITY_RULE_ASKS$/u : /^AUTHORITY_/u) })
   }
   const id = await m[0]!.propose([m[0]!.sourceAct('away', from)])
   for (const r of m.slice(1, 3)) {
@@ -81,7 +85,7 @@ it('has the voters say whose word a vault goes by, and no one of them alone', as
   await net.settle()
   expect(goesBy().every(n => n === 1)).toBe(true)
   // Nor can the owner take it back, or put another in its place
-  for (const to of [null, { logId: '02'.repeat(32) }]) { clock.t += 10; await expect(a.setSource('away', to)).rejects.toMatchObject({ code: 'AUTHORITY_QUORUM_REQUIRED' }) }
+  for (const to of [null, { logId: '02'.repeat(32) }]) { clock.t += 10; await expect(a.setSource('away', to)).rejects.toMatchObject({ code: 'AUTHORITY_RULE_ASKS' }) }
 })
 
 it('takes in a newcomer by an invitation the voters agreed to, and the newcomer pays', async () => {
@@ -90,7 +94,7 @@ it('takes in a newcomer by an invitation the voters agreed to, and the newcomer 
   clock.t += 10
   const seed = crypto.getRandomValues(new Uint8Array(32)), publicKeyHex = createLogIdentity({ signingSeed: seed }).publicKeyHex
   const invite = { relation: 'invite', publicKeyHex, role: 'writer', maxUses: 100, expiresAtMs: clock.t + 1_000_000 } as const
-  expect(await a.session.submitAuthority([invite])).toMatchObject({ ok: false, code: 'AUTHORITY_QUORUM_REQUIRED' })
+  expect(await a.session.submitAuthority([invite])).toMatchObject({ ok: false, code: 'AUTHORITY_RULE_ASKS' })
   const id = await m[0]!.propose([invite])
   for (const r of m.slice(1, 3)) { await net.settle(); await r.endorse(id) }
   await net.settle()
@@ -110,7 +114,7 @@ it('takes in a newcomer by an invitation the voters agreed to, and the newcomer 
   expect([a, b, c, ...m].map(r => [r.status(paid.factId), r.outcome(paid.factId)])).toEqual(Array(7).fill(['final', 'accepted']))
   expect(await balance(b, to)).toBe(4n)
   // Nor does an owner alone keep the next ones out
-  expect(await a.session.submitAuthority([{ relation: 'revoke_invite', inviteId }])).toMatchObject({ ok: false, code: 'AUTHORITY_QUORUM_REQUIRED' })
+  expect(await a.session.submitAuthority([{ relation: 'revoke_invite', inviteId }])).toMatchObject({ ok: false, code: 'AUTHORITY_RULE_ASKS' })
   expect(c.session.authority!.latest().registers.devices.has(carol.id)).toBe(true)
 })
 
@@ -139,11 +143,13 @@ it('gives the ledger other voters and their committee in one step when three of 
   // The voters of before have no say any more, and the new ones do
   const back = changeVoters(registers(a), ids(members)), reader: AuthorityAssertion = { relation: 'default_role', role: 'reader' }
   await expect(m[0]!.proposeStep(back)).rejects.toMatchObject({ code: 'SIGNERS_UNAUTHORIZED' })
-  await expect(m[0]!.propose([reader])).rejects.toMatchObject({ code: 'AUTHORITY_UNAUTHORIZED' })
+  // Anybody here may propose, and it is theirs alone who vote now
+  const asked = await m[0]!.propose([reader])
+  for (const r of m.slice(1, 4)) { await net.settle(); await expect(r.endorse(asked)).rejects.toMatchObject({ code: 'AUTHORITY_UNAUTHORIZED' }) }
+  expect(Object.keys(registers(m[0]!).proposals.get(asked)!.voices)).toEqual([])
   await expect(others[0]!.proposeStep(back)).resolves.toMatch(/^[0-9a-f]{64}$/)
-  const agreed = await others[0]!.propose([reader])
-  for (const r of others.slice(1, 3)) { await net.settle(); await r.endorse(agreed) }
-  expect(registers(others[2]!).proposals.has(agreed)).toBe(false)
+  for (const r of others.slice(0, 3)) { await net.settle(); await r.endorse(asked) }
+  expect(registers(others[2]!).proposals.has(asked)).toBe(false)
 })
 
 /** The ledger's rules changed in this. */
@@ -194,7 +200,8 @@ const DAY = 86_400_000
 
 it('has a change of the rules wait where voters govern, 14 days if nothing else was said, and a member\'s device carry it out', async () => {
   const { a, b, m, start, net, clock } = await openLog(BFT)
-  expect(handToVoters(registers(a))).toEqual([{ relation: 'quorum', quorum: { gated: GATED, approvers: 'signers', noticeMs: NOTICE_MS } }])
+  expect(handToVoters(registers(a)).map(act => act.relation === 'rule' && [act.may, act.ways])).toEqual([
+    [['bind', 'govern', 'seal'], [agree({ of: ['@signers'], need: 'signers', waitMs: NOTICE_MS })]], [['admit', 'moderate'], [agree({ of: ['@signers'], need: 'signers' })]]])
   await start({}, m, {}, 3 * DAY)
   await net.settle()
   clock.t += 10
@@ -212,24 +219,30 @@ it('has a change of the rules wait where voters govern, 14 days if nothing else 
   expect(b.rulesName).not.toBe(name)
 })
 
-it('has a shorter notice wait for the longer one, and lets as many as decided a change withdraw it', async () => {
+it('has a shorter notice wait for the longer one, and a change decided no longer once too few agree', async () => {
   const { a, b, m, start, net, clock } = await openLog(BFT)
   await start({}, m, {}, 3 * DAY)
   await net.settle()
   clock.t += 10
-  const hasty: AuthorityAssertion = { relation: 'quorum', quorum: { gated: GATED, approvers: 'signers' } }
+  const [rules] = [...registers(a).rules.keys()], hasty: AuthorityAssertion = { relation: 'rule', at: '/', may: ['bind', 'govern', 'seal'], ways: [agree({ of: ['@signers'], need: 'signers' })], instead: rules! }
   const shorter = await decide(m, net, [hasty]), other = await decide(m, net, [await rebound(a, { maxFuel: 5n })])
   expect(b.rulesStand.waiting.map(c => [c.id, c.noticeMs])).toEqual([[shorter, 0], [other, undefined]])
   // Whoever made a proposal can't take back alone what the voters decided
   expect(await m[0]!.session.submitAuthority([{ relation: 'withdraw_proposal', proposalId: shorter }])).toMatchObject({ ok: false })
   clock.t = b.rulesStand.waiting[0]!.dueMs - 1_000
-  const stops = (await m[0]!.withdraw(shorter))!
-  for (const r of m.slice(1, 3)) { await net.settle(); await r.endorse(stops) }
+  await m[1]!.withdraw(shorter)
   await net.settle()
   expect([b.rulesStand.waiting.map(c => c.id), b.rulesStand.noticeMs]).toEqual([[other], 3 * DAY])
   // One that is only proposed goes at the word of whoever proposed it
   const only = await m[0]!.propose([hasty])
-  expect([await m[0]!.withdraw(only), registers(m[0]!).proposals.has(only)]).toEqual([null, false])
+  await m[0]!.withdraw(only)
+  expect(registers(m[0]!).proposals.has(only)).toBe(false)
+  // Whoever takes their place has the whole notice again
+  await net.settle()
+  await m[3]!.endorse(shorter)
+  await net.settle()
+  const [, anew] = b.rulesStand.waiting
+  expect([anew!.id, anew!.decidedMs > clock.t - DAY, anew!.dueMs - anew!.decidedMs]).toEqual([shorter, true, 3 * DAY])
 })
 
 it('tells what a change that waits makes of what is still open here, by trying it under both rules', async () => {

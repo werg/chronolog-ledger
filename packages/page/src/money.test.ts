@@ -23,6 +23,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { transactionKind } from './approval.js'
 import type { TransactionAsked } from './asked.js'
 import { programNames } from './build.js'
+import type { Part } from '@chronolog/ui/proofs'
 import { currencyOf, ofMoney, type Members } from './money.js'
 
 /** As the package has them: with the names of the programs put in. */
@@ -124,6 +125,7 @@ it('goes the whole way: the owner begins, both say where they are paid, and one 
   await a.open(); await b.open()
   await a.sees('This page has no points yet'); await b.sees('Its owner has yet to begin.')
   expect(b.texts().join()).not.toContain('Go on')
+  const proofs = async () => (await a.tab.extensions.call('app.proofs', ['tab']) as readonly Part[]).map(part => part.name), app = await proofs()
   await a.type('How much', '1000'); await a.click('Go on')
   expect(await a.yes()).toEqual(['Give this page its money', 'All there will ever be', '1000.00 points', 'It goes to your account, number', toHex(mine(a.who)), 'Begin'])
   await a.sees('1000.00 points'); await sync(); await b.sees('0.00 points')
@@ -136,6 +138,8 @@ it('goes the whole way: the owner begins, both say where they are paid, and one 
   await a.click('Pay 12.50 points to Bea (directory)')
   expect(await a.approve()).toBe('Pay 12.5 “points” [1]?')
   await a.sees('Done'); await sync(); await b.sees('12.50 points')
+  // What is proved of a ledger is said from when there is one
+  expect([app, await proofs()]).toEqual([['The app Money', 'The guard'], [...app, 'The way to the ledger', 'The money book', 'Accounts']])
   const asset = toHex(currencyOf(b.app, 'points'))
   expect(await Promise.all([a, b].map(async x => (await b.ledger.balances(mine(x.who))).get(asset)))).toEqual([98750n, 1250n])
 }, 90_000)

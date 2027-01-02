@@ -21,6 +21,7 @@ Security & Liveness theorems (zero `sorry`, standard 3 axioms only):
 -/
 
 namespace Pool
+open UiKit (Plain Explained youHave NOTHING UNREADABLE amountField)
 open Pay (Currency amount amount_inj amount_then amount_ends after)
 
 /-- Fixed ledger key where `market.wasm` stores its `PoolBook` (`utf8("book")`). -/
@@ -187,11 +188,38 @@ def means (s : State) (_ : Reader) : Command → Option Sentence
           some "Collect"⟩
       else none
 
+/-- Why it can't be sent. -/
+def why (s : State) (_ : Reader) : Command → String
+  | .swap side brings least =>
+    let from_ := if side = 0 then s.assetA else s.assetB
+    if s.dispute.isSome then IN_DISPUTE
+    else if !(safeText s.assetA.name && safeText s.assetB.name) then UNREADABLE
+    else if s.assetA.name = s.assetB.name then "Both sides of this pool are called the same, so nobody could tell which is which"
+    else if brings = 0 then NOTHING
+    else if brings > from_.myHas then youHave from_.decimals from_.name from_.myHas
+    else if least = 0 then "Say the least that you take for it"
+    else "This pool has no such side"
+  | .leave shares =>
+    if s.myShares = 0 || s.totalShares = 0 then "You have no shares in it"
+    else if shares = 0 then NOTHING
+    else if shares > s.myShares then "You have no more than " ++ s.myShares.repr ++ " shares"
+    else UNREADABLE
+  | .collect => match s.waiting with
+    | none => "Nothing is coming to you"
+    | some w => if w.ready then UNREADABLE else "Nothing of it is through yet"
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  cases c <;> simp only [why] <;> (repeat' split) <;>
+    first | infer_instance | plain | exact Plain.then_ (Plain.then_ (by plain) (UiKit.safe_repr _)) (by simp only [safeText, safeLit])
+
 def rules : Signed where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
   bytes := Command.bytes
+
+/-- **Nobody has to guess:** beside everything that can't be sent stands why. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 /-- **S3 — Halted on dispute:** no outbound swap can pass the Guard while finality is disputed (`leave` remains open). -/
 theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.isOutbound := by
@@ -351,25 +379,17 @@ def swapCard (s : State) (m : Model) : V :=
     <CardContent>
       <Stack spacing={2}>
         <Button variant="outlined" onClick={.flip}>Switch direction</Button>
-        <TextField label={"Bring (" ++ fromA.name ++ ")"} value={m.typedBrings} onChange={.setBrings}/>
-        <TextField label={"Minimum (" ++ toA.name ++ ")"} value={m.typedLeast} onChange={.setLeast}/>
+        {amountField fromA.decimals ("Bring (" ++ fromA.name ++ ")") m.typedBrings .setBrings}
+        {amountField toA.decimals ("Minimum (" ++ toA.name ++ ")") m.typedLeast .setLeast}
         {match b?, l? with
-          | some bv, some lv =>
-            if s.dispute.isNone && m.busy.isNone && 0 < bv && bv ≤ fromA.myHas && 0 < lv &&
-               safeText s.assetA.name && safeText s.assetB.name && s.assetA.name != s.assetB.name then
-              <Button variant="contained" sendSheet={Command.swap (if m.side == 0 then 0 else 1) bv lv} after={.started "Swapping"}>Swap</Button>
-            else
-              <Button variant="contained" disabled>Swap unavailable</Button>
+          | some bv, some lv => <Button variant="contained" disabled={m.busy.isSome} sendSheet={Command.swap (if m.side == 0 then 0 else 1) bv lv} after={.started "Swapping"}>Swap</Button>
           | _, _ => <Button variant="contained" disabled>Enter swap amounts</Button>}
       </Stack>
     </CardContent>
   </Card>
 
 def leaveButton (s : State) : V :=
-  if 0 < s.myShares && 0 < s.totalShares && safeText s.assetA.name && safeText s.assetB.name then
-    <Button variant="outlined" color="error" sendSheet={Command.leave s.myShares} after={.started "Leaving pool"}>Leave pool</Button>
-  else
-    <Button variant="outlined" disabled>No shares to withdraw</Button>
+  <Button variant="outlined" color="error" sendSheet={Command.leave s.myShares} after={.started "Leaving pool"}>Leave pool</Button>
 
 /-- What I have coming from it. -/
 def waitingCard (s : State) : V := match s.waiting with
@@ -381,10 +401,7 @@ def waitingCard (s : State) : V := match s.waiting with
         <Typography variant="h6">{s.assetA.money w.getsA ++ " and " ++ s.assetB.money w.getsB}</Typography>
         <Typography variant="body2" color="textSecondary">{"All of it is through by " ++ w.by_ ++ " at the latest"}</Typography>
       </CardContent>
-      <CardActions>{if w.ready && safeText s.assetA.name && safeText s.assetB.name then
-          <Button variant="contained" sendSheet={Command.collect} after={.started "Collecting"}>Collect</Button>
-        else
-          <Button variant="outlined" disabled>Not through yet</Button>}</CardActions>
+      <CardActions><Button variant="contained" sendSheet={Command.collect} after={.started "Collecting"}>Collect</Button></CardActions>
     </Card>
 
 def view (k : Known rules) (m : Model) : V :=
@@ -443,16 +460,16 @@ private theorem swapCard_quiet (s : State) (m : Model) : (swapCard s m).links = 
   all_goals simp [ui]
 
 private theorem leaveButton_quiet (s : State) : (leaveButton s).links = [] ∧ (leaveButton s).fetches = [] := by
-  unfold leaveButton; split <;> simp [ui]
+  unfold leaveButton; simp [ui]
 
 private theorem waitingCard_quiet (s : State) : (waitingCard s).links = [] ∧ (waitingCard s).fetches = [] := by
-  unfold waitingCard; split <;> (try split) <;> simp [ui]
+  unfold waitingCard; split <;> simp [ui]
 
 private theorem waitingCard_no_modal (s : State) : (waitingCard s).hasModal = false := by
-  unfold waitingCard; split <;> (try split) <;> rfl
+  unfold waitingCard; split <;> rfl
 
 private theorem leaveButton_no_modal (s : State) : (leaveButton s).hasModal = false := by
-  unfold leaveButton; split <;> rfl
+  rfl
 
 theorem silent : app.Quiet := by
   intro k m
@@ -516,8 +533,6 @@ theorem always_can_leave :
   intro tr sent k m _ ⟨hsh, htot, hsA, hsB⟩
   rcases k with ⟨s, me⟩
   dsimp only at hsh htot hsA hsB
-  have hcond : (0 < s.myShares && 0 < s.totalShares && safeText s.assetA.name && safeText s.assetB.name) = true := by
-    simp [hsh, htot, hsA, hsB]
   let estA := s.myShares * s.assetA.poolHas / s.totalShares
   let estB := s.myShares * s.assetB.poolHas / s.totalShares
   let w : Sentence := ⟨.sheet, "Leave pool",
@@ -531,7 +546,7 @@ theorem always_can_leave :
     have hwt : (waitingCard s).hasModal = false := waitingCard_no_modal s
     change (view ⟨s, me⟩ m).Did ["Leave pool"] (.send .sheet (.leave s.myShares) (some (.started "Leaving pool")))
     unfold view leaveButton; dsimp only
-    simp [hcond, ui, hnt, hwt, hsc]
+    simp [ui, hnt, hwt, hsc]
   · simp [rules, means, hsh, htot, hsA, hsB, w, estA, estB]
   · cases h : s.waitDays <;> simp [Sentence.unread, w, paidOut, h]
 

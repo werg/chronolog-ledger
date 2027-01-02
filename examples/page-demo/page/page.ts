@@ -85,7 +85,7 @@ async function load(): Promise<ViewState> {
   const me = toHex(status.me.principalId)
   const people = new Map(Object.entries(names.people).map(([key, name]): [string, string] => [toHex(principalId(fromHex(key))), name]))
   const money = status.ref ? names.money : null
-  const admin = session.can?.('admin') ?? false
+  const admin = session.can?.('bind') ?? false
   if (!money) return { status, me, people, admin, money: null }
   const everyone = [...new Set([me, ...people.keys()])]
   const [balances, lots] = await Promise.all([

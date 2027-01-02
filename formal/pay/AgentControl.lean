@@ -18,7 +18,7 @@ stop it and have back all that isn't promised to somebody who works for it. The 
 
 namespace AgentControl
 open Pay (amount amount_inj amount_then after typed)
-open UiKit (Inert each_inert)
+open UiKit (Inert each_inert Plain Explained youHave NOTHING TOO_MUCH amountField)
 
 /-- What the owner lets the agent do (`AgentConstitution`). -/
 structure Limits where
@@ -142,18 +142,18 @@ def span (ms : Nat) : String :=
   else if ms % 3600000 = 0 then several (ms / 3600000) "hour"
   else ms.repr ++ " ms"
 
-private theorem safeLines_money (s : State) (n : Nat) : safeLines (money s n) = true := UiKit.safeLines_unitMoney _ _ n
+private theorem safeLines_money (s : State) (n : Nat) : safeLines (money s n) = true := UiKit.safe_unitMoney _ _ n
 private theorem safeLines_span (n : Nat) : safeLines (span n) = true := by
   have h : ∀ n what, safeLines what = true → safeLines (several n what) = true := fun n what w => by
-    unfold several; exact UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_append (UiKit.safeLines_repr _) (by simp only [safeLines, safeLit])) w) (by split <;> simp only [safeLines, safeLit])
+    unfold several; exact UiKit.safe_append (UiKit.safe_append (UiKit.safe_append (UiKit.safe_repr _) (by simp only [safeLit])) w) (by split <;> simp only [safeLit])
   unfold span
   repeat' split
   · simp only [safeLines, safeLit]
   · exact h _ _ (by simp only [safeLines, safeLit])
   · exact h _ _ (by simp only [safeLines, safeLit])
-  · exact UiKit.safeLines_append (UiKit.safeLines_repr _) (by simp only [safeLines, safeLit])
+  · exact UiKit.safe_append (UiKit.safe_repr _) (by simp only [safeLit])
 private theorem safeLines_agent (s : State) : safeLines s.agent = true :=
-  UiKit.safeLines_orDefault _ _ (by simp only [safeText, safeLit])
+  UiKit.safe_orDefault _ _ (by simp only [safeText, safeLit])
 
 -- ---- What each command says
 
@@ -171,16 +171,30 @@ def requiredTerms (s : State) (_ : Reader) : Command → List Field
 
 def means (s : State) (me : Reader) : Command → Option Sentence
   | .fund much => if s.dispute.isNone && 0 < much && much ≤ s.myHas then some ⟨.sheet, "Put money in", requiredTerms s me (.fund much), some "Put in"⟩ else none
-  | .limits each period => if s.dispute.isNone && s.owner then some ⟨.sheet, "Other limits", requiredTerms s me (.limits each period), some "Set limits"⟩ else none
+  | .limits each period => if s.dispute.isNone && s.owner && each < 2^128 && period < 2^128 then some ⟨.sheet, "Other limits", requiredTerms s me (.limits each period), some "Set limits"⟩ else none
   | .pause => if s.owner && !s.frozen then some ⟨.action, "Pause agent", [], none⟩ else none
   | .resume => if s.dispute.isNone && s.owner && s.frozen then some ⟨.sheet, "Let agent go on", requiredTerms s me .resume, some "Let it go on"⟩ else none
   | .stop => if s.owner then some ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back"⟩ else none
+
+/-- Why it can't be sent. -/
+def why (s : State) (_ : Reader) : Command → String
+  | .fund much => if s.dispute.isSome then IN_DISPUTE else if much = 0 then NOTHING else youHave s.decimals s.unitName s.myHas
+  | .limits _ _ => if !s.owner then "Only its owner can set its limits" else if s.dispute.isSome then IN_DISPUTE else TOO_MUCH
+  | .pause => if !s.owner then "Only its owner can pause it" else "It is stopped already"
+  | .resume => if !s.owner then "Only its owner can let it go on" else if !s.frozen then "It isn\u2019t stopped" else IN_DISPUTE
+  | .stop => "Only its owner can stop it"
+theorem why_plain (s : State) (me : Reader) (c : Command) : Plain (why s me c) := by
+  cases c <;> simp only [why] <;> plain_reasons
 
 def rules : Signed where
   State := State
   Command := Command
   means := means
+  why s me c := some (why s me c)
   bytes := Command.bytes
+
+/-- **Nobody has to guess:** beside everything that can't be sent stands why. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 private theorem money_inj {s : State} {a b : Nat} (h : money s a = money s b) : a = b := (amount_then h).1
 
@@ -261,29 +275,22 @@ def provisionalText (s : State) : String := soFar (money s s.final)
 def settled (s : State) : String := if s.has = s.final then ALL_FINAL else provisionalText s
 
 def goControl (s : State) : V :=
-  if s.owner && !s.frozen then <Button variant="outlined" color="warning" send={Command.pause} after={.started}>Pause agent</Button>
-  else if s.dispute.isNone && s.owner && s.frozen then <Button variant="outlined" sendSheet={Command.resume} after={.started}>Let agent go on</Button>
-  else <Button variant="outlined" disabled>Only its owner can pause it</Button>
-def stopControl (s : State) : V :=
-  if s.owner then <Button variant="contained" color="error" sendSheet={Command.stop} after={.started}>Stop agent</Button>
-  else <Button variant="contained" disabled>Only its owner can stop it</Button>
+  if s.frozen then <Button variant="outlined" sendSheet={Command.resume} after={.started}>Let agent go on</Button>
+  else <Button variant="outlined" color="warning" send={Command.pause} after={.started}>Pause agent</Button>
+def stopControl : V := <Button variant="contained" color="error" sendSheet={Command.stop} after={.started}>Stop agent</Button>
 def fundControl (s : State) (m : Model) : V := match typed s.decimals m.fundInput with
-  | some much =>
-    if s.dispute.isNone && !m.busy && 0 < much && much ≤ s.myHas then <Button variant="contained" sendSheet={Command.fund much} after={.started}>Put money in</Button>
-    else <Button variant="contained" disabled>Put money in</Button>
+  | some much => <Button variant="contained" disabled={m.busy} sendSheet={Command.fund much} after={.started}>Put money in</Button>
   | none => <Button variant="contained" disabled>Put money in</Button>
 def limitControl (s : State) (m : Model) : V := match typed s.decimals m.eachInput, typed s.decimals m.periodInput with
-  | some each, some period =>
-    if s.dispute.isNone && s.owner && !m.busy then <Button variant="outlined" sendSheet={Command.limits each period} after={.started}>Set limits</Button>
-    else <Button variant="outlined" disabled>Set limits</Button>
+  | some each, some period => <Button variant="outlined" disabled={m.busy} sendSheet={Command.limits each period} after={.started}>Set limits</Button>
   | _, _ => <Button variant="outlined" disabled>Set limits</Button>
 def limitCard (s : State) (m : Model) : V := .when s.owner (
   <Card variant="outlined">
     <CardHeader title="Limits"/>
     <CardContent>
       <Stack spacing={2}>
-        <TextField label={"Each payment at most, now " ++ money s s.limits.maxPerTx} value={m.eachInput} onChange={.setEach}/>
-        <TextField label={"In each period at most, now " ++ money s s.limits.maxEpochDrawdown} value={m.periodInput} onChange={.setPeriod}/>
+        {amountField s.decimals ("Each payment at most, now " ++ money s s.limits.maxPerTx) m.eachInput .setEach}
+        {amountField s.decimals ("In each period at most, now " ++ money s s.limits.maxEpochDrawdown) m.periodInput .setPeriod}
         {limitControl s m}
       </Stack>
     </CardContent>
@@ -310,7 +317,7 @@ def view (k : Known rules) (m : Model) : V :=
         </CardContent>
         <CardActions>
           {goControl s}
-          {stopControl s}
+          {stopControl}
         </CardActions>
       </Card>
       {noticeView m}
@@ -318,7 +325,7 @@ def view (k : Known rules) (m : Model) : V :=
         <CardHeader title="Put money in" subheader={"You have " ++ money s s.myHas}/>
         <CardContent>
           <Stack spacing={2}>
-            <TextField label="Amount" value={m.fundInput} onChange={.setFund}/>
+            {amountField s.decimals "Amount" m.fundInput .setFund}
             {fundControl s m}
           </Stack>
         </CardContent>
@@ -344,8 +351,8 @@ def promise : HistoryLaw rules :=
 private theorem goControl_inert (s : State) : Inert (goControl s) := by
   unfold goControl; repeat' split
   all_goals exact ⟨by simp [ui], by simp [ui], rfl⟩
-private theorem stopControl_inert (s : State) : Inert (stopControl s) := by
-  unfold stopControl; split <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
+private theorem stopControl_inert : Inert stopControl := by
+  unfold stopControl; exact ⟨by simp [ui], by simp [ui], rfl⟩
 private theorem fundControl_inert (s : State) (m : Model) : Inert (fundControl s m) := by
   unfold fundControl; split <;> (try split) <;> exact ⟨by simp [ui], by simp [ui], rfl⟩
 private theorem limitControl_inert (s : State) (m : Model) : Inert (limitControl s m) := by
@@ -358,7 +365,7 @@ private theorem noticeView_inert (m : Model) : Inert (noticeView m) := by
 
 theorem app_quiet : app.Quiet := by
   intro k m
-  have hg := goControl_inert k.state; have hs := stopControl_inert k.state; have hf := fundControl_inert k.state m
+  have hg := goControl_inert k.state; have hs := stopControl_inert; have hf := fundControl_inert k.state m
   have hl := limitCard_inert k.state m; have hn := noticeView_inert m
   unfold Inert at hg hs hf hl hn
   change (view k m).links = [] ∧ (view k m).fetches = []
@@ -370,7 +377,7 @@ theorem keeps : app.KeepsHistory promise :=
 /-- Whatever the banners say can be read on every screen: nothing stands before it. -/
 theorem banners_seen {k : Known rules} {m : Model} {t : String} (said : (banners k.state.dispute k.state.change : V).Says t) : (view k m).Says t := by
   rcases k with ⟨s, me⟩
-  have hg := (goControl_inert s).2.2; have hs := (stopControl_inert s).2.2; have hf := (fundControl_inert s m).2.2
+  have hg := (goControl_inert s).2.2; have hs := stopControl_inert.2.2; have hf := (fundControl_inert s m).2.2
   have hl := (limitCard_inert s m).2.2; have hn := (noticeView_inert m).2.2
   unfold view; dsimp only
   simp [ui, said, hg, hs, hf, hl, hn]
@@ -391,7 +398,7 @@ theorem truthful_finality : TruthfulFinality app (·.has) (·.final) provisional
   rcases k with ⟨s, me⟩
   dsimp only at hne
   refine ⟨?_, soFar_not_final _⟩
-  have hg := (goControl_inert s).2.2; have hs := (stopControl_inert s).2.2; have hf := (fundControl_inert s m).2.2
+  have hg := (goControl_inert s).2.2; have hs := stopControl_inert.2.2; have hf := (fundControl_inert s m).2.2
   have hl := (limitCard_inert s m).2.2; have hn := (noticeView_inert m).2.2
   change (view ⟨s, me⟩ m).Says (provisionalText s)
   unfold view; dsimp only
@@ -407,7 +414,7 @@ theorem always_can_stop : exitLiveness app (fun k => k.state.owner = true) (· =
   have hg := (goControl_inert s).2.2; have hf := (fundControl_inert s m).2.2; have hl := (limitCard_inert s m).2.2; have hn := (noticeView_inert m).2.2
   change (view ⟨s, me⟩ m).Did ["Stop agent"] (.send .sheet .stop (some .started))
   unfold view stopControl; dsimp only
-  simp [own, ui, hg, hf, hl, hn]
+  simp [ui, hg, hf, hl, hn]
 /-- **No screen offers to give the agent more room without offering to stop it.** -/
 theorem anti_dark_pattern : antiDarkPatternParity app Command.loosens (· = .stop) := by
   intro tr sent k m run ⟨_, _, c, _, _, _, _, hm, _, hc⟩

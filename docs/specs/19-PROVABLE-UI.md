@@ -16,7 +16,7 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 | The key signs just those bytes | `Signed`: the Guard signs nothing else |
 | Those bytes do on the ledger what the words said | `from_press_to_ledger` and `from_press_to_ledger_capped` (`OnLedger.lean`, removing `Obeys` via `Window.took_bounded_by_maxGives`), over the model of the ledger, for any app and any history |
 | The approval window and the wallet say the same of them | one `reviewIntent` (`packages/kit/src/review.ts`), with `sums.ts` and `review-core.ts` proved over their TypeScript (LemmaScript and Dafny) and `review-parity` holding it to the Lean review. Before the window asks, `review-gate.ts` goes over the deal once more by itself and holds it against what stands on the screen; `review-guard.wasm`, proved over its bytes, decides |
-| What is proved and what is left to trust is worked out from what runs | `packages/page/src/attestation.ts`, shown in the approval window. Its test holds each theorem named there against its proof |
+| What is proved and what is left to trust is worked out from what runs | `packages/page/src/attestation.ts`, shown in the approval window and below each app over a ledger (`World.proofs`). Its test holds each theorem named there against its proof |
 
 ## 2. The owner's words over a ledger
 
@@ -24,6 +24,8 @@ Whoever pays reads a sentence and presses a button. What reaches the ledger is a
 - **Everything that binds somebody for longer, or gives a program room, stands on the Guard's own sheet** with all its terms: money set aside with how it may leave, limits, pools, votes. An everyday payment is one button with the amount and the name on it.
 - **A name says who gave it**: the page's directory, the asset's issuer, or the person themselves. Two assets of one name are told apart by their issuer.
 - **Two commands with the same words differ only in `once`**, which nobody has to read.
+- **Nobody has to guess why something can't be sent.** Beside each button that `means` refuses stands the owner's reason (`World.why`): "You have 50.00 points", "You agreed to it already", "You can have it back after 2027-02-01". `explained`, proved for every app here, says that there always is one. An app leaves the button there and says no more of it itself.
+- **An amount is never read as another one than was meant.** One or two digits after a single comma are what stands after the point. Whatever could be the mark between thousands ("1,500", "1.500,00") is refused, and the field says so (`typed_comma`, `unread_said` in `UiKit.lean`).
 - **A person's proposal is written anew by whoever agrees** (`Shared`): their own app makes the sheet from the payment, never from the proposer's text.
 
 ## 3. Money on a page
@@ -76,7 +78,7 @@ An owner can hold any app for this purse to `always_can_stop`, whoever or whatev
 
 ## 7. Built follow-ups (formerly "What comes next")
 
-1. **A deal over two ledgers as one act on the screen** ([Spec 21 §5](21-ON-LOG-PLATFORM.md)) — *built:* `formal/pay/CrossLedger.lean` + `ofCrossLedger` (`packages/page/src/app.ts`, `try.ts`) coordinate two ledgers (`giveSide`, `getSide`) as one proved UI with timelocked `terms` escape hatches (`always_can_reclaim`, `targets_correct_ledger`, `halted_on_dispute`, `keeps`). Each side has its own currency, with as many decimals as its asset says. What the apps share is in `UiKit.lean` (amounts with any number of decimals, and that two that look alike are alike; words that can be read; parts of a screen that cover nothing) and `Finality.lean` (what is said of money that isn't final yet, and that nobody takes it for final). The types of what an app is told and may ask for are generated from its Lean (`packages/page/scripts/wire.ts` writes `src/schemas.ts` in `pnpm ui all`).
+1. **A deal over two ledgers as one act on the screen** ([Spec 21 §5](21-ON-LOG-PLATFORM.md)) — *built:* `formal/pay/CrossLedger.lean` + `ofCrossLedger` (`packages/page/src/app.ts`, `try.ts`) coordinate two ledgers (`giveSide`, `getSide`) as one proved UI with timelocked `terms` escape hatches (`always_can_reclaim`, `targets_correct_ledger`, `halted_on_dispute`, `keeps`). Each side has its own currency, with as many decimals as its asset says. What the apps share is in `UiKit.lean` (amounts with any number of decimals, how they are typed, and that two that look alike are alike; reasons; words that can be read; parts of a screen that cover nothing) and `Finality.lean` (what is said of money that isn't final yet, and that nobody takes it for final). The types of what an app is told and may ask for are generated from its Lean (`packages/page/scripts/wire.ts` writes `src/schemas.ts` in `pnpm ui all`).
 2. **Core of `reviewIntent` proved over its own TypeScript** — *built:* alongside `packages/kit/src/sums.ts` (`net`, `assetsOf`), `packages/kit/src/review-core.ts` proves line extraction (`extractGiveLines`), outgoing-pay filtering (`filterOutgoingPays` — `nothing_hidden`), fail-closed unknown-program checks (`isUnknownProgramConcern`), and unambiguous terms matching (`isTermsAmbiguous`) directly over TypeScript via LemmaScript+Dafny. Future work (Spec 28 §4.2 part 4): migrate these verified TypeScript modules from the Dafny backend to LemmaScript's Lean backend.
 
 ## 8. What no page can promise

@@ -3,6 +3,7 @@ import UiKit
 import Finality
 import Person
 open Ui Finality
+open UiKit (Plain Explained youHave NOTHING UNREADABLE amountField)
 
 /-! # An app over a ledger: somebody's money, and paying others with it (Spec 19) -/
 
@@ -104,11 +105,34 @@ def means (s : State) (_ : Reader) (p : Payment) : Option Sentence :=
         some ⟨.action, labelOf s who p.much, [], none⟩
       else none
 
+/-- What somebody is told who is nowhere among those that can be paid. -/
+def NOBODY : String := "Nobody here can be paid at that key"
+/-- What they are told where two are called the same. -/
+def NOT_ONLY : String := "Somebody else here is called just the same, so nobody could tell who gets it"
+instance nobody_plain : Plain NOBODY := by unfold NOBODY; plain
+instance notOnly_plain : Plain NOT_ONLY := by unfold NOT_ONLY; plain
+/-- Why it can't be paid. -/
+def why (s : State) (_ : Reader) (p : Payment) : String :=
+  if s.dispute.isSome then IN_DISPUTE
+  else match s.others.find? (·.key == p.to) with
+  | none => NOBODY
+  | some who =>
+    if !s.only who then NOT_ONLY
+    else if p.much = 0 then NOTHING
+    else if p.much > s.me.has then youHave s.currency.decimals s.currency.name s.me.has
+    else UNREADABLE
+theorem why_plain (s : State) (me : Reader) (p : Payment) : Plain (why s me p) := by
+  unfold why; plain_reasons
+
 def rules : Signed where
   State := State
   Command := Payment
   means := means
+  why s me p := some (why s me p)
   bytes s p once := p.bytes s.at_ once
+
+/-- **Nobody has to guess:** beside each payment that can't be sent stands why. -/
+theorem explained : Explained rules.toWorld := UiKit.explained rfl why_plain
 
 /-- **S3 — Halted on dispute:** no payment passes the Guard while an equivocation dispute stands. -/
 theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) (fun _ => true) := by
@@ -163,9 +187,9 @@ inductive Happens
   | type (s : String)
   | sending (what : String)
 
-/-- What a payment comes to: nothing, unless there is enough for it and it is plain who gets it. -/
+/-- Whom they chose and how much they typed, as soon as both are there. Whether that can be paid is for `means` to say. -/
 def offer (s : State) (to typed_ : String) : Option (Person × Nat) := match s.others.find? (·.id = to), typed s.currency.decimals typed_ with
-  | some who, some n => if 0 < n ∧ n ≤ s.me.has ∧ s.only who ∧ safeText who.name ∧ safeText s.currency.name then some (who, n) else none
+  | some who, some n => some (who, n)
   | _, _ => none
 
 abbrev V := View Happens Payment
@@ -200,12 +224,12 @@ def whomView (s : State) : V :=
 def muchView (s : State) (to typed_ : String) : V :=
   <Card variant="outlined">
     <CardHeader title="How much?" subheader={"You have " ++ s.money s.me.has}/>
-    <CardContent><TextField fullWidth autoFocus label="Amount" value={typed_} onChange={.type}/></CardContent>
+    <CardContent>{amountField s.currency.decimals "Amount" typed_ .type (focus := true)}</CardContent>
     <CardActions>
       <Button onClick={.go .home}>Back</Button>
       {match offer s to typed_ with
         | some (who, n) => <Button variant="contained" send={Payment.mk who.key n} after={.sending (labelOf s who n)}>{labelOf s who n}</Button>
-        | none => <Button variant="contained" disabled>Enter an amount that you have</Button>}
+        | none => <Button variant="contained" disabled>Enter an amount</Button>}
     </CardActions>
   </Card>
 def lastView (l : Last) : V :=
