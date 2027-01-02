@@ -201,10 +201,23 @@ const TLC_MODELS: readonly TlcModel[] = [
   // Autonomous agent constitution & runway reserve (Spec 22)
   { spec: 'AgentRunway', config: 'AgentRunway', expect: 'ok' },
   { spec: 'AgentRunway', config: 'AgentRunway-norunway', expect: ['ReserveProtected'] },
+  // The market for computation over several jobs and entries (docs/specs/23-VERIFIED-COMPUTE.md §6). Each violation leaves one rule out: a job named by its request, a settlement
+  // that need not name the judges' note, silence that pays, a challenge for less than the escrow, a coin before the claim, a claim shown before the reports, no loss for a missing opening,
+  // and peers who don't look at the output
+  { spec: 'ComputeMarket', config: 'ComputeMarket', expect: 'ok' },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-two', expect: 'ok' },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-byrequest', expect: ['OwnVerdict'] },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-unnamed', expect: ['WorkIsPaid'] },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-silence', expect: ['MadeUpEarnsNothing'] },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-cheap', expect: ['NoFreeRun'] },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-coin', expect: ['NobodyForesees'] },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-early', expect: ['NobodyCopies'] },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-unopened', expect: ['CaughtLosesBond'] },
+  { spec: 'ComputeMarket', config: 'ComputeMarket-unseen', expect: ['DeliveredOrNotPaid'] },
 ]
 
 /** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */
-const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'rust-parity', 'judge-parity', 'size-parity', 'work', 'caps-terms-periods', 'review-parity'].map(name => `conformance/${name}.test.ts`)
+const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'rust-parity', 'judge-parity', 'size-parity', 'work', 'caps-terms-periods', 'review-parity', 'compute-market'].map(name => `conformance/${name}.test.ts`)
 
 const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 

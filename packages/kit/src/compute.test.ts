@@ -1,636 +1,298 @@
-import { sha256, utf8 } from '@chronolog-ledger/core'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import {
-  buildFingerprintAudit, challengeJob, computeJobId,
-  commitOptimisticOutput, commitOutput, commitPrompt, ComputeDisputeVerdict, ComputeJob,
-  ComputeMarketConfig, ComputeProvider, deliverJob, effectiveBondBps, finalizeJob,
-  FingerprintAudit,
-  JOB_STATUS_CHALLENGED, JOB_STATUS_DELIVERED_PENDING,
-  JOB_STATUS_OPEN, jobKey, MARKET_KEY, meetsProviderPolicy, newComputeMarket, openComputeJob,
-  PromptCommitment, providerKey, recordFingerprintAudit, refundExpiredJob,
-  registerProvider, reputationBps, resolveComputeDispute, settleTier1Job,
-  signComputeDisputeVerdict, signFingerprintAudit, signTeeComputeAttestation,
-  signZkComputeReceipt, TeeComputeAttestation, verdictFromFingerprintAudit,
-  withdrawBond, ZkComputeReceipt, type ProviderOffer,
+  buyerKey, canSettle, claimOf, computeJobId, computeJobs, ComputeExecutor, ComputeJob, computeMarket, ComputeMarket, drawnAt, effectiveBondBps, executorKey, garbled, isJudged, JobCount, jobKey, jobStage, kemKeyOf,
+  MARKET_KEY, marketTerms, meetsExecutorPolicy, newComputeMarket, newJudges, PeerAt, PeerCount, peerKey, PEERS_KEY, reputationBps, saidHash, undelivered, USUAL_MARKET, whoReads,
+  type ComputeAsk, type Showing,
 } from './compute.js'
-import type { Contract } from './intent.js'
-import { program, TestLedger, testSigner } from './testing.js'
+import type { Contract, IntentPlan } from './intent.js'
 import { asAPrice } from './payouts.fixture.js'
-import { fresh, tell } from '../../../conformance/ledger-fixtures.js'
+import { recordResult, resultAt } from './results.js'
+import { bill, billable, bondAgainst, bondRequired, missSplit } from './sums.js'
+import { program, TestLedger, testSigner } from './testing.js'
 
-const [buyer, provider, challenger, arbitrator] = ['buyer', 'provider', 'challenger', 'arbitrator'].map(testSigner) as [
-  ReturnType<typeof testSigner>,
-  ReturnType<typeof testSigner>,
-  ReturnType<typeof testSigner>,
-  ReturnType<typeof testSigner>,
-]
-const B = buyer.principalId
-const P = provider.principalId
-const C = challenger.principalId
-const V = arbitrator.principalId
-const compute = program('compute')
+const digest = (label: string): Uint8Array => sha256(utf8('compute test: ' + label))
+const buyer = testSigner('buyer'), executor = testSigner('executor'), other = testSigner('other')
+const peers = ['one', 'two', 'three'].map(n => testSigner('peer ' + n)), judges = ['one', 'two', 'three'].map(n => testSigner('judge ' + n))
+const everyone = [buyer, executor, other, ...peers, ...judges]
+const B = buyer.principalId, X = executor.principalId, O = other.principalId, J = judges.map(j => j.principalId)
+const UNIT = 1_000_000_000n, KEM = new Uint8Array(1_184).fill(9), OUTPUT = digest('output')
+const right = claimOf(digest('right'), UNIT), wrong = claimOf(digest('wrong'), UNIT)
+const shows = (claim: Uint8Array): Showing => ({ claim, nonce: digest('nonce') })
+const ACCEPTED = 'accepted'
 
-const digest = (label: string): Uint8Array => sha256(utf8(label))
+/** A market with an executor and so many who check. Its times and sums are those of `crates/contracts/compute/src/tests.rs`. */
+function market(checking = 0, { bond = 10_000n, each = 1_000n, ...more }: Partial<ComputeMarket> & { readonly bond?: bigint; readonly each?: bigint } = {}) {
+  const usd = new TestLedger(everyone).asset(buyer, 'usd')
+  const l = new TestLedger([...everyone], { assets: [usd], accounts: everyone.map(s => ({ owner: s.principalId, resourceId: usd.resourceId, amount: 100_000n })) })
+  const [account] = l.apply({ asks: [newJudges(program('account').id, J)] }), checkers: Contract = { at: account!, program: program('account').id }
+  const terms = marketTerms({
+    asset: usd.resourceId, checkers: checkers.at, judgeFee: 200n, takeMs: 10n, tossMs: 15n, openMs: 20n, showMs: 30n, windowMs: 40n, verdictMs: 50n, maxSlashes: 2n, ...more,
+  })
+  const [made] = l.apply(newComputeMarket(program('compute').id, terms)), at: Contract = { at: made!, program: program('compute').id }, m = computeMarket(at, terms)
+  const offer = (who: Uint8Array, deposit: bigint, checks: boolean) => m.offer(who, { kemKey: KEM, deposit, longestMs: 1_000n, leastPrice: 1n, checks })
+  l.apply(offer(X, bond, false))
+  for (const p of peers.slice(0, checking)) l.apply(offer(p.principalId, each, true))
 
-const NOT_AUTHORIZED = 'no:3'
-const NOT_FOUND = 'no:4'
-const INSUFFICIENT_BOND = 'no:6'
-const WRONG_STATE = 'no:7'
-const TOO_EARLY = 'no:8'
-const TOO_LATE = 'no:9'
-const BILLING_INVALID = 'no:10'
-const NOT_OFFERED = 'no:11'
-const OUT_OF_TURN = 'no:12'
-const offer: ProviderOffer = { longestMs: 1_000_000n, leastPer1k: 0n }
-
-function start(overrides: Partial<ComputeMarketConfig> = {}) {
-  const probe = new TestLedger([buyer, provider, challenger, arbitrator])
-  const usd = probe.asset(buyer, 'usd')
-  const l = new TestLedger(
-    [buyer, provider, challenger, arbitrator],
-    {
-      assets: [usd],
-      accounts: [
-        { owner: B, resourceId: usd.resourceId, amount: 100_000n },
-        { owner: P, resourceId: usd.resourceId, amount: 50_000n },
-        { owner: C, resourceId: usd.resourceId, amount: 20_000n },
-      ],
-    },
-  )
-  const cfg: ComputeMarketConfig = {
-    asset: usd.resourceId,
-    arbitrator: V,
-    challengeMs: 10_000n,
-    disputeMs: 50_000n,
-    challengeBondBps: 2_500n,
-    bondMultiplierBps: 15_000n,
-    challengerBps: 5_000n,
-    maxFingerprintFails: 2n,
-    ...overrides,
+  const said = (key: Uint8Array) => l.state.said(at.at, key)
+  const exec = (who = X) => ComputeExecutor.decode(said(executorKey(who))!)
+  const job = (id: Uint8Array) => { const row = said(jobKey(id)); return row && ComputeJob.decode(row) }
+  const coin = (id: Uint8Array) => sha256(id)
+  const asking = (o: Partial<ComputeAsk> = {}): { readonly id: Uint8Array; readonly plan: IntentPlan } => {
+    const count = said(buyerKey(B)), number = count ? JobCount.decode(count) : 0n, id = computeJobId(at.at, B, number)
+    return { id, plan: m.ask({
+      buyer: B, number, request: digest('request'), work: digest('work'), executor: X, maxUnits: UNIT, price: 100n, deadlineMs: l.now + 1_000n, lateMs: 500n, lateBps: 1_000n, chanceBps: 10_000n, coin: coin(id),
+      sealed: true, peers: 0n, ...o,
+    } as ComputeAsk) }
   }
-  const [made] = l.apply(newComputeMarket(compute.id, cfg, B))
-  const market: Contract = { at: made!, program: compute.id }
-  const readProvider = (who = P) => ComputeProvider.decode(l.state.said(market.at, providerKey(who))!)
-  const readJob = (id: Uint8Array) => {
-    const raw = l.state.said(market.at, jobKey(id))
-    return raw ? ComputeJob.decode(raw) : null
+  const ask = (o: Partial<ComputeAsk> = {}) => { const { id, plan } = asking(o); l.apply(plan); return id }
+  const claim = (id: Uint8Array, c = right) => l.apply(m.claim(id, X, shows(c), OUTPUT))
+  const show = (id: Uint8Array, c = right) => l.apply(m.show(id, X, shows(c), { output: OUTPUT }))
+  /** Claimed, drawn, opened, reported and shown by all. `delivered`: what the peers say of the output. */
+  const heard = (c: Uint8Array, says: readonly Uint8Array[], delivered = true) => {
+    const id = ask({ peers: BigInt(says.length) })
+    claim(id, c)
+    l.apply(m.toss(id, coin(id)))
+    l.apply(m.open(id, X, digest('opening')))
+    const who = job(id)!.drawn.map(p => p.who)
+    expect(who).toHaveLength(says.length)
+    for (const [i, p] of who.entries()) l.apply(m.report(id, p, shows(says[i]!)))
+    show(id, c)
+    for (const [i, p] of who.entries()) l.apply(m.show(id, p, shows(says[i]!), { delivered }))
+    return { id, who }
   }
-  return { l, usd, cfg, market, readProvider, readJob }
+  const shown = (c = right) => { const id = ask(); claim(id, c); show(id, c); return id }
+  const note = (id: Uint8Array, what: Uint8Array) => l.apply(recordResult(checkers, { signers: [J[0]!, J[1]!] }, id, what))
+  const settle = (id: Uint8Array) => m.settle(id, job(id)!)
+  /** What a plan pays to whom, by name. */
+  const names = new Map([['buyer', B], ['executor', X], ['other', O], ['judges', checkers.at], ...peers.map((p, i) => [`peer ${i}`, p.principalId] as const)])
+  const paid = (plan: IntentPlan): Record<string, bigint> => {
+    const before = [...names].map(([name, who]) => [name, l.balance(who, usd)] as const)
+    l.apply(plan)
+    return Object.fromEntries(before.map(([name, had]) => [name, l.balance(names.get(name)!, usd) - had] as const).filter(([, n]) => n !== 0n))
+  }
+  const nameOf = (who: Uint8Array) => [...names].find(([, x]) => toHex(x) === toHex(who))![0]
+  const noted = (id: Uint8Array) => { const p = resultAt(checkers, id); return l.state.said(p.at, p.key) !== null }
+  /** The kit says when a job can be settled just where the contract takes it. */
+  const agreed = (id: Uint8Array) => {
+    const can = canSettle(job(id)!, terms, l.now, noted(id)), code = l.outcome(settle(id))
+    expect([can, code]).toEqual(can ? [true, ACCEPTED] : [false, 'no:8'])
+    return can
+  }
+  return { l, usd, at, m, terms, checkers, offer, said, exec, job, coin, asking, ask, claim, show, heard, shown, note, settle, paid, nameOf, agreed }
 }
 
-it('manages provider bonding, top-ups, collateral locks, and withdrawal bounds', () => {
-  const { l, usd, cfg, market, readProvider, readJob } = start()
-  expect(ComputeMarketConfig.decode(l.state.said(market.at, MARKET_KEY)!)).toEqual(cfg)
-
-  l.apply(registerProvider(market, cfg, P, 10_000n, offer))
-  expect(readProvider()).toEqual({
-    owner: P,
-    bond: 10_000n,
-    lockedBond: 0n,
-    active: true,
-    ...offer,
-    completedJobs: 0n,
-    totalTokensServed: 0n,
-    slaMisses: 0n,
-    slashes: 0n,
-    fingerprintPasses: 0n,
-    fingerprintFails: 0n,
-    registeredMs: 1_000n,
+describe('a market for computation', () => {
+  it('keeps what executors offer, and who of them checks in a list without gaps', () => {
+    const { l, usd, at, m, terms, said, exec, offer, paid } = market(3)
+    expect(ComputeMarket.decode(said(MARKET_KEY)!)).toEqual(terms)
+    expect(exec()).toEqual({ bond: 10_000n, locked: 0n, slot: null, drawn: 0n, longestMs: 1_000n, leastPrice: 1n, sinceMs: 1_000n, completed: 0n, checked: 0n, late: 0n, missed: 0n, slashes: 0n })
+    expect(said(kemKeyOf(X))).toEqual(KEM)
+    const list = () => Array.from({ length: Number(PeerCount.decode(said(PEERS_KEY)!)) }, (_, i) => toHex(PeerAt.decode(said(peerKey(BigInt(i)))!)))
+    const P = peers.map(p => p.principalId)
+    expect(list()).toEqual(P.map(toHex))
+    l.apply(offer(P[0]!, 0n, false))
+    expect(list()).toEqual([P[2]!, P[1]!].map(toHex))
+    expect(l.outcome(m.withdraw(X, 10_001n))).toBe('no:6')
+    expect(paid(m.withdraw(X, 4_000n))).toEqual({ executor: 4_000n })
+    expect([exec().bond, l.balance(at.at, usd)]).toEqual([6_000n, 9_000n])
+    // A judge publishes a key, and takes no jobs
+    l.apply(m.offer(J[0]!, { kemKey: KEM, deposit: 0n, longestMs: 0n, leastPrice: 0n, checks: false }))
+    expect(l.signersOf(m.offer(J[0]!, { kemKey: KEM, deposit: 0n, longestMs: 0n, leastPrice: 0n, checks: false }))).toContain(toHex(J[0]!))
   })
-  expect(reputationBps(readProvider())).toBe(5_000n)
-  expect([l.balance(provider, usd), l.balance(market.at, usd)]).toEqual([40_000n, 10_000n])
 
-  l.apply(registerProvider(market, cfg, P, 5_000n, offer))
-  expect(readProvider().bond).toBe(15_000n)
-  expect(l.outcome(withdrawBond(market, cfg, P, 15_001n))).toBe(INSUFFICIENT_BOND)
-
-  l.apply(withdrawBond(market, cfg, P, 3_000n))
-  expect([readProvider().bond, l.balance(provider, usd)]).toEqual([12_000n, 38_000n])
-
-  // Tier 3 job locks 1.5x escrow = 6_000n from provider's 12_000n bond.
-  const id = computeJobId(market.at, B, 0n)
-  const pc = commitPrompt(digest('llama-3-70b'), utf8('prompt-bytes'), digest('salt-1'))
-  l.apply(openComputeJob(market, cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest: pc.modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 4_000n, pricePer1k: 1_000n, escrow: 4_000n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))
-  expect(readProvider()).toMatchObject({ bond: 12_000n, lockedBond: 6_000n })
-  expect(readJob(id)).toMatchObject({ status: JOB_STATUS_OPEN, bondLocked: 6_000n })
-
-  // Provider cannot withdraw locked collateral, but can withdraw all 6_000n of free collateral.
-  expect(l.outcome(withdrawBond(market, cfg, P, 6_001n))).toBe(INSUFFICIENT_BOND)
-  l.apply(withdrawBond(market, cfg, P, 6_000n))
-  expect([readProvider().bond, readProvider().lockedBond, l.balance(provider, usd)]).toEqual([6_000n, 6_000n, 44_000n])
-
-  // Insufficient escrow for maxTokens is rejected at openJob.
-  expect(l.outcome(openComputeJob(market, cfg, {
-    buyer: B, number: 1n, provider: P, tier: 1, modelDigest: pc.modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 1_999n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))).toBe(BILLING_INVALID)
-})
-
-it('settles Tier 1 deterministic verifier jobs atomically with ZK receipts, refunds, SLA penalties, and reputation updates', () => {
-  const { l, usd, cfg, market, readProvider, readJob } = start()
-  l.apply(registerProvider(market, cfg, P, 0n, offer))
-
-  const modelDigest = digest('wasi-reward-verifier-v1')
-  const pc = commitPrompt(modelDigest, utf8('deterministic-eval-input'), digest('salt-t1'))
-  const job1 = computeJobId(market.at, B, 0n)
-
-  l.apply(openComputeJob(market, cfg, {
-    buyer: B, number: 0n, provider: P, tier: 1, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 4_000n, pricePer1k: 500n, escrow: 2_000n, deadlineMs: 11_000n, slaMs: 2_000n, penaltyBps: 2_500n,
-  }))
-  const opened1 = readJob(job1)!
-  const out1 = commitOutput(job1, utf8('verified-answer-1'), digest('out-salt-1'))
-  const receipt1 = {
-    jobId: job1, modelDigest, promptCommitment: pc.commitment, outputCommitment: out1, tokensUsed: 1_501n,
-    journalDigest: digest('the name of its run'),
-  }
-
-  // Forged receipt signed by provider (not arbitrator/verifier) is refused.
-  const forged = signZkComputeReceipt(l.ref, receipt1, provider)
-  expect(l.outcome(settleTier1Job(market, cfg, opened1, {
-    jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: forged, submitter: P,
-  }))).toBe(NOT_AUTHORIZED)
-
-  // Within SLA (elapsed 1_500ms <= 2_000ms): ceil(1_501 * 500 / 1_000) = 751n, refund = 1_249n.
-  l.now = 2_500n
-  const valid1 = signZkComputeReceipt(l.ref, receipt1, arbitrator)
-  // Neither what the provider earns nor what goes back to the buyer is a price of anything
-  for (const who of [provider, buyer]) {
-    expect(asAPrice(l, settleTier1Job(market, cfg, opened1, { jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P }), who, usd.resourceId)).toEqual(['accepted', 'deal:underpaid'])
-  }
-  l.apply(settleTier1Job(market, cfg, opened1, {
-    jobId: job1, tokensUsed: 1_501n, outputCommitment: out1, receipt: valid1, submitter: P,
-  }))
-  expect([l.balance(provider, usd), l.balance(buyer, usd), l.balance(market.at, usd)]).toEqual([50_751n, 99_249n, 0n])
-  expect(readJob(job1)).toBeNull()
-  expect(readProvider()).toMatchObject({ completedJobs: 1n, totalTokensServed: 1_501n, slaMisses: 0n })
-  expect(reputationBps(readProvider())).toBe(10_000n)
-
-  // Second Tier 1 job breaches SLA latency: 25% of provider pay shifts to buyer refund, slaMisses increments.
-  const job2 = computeJobId(market.at, B, 1n)
-  l.apply(openComputeJob(market, cfg, {
-    buyer: B, number: 1n, provider: P, tier: 1, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 12_500n, slaMs: 1_000n, penaltyBps: 2_500n,
-  }))
-  const opened2 = readJob(job2)!
-  const out2 = commitOutput(job2, utf8('verified-answer-2'), digest('out-salt-2'))
-  const receipt2 = {
-    jobId: job2, modelDigest, promptCommitment: pc.commitment, outputCommitment: out2, tokensUsed: 1_600n,
-    journalDigest: digest('the name of its run'),
-  }
-  l.now = 4_000n // elapsed = 1_500ms > slaMs = 1_000ms -> basePay = 1_600, penalty = 400 -> pay = 1_200, refund = 800
-  const valid2 = signZkComputeReceipt(l.ref, receipt2, arbitrator)
-  l.apply(settleTier1Job(market, cfg, opened2, {
-    jobId: job2, tokensUsed: 1_600n, outputCommitment: out2, receipt: valid2, submitter: P,
-  }))
-  expect([l.balance(provider, usd), l.balance(buyer, usd), l.balance(market.at, usd)]).toEqual([51_951n, 98_049n, 0n])
-  expect(readJob(job2)).toBeNull()
-  expect(readProvider()).toMatchObject({ completedJobs: 2n, totalTokensServed: 3_101n, slaMisses: 1n })
-  expect(reputationBps(readProvider())).toBe(5_000n)
-})
-
-it('settles Tier 2 TEE-attested jobs across dstack, nvidia-nvat, and turnkey provider stacks', () => {
-  // Instant settlement when challengeMs == 0 using Phala dstack adapter.
-  const instant = start({ challengeMs: 0n })
-  instant.l.apply(registerProvider(instant.market, instant.cfg, P, 0n, offer))
-  const modelDigest = digest('frontier-70b-fp8')
-  const pc = commitPrompt(modelDigest, utf8('confidential-prompt'), digest('salt-t2'))
-  const jobInstant = computeJobId(instant.market.at, B, 0n)
-
-  instant.l.apply(openComputeJob(instant.market, instant.cfg, {
-    buyer: B, number: 0n, provider: P, tier: 2, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 3_000n, pricePer1k: 400n, escrow: 1_200n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 1_000n,
-  }))
-  const openedInstant = instant.readJob(jobInstant)!
-  const outInstant = commitOutput(jobInstant, utf8('tee-output-1'), digest('out-t2-1'))
-  const dstackAtt = {
-    jobId: jobInstant,
-    providerStack: 'dstack',
-    enclaveMeasurement: digest('intel-tdx-quote'),
-    modelDigest,
-    promptCommitment: pc.commitment,
-    outputCommitment: outInstant,
-    tokensUsed: 2_000n,
-    seed: 42n,
-  }
-  const signedDstack = signTeeComputeAttestation(instant.l.ref, dstackAtt, arbitrator)
-  instant.l.now = 2_000n
-  instant.l.apply(deliverJob(instant.market, instant.cfg, openedInstant, {
-    jobId: jobInstant, tokensUsed: 2_000n, outputCommitment: outInstant, attestation: signedDstack, by: P,
-  }))
-  expect([
-    instant.l.balance(provider, instant.usd),
-    instant.l.balance(buyer, instant.usd),
-    instant.l.balance(instant.market.at, instant.usd),
-  ]).toEqual([50_800n, 99_200n, 0n])
-  expect(instant.readJob(jobInstant)).toBeNull()
-  expect(instant.readProvider()).toMatchObject({ completedJobs: 1n, totalTokensServed: 2_000n, slaMisses: 0n })
-
-  // Challengeable Tier 2 delivery using NVIDIA NVAT adapter, finalized after challengeMs.
-  const delayed = start({ challengeMs: 10_000n })
-  delayed.l.apply(registerProvider(delayed.market, delayed.cfg, P, 0n, offer))
-  const jobNvat = computeJobId(delayed.market.at, B, 0n)
-  delayed.l.apply(openComputeJob(delayed.market, delayed.cfg, {
-    buyer: B, number: 0n, provider: P, tier: 2, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 500n, escrow: 1_000n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))
-  const openedNvat = delayed.readJob(jobNvat)!
-  const outNvat = commitOutput(jobNvat, utf8('tee-output-2'), digest('out-t2-2'))
-  const nvatAtt = {
-    jobId: jobNvat,
-    providerStack: 'nvidia-nvat',
-    enclaveMeasurement: digest('sev-snp-mr'),
-    modelDigest,
-    promptCommitment: pc.commitment,
-    outputCommitment: outNvat,
-    tokensUsed: 1_000n,
-    seed: 7n,
-  }
-  const signedNvat = signTeeComputeAttestation(delayed.l.ref, nvatAtt, arbitrator)
-  delayed.l.now = 2_000n
-  delayed.l.apply(deliverJob(delayed.market, delayed.cfg, openedNvat, {
-    jobId: jobNvat, tokensUsed: 1_000n, outputCommitment: outNvat, attestation: signedNvat, by: P,
-  }))
-  expect(delayed.readJob(jobNvat)).toMatchObject({ status: JOB_STATUS_DELIVERED_PENDING, tokensUsed: 1_000n })
-
-  delayed.l.now = 11_999n
-  expect(delayed.l.outcome(finalizeJob(delayed.market, delayed.cfg, openedNvat, jobNvat, P))).toBe(TOO_EARLY)
-  delayed.l.now = 12_000n
-  delayed.l.apply(finalizeJob(delayed.market, delayed.cfg, openedNvat, jobNvat, P))
-  expect([delayed.l.balance(provider, delayed.usd), delayed.l.balance(buyer, delayed.usd)]).toEqual([50_500n, 99_500n])
-  expect(delayed.readJob(jobNvat)).toBeNull()
-  expect(delayed.readProvider()).toMatchObject({ completedJobs: 1n, totalTokensServed: 1_000n })
-})
-
-it('completes Tier 3 TOPLOC optimistic delivery and releases provider bond upon finalization', () => {
-  const { l, usd, cfg, market, readProvider, readJob } = start()
-  l.apply(registerProvider(market, cfg, P, 3_000n, offer))
-
-  const modelDigest = digest('qwen-72b-q4')
-  const pc = commitPrompt(modelDigest, utf8('optimistic-prompt'), digest('salt-t3'))
-  const jobId = computeJobId(market.at, B, 0n)
-
-  l.apply(openComputeJob(market, cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))
-  const opened = readJob(jobId)!
-  expect(readProvider()).toMatchObject({ bond: 3_000n, lockedBond: 3_000n })
-
-  const out = commitOptimisticOutput({
-    profile: 'toploc',
-    jobId,
-    outputBytes: utf8('optimistic-output'),
-    proofBytes: new Uint8Array(258).fill(9),
-    salt: digest('out-t3'),
+  it('takes an ask with its money, and no sealed one that leaves open who may read it', () => {
+    const { l, usd, at, asking, ask, job, exec, m, paid, terms } = market(2, { bond: 1_000n })
+    const before = l.balance(at.at, usd), id = ask({ peers: 2n })
+    // The escrow, and two checks at what the job can cost at most
+    expect(l.balance(at.at, usd) - before).toBe(300n)
+    expect(job(id)).toMatchObject({ buyer: B, executor: X, phase: 'open', escrow: 100n, checkPay: 100n, locked: 800n, sealed: true, opened: false, wait: 0, deadlineMs: 2_000n })
+    expect([...computeJobs(new Map([[toHex(jobKey(id)), ComputeJob.encode(job(id)!)]])).keys()]).toEqual([toHex(id)])
+    expect([exec().locked, m.bondFor(100n, exec()), m.checkPay(UNIT, 100n), m.stakeFor(job(id)!)]).toEqual([800n, 800n, 100n, 300n])
+    expect(() => asking({ sealed: true, peers: undefined } as unknown as Partial<ComputeAsk>)).toThrow('say how many more may read')
+    expect(() => asking({ escrow: 99n })).toThrow('less than what the job can cost')
+    expect(l.outcome(asking().plan)).toBe('no:6')
+    expect(l.outcome(asking({ deadlineMs: l.now + 1_001n }).plan)).toBe('no:11')
+    expect(l.outcome(asking({ number: 7n }).plan)).toBe('no:12')
+    // Refused in time, all goes back
+    expect(paid(m.refuse(id, job(id)!, X, 'busy'))).toEqual({ buyer: 300n })
+    expect([job(id), exec().locked]).toEqual([null, 0n])
+    const late = ask()
+    l.now += terms.takeMs
+    expect(l.outcome(m.refuse(late, job(late)!, X, 'busy'))).toBe('no:9')
   })
-  // Non-provider cannot deliver a Tier 3 job.
-  expect(l.outcome(deliverJob(market, cfg, opened, {
-    jobId, tokensUsed: 1_000n, outputCommitment: out, by: B,
-  }))).toBe(NOT_AUTHORIZED)
 
-  l.now = 3_000n
-  l.apply(deliverJob(market, cfg, opened, {
-    jobId, tokensUsed: 1_000n, outputCommitment: out, by: P,
-  }))
-  expect(readJob(jobId)).toMatchObject({ status: JOB_STATUS_DELIVERED_PENDING, deliveredMs: 3_000n, tokensUsed: 1_000n })
-
-  l.now = 12_999n
-  expect(l.outcome(finalizeJob(market, cfg, opened, jobId, P))).toBe(TOO_EARLY)
-
-  l.now = 13_000n
-  l.apply(finalizeJob(market, cfg, opened, jobId, B))
-  expect([l.balance(provider, usd), l.balance(buyer, usd)]).toEqual([48_000n, 99_000n])
-  expect(readProvider()).toMatchObject({ bond: 3_000n, lockedBond: 0n, completedJobs: 1n, totalTokensServed: 1_000n })
-  expect(readJob(jobId)).toBeNull()
-
-  // Unlocked bond can now be withdrawn cleanly.
-  l.apply(withdrawBond(market, cfg, P, 3_000n))
-  expect([l.balance(provider, usd), l.balance(market.at, usd)]).toEqual([51_000n, 0n])
-})
-
-it('resolves Tier 3 challenges for cheating (slashing + bond ratchet) and honest providers', () => {
-  // Case A: Cheating provider caught by statistical fingerprint audit -> slashed + bond requirement ratcheted up!
-  const cheat = start()
-  cheat.l.apply(registerProvider(cheat.market, cheat.cfg, P, 3_000n, offer))
-  const modelDigest = digest('closed-frontier-reseller-model')
-  const pc = commitPrompt(modelDigest, utf8('disputed-prompt'), digest('salt-dispute'))
-  const jobCheat = computeJobId(cheat.market.at, B, 0n)
-
-  cheat.l.apply(openComputeJob(cheat.market, cheat.cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))
-  const openedCheat = cheat.readJob(jobCheat)!
-  cheat.l.now = 2_000n
-  cheat.l.apply(deliverJob(cheat.market, cheat.cfg, openedCheat, {
-    jobId: jobCheat, tokensUsed: 2_000n, outputCommitment: digest('bad-output'), by: P,
-  }))
-
-  cheat.l.now = 5_000n
-  cheat.l.apply(challengeJob(cheat.market, cheat.cfg, cheat.readJob(jobCheat)!, { jobId: jobCheat, challenger: C }))
-  const challenged = cheat.readJob(jobCheat)!
-  expect(challenged).toMatchObject({ status: JOB_STATUS_CHALLENGED, challenger: C, challengeBond: 500n })
-
-  // It can't be finalized while the arbitrator has time.
-  cheat.l.now = 20_000n
-  expect(cheat.l.outcome(finalizeJob(cheat.market, cheat.cfg, challenged, jobCheat, P))).toBe(TOO_EARLY)
-
-  // Auditor runs MET statistical fingerprint probe and converts failed audit to a signed dispute verdict.
-  const failedProbe = buildFingerprintAudit({
-    market: cheat.market.at, number: 0n,
-    provider: P,
-    modelDigest,
-    method: 'met',
-    sampleCount: 64n,
-    scorePpm: 85_000n,
-    thresholdPpm: 25_000n,
-    probeTranscriptBytes: utf8('mmd-two-sample-transcript'),
+  it('pays for a claim that nobody objects to, and less for a late one', () => {
+    const { l, usd, shown, agreed, settle, paid, ask, claim, show, exec, terms } = market()
+    const id = shown()
+    l.now += terms.windowMs - 1n
+    expect(agreed(id)).toBe(false)
+    l.now += 1n
+    expect(agreed(id)).toBe(true)
+    // What the executor earns is a price of nothing else
+    expect(asAPrice(l, settle(id), executor, usd.resourceId)).toEqual([ACCEPTED, 'deal:underpaid'])
+    expect(paid(settle(id))).toEqual({ executor: 100n })
+    expect(exec()).toMatchObject({ completed: 1n, checked: 0n, late: 0n, locked: 0n })
+    const late = ask()
+    l.now += 501n
+    claim(late)
+    show(late)
+    l.now += terms.windowMs
+    expect(paid(settle(late))).toEqual({ executor: 90n, buyer: 10n })
+    expect(reputationBps(exec())).toBe(5_000n)
   })
-  expect(failedProbe.passed).toBe(false)
-  const verdict = signComputeDisputeVerdict(
-    cheat.l.ref,
-    verdictFromFingerprintAudit(jobCheat, failedProbe),
-    arbitrator,
-  )
-  cheat.l.apply(resolveComputeDispute(cheat.market, cheat.cfg, challenged, {
-    jobId: jobCheat, providerCheated: true, verdict, by: C,
-  }))
 
-  // 50% of 3_000 bond (1_500) -> challenger (+500 challengeBond back = 2_000); 1_500 + 2_000 escrow -> buyer (3_500).
-  expect([
-    cheat.l.balance(buyer, cheat.usd),
-    cheat.l.balance(challenger, cheat.usd),
-    cheat.l.balance(provider, cheat.usd),
-    cheat.l.balance(cheat.market.at, cheat.usd),
-  ]).toEqual([101_500n, 21_500n, 47_000n, 0n])
-  expect(cheat.readProvider()).toMatchObject({ bond: 0n, lockedBond: 0n, slashes: 1n })
-  expect(cheat.readJob(jobCheat)).toBeNull()
-
-  // Because slashes == 1, effective bond requirement ratchets from 15_000 bps (1.5x) to 20_000 bps (2.0x)!
-  // Topping up only 3_000n (1.5x of 2_000n) is now insufficient; provider must post 4_000n (2.0x).
-  cheat.l.apply(registerProvider(cheat.market, cheat.cfg, P, 3_000n, offer))
-  expect(effectiveBondBps(cheat.cfg.bondMultiplierBps, cheat.readProvider())).toBe(20_000n)
-  expect(cheat.l.outcome(openComputeJob(cheat.market, cheat.cfg, {
-    buyer: B, number: 1n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 30_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))).toBe(INSUFFICIENT_BOND)
-  cheat.l.apply(registerProvider(cheat.market, cheat.cfg, P, 1_000n, offer))
-  cheat.l.apply(openComputeJob(cheat.market, cheat.cfg, {
-    buyer: B, number: 1n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 30_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))
-  expect(cheat.readProvider().lockedBond).toBe(4_000n)
-
-  // Case B: Honest provider wins dispute via direct arbitrator signature and keeps forfeited challengeBond.
-  const honest = start()
-  honest.l.apply(registerProvider(honest.market, honest.cfg, P, 3_000n, offer))
-  const jobHonest = computeJobId(honest.market.at, B, 0n)
-  honest.l.apply(openComputeJob(honest.market, honest.cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 10_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))
-  const openedHonest = honest.readJob(jobHonest)!
-  honest.l.now = 2_000n
-  honest.l.apply(deliverJob(honest.market, honest.cfg, openedHonest, {
-    jobId: jobHonest, tokensUsed: 1_500n, outputCommitment: digest('good-output'), by: P,
-  }))
-  honest.l.now = 4_000n
-  honest.l.apply(challengeJob(honest.market, honest.cfg, honest.readJob(jobHonest)!, { jobId: jobHonest, challenger: C }))
-  const challengedHonest = honest.readJob(jobHonest)!
-
-  expect(honest.l.outcome(resolveComputeDispute(honest.market, honest.cfg, challengedHonest, {
-    jobId: jobHonest, providerCheated: false, by: C,
-  }))).toBe(NOT_AUTHORIZED)
-
-  honest.l.apply(resolveComputeDispute(honest.market, honest.cfg, challengedHonest, {
-    jobId: jobHonest, providerCheated: false,
-  }))
-  expect([
-    honest.l.balance(provider, honest.usd),
-    honest.l.balance(buyer, honest.usd),
-    honest.l.balance(challenger, honest.usd),
-    honest.l.balance(honest.market.at, honest.usd),
-  ]).toEqual([49_000n, 98_500n, 19_500n, 3_000n])
-  expect(honest.readProvider()).toMatchObject({ bond: 3_000n, lockedBond: 0n, completedJobs: 1n, slashes: 0n })
-  expect(honest.readJob(jobHonest)).toBeNull()
-})
-
-it('records statistical fingerprint audits, updates reputation, and auto-suspends repeat offenders', () => {
-  const { l, cfg, market, readProvider } = start({ maxFingerprintFails: 2n })
-  l.apply(registerProvider(market, cfg, P, 5_000n, offer))
-  const modelDigest = digest('frontier-closed-v1')
-
-  // Passing single-token JSD probe boosts reputation and satisfies strict routing policy.
-  const passAudit = buildFingerprintAudit({
-    market: market.at, number: 0n, provider: P, modelDigest, method: 'single-token', sampleCount: 32n,
-    scorePpm: 4_200n, thresholdPpm: 15_000n, probeTranscriptBytes: utf8('single-token-jsd-pass'),
+  it('draws as the kit says, and a coin that is kept back costs the pay for the check', () => {
+    const { l, m, ask, claim, job, coin, show, settle, paid, terms, agreed } = market(3, { each: 10_000n })
+    for (let i = 0; i < 6; i++) {
+      const id = ask({ peers: 1n, chanceBps: 5_000n })
+      claim(id)
+      const place = drawnAt(id, coin(id), job(id)!.said!, 5_000n, 3n)
+      expect(l.outcome(m.toss(id, digest('another coin')))).toBe('no:2')
+      l.apply(m.toss(id, coin(id)))
+      expect(job(id)!.drawn.map(p => toHex(p.who))).toEqual(place === null ? [] : [toHex(peers[Number(place)]!.principalId)])
+    }
+    const id = ask({ peers: 1n })
+    claim(id)
+    expect(l.outcome(m.show(id, X, shows(right), { output: OUTPUT }))).toBe('no:8')
+    l.now += terms.tossMs
+    expect([jobStage(job(id)!, terms, l.now).phase, l.outcome(m.toss(id, coin(id)))]).toEqual(['ready', 'no:9'])
+    show(id)
+    l.now += terms.windowMs
+    expect(agreed(id)).toBe(true)
+    expect(paid(settle(id))).toEqual({ executor: 200n })
   })
-  const signedPass = signFingerprintAudit(l.ref, passAudit, arbitrator)
-  l.apply(recordFingerprintAudit(market, { provider: P, passed: true, audit: signedPass, submitter: C }))
-  expect(readProvider()).toMatchObject({ fingerprintPasses: 1n, fingerprintFails: 0n, active: true })
-  expect(reputationBps(readProvider())).toBe(10_000n)
-  l.now = 10_000n
-  expect(meetsProviderPolicy(readProvider(), l.now, {
-    minReputationBps: 8_000n, minAgeMs: 5_000n, minFreeBond: 5_000n, maxSlashes: 0n, maxFingerprintFails: 0n,
-  })).toBe(true)
 
-  // First failure (AgentProv MMD) penalizes reputation and ratchets bond, but provider stays active.
-  const fail1 = buildFingerprintAudit({
-    market: market.at, number: 1n, provider: P, modelDigest, method: 'agent-prov', sampleCount: 50n,
-    scorePpm: 90_000n, thresholdPpm: 30_000n, probeTranscriptBytes: utf8('agent-prov-drift-1'),
+  it('settles at once where all who were drawn found the same', () => {
+    const { heard, agreed, settle, paid, exec, nameOf } = market(2), { id, who } = heard(right, [right, right])
+    expect(agreed(id)).toBe(true)
+    expect(paid(settle(id))).toEqual({ executor: 100n, [nameOf(who[0]!)]: 100n, [nameOf(who[1]!)]: 100n })
+    expect(exec()).toMatchObject({ completed: 1n, checked: 1n })
+    expect(who.map(p => exec(p).locked)).toEqual([0n, 0n])
   })
-  l.apply(recordFingerprintAudit(market, {
-    provider: P, passed: false, audit: signFingerprintAudit(l.ref, fail1, arbitrator), submitter: C,
-  }))
-  expect(readProvider()).toMatchObject({ fingerprintPasses: 1n, fingerprintFails: 1n, active: true })
-  expect(reputationBps(readProvider())).toBe(3_000n) // 5_000 base - 2_000 penalty
-  expect(effectiveBondBps(cfg.bondMultiplierBps, readProvider())).toBe(17_500n)
 
-  // Second failure (logprob-drift) breaches maxFingerprintFails == 2 -> automatic suspension!
-  const fail2 = buildFingerprintAudit({
-    market: market.at, number: 2n, provider: P, modelDigest, method: 'logprob-drift', sampleCount: 100n,
-    scorePpm: 120_000n, thresholdPpm: 20_000n, probeTranscriptBytes: utf8('logprob-drift-2'),
+  it('takes the bond of who made something up, and pays judges and finder from it', () => {
+    const { l, usd, heard, job, terms, agreed, settle, paid, note, exec, nameOf, ask, m, asking } = market(2), { id, who } = heard(wrong, [right, wrong])
+    expect([isJudged(job(id)!, terms, l.now), agreed(id)]).toEqual([true, false])
+    note(id, right)
+    expect(agreed(id)).toBe(true)
+    // Nobody can leave the judges' word out
+    const plan = settle(id)
+    expect(l.outcome({ ...plan, asks: plan.asks!.map(a => ({ ...a, reads: [] })) })).toBe('no:1')
+    expect(paid(plan)).toEqual({ judges: 400n, [nameOf(who[0]!)]: 250n, buyer: 750n })
+    expect(exec()).toMatchObject({ bond: 9_200n, locked: 0n, slashes: 1n, completed: 0n })
+    expect(exec(who[1]!).bond).toBe(700n)
+    expect([reputationBps(exec()), effectiveBondBps(terms.bondBps, exec())]).toEqual([2_500n, 85_000n])
+    expect([meetsExecutorPolicy(exec(), l.now, { maxSlashes: 1n }), meetsExecutorPolicy(exec(), l.now, { maxSlashes: 0n })]).toEqual([true, false])
+    // The next bond is larger, and after the second one nobody gives them a job
+    const next = ask()
+    expect(job(next)!.locked).toBe(850n)
+    l.apply(m.claim(next, X, shows(wrong), OUTPUT))
+    l.now += terms.showMs
+    expect(paid(settle(next))).toEqual({ buyer: 950n })
+    expect(l.outcome(asking().plan)).toBe('no:5')
+    expect(l.balance(B, usd) > 100_000n).toBe(true)
   })
-  l.apply(recordFingerprintAudit(market, {
-    provider: P, passed: false, audit: signFingerprintAudit(l.ref, fail2, arbitrator), submitter: C,
-  }))
-  expect(readProvider()).toMatchObject({ fingerprintPasses: 1n, fingerprintFails: 2n, active: false })
-  expect(meetsProviderPolicy(readProvider(), l.now, {})).toBe(false)
 
-  // Suspended provider cannot accept new jobs or self-reactivate, but can still withdraw unlocked bond.
-  const pc = commitPrompt(modelDigest, utf8('blocked'), digest('salt-blocked'))
-  expect(l.outcome(openComputeJob(market, cfg, {
-    buyer: B, number: 0n, provider: P, tier: 2, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 1_000n, pricePer1k: 1_000n, escrow: 1_000n, deadlineMs: 20_000n, slaMs: 5_000n, penaltyBps: 0n,
-  }))).toBe(NOT_FOUND)
-  expect(l.outcome(registerProvider(market, cfg, P, 1_000n, offer))).toBe(WRONG_STATE)
-  l.apply(withdrawBond(market, cfg, P, 5_000n))
-  expect(readProvider().bond).toBe(0n)
-})
-
-it('refunds expired open jobs unconditionally to the buyer and unlocks provider collateral', () => {
-  const { l, usd, cfg, market, readProvider, readJob } = start()
-  l.apply(registerProvider(market, cfg, P, 3_000n, offer))
-  const modelDigest = digest('timeout-model')
-  const pc = commitPrompt(modelDigest, utf8('timeout-prompt'), digest('salt-timeout'))
-  const jobId = computeJobId(market.at, B, 0n)
-
-  l.apply(openComputeJob(market, cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest, promptCommitment: pc.commitment,
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 6_000n, slaMs: 4_000n, penaltyBps: 500n,
-  }))
-  const opened = readJob(jobId)!
-
-  l.now = 5_999n
-  expect(l.outcome(refundExpiredJob(market, cfg, opened, jobId, B))).toBe(TOO_EARLY)
-
-  l.now = 6_000n
-  expect(l.outcome(deliverJob(market, cfg, opened, {
-    jobId, tokensUsed: 1_000n, outputCommitment: digest('late-output'), by: P,
-  }))).toBe(TOO_LATE)
-
-  // Buyer recovers full escrow with no provider or arbitrator signature required.
-  l.apply(refundExpiredJob(market, cfg, opened, jobId, B))
-  expect([l.balance(buyer, usd), l.balance(market.at, usd)]).toEqual([100_000n, 3_000n])
-  expect(readProvider()).toMatchObject({ bond: 3_000n, lockedBond: 0n })
-  expect(readJob(jobId)).toBeNull()
-})
-
-it('round-trips canonical compute codecs', () => {
-  const pc = commitPrompt(digest('m'), utf8('secret-prompt'), digest('salt'))
-  expect(PromptCommitment.decode(PromptCommitment.encode(pc))).toEqual(pc)
-
-  const zk: ZkComputeReceipt = {
-    jobId: digest('zk-job'),
-    modelDigest: digest('zk-model'),
-    promptCommitment: pc.commitment,
-    outputCommitment: digest('zk-out'),
-    tokensUsed: 512n,
-    journalDigest: digest('zk-journal'),
-  }
-  expect(ZkComputeReceipt.decode(ZkComputeReceipt.encode(zk))).toEqual(zk)
-
-  const verdict: ComputeDisputeVerdict = {
-    jobId: digest('v-job'),
-    evidenceDigest: digest('v-ev'),
-    providerCheated: true,
-  }
-  expect(ComputeDisputeVerdict.decode(ComputeDisputeVerdict.encode(verdict))).toEqual(verdict)
-
-  const fp = buildFingerprintAudit({
-    market: digest('market'), number: 0n,
-    provider: P,
-    modelDigest: digest('closed-model'),
-    method: 'logprob-drift',
-    sampleCount: 40n,
-    scorePpm: 5_000n,
-    thresholdPpm: 20_000n,
-    probeTranscriptBytes: utf8('logprob-samples'),
+  it('pays an honest executor from the stake of a peer who lied', () => {
+    const { heard, note, settle, paid, exec } = market(1), { id } = heard(right, [wrong])
+    note(id, right)
+    expect(paid(settle(id))).toEqual({ judges: 200n, executor: 200n, buyer: 100n })
+    expect(exec(peers[0]!.principalId).bond).toBe(700n)
   })
-  expect(FingerprintAudit.decode(FingerprintAudit.encode(fp))).toEqual(fp)
-})
 
-it('slashes nobody with a word about another job, not even the same buyer\'s next one', () => {
-  const { l, cfg, market, readProvider, readJob } = start()
-  l.apply(registerProvider(market, cfg, P, 6_000n, offer))
-  const terms = { buyer: B, provider: P, tier: 3 as const, modelDigest: digest('m'), promptCommitment: digest('pc'), maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n }
-  const [first, second] = [0n, 1n].map(n => computeJobId(market.at, B, n)) as [Uint8Array, Uint8Array]
-  const verdict = signComputeDisputeVerdict(l.ref, { jobId: first, evidenceDigest: digest('e'), providerCheated: true }, arbitrator)
-  const dispute = (jobId: Uint8Array) => {
-    l.apply(deliverJob(market, cfg, readJob(jobId)!, { jobId, tokensUsed: 2_000n, outputCommitment: digest('o'), by: P }))
-    l.apply(challengeJob(market, cfg, readJob(jobId)!, { jobId, challenger: C }))
-    return resolveComputeDispute(market, cfg, readJob(jobId)!, { jobId, providerCheated: true, verdict, by: C })
-  }
-  l.apply(openComputeJob(market, cfg, { ...terms, number: 0n }))
-  l.apply(dispute(first))
-  expect(readProvider().slashes).toBe(1n)
-  // The number is used up, and the next one is another job
-  expect(l.outcome(openComputeJob(market, cfg, { ...terms, number: 0n }))).toBe(OUT_OF_TURN)
-  l.apply(registerProvider(market, cfg, P, 6_000n, offer))
-  l.apply(openComputeJob(market, cfg, { ...terms, number: 1n }))
-  expect(l.outcome(dispute(second))).toBe(NOT_AUTHORIZED)
-  expect(readProvider().slashes).toBe(1n)
-})
-
-it('ends a dispute that the arbitrator never decides, and lets nobody dispute for nothing or against themselves', () => {
-  const { l, usd, cfg, market, readProvider, readJob } = start()
-  l.apply(registerProvider(market, cfg, P, 3_000n, offer))
-  l.apply(openComputeJob(market, cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest: digest('m'), promptCommitment: digest('pc'),
-    maxTokens: 2_000n, pricePer1k: 1_000n, escrow: 2_000n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n,
-  }))
-  const jobId = computeJobId(market.at, B, 0n)
-  l.apply(deliverJob(market, cfg, readJob(jobId)!, { jobId, tokensUsed: 2_000n, outputCommitment: digest('o'), by: P }))
-  expect(l.outcome(challengeJob(market, cfg, readJob(jobId)!, { jobId, challenger: P }))).toBe(NOT_AUTHORIZED)
-  l.apply(challengeJob(market, cfg, readJob(jobId)!, { jobId, challenger: C }))
-  expect([readJob(jobId)!.challengeBond, l.balance(challenger, usd)]).toEqual([500n, 19_500n])
-  l.now += cfg.disputeMs - 1n
-  expect(l.outcome(finalizeJob(market, cfg, readJob(jobId)!, jobId, P))).toBe(TOO_EARLY)
-  l.now += 1n
-  l.apply(finalizeJob(market, cfg, readJob(jobId)!, jobId, P))
-  expect([l.balance(provider, usd), l.balance(challenger, usd), readProvider().lockedBond]).toEqual([49_000n, 20_000n, 0n])
-})
-
-it('counts an audit once and only in its own market', () => {
-  const { l, cfg, market, readProvider } = start()
-  l.apply(registerProvider(market, cfg, P, 3_000n, offer))
-  const audit = (of: Uint8Array, number: bigint) => ({
-    provider: P, passed: false, submitter: C,
-    audit: signFingerprintAudit(l.ref, buildFingerprintAudit({
-      market: of, number, provider: P, modelDigest: digest('m'), method: 'met', sampleCount: 64n, scorePpm: 2n, thresholdPpm: 1n, probeTranscriptBytes: utf8('t'),
-    }), arbitrator),
+  it('takes a right claim without its output for a wrong one, and a bad opening for nobody\'s word', () => {
+    const a = market(1), gone = a.heard(right, [right], false)
+    a.note(gone.id, undelivered())
+    expect(a.paid(a.settle(gone.id))).toEqual({ judges: 200n, 'peer 0': 250n, buyer: 550n })
+    const b = market(1), shut = b.heard(right, [garbled()], false)
+    b.note(shut.id, right)
+    expect(b.paid(b.settle(shut.id))).toEqual({ judges: 100n, executor: 100n })
+    expect(b.exec(peers[0]!.principalId)).toMatchObject({ bond: 1_000n, locked: 0n })
+    // Nobody may claim either
+    const id = b.ask()
+    b.claim(id, undelivered())
+    expect(b.l.outcome(b.m.show(id, X, shows(undelivered()), { output: OUTPUT }))).toBe('no:2')
   })
-  expect(l.outcome(recordFingerprintAudit(market, audit(digest('another market'), 0n)))).toBe(NOT_AUTHORIZED)
-  const once = audit(market.at, 0n)
-  l.apply(recordFingerprintAudit(market, once))
-  l.now += 1n
-  expect(l.outcome(recordFingerprintAudit(market, { ...once, submitter: B }))).toBe(NOT_AUTHORIZED)
-  expect(readProvider()).toMatchObject({ fingerprintFails: 1n, active: true })
+
+  it('pays nobody from the escrow where the judges say nothing', () => {
+    const { l, heard, agreed, terms, settle, paid, exec } = market(1), { id } = heard(right, [wrong])
+    l.now += terms.verdictMs - 1n
+    expect(agreed(id)).toBe(false)
+    l.now += 1n
+    expect(paid(settle(id))).toEqual({ buyer: 100n, 'peer 0': 100n })
+    expect(exec()).toMatchObject({ bond: 10_000n, locked: 0n, slashes: 0n })
+  })
+
+  it('lets others challenge a claim, for a bond', () => {
+    const { l, m, shown, job, note, settle, paid, terms } = market()
+    const found = shown(wrong)
+    expect(l.outcome(m.challenge(found, job(found)!, X))).toBe('no:3')
+    expect(paid(m.challenge(found, job(found)!, O))).toEqual({ other: -200n })
+    note(found, right)
+    expect(paid(settle(found))).toEqual({ judges: 200n, other: 350n, buyer: 550n })
+    const fine = shown()
+    l.apply(m.challenge(fine, job(fine)!, O))
+    note(fine, right)
+    expect(paid(settle(fine))).toEqual({ judges: 200n, executor: 100n })
+    // A buyer gains nothing by a challenge that nobody answers
+    const silent = shown()
+    l.apply(m.challenge(silent, job(silent)!, B))
+    l.now += terms.verdictMs
+    expect(paid(settle(silent))).toEqual({ buyer: 100n, executor: 200n })
+  })
+
+  it('lets a buyer ask once more for an output, and waits for judges where they want them', () => {
+    const { l, m, shown, show, job, terms, settle, paid, exec, ask, claim, note, agreed } = market()
+    const answered = shown()
+    l.apply(m.missing(answered, B))
+    show(answered)
+    expect([job(answered)!.phase, l.outcome(m.missing(answered, B))]).toEqual(['shown', 'no:7'])
+    l.now += terms.windowMs
+    expect(paid(settle(answered))).toEqual({ executor: 100n })
+    const judged = ask({ judged: true })
+    claim(judged)
+    show(judged)
+    expect([isJudged(job(judged)!, terms, l.now), agreed(judged)]).toEqual([true, false])
+    note(judged, right)
+    expect(paid(settle(judged))).toEqual({ executor: 100n })
+    const gone = shown()
+    l.apply(m.missing(gone, B))
+    l.now += terms.showMs
+    expect(paid(settle(gone))).toEqual({ buyer: 900n })
+    expect(exec().slashes).toBe(1n)
+  })
+
+  it('gives a buyer whose executor never came the escrow and a part of the bond', () => {
+    const { l, ask, settle, paid, exec, terms } = market(1), id = ask({ peers: 1n }), { buyer: back, freed } = missSplit(800n, 100n, terms.missBps)
+    l.now += 1_000n
+    // And the pay for a check that nobody was drawn for
+    expect(paid(settle(id))).toEqual({ buyer: back + 100n })
+    expect(exec()).toMatchObject({ bond: 10_000n - 800n + freed, missed: 1n, locked: 0n })
+  })
 })
 
-it('binds a provider only to jobs within its offer', () => {
-  const { l, cfg, market } = start()
-  l.apply(registerProvider(market, cfg, P, 3_000n, { longestMs: 10_000n, leastPer1k: 500n }))
-  const terms = { buyer: B, number: 0n, provider: P, tier: 3 as const, modelDigest: digest('m'), promptCommitment: digest('pc'), maxTokens: 1_000n, pricePer1k: 500n, escrow: 500n, deadlineMs: l.now + 10_000n, slaMs: 1n, penaltyBps: 0n }
-  expect(l.outcome(openComputeJob(market, cfg, { ...terms, deadlineMs: l.now + 10_001n }))).toBe(NOT_OFFERED)
-  expect(l.outcome(openComputeJob(market, cfg, { ...terms, pricePer1k: 499n }))).toBe(NOT_OFFERED)
-  l.apply(openComputeJob(market, cfg, terms))
-})
-
-it('refuses challenges when challengeMs is 0 even under backwards clock skew, and avoids relies poisoning on verdict-backed dispute resolution', () => {
-  // Challenge with challengeMs == 0 must be refused even when clock skews below deliveredMs
-  const zero = start({ challengeMs: 0n })
-  zero.l.apply(registerProvider(zero.market, zero.cfg, P, 3_000n, offer))
-  const jobId0 = computeJobId(zero.market.at, B, 0n)
-  zero.l.apply(openComputeJob(zero.market, zero.cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest: digest('m'), promptCommitment: digest('pc'),
-    maxTokens: 1_000n, pricePer1k: 500n, escrow: 500n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n,
-  }))
-  zero.l.now = 5_000n
-  zero.l.apply(deliverJob(zero.market, zero.cfg, zero.readJob(jobId0)!, { jobId: jobId0, tokensUsed: 1_000n, outputCommitment: digest('o'), by: P }))
-  zero.l.now = 4_000n // clock skew backwards
-  expect(zero.l.outcome(challengeJob(zero.market, zero.cfg, zero.readJob(jobId0)!, { jobId: jobId0, challenger: C }))).toBe(TOO_LATE)
-
-  // ResolveDispute with direct arbitrator signer (and earlier-asked unrelated contract or verdict) is not poisoned by `relies`
-  const w = start()
-  const silent = fresh()
-  w.l.apply({ asks: [silent] })
-  // Create a market whose arbitrator is the silent contract, plus a standard market where arbitrator signs a verdict
-  const m = start()
-  m.l.apply(registerProvider(m.market, m.cfg, P, 3_000n, offer))
-  const jid = computeJobId(m.market.at, B, 0n)
-  m.l.apply(openComputeJob(m.market, m.cfg, {
-    buyer: B, number: 0n, provider: P, tier: 3, modelDigest: digest('m'), promptCommitment: digest('pc'),
-    maxTokens: 1_000n, pricePer1k: 500n, escrow: 500n, deadlineMs: 100_000n, slaMs: 50_000n, penaltyBps: 0n,
-  }))
-  m.l.apply(deliverJob(m.market, m.cfg, m.readJob(jid)!, { jobId: jid, tokensUsed: 1_000n, outputCommitment: digest('o'), by: P }))
-  m.l.apply(challengeJob(m.market, m.cfg, m.readJob(jid)!, { jobId: jid, challenger: C }))
-  const verdict = signComputeDisputeVerdict(m.l.ref, { jobId: jid, evidenceDigest: digest('ev'), providerCheated: true }, arbitrator)
-  const resolve = resolveComputeDispute(m.market, m.cfg, m.readJob(jid)!, { jobId: jid, providerCheated: true, verdict, by: C })
-  m.l.apply(resolve)
-  expect(m.readProvider().slashes).toBe(1n)
+describe('what people are told', () => {
+  it('says who reads a job, before it is sealed', () => {
+    expect(whoReads({ peers: 2n, chanceBps: 1_000n, listed: 41n, apart: 1n, judges: 3 }))
+      .toBe("The executor reads this. With chance 10 %, 2 more out of 40, whom you don't choose, read it too. In a dispute the 3 judges do.")
+    expect(whoReads({ peers: 3n, chanceBps: 250n, listed: 1n, judges: 1 }))
+      .toBe("The executor reads this. With chance 2.5 %, 1 more out of 1, whom you don't choose, reads it too. In a dispute the judge does.")
+    expect(whoReads({ peers: 1n, chanceBps: 5n, listed: 9n, judges: 3 })).toContain('With chance 0.05 %,')
+    for (const none of [{ peers: 0n, chanceBps: 1_000n, listed: 9n }, { peers: 2n, chanceBps: 0n, listed: 9n }, { peers: 2n, chanceBps: 1_000n, listed: 1n, apart: 1n }]) {
+      expect(whoReads({ ...none, judges: 3 })).toBe('The executor reads this. Nobody is drawn to check it. In a dispute the 3 judges do.')
+    }
+  })
+  it('reckons as the contract does', () => {
+    expect([bill(UNIT + 1n, 100n, 200n), bill(0n, 500n, 1_000n), bill(1n, 1n, 10n)]).toEqual([{ pay: 101n, rest: 99n }, { pay: 0n, rest: 1_000n }, { pay: 1n, rest: 9n }])
+    expect([billable(UNIT, UNIT, 500n, 499n), billable(UNIT + 1n, UNIT, 10n, 100n), billable(UNIT, UNIT, 500n, 500n)]).toEqual([false, false, true])
+    expect([missSplit(800n, 100n, 1_000n), missSplit(800n, 100n, 99_999n)]).toEqual([{ buyer: 180n, freed: 720n }, { buyer: 900n, freed: 0n }])
+    // A wrong answer worth 5,000 that is found out in 7.2 of 100 cases
+    expect(bondAgainst(5_000n, 720n)).toBe(69_445n)
+    expect(bondRequired(100n, USUAL_MARKET.bondBps)).toBe(800n)
+  })
+  it('makes the hashes of both sides different for an executor and a peer', () => {
+    const id = digest('a job')
+    expect(toHex(saidHash(id, X, right, OUTPUT, digest('n')))).not.toBe(toHex(saidHash(id, X, right, null, digest('n'))))
+  })
 })

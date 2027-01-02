@@ -20,12 +20,12 @@ def acts : Acts where
   Command := Command
   means s me
     | .money c => Begin.means s.money me c
-    | .page c => Owner.means also s.page me c
+    | .page c => Owner.means also s.page me.who c
 
 /-- **Same words, same act**, for both: no words of the one are words of the other. -/
 theorem same_effect : acts.SameEffect := by
   intro s me c₁ c₂ w h₁ h₂
-  have apart {b : Begin.Command} {c : Owner.Command} (hb : Begin.means s.money me b = some w) (hc : Owner.means also s.page me c = some w) : False := by
+  have apart {b : Begin.Command} {c : Owner.Command} (hb : Begin.means s.money me b = some w) (hc : Owner.means also s.page me.who c = some w) : False := by
     simp only [Begin.means] at hb
     split at hb <;> cases hb
     exact absurd (Owner.titled hc) (show "Give this page its money" ∉ Owner.titles by decide)

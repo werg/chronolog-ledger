@@ -14,6 +14,7 @@ import { LEDGER_DOMAIN, ledgerSettings, LedgerSession, loadContract, loadLedgerP
 import { enter, genesisOf, signed } from '@chronolog-ledger/runtime/testing'
 import { makeApp, type AppModule, type Event, type Node, type Sentence } from '@chronolog/ui/app'
 import { bundled, provedApp, several, type Asked, type Known, type Shown } from '@chronolog/ui/device'
+import type { Reading } from '@chronolog/ui/guard'
 import { checkers } from '@chronolog/ui/lean'
 import { verifyAlternativeUi } from '@chronolog/ui/local-verify'
 import { bindReleases, release, released } from '@chronolog/ui/release'
@@ -59,11 +60,13 @@ const drawnAs = (terms: LedgerId & { readonly author?: Uint8Array | null }, plan
 const bytesOf = (...of: Parameters<typeof drawnAs>): string => toHex(Deal.encode(drawnAs(...of).deal))
 
 const closing: (() => unknown)[] = []
+/** What a world knows, as somebody reads it. */
+const read = (of: Known): Reading => ({ ...of, lang: 'en' })
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
 const key = (n: number) => new Uint8Array(32).fill(n), hex = (n: number) => toHex(key(n))
 const person = (n: number, name: string, has: number, final = has, source: readonly ['directory'] | readonly ['selfDeclared', string] = ['directory']) => ({ key: hex(n), id: hex(n), name, source, has, final })
-const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null, begun = false): Known => ({ me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4), decimals: 2 }, own: { program: hex(8), work: 900, begun }, dispute, change } })
+const known = (has = 5000, others = [person(2, 'Bea', 700)], dispute: string | null = null, change: string | null = null, begun = false): Reading => ({ lang: 'en', me: hex(1), state: { me: person(1, 'Ada', has, 4000), others, currency: { name: 'points', logId: hex(3), domainId: 'ledger', asset: hex(4), decimals: 2 }, own: { program: hex(8), work: 900, begun }, dispute, change } })
 
 const offered = (places: Places) => [...places.values()].filter(n => n.el === 'Button' && !n.is.off && n.sending).map(n => n.sending!.sentence.title)
 const PAY = 'Pay 12.50 points to Bea (directory)'
@@ -290,7 +293,7 @@ describe('on a ledger', () => {
     const work = await workFor(ledger, under.id), world = await ofAccount(async () => ({ accountProgram: ACCOUNTS.id, currency: { name: 'USD', asset: usd.resourceId }, quoteCurrency: { name: 'gold', asset: gold.resourceId }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }], everyday: 2000n, termsProgram: under.id }))({ app, identity: ada }, async () => {})
     // As `provedApp` does: whatever changes on the log, it looks again
     closing.push(() => world.close(), app.onChange(() => { world.known().catch(() => {}) }))
-    const it = await Trial.of(accountLean, (await world.known())!)
+    const it = await Trial.of(accountLean, read((await world.known())!))
     closing.push(() => it.close())
     const drawnFor = { logId: ref.logId, domainId: ref.domainId, author: who[0] }, free = async () => (await ledger.balances(mine(who[0]))).get(toHex(usd.resourceId))
     /** What a press gave to sign has to be what the kit makes of `plan`. Then the ledger does it, and the app hears of it. */
@@ -300,7 +303,7 @@ describe('on a ledger', () => {
       expect(toHex(step.sign(once)!)).toBe(bytesOf(drawnFor, await plan(once), once, work))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('This device has the key itself') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
-      await it.told((await world.known())!)
+      await it.told(read((await world.known())!))
     }
     /** Every other command stands on a sheet first, though the app has no place for one there. */
     const onSheetFirst = async (step: GuardStepResult, title: string): Promise<GuardStepResult> => {
@@ -356,7 +359,7 @@ describe('on a ledger', () => {
     let those = [{ name: 'Club', ...club }, { name: 'Shop', ...shop }]
     const world = await several(async () => those)(club.context, async () => {})
     closing.push(() => world.close(), world.watch!(() => { changes.push(1) }))
-    const it = await Trial.of(walletLean, (await world.known())!)
+    const it = await Trial.of(walletLean, read((await world.known())!))
     closing.push(() => it.close())
     const PAY_5 = 'Pay 5.00 points to Bea (directory)', under = (name: string): Which => (_, __, at) => at.split('/').includes(`:${name}`)
     const fill = async (name: string, typed: string): Promise<void> => {
@@ -385,7 +388,7 @@ describe('on a ledger', () => {
     those = [good[0]!, { ...good[1]!, name: 'Gone', world: async (...of) => ({ ...await good[1]!.world(...of), known: async () => { throw new Error('unreachable') } }) }]
     const left = (await world.known())!
     expect((left.state as unknown as readonly { readonly name: string }[]).map(x => x.name)).toEqual(['Club'])
-    await it.told(left)
+    await it.told(read(left))
     expect(offered(it.places).filter(t => t.includes('Pay'))).toEqual([`Club: ${PAY_5}`])
     expect(await world.send('two', step.command, step.sign, async () => null)).toContain('Shop')
   }, 60_000)
@@ -446,7 +449,7 @@ describe('on a ledger', () => {
     const about = async () => ({ accountProgram: ACCOUNTS.id, agentId: at.at, agentProgram: program.id, name: 'Travel agent', currency: { name: 'points', asset: unit }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }] })
     const world = await ofAgent(about)({ app, identity: ada }, async () => {})
     closing.push(() => world.close())
-    const first = (await world.known())!, work = await workFor(ledger, program.id), it = await Trial.of(agentLean, first)
+    const first = (await world.known())!, work = await workFor(ledger, program.id), it = await Trial.of(agentLean, read(first))
     closing.push(() => it.close())
     const texts = () => [...it.places.keys()].flatMap(p => textsOf(it.places, p))
     /** Presses, reads the sheet where there is one, and holds the bytes against the kit's. */
@@ -462,7 +465,7 @@ describe('on a ledger', () => {
       expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, made.gives ? made : { ...made, once: { id: once, at: at.at } }, once, work))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
-      await it.told((await world.known())!)
+      await it.told(read((await world.known())!))
     }
     const purse = async () => (await ledger.read({ kind: 'balance', owner: at.at, resourceId: unit }))[0]
 
@@ -482,12 +485,12 @@ describe('on a ledger', () => {
     // Somebody else can put money in, and nothing more
     const theirs = await ofAgent(about)({ app, identity: bea }, async () => {})
     closing.push(() => theirs.close())
-    const other = await Trial.of(agentLean, (await theirs.known())!)
+    const other = await Trial.of(agentLean, read((await theirs.known())!))
     closing.push(() => other.close())
     expect(offered(other.places)).toEqual([])
     // In a dispute nothing gives it room, and it can be stopped
     const known = (await world.known())!
-    await it.told({ ...known, state: { ...(known.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9' } })
+    await it.told(read({ ...known, state: { ...(known.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9' } }))
     expect([texts().includes('Ledger equivocation dispute'), offered(it.places)]).toEqual([true, ['Pause agent', 'Stop agent']])
     await press('Stop agent', 'Stop agent', killAgent(at, unit, who[0], mine(who[0])))
     expect([await purse(), (await state()).frozen, (await ledger.balances(mine(who[0]))).get(toHex(unit))]).toEqual([0n, true, 5000n])
@@ -502,9 +505,9 @@ describe('on a ledger', () => {
     await does(pay({ from: await from(ledger, who[0]), to: household, resourceId: unit, amount: 1000n }))
     const about = async () => ({ accountId: at.at, accountProgram: program.id, name: 'Household', currency: { name: 'points', asset: unit }, people: [{ key: who[0], name: 'Ada' }, { key: who[1], name: 'Bea' }, { key: cleo, name: 'Cleo' }] })
     const device = async (identity: typeof ada) => {
-      const world = await ofShared(about)({ app, identity }, async () => {}), it = await Trial.of(sharedLean, (await world.known())!)
+      const world = await ofShared(about)({ app, identity }, async () => {}), it = await Trial.of(sharedLean, read((await world.known())!))
       closing.push(() => world.close(), () => it.close())
-      return { world, it, tell: async () => it.told((await world.known())!) }
+      return { world, it, tell: async () => it.told(read((await world.known())!)) }
     }
     const a = await device(ada), work = await workFor(ledger)
     const purse = async (owner = at.at) => (await ledger.read({ kind: 'balance', owner, resourceId: unit }))[0], open = async () => openPlans(await ledger.stateOf(at.at))
@@ -540,8 +543,8 @@ describe('on a ledger', () => {
     // In a dispute nobody can agree, and whoever did can take it back
     const b = await device(bea), known = (await b.world.known())!, dispute = { dispute: 'Committee equivocation at height 9' }
     expect(offered(b.it.places)).toEqual(['Agree to a payment'])
-    await b.it.told({ ...known, state: { ...(known.state as Record<string, unknown>), ...dispute } })
-    await a.it.told({ ...(await a.world.known())!, state: { ...((await a.world.known())!.state as Record<string, unknown>), ...dispute } })
+    await b.it.told(read({ ...known, state: { ...(known.state as Record<string, unknown>), ...dispute } }))
+    await a.it.told(read({ ...(await a.world.known())!, state: { ...((await a.world.known())!.state as Record<string, unknown>), ...dispute } }))
     expect([offered(b.it.places), offered(a.it.places)]).toEqual([[], ['Take your word back']])
     await Promise.all([a.tell(), b.tell()])
     // The other one agrees to the payment that their own app wrote anew, and enters it. What was proposed as something else stays
@@ -576,7 +579,7 @@ describe('on a ledger', () => {
     }))({ app, identity: ada }, async () => {})
     closing.push(() => world.close())
 
-    const first = (await world.known())!, work = await workFor(ledger, market.id), it = await Trial.of(poolLean, first)
+    const first = (await world.known())!, work = await workFor(ledger, market.id), it = await Trial.of(poolLean, read(first))
     closing.push(() => it.close())
     const readBook = async () => PoolBook.decode((await ledger.read({ kind: 'state', account: poolId, rowKey: BOOK_KEY }))[0]!)
     const onSheetFirst = async (step: GuardStepResult, title: string): Promise<GuardStepResult> => {
@@ -590,7 +593,7 @@ describe('on a ledger', () => {
       expect(toHex(step.sign(once)!)).toBe(bytesOf(terms, await plan(once), once, work))
       expect(await world.send(toHex(once), step.command, step.sign, async () => { throw new Error('local key') })).toBeNull()
       it.frame = await it.guard.answered(step.command, null)
-      await it.told((await world.known())!)
+      await it.told(read((await world.known())!))
     }
 
     // 1. Swap 2.00 points for at least 0.150 gold, which has other decimals, via Guard sheet — byte-for-byte identical to kit/market.ts `trade`
@@ -605,7 +608,7 @@ describe('on a ledger', () => {
     // 2. Under an active equivocation dispute `swap` is halted while `Leave pool` (`always_can_leave`) still works!
     const kDisputed = (await world.known())!
     const stateDisputed = { ...(kDisputed.state as Record<string, unknown>), dispute: 'Committee equivocation at height 9', change: null }
-    await it.told({ ...kDisputed, state: stateDisputed })
+    await it.told(read({ ...kDisputed, state: stateDisputed }))
     const screenTexts = [...it.places.keys()].flatMap(p => textsOf(it.places, p))
     expect(screenTexts).toContain('Ledger equivocation dispute')
     // Swap is disabled under dispute
@@ -621,7 +624,7 @@ describe('on a ledger', () => {
     await does(slower)
     await does(openPool(slow, slowShare, await from(ledger, who[0]), [{ resourceId: points.resourceId, amount: 1000n }, { resourceId: gold.resourceId, amount: 1000n }], { ...USUAL_LIMIT, days: 2 }))
     pool = slow.at
-    await it.told((await world.known())!)
+    await it.told(read((await world.known())!))
     const slowBook = async () => PoolBook.decode((await ledger.read({ kind: 'state', account: slow.at, rowKey: BOOK_KEY }))[0]!), atFirst = await slowBook()
     const sheet = await it.click('Leave pool')
     expect(JSON.stringify(sheet)).toContain('in turn, within 2 days')
@@ -631,7 +634,7 @@ describe('on a ledger', () => {
     expect([offered(it.places).includes('Collect'), (await slowBook()).limit!.lines.map(l => l.through)]).toEqual([false, [500n, 500n]])
     // An app that is told too early that it is through sends what the kit would, and the pool refuses it
     const early = (await world.known())!, state = early.state as { waiting: { ticket: string } }, ticket = fromHex(state.waiting.ticket)
-    await it.told({ ...early, state: { ...state, waiting: { ...state.waiting, ready: true } } })
+    await it.told(read({ ...early, state: { ...state, waiting: { ...state.waiting, ready: true } } }))
     const step = await onSheetFirst(await it.click('Collect'), 'Collect from pool'), once = newOnce(2), book = await slowBook()
     if (step?.kind !== 'send') throw new Error('It was not sent')
     const waits = PoolTicket.decode((await ledger.read({ kind: 'state', account: slow.at, rowKey: ticketKey(ticket) }))[0]!)
@@ -665,7 +668,7 @@ describe('on a ledger', () => {
     const worldBea = await ofCrossLedger(async () => ({ counterparty: { key: who[0], name: 'Ada' }, meName: 'Bea', giveSide: sideB, getSide: sideA }))({ app: appB, identity: bea }, async () => {})
     closing.push(() => worldAda.close(), () => worldBea.close())
 
-    const itAda = await Trial.of(crossLean, (await worldAda.known())!), workA = await workFor(ledgerA, termsMod.id), termsA = await ledgerA.terms()
+    const itAda = await Trial.of(crossLean, read((await worldAda.known())!)), workA = await workFor(ledgerA, termsMod.id), termsA = await ledgerA.terms()
     closing.push(() => itAda.close())
     const confirmSheet = async (it: Trial, button: string, title: string) => {
       const step = await it.click(button)
@@ -692,7 +695,7 @@ describe('on a ledger', () => {
 
     // 2. Bea sees Ada's hold on her receive leg (Ledger A) and settles it — exact kit `takeAside` bytes
     const ledgerABea = LedgerSession.on(appB, { domain: 'ledger-a', accountProgram: ACCOUNTS.id })
-    const itBea = await Trial.of(crossLean, (await worldBea.known())!), workABea = await workFor(ledgerABea, termsMod.id), termsABea = await ledgerABea.terms()
+    const itBea = await Trial.of(crossLean, read((await worldBea.known())!)), workABea = await workFor(ledgerABea, termsMod.id), termsABea = await ledgerABea.terms()
     closing.push(() => itBea.close())
     const settleStep = await confirmSheet(itBea, 'Claim counterparty lock', 'Claim counterparty lock')
     const onceSettle = newOnce(3)
@@ -709,7 +712,7 @@ describe('on a ledger', () => {
       getSide: { ...(rawState['getSide'] as Record<string, unknown>), dispute: 'Committee equivocation on Ledger B' },
       giveHold: { id: 'deadbeef01020304', account: toHex(expectedAside.at), much: 400, counterparty: toHex(who[1]), until_: '2026-01-01', expired: true, mine: true },
     }
-    await itAda.told({ ...freshAda, state: disputedState })
+    await itAda.told(read({ ...freshAda, state: disputedState }))
     expect(offered(itAda.places)).not.toContain('Lock cross-ledger deal')
     expect(offered(itAda.places)).toContain('Reclaim expired lock')
     const reclaimStep = await confirmSheet(itAda, 'Reclaim expired lock', 'Reclaim expired lock')

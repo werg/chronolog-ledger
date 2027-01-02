@@ -7,6 +7,12 @@ function JSTruncDiv(a: int, b: int): int
   if (a < 0) != (b < 0) then -q else q
 }
 
+datatype Bill = Bill(pay: int, rest: int)
+
+datatype Missed = Missed(buyer: int, freed: int)
+
+datatype Readers = Readers(drawn: int, of: int, percent: int, hundredths: int)
+
 datatype Move = Move(what: string, was: bool, is_: bool, amount: int)
 
 function unvested(total: int, startMs: int, cliffMs: int, endMs: int, nowMs: int): int
@@ -122,32 +128,125 @@ lemma bidCost_ensures(quantity: int, priceNum: int)
 {
 }
 
-function reputation(jobs: int, late: int, passes: int, fails: int, slashes: int): int
-  requires (jobs >= 0)
+function bill(units: int, price: int, escrow: int): Bill
+  requires (units >= 0)
+  requires (price >= 0)
+{
+  var pay := dividedUp((units * price), PRICED_UNITS);
+  Bill(pay, (escrow - pay))
+}
+
+lemma bill_ensures(units: int, price: int, escrow: int)
+  requires (units >= 0)
+  requires (price >= 0)
+  ensures (bill(units, price, escrow).pay >= 0)
+  ensures ((bill(units, price, escrow).pay + bill(units, price, escrow).rest) == escrow)
+  ensures ((bill(units, price, escrow).pay * 1000000000) >= (units * price))
+  ensures ((bill(units, price, escrow).pay * 1000000000) < ((units * price) + 1000000000))
+{
+}
+
+function billable(units: int, maxUnits: int, price: int, escrow: int): bool
+  requires (units >= 0)
+  requires (price >= 0)
+{
+  ((units <= maxUnits) && (bill(units, price, escrow).rest >= 0))
+}
+
+lemma billable_ensures(units: int, maxUnits: int, price: int, escrow: int)
+  requires (units >= 0)
+  requires (price >= 0)
+  ensures (billable(units, maxUnits, price, escrow) == ((units <= maxUnits) && (bill(units, price, escrow).rest >= 0)))
+{
+}
+
+function missSplit(locked: int, escrow: int, missBps: int): Missed
+  requires (locked >= 0)
+  requires (escrow >= 0)
+  requires (missBps >= 0)
+{
+  var lost := JSTruncDiv((locked * (if (missBps > 10000) then 10000 else missBps)), 10000);
+  Missed((escrow + lost), (locked - lost))
+}
+
+lemma missSplit_ensures(locked: int, escrow: int, missBps: int)
+  requires (locked >= 0)
+  requires (escrow >= 0)
+  requires (missBps >= 0)
+  ensures ((missSplit(locked, escrow, missBps).buyer + missSplit(locked, escrow, missBps).freed) == (locked + escrow))
+  ensures (0 <= missSplit(locked, escrow, missBps).freed)
+  ensures (missSplit(locked, escrow, missBps).freed <= locked)
+  ensures (escrow <= missSplit(locked, escrow, missBps).buyer)
+  ensures ((missBps == 0) ==> (missSplit(locked, escrow, missBps).freed == locked))
+  ensures ((missBps >= 10000) ==> (missSplit(locked, escrow, missBps).freed == 0))
+{
+}
+
+function reputation(completed: int, late: int, missed: int, slashes: int): int
+  requires (completed >= 0)
   requires (late >= 0)
-  requires (passes >= 0)
-  requires (fails >= 0)
+  requires (missed >= 0)
   requires (slashes >= 0)
 {
-  var trials := ((jobs + passes) + fails);
-  var good := ((if (jobs > late) then (jobs - late) else 0) + passes);
+  var trials := (completed + missed);
+  var good := (if (completed > late) then (completed - late) else 0);
   var base := (if (trials == 0) then 5000 else JSTruncDiv((good * 10000), trials));
-  var less := ((slashes * 2500) + (fails * 2000));
+  var less := (slashes * 2500);
   if (base > less) then
     (base - less)
   else
     0
 }
 
-lemma reputation_ensures(jobs: int, late: int, passes: int, fails: int, slashes: int)
-  requires (jobs >= 0)
+lemma reputation_ensures(completed: int, late: int, missed: int, slashes: int)
+  requires (completed >= 0)
   requires (late >= 0)
-  requires (passes >= 0)
-  requires (fails >= 0)
+  requires (missed >= 0)
   requires (slashes >= 0)
-  ensures (0 <= reputation(jobs, late, passes, fails, slashes))
-  ensures (reputation(jobs, late, passes, fails, slashes) <= 10000)
-  ensures ((slashes >= 4) ==> (reputation(jobs, late, passes, fails, slashes) == 0))
+  ensures (0 <= reputation(completed, late, missed, slashes))
+  ensures (reputation(completed, late, missed, slashes) <= 10000)
+  ensures ((slashes >= 4) ==> (reputation(completed, late, missed, slashes) == 0))
+{
+}
+
+function readersOf(peers: int, chanceBps: int, listed: int, apart: int): Readers
+  requires (peers >= 0)
+  requires (chanceBps >= 0)
+  requires (0 <= apart)
+  requires (apart <= listed)
+{
+  var percent := JSTruncDiv(chanceBps, 100);
+  Readers(fromLane((listed - apart), peers), (listed - apart), percent, (chanceBps - (percent * 100)))
+}
+
+lemma readersOf_ensures(peers: int, chanceBps: int, listed: int, apart: int)
+  requires (peers >= 0)
+  requires (chanceBps >= 0)
+  requires (0 <= apart)
+  requires (apart <= listed)
+  ensures (0 <= readersOf(peers, chanceBps, listed, apart).drawn)
+  ensures (readersOf(peers, chanceBps, listed, apart).drawn <= peers)
+  ensures (readersOf(peers, chanceBps, listed, apart).drawn <= readersOf(peers, chanceBps, listed, apart).of)
+  ensures (readersOf(peers, chanceBps, listed, apart).of == (listed - apart))
+  ensures ((readersOf(peers, chanceBps, listed, apart).drawn == peers) || (readersOf(peers, chanceBps, listed, apart).drawn == readersOf(peers, chanceBps, listed, apart).of))
+  ensures (((readersOf(peers, chanceBps, listed, apart).percent * 100) + readersOf(peers, chanceBps, listed, apart).hundredths) == chanceBps)
+  ensures (0 <= readersOf(peers, chanceBps, listed, apart).hundredths)
+  ensures (readersOf(peers, chanceBps, listed, apart).hundredths < 100)
+{
+}
+
+function bondAgainst(gain: int, foundBps: int): int
+  requires (gain >= 0)
+  requires (foundBps > 0)
+{
+  dividedUp((gain * 10000), foundBps)
+}
+
+lemma bondAgainst_ensures(gain: int, foundBps: int)
+  requires (gain >= 0)
+  requires (foundBps > 0)
+  ensures (bondAgainst(gain, foundBps) >= 0)
+  ensures ((bondAgainst(gain, foundBps) * foundBps) >= (gain * 10000))
 {
 }
 
@@ -185,6 +284,8 @@ function among(list: seq<string>, what: string, n: int): bool
 }
 
 const AUCTION_PRICE_SCALE: int := 1000000
+
+const PRICED_UNITS: int := 1000000000
 
 method net(moves: seq<Move>, what: string) returns (res: int)
   ensures (res == (cameIn(moves, what, |moves|) - wentOut(moves, what, |moves|)))

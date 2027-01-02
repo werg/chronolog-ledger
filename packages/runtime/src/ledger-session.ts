@@ -81,6 +81,8 @@ export interface Write {
   readonly shown?: ShownWithKeys
   /** The deal (`idOf`) that this device's person agreed to. One that names them as a signer needs it: to enter it is to sign it. A `Wallet` gives it after its review. */
   readonly approved?: Uint8Array
+  /** What the entry names beside its programs, such as the input of a run, by content hash (`putContent` stores it): the log keeps it and hands it on for as long as it has the entry. */
+  readonly content?: readonly string[]
 }
 /** The replica a ledger runs on, and the only thing its kinds do differently. */
 export interface LedgerHost {
@@ -88,7 +90,7 @@ export interface LedgerHost {
   readonly genesis: DomainLogGenesis
   readonly cas: ContentAddressedStore
   /** Author an entry in `topic` and return the entry's id once it is folded here, provisionally. The entry says that it was agreed to (`approved`): `submit` looked. For a `commandId` that this device wrote before it is that entry. */
-  write(topic: string, entry: LedgerEntry, write: Omit<Write, 'approved' | 'keys'>): Promise<string>
+  write(topic: string, entry: LedgerEntry, write: Omit<Write, 'approved' | 'keys' | 'content'>): Promise<string>
 }
 
 /** An app's session: its outbox keeps the write on the device and syncs it with the page's log service and peers. */
@@ -457,8 +459,8 @@ export class LedgerSession {
     if (!needs) throw new RangeError('LEDGER_WORK_TOO_LARGE')
     return { fuel: needs.fuel, uses: needs.uses.map(topicUse), signers: [...needs.signers] }
   }
-  /** The entry that a signed deal comes in, as the ledger stands now. */
-  async entryOf(entry: SignedEntry): Promise<LedgerEntry> {
+  /** The entry that a signed deal comes in, as the ledger stands now. `content`: what it declares beside its programs (`Write.content`). */
+  async entryOf(entry: SignedEntry, content: readonly string[] = []): Promise<LedgerEntry> {
     const terms = await this.terms()
     // Larger than every replica takes is an error here, before anybody writes it
     const fits = (bytes: Uint8Array) => { if (bytes.length > MAX_PART_BYTES) throw new RangeError(`LEDGER_ENTRY_TOO_LARGE: more than ${MAX_PART_BYTES} bytes`) }
@@ -467,15 +469,16 @@ export class LedgerSession {
     const payload = entryPayload(terms, entry, book, await this.needs(book))
     fits(payload)
     // Whoever announces another book shows both
-    return { payload, content: [...new Set([...contentOf(terms, entry), ...entry.own.book ? [this.config.book] : []].map(toHex))] }
+    const programs = [...contentOf(terms, entry), ...entry.own.book ? [this.config.book] : []].map(toHex)
+    return { payload, content: [...new Set([...programs, ...content.map(hash => toHex(hashOf(hash.startsWith(REF) ? hash : REF + hash)))])] }
   }
 
   /**
    * Write one deal. It applies provisionally at once. `commandId` makes the request retryable. The deal's
    * own `once` is what lets it happen a single time, however often and by whomever it is written.
    */
-  async submit(entry: SignedEntry, { approved, keys = [], ...options }: Write): Promise<SubmitResult> {
-    const { deal } = entry, made = await this.entryOf(entry)
+  async submit(entry: SignedEntry, { approved, keys = [], content = [], ...options }: Write): Promise<SubmitResult> {
+    const { deal } = entry, made = await this.entryOf(entry, content)
     if (deal.signers.some(who => equalBytes(who, this.me)) && !(approved && equalBytes(approved, idOf(entry))))
       throw Object.assign(new Error('LEDGER_NOT_APPROVED: to enter this is to sign it, and nobody on this device agreed to it'), { code: 'LEDGER_NOT_APPROVED' })
     const shows = options.shown ? showsOf(options.shown) : 0

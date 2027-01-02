@@ -71,6 +71,8 @@ record! {
         anchor_path: Vec<PathStep> = "anchorPath",
         cohorts_mask: u64 = "cohortsMask",
         valid_at_minute: u64 = "validAtMinute",
+        secret_before_minute: u64 = "secretBeforeMinute",
+        member_since_max_minute: u64 = "memberSinceMaxMinute",
     }
 }
 
@@ -285,6 +287,8 @@ fn read_part(s: &mut Fields<'_>) -> Read<ShownPart> {
             let scope: Id = z.get("scope")?;
             let cohorts_mask: u64 = z.get("cohortsMask")?;
             let valid_at_minute: u64 = z.get("validAtMinute")?;
+            let secret_before_minute: u64 = z.get("secretBeforeMinute")?;
+            let member_since_max_minute: u64 = z.get("memberSinceMaxMinute")?;
             let least = all_of(z.raw("least").ok_or(Malformed)?, read_cbor_amount)?;
             let msg_kind: u64 = z.get("msgKind")?;
             let to: u64 = z.get("to")?;
@@ -293,7 +297,7 @@ fn read_part(s: &mut Fields<'_>) -> Read<ShownPart> {
             let taken = all_of(taken_raw, |r| if r.some() { read_path(r).map(Some) } else { Ok(None) })?;
             Ok(ShownZk {
                 verifier, shape, anchor_path, depth, list_root, mark, scope,
-                cohorts_mask, valid_at_minute, least, msg_kind, to, purpose, taken,
+                cohorts_mask, valid_at_minute, secret_before_minute, member_since_max_minute, least, msg_kind, to, purpose, taken,
             })
         })?)
     } else {
@@ -361,6 +365,8 @@ fn write_part(of: &ShownFrom, root: &Id, through_ms: Option<u64>, rows: &[ShownE
                 .bytes("scope", &z.scope)
                 .number("cohortsMask", z.cohorts_mask)
                 .number("validAtMinute", z.valid_at_minute)
+                .number("secretBeforeMinute", z.secret_before_minute)
+                .number("memberSinceMaxMinute", z.member_since_max_minute)
                 .put("least", |out| write_cbor_amount(&z.least, out))
                 .number("msgKind", z.msg_kind)
                 .number("to", z.to)

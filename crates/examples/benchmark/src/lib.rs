@@ -163,7 +163,7 @@ choice! { Wish {
 contract::program!(needs, begin, run);
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     let base = match input.and_then(|b| decode::<Wish>(b).ok()) {
-        Some(Wish::RecordVerifiedZkScore { .. }) => 450_000,
+        Some(Wish::RecordVerifiedZkScore { .. }) => 750_000,
         _ => 1_000,
     };
     Needs::of(base, first, input)

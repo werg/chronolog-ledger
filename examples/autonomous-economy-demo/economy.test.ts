@@ -10,23 +10,21 @@ describe('an agent economy of five contracts', () => {
     expect(report.guards.singleDeviceCreateRefused).toBe('no:3')
     expect(report.guards.rogueComputeRefillRefused).toBe(AGENT_REFUSAL.unknownProvider)
 
-    // 2. Dishonest Provider B caught by statistical fingerprint audit -> slashed, ratcheted, auto-suspended
-    expect(report.providerB.slashes).toBe(1n)
-    expect(report.providerB.fingerprintFails).toBe(2n)
-    expect(report.providerB.active).toBe(false)
-    expect(report.providerBEffectiveBondBps).toBe(25_000n) // 15_000 base + 5_000 (1 slash) + 5_000 (2 fails)
+    // 2. Provider B made two answers up: the checker who was drawn and the judges found out, its bonds are lost and it gets no more jobs
+    expect(report.providerB).toMatchObject({ slashes: 2n, completed: 0n, locked: 0n, bond: 500n }) // 3,000 - 1,500 + 1,000 - 2,000
+    expect(report.providerBEffectiveBondBps).toBe(25_000n) // 15,000 and 5,000 for each bond lost
     expect(report.providerBMeetsPolicy).toBe(false)
+    expect(report.guards.settleWithoutJudgesRefused).toBe('no:8')
     expect(report.guards.ratchetedBondRefused).toBe('no:6')
-    expect(report.guards.suspendedProviderRefused).toBe('no:4')
+    expect(report.guards.barredProviderRefused).toBe('no:5')
+    expect(report.judgesFinalUsd).toBe(200n) // Their fee from each bond
 
-    // 3. Honest Provider A builds sticky on-log reputation across TOPLOC + dstack + audit pass
-    expect(report.providerA.active).toBe(true)
-    expect(report.providerA.completedJobs).toBe(2n)
-    expect(report.providerA.totalTokensServed).toBe(2_600n)
-    expect(report.providerA.slashes).toBe(0n)
-    expect(report.providerA.fingerprintPasses).toBe(1n)
+    // 3. Honest Provider A: one job that was checked, and the agent's
+    expect(report.providerA).toMatchObject({ completed: 2n, checked: 1n, late: 0n, missed: 0n, slashes: 0n, locked: 0n, bond: 4_000n })
     expect(report.providerAReputationBps).toBe(10_000n)
     expect(report.providerAMeetsPolicy).toBe(true)
+    // 1,500 kept beside the stake, three checks at 1,000, and a quarter of what was left of the two bonds
+    expect(report.challengerFinalUsd).toBe(5_325n)
 
     // 4. Mode B private-task benchmark atomic fair exchange
     expect(report.guards.wrongBenchmarkKeyRefused).toBe('no:10')

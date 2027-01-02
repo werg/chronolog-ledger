@@ -30,6 +30,8 @@ function decodeZkPart(proof: readonly unknown[], taker: Path | null): ShownZk {
     scope: statement.slice(67, 99),
     cohortsMask: view.getBigUint64(99, true),
     validAtMinute: BigInt(view.getUint32(107, true)),
+    secretBeforeMinute: BigInt(view.getUint32(111, true)),
+    memberSinceMaxMinute: BigInt(view.getUint32(115, true)),
     least,
     msgKind: BigInt(view.getUint32(131, true)),
     to: BigInt(view.getUint32(135, true)),

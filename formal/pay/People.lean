@@ -32,9 +32,9 @@ def Command.ok (people : List Person) (who : String) (c : Command) : Bool := isK
 def State.known (s : State) (who : String) (c : Command) : Bool := s.people.any fun p => p.who = who && p.key = c.key && p.name = c.name
 
 /-- All of it stands on the Guard's sheet, and the key can only be that of the passkey in use here. -/
-def means (s : State) (me : String) (c : Command) : Option Sentence :=
-  if c.key = s.mine ∧ c.ok s.people me = true ∧ s.known me c = false then
-    some ⟨.sheet, "Let people here pay you", [⟨"They see you as", c.name⟩, ⟨"Your passkey\u2019s number", c.key⟩], some "Let them", "en"⟩
+def means (s : State) (me : Reader) (c : Command) : Option Sentence :=
+  if c.key = s.mine ∧ c.ok s.people me.who = true ∧ s.known me.who c = false then
+    some ⟨.sheet, "Let people here pay you", [⟨"They see you as", c.name⟩, ⟨"Your passkey\u2019s number", c.key⟩], some "Let them"⟩
   else none
 
 def rules : Rules where
@@ -77,7 +77,7 @@ theorem others_stay (s t : State) (tx : Tx) (c : Command) (h : rules.apply s tx 
 
 /-- **Same words, same effect:** the sheet has all of the command on it. -/
 theorem same_effect : rules.SameEffect := by
-  intro s tx c₁ c₂ w h₁ h₂
+  intro s tx lang c₁ c₂ w h₁ h₂
   simp only [rules, means] at h₁ h₂
   split at h₁ <;> try cases h₁
   split at h₂ <;> try cases h₂
@@ -88,7 +88,7 @@ theorem same_effect : rules.SameEffect := by
   rfl
 
 /-- **What goes out is the key of the passkey in use here**, whatever the app sends. -/
-theorem only_mine {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) : c.key = s.mine := by
+theorem only_mine {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) : c.key = s.mine := by
   simp only [means] at h
   split at h
   · rename_i ok; exact ok.1
@@ -141,8 +141,8 @@ private def a := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 private def b := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 private def ada : State := ⟨[⟨"ann", a, "Ada"⟩], b⟩
 private def takes (who : String) (c : Command) : Bool := (rules.apply ada ⟨"d", who, "1", 0⟩ c).toOption.isSome
-example : (means ada "bob" ⟨b, "Bea"⟩).isSome = true := by decide +kernel
-example : [means ada "bob" ⟨a, "Bea"⟩, means ada "bob" ⟨b, ""⟩, means ada "bob" ⟨b, "Bea\u200d "⟩] = [none, none, none] := by decide +kernel
+example : (means ada ⟨"bob", "en"⟩ ⟨b, "Bea"⟩).isSome = true := by decide +kernel
+example : [means ada ⟨"bob", "en"⟩ ⟨a, "Bea"⟩, means ada ⟨"bob", "en"⟩ ⟨b, ""⟩, means ada ⟨"bob", "en"⟩ ⟨b, "Bea\u200d "⟩] = [none, none, none] := by decide +kernel
 example : [takes "bob" ⟨b, "Bea"⟩, takes "bob" ⟨a, "Bea"⟩, takes "ann" ⟨a, "Ann"⟩, takes "bob" ⟨"bb", "Bea"⟩] = [true, false, true, false] := by decide +kernel
 end
 

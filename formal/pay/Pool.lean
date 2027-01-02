@@ -155,7 +155,7 @@ def paidOut (s : State) : List Field := match s.waitDays with
   | none => []
   | some d => [⟨"Paid out", "in turn, within " ++ d.repr ++ " days"⟩]
 
-def means (s : State) (_ : String) : Command → Option Sentence
+def means (s : State) (_ : Reader) : Command → Option Sentence
   | .swap side brings least =>
     if s.dispute.isNone && (side == 0 || side == 1) && 0 < brings && 0 < least &&
        safeText s.assetA.name && safeText s.assetB.name && s.assetA.name != s.assetB.name then
@@ -165,7 +165,7 @@ def means (s : State) (_ : String) : Command → Option Sentence
           [⟨"Direction", fromA.name ++ " -> " ++ toA.name⟩,
            ⟨"Bring", fromA.money brings⟩,
            ⟨"Minimum received", toA.money least⟩],
-          some "Swap", "en"⟩
+          some "Swap"⟩
       else none
     else none
   | .leave shares =>
@@ -176,7 +176,7 @@ def means (s : State) (_ : String) : Command → Option Sentence
         [⟨"Burn shares", shares.repr ++ " of " ++ s.totalShares.repr⟩,
          ⟨"Proportional " ++ s.assetA.name, s.assetA.money estA⟩,
          ⟨"Proportional " ++ s.assetB.name, s.assetB.money estB⟩] ++ paidOut s,
-        some "Leave pool", "en"⟩
+        some "Leave pool"⟩
     else none
   | .collect => match s.waiting with
     | none => none
@@ -184,7 +184,7 @@ def means (s : State) (_ : String) : Command → Option Sentence
       if w.ready && safeText s.assetA.name && safeText s.assetB.name then
         some ⟨.sheet, "Collect from pool",
           [⟨"What is through of", s.assetA.money w.getsA ++ " and " ++ s.assetB.money w.getsB⟩],
-          some "Collect", "en"⟩
+          some "Collect"⟩
       else none
 
 def rules : Signed where
@@ -205,7 +205,7 @@ theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.i
     | some _ => simp [rules, means, hd]
 
 /-- What `Pool.means` guarantees whenever it accepts a command. -/
-theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) :
+theorem means_sound {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) :
     match c with
     | .swap side brings least =>
       (side = 0 ∨ side = 1) ∧ s.assetA.name ≠ s.assetB.name ∧
@@ -215,14 +215,14 @@ theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : 
         [⟨"Direction", fromA.name ++ " -> " ++ toA.name⟩,
          ⟨"Bring", fromA.money brings⟩,
          ⟨"Minimum received", toA.money least⟩],
-        some "Swap", "en"⟩
+        some "Swap"⟩
     | .leave shares =>
       0 < shares ∧ shares ≤ s.myShares ∧ 0 < s.totalShares ∧
       w = ⟨.sheet, "Leave pool",
         [⟨"Burn shares", shares.repr ++ " of " ++ s.totalShares.repr⟩,
          ⟨"Proportional " ++ s.assetA.name, s.assetA.money (shares * s.assetA.poolHas / s.totalShares)⟩,
          ⟨"Proportional " ++ s.assetB.name, s.assetB.money (shares * s.assetB.poolHas / s.totalShares)⟩] ++ paidOut s,
-        some "Leave pool", "en"⟩
+        some "Leave pool"⟩
     | .collect => w.title = "Collect from pool" := by
   cases c with
   | swap side brings least =>
@@ -524,7 +524,7 @@ theorem always_can_leave :
     [⟨"Burn shares", s.myShares.repr ++ " of " ++ s.totalShares.repr⟩,
      ⟨"Proportional " ++ s.assetA.name, s.assetA.money estA⟩,
      ⟨"Proportional " ++ s.assetB.name, s.assetB.money estB⟩] ++ paidOut s,
-    some "Leave pool", "en"⟩
+    some "Leave pool"⟩
   refine ⟨["Leave pool"], .sheet, .leave s.myShares, some (.started "Leaving pool"), w, .sheet w.sheet, ?_, ?_, ?_, hsh⟩
   · have hnt : (match m.notice with | some msg => <Alert severity="info" onClose={.clearNotice}>{msg}</Alert> | none => .nothing : V).hasModal = false := by cases m.notice <;> rfl
     have hsc : (swapCard s m).hasModal = false := swapCard_no_modal s m

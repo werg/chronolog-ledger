@@ -199,6 +199,8 @@ export async function provedRun({ certificate, blobs }: HandedProof, options: Pr
   const expect: OpenFields = {
     grants: NOTHING,
     reads: NOTHING,
+    // A run that went by other proofs says so here, and nobody checks those: a log refuses one that does
+    given: NOTHING,
     ...(options.program !== undefined ? { program: options.program } : {}),
     ...options.expect,
   }
@@ -253,4 +255,4 @@ export async function verifyProvedRuns(
 }
 
 /** The fields that `provedRun` needs open. The input and the arguments may stay closed. */
-export const PROVED_RUN_OPEN = ['program', 'grants', 'outcome', 'stdout', 'stderr', 'effects', 'reads', 'fuel'] as const
+export const PROVED_RUN_OPEN = ['program', 'grants', 'outcome', 'stdout', 'stderr', 'effects', 'reads', 'fuel', 'given'] as const

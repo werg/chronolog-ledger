@@ -451,7 +451,7 @@ describe('what a step was shown of other ledgers', () => {
     const cases = (w: World): Record<string, readonly ShownPart[]> => {
       const so = w.home.show([stateKey(w.vault.at, inKey(name(1)))], { as: 'home' }), byName = w.home.show([stateKey(w.vault.at, inKey(name(1)))]), other = { ...so, of: { kind: 'source', name: 'third' } } as const
       const zk = {
-        verifier: 'any', shape: 'message', anchorPath: [], depth: 1n, listRoot: name(1), mark: name(2), scope: name(3), cohortsMask: 0n, validAtMinute: 0n, least: 0n, msgKind: 0n, to: 0n, purpose: name(4), taken: null,
+        verifier: 'any', shape: 'message', anchorPath: [], depth: 1n, listRoot: name(1), mark: name(2), scope: name(3), cohortsMask: 0n, validAtMinute: 0n, secretBeforeMinute: 0n, memberSinceMaxMinute: 0n, least: 0n, msgKind: 0n, to: 0n, purpose: name(4), taken: null,
       }
       return {
         'nothing': [], 'a row of home': [so], 'the same by its log': [byName], 'a row of home shown twice': [so, byName],

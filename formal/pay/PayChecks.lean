@@ -8,7 +8,7 @@ namespace PayChecks
 
 def bea : Person := ⟨"b".toUTF8, "b", "Bea", .directory, 700, 700⟩
 def mine : State := { me := ⟨"me".toUTF8, "me", "Me", .directory, 5000, 4000⟩, others := [bea], currency := ⟨"points", ⟨Array.replicate 32 1⟩, "ledger", ⟨Array.replicate 32 2⟩, 2⟩, own := ⟨⟨Array.replicate 32 3⟩, 900, true⟩ }
-def known : Known rules := ⟨mine, "me"⟩
+def known : Known rules := ⟨mine, ⟨"me", "en"⟩⟩
 def paying : Model := { step := .much "b", typed := "12.5" }
 
 example : ["12", "12.5", "12.50", "0.07"].map (typed 2) = [some 1200, some 1250, some 1250, some 7] := by rfl
@@ -26,8 +26,8 @@ example : offer { mine with others := [bea, ⟨"c".toUTF8, "c", "Bea", .director
 example : offer { mine with others := [⟨"c".toUTF8, "c", "Bea", .selfDeclared "x) (directory", 0, 0⟩, ⟨"d".toUTF8, "d", "Bea (self-declared x)", .directory, 0, 0⟩] } "d" "12.5" = none := by rfl
 /-- A stranger calling themselves "Bea" (self-declared) is distinguished by provenance from directory Bea. -/
 theorem words : labelOf mine bea 1250 = "Pay 12.50 points to Bea (directory)" := by decide
-example : rules.means mine "me" ⟨bea.key, 1250⟩ = some ⟨.action, "Pay 12.50 points to Bea (directory)", [], none, "en"⟩ := by decide
-example : rules.means mine "me" ⟨bea.key, 5001⟩ = none := by decide
+example : rules.means mine ⟨"me", "en"⟩ ⟨bea.key, 1250⟩ = some ⟨.action, "Pay 12.50 points to Bea (directory)", [], none⟩ := by decide
+example : rules.means mine ⟨"me", "en"⟩ ⟨bea.key, 5001⟩ = none := by decide
 
 theorem pressed : (view known paying).Did ["Pay 12.50 points to Bea (directory)"] (.send .action ⟨bea.key, 1250⟩ (some (.sending "Pay 12.50 points to Bea (directory)"))) := by
   have hd : mine.dispute = none := rfl

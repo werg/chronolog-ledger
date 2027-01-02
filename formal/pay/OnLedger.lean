@@ -274,7 +274,7 @@ theorem from_press_to_ledger {p : App rules} {tr : List (TraceEvent rules)} {sen
     (only : OnlyMade me (writes.all sent onces) txs) (obeys : Obeys program mine txs) :
     (∀ asset, balanceOf s.accounts (mine, asset) ≤ balanceOf t.accounts (mine, asset) +
       (sent.map fun x => if x.known.state.currency.asset = asset then x.command.much else 0).sum + without me (mine, asset) txs) ∧
-    ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none, "en"⟩ ∧
+    ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none⟩ ∧
       0 < x.command.much ∧ x.command.much ≤ x.known.state.me.has := by
   have all := writes.from_press run onces my (fun x hx => ⟨(theirs x hx).1, (theirs x hx).2, trivial⟩) history good timely forward only obeys
   refine ⟨all.1, fun x hx => ?_⟩
@@ -292,7 +292,7 @@ theorem from_press_to_ledger_capped {p : App rules} {tr : List (TraceEvent rules
     (only : OnlyMade me (writes.all sent onces) txs) :
     (∀ asset, asset.size = 32 → balanceOf s.accounts (mine, asset) ≤ balanceOf t.accounts (mine, asset) +
       (sent.map fun x => if x.known.state.currency.asset = asset then x.command.much else 0).sum + without me (mine, asset) txs) ∧
-    ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none, "en"⟩ ∧
+    ∀ x ∈ sent, ∃ who ∈ x.known.state.others, who.key = x.command.to ∧ x.sentence = ⟨.action, labelOf x.known.state who x.command.much, [], none⟩ ∧
       0 < x.command.much ∧ x.command.much ≤ x.known.state.me.has := by
   have all := writes.from_press_capped run onces (mine := mine) history good timely forward only fun x hx once b h => by
     simp only [writes] at h

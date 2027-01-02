@@ -6,22 +6,17 @@ import {
   AgentState,
   AuctionRound,
   auctionRoundKey,
-  buildFingerprintAudit,
-  challengeJob,
   clearAuctionRound,
   commitAuctionBid,
-  commitOptimisticOutput,
-  commitOutput,
-  commitPrompt,
+  claimOf,
+  ComputeExecutor,
   computeJobId,
+  computeMarket,
   ComputeJob,
-  ComputeMarketConfig,
-  ComputeProvider,
-  deliverJob,
   distributeSurplus,
   effectiveBondBps,
   enactAmendment,
-  finalizeJob,
+  executorKey,
   fundAgent,
   GOVERNANCE_KEY,
   GovernanceState,
@@ -30,27 +25,20 @@ import {
   guardianPause,
   jobKey,
   killAgent,
-  meetsProviderPolicy,
+  marketTerms,
+  meetsExecutorPolicy,
   newAccount,
   newAgent,
   newComputeMarket,
+  newJudges,
   newSolverAuction,
   openAuctionRound,
-  openComputeJob,
   proposeAmendment,
-  providerKey,
-  recordFingerprintAudit,
+  recordResult,
   refillCompute,
-  registerProvider,
   reputationBps,
-  resolveComputeDispute,
   revealAuctionBid,
   rules,
-  signComputeDisputeVerdict,
-  signFingerprintAudit,
-  signTeeComputeAttestation,
-  verdictFromFingerprintAudit,
-  type ProviderOffer,
   type Contract,
 } from '@chronolog-ledger/kit'
 import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
@@ -71,12 +59,12 @@ import {
  * Five contracts of this repository in one story, run by the ledger's rules on a `TestLedger`:
  * - `account.wasm`: a person's account that two devices decide about together
  * - `agent.wasm`: an agent's treasury with a reserve, a list of compute providers and a stop for its owner
- * - `compute.wasm`: a market for compute with bonds, disputes, audits and suspension
+ * - `compute.wasm`: a market for computation, where others run a claim again by chance and judges decide where they differ
  * - `benchmark.wasm`: a benchmark on private tasks, whose prize is paid against the key
  * - `solver_auction.wasm`: an auction with sealed bids and one price for all
  *
- * What the providers, the auditor and the prover say is made up here and signed with test keys: no model runs, no
- * confidential machine attests and no zero-knowledge proof is checked. The story shows who is paid and who is refused.
+ * What the executors, the judges and the prover say is made up here and signed with test keys: no program runs and no
+ * zero-knowledge proof is checked. The story shows who is paid and who is refused.
  */
 
 export interface AutonomousEconomyReport {
@@ -89,8 +77,10 @@ export interface AutonomousEconomyReport {
   readonly agentFinalUsd: bigint
   readonly agentFinalTok: bigint
   readonly rivalBidderFinalTok: bigint
-  readonly providerA: ComputeProvider
-  readonly providerB: ComputeProvider
+  readonly providerA: ComputeExecutor
+  readonly providerB: ComputeExecutor
+  readonly judgesFinalUsd: bigint
+  readonly challengerFinalUsd: bigint
   readonly providerAReputationBps: bigint
   readonly providerBEffectiveBondBps: bigint
   readonly providerAMeetsPolicy: boolean
@@ -102,7 +92,8 @@ export interface AutonomousEconomyReport {
   readonly guards: {
     readonly singleDeviceCreateRefused: string
     readonly ratchetedBondRefused: string
-    readonly suspendedProviderRefused: string
+    readonly settleWithoutJudgesRefused: string
+    readonly barredProviderRefused: string
     readonly rogueComputeRefillRefused: string
     readonly wrongBenchmarkKeyRefused: string
     readonly agentSelfKillRefused: string
@@ -159,6 +150,10 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     devicePhone, deviceHardware, agentKey, providerA, providerB,
     auditor, challenger, curator, auctionSeller, rivalBidder,
   ]
+
+  // Whoever judges for the compute market: the auditor and two more, and two of them have to find the same
+  const judges: Person[] = [auditor, testSigner('civ-judge-two'), testSigner('civ-judge-three')]
+  everyone.push(...judges.slice(1))
 
   const accountProg = program('account')
   const agentProg = program('agent')
@@ -226,209 +221,86 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   ledger.apply(fundAgent(agentTreasury, usd.resourceId, acting(humanVault, { signers: [D1, D2] }), 5_000n))
 
   // -------------------------------------------------------------------------
-  // Stage 2: Compute Market (`compute.wasm`) — Register Honest Provider A & Dishonest Provider B
+  // Stage 2: Compute Market (`compute.wasm`): honest Provider A, dishonest Provider B, and a challenger who checks for pay
   // -------------------------------------------------------------------------
-  const computeCfg: ComputeMarketConfig = {
-    asset: usd.resourceId,
-    arbitrator: AUD,
-    challengeMs: 10_000n,
-    disputeMs: 50_000n,
-    challengeBondBps: 2_500n,
-    bondMultiplierBps: 15_000n,
-    challengerBps: 5_000n,
-    maxFingerprintFails: 2n,
-  }
-  const [marketId] = ledger.apply(newComputeMarket(computeProg.id, computeCfg, AUD))
-  const computeMarket: Contract = { at: marketId!, program: computeProg.id }
+  const [judgesId] = ledger.apply({ asks: [newJudges(accountProg.id, judges.map(j => j.principalId))] })
+  const judgesAccount: Contract = { at: judgesId!, program: accountProg.id }
+  const marketRules = marketTerms({ asset: usd.resourceId, checkers: judgesAccount.at, judgeFee: 100n, windowMs: 10_000n, bondBps: 15_000n, maxSlashes: 2n })
+  const [marketId] = ledger.apply(newComputeMarket(computeProg.id, marketRules))
+  const marketAccount: Contract = { at: marketId!, program: computeProg.id }
+  const market = computeMarket(marketAccount, marketRules)
 
-  const readProvider = (who: Uint8Array): ComputeProvider =>
-    ComputeProvider.decode(ledger.state.said(computeMarket.at, providerKey(who))!)
+  const readProvider = (who: Uint8Array): ComputeExecutor =>
+    ComputeExecutor.decode(ledger.state.said(marketAccount.at, executorKey(who))!)
   const readJob = (jobId: Uint8Array): ComputeJob =>
-    ComputeJob.decode(ledger.state.said(computeMarket.at, jobKey(jobId))!)
+    ComputeJob.decode(ledger.state.said(marketAccount.at, jobKey(jobId))!)
 
-  const standardOffer: ProviderOffer = { longestMs: 1_000_000n, leastPer1k: 0n }
-
-  // Provider A (honest dstack/TOPLOC) posts 4_000n bond; Provider B (quantized reseller) posts 3_000n bond
-  ledger.apply(registerProvider(computeMarket, computeCfg, PA, 4_000n, standardOffer))
-  ledger.apply(registerProvider(computeMarket, computeCfg, PB, 3_000n, standardOffer))
+  const offer = (who: Uint8Array, deposit: bigint, checks = false) =>
+    market.offer(who, { kemKey: new Uint8Array(1_184).fill(1), deposit, longestMs: 1_000_000n, leastPrice: 1n, checks })
+  ledger.apply(offer(PA, 4_000n))
+  ledger.apply(offer(PB, 3_000n))
+  ledger.apply(offer(CH, 1_500n, true))
 
   // -------------------------------------------------------------------------
-  // Stage 3: Statistical Fingerprint Audit Catching Provider B (Slash + Ratchet + Auto-Suspend)
-  //          & Honest Provider A Delivery Building Sticky On-Log Reputation
+  // Stage 3: Provider B makes its answers up and is found out twice (bond lost, next bond larger, then barred)
+  //          & honest Provider A builds a reputation that everybody reads from the log
   // -------------------------------------------------------------------------
-  const modelB = digest('frontier-closed-api-v2')
-  const promptB = commitPrompt(modelB, utf8('quantization-audit-probe-prompt'), digest('salt-b'))
-  const jobB = computeJobId(computeMarket.at, CUR, 0n)
+  const UNITS = 1_000_000_000n
+  const coinOf = (jobId: Uint8Array) => sha256(jobId)
+  /** What somebody will show of a job, and hides until then. */
+  const showing = (jobId: Uint8Array, by: string, claim: Uint8Array) => ({ claim, nonce: digest(`nonce/${by}/${toHex(jobId)}`) })
+  const askOf = (buyer: Uint8Array, number: bigint, executor: Uint8Array, work: string) => {
+    const jobId = computeJobId(marketAccount.at, buyer, number)
+    // Everything is checked here (`chanceBps`), so that the story is the same each time
+    return {
+      jobId,
+      plan: market.ask({
+        buyer, number, request: digest(`request/${work}`), work: digest(`work/${work}`), executor, maxUnits: UNITS, price: 1_000n,
+        deadlineMs: ledger.now + 10_000n, lateMs: 5_000n, lateBps: 500n, chanceBps: 10_000n, coin: coinOf(jobId), sealed: false, peers: 1n,
+      }),
+    }
+  }
+  /** A job from its ask until all that was claimed and found is shown. */
+  const runChecked = (number: bigint, executor: Uint8Array, work: string, claimed: Uint8Array, found: Uint8Array): Uint8Array => {
+    const { jobId, plan } = askOf(CUR, number, executor, work)
+    const output = digest(`output/${work}`), mine = showing(jobId, 'executor', claimed), theirs = showing(jobId, 'peer', found)
+    ledger.apply(plan)
+    ledger.now += 2_000n
+    ledger.apply(market.claim(jobId, executor, mine, output))
+    // Only now does anybody learn who checks it
+    ledger.apply(market.toss(jobId, coinOf(jobId)))
+    ledger.apply(market.report(jobId, CH, theirs))
+    ledger.apply(market.show(jobId, executor, mine, { output }))
+    ledger.apply(market.show(jobId, CH, theirs, { delivered: true }))
+    return jobId
+  }
+  const resultOf = (work: string) => claimOf(digest(`result/${work}`), UNITS)
+  const madeUp = (work: string) => claimOf(digest(`made-up/${work}`), UNITS)
+  const judge = (jobId: Uint8Array, found: Uint8Array) =>
+    ledger.apply(recordResult(judgesAccount, { signers: judges.slice(0, 2).map(j => j.principalId) }, jobId, found))
 
-  ledger.apply(openComputeJob(computeMarket, computeCfg, {
-    buyer: CUR,
-    number: 0n,
-    provider: PB,
-    tier: 3,
-    modelDigest: modelB,
-    promptCommitment: promptB.commitment,
-    maxTokens: 2_000n,
-    pricePer1k: 1_000n,
-    escrow: 2_000n,
-    deadlineMs: ledger.now + 10_000n,
-    slaMs: 5_000n,
-    penaltyBps: 0n,
-  }))
-  const openedJobB = readJob(jobB)
+  // The challenger is drawn, runs it again and finds something else, so the judges run it too
+  const firstLie = runChecked(0n, PB, 'evaluation-1', madeUp('evaluation-1'), resultOf('evaluation-1'))
+  const settleWithoutJudgesRefused = ledger.outcome(market.settle(firstLie, readJob(firstLie)))
+  judge(firstLie, resultOf('evaluation-1'))
+  ledger.apply(market.settle(firstLie, readJob(firstLie)))
 
-  ledger.now += 2_000n
-  ledger.apply(deliverJob(computeMarket, computeCfg, openedJobB, {
-    jobId: jobB,
-    tokensUsed: 2_000n,
-    outputCommitment: commitOutput(jobB, utf8('silently-quantized-4bit-output'), digest('out-b')),
-    by: PB,
-  }))
+  // What is left of B's bond would have done for such a job before, but the bond lost makes the next one larger
+  const ratchetedBondRefused = ledger.outcome(askOf(CUR, 1n, PB, 'evaluation-2').plan)
+  ledger.apply(offer(PB, 1_000n))
+  const secondLie = runChecked(1n, PB, 'evaluation-2', madeUp('evaluation-2'), resultOf('evaluation-2'))
+  judge(secondLie, resultOf('evaluation-2'))
+  ledger.apply(market.settle(secondLie, readJob(secondLie)))
+  // Two lost bonds, and nobody can give B a job here any more
+  const barredProviderRefused = ledger.outcome(askOf(CUR, 2n, PB, 'evaluation-3').plan)
 
-  ledger.now += 1_000n
-  ledger.apply(challengeJob(computeMarket, computeCfg, readJob(jobB), {
-    jobId: jobB,
-    challenger: CH,
-  }))
-  const challengedJobB = readJob(jobB)
-
-  // Auditor runs MET statistical fingerprint probe -> fails -> slashes Provider B's 3_000n bond
-  const auditFail1 = buildFingerprintAudit({
-    market: computeMarket.at,
-    number: 0n,
-    provider: PB,
-    modelDigest: modelB,
-    method: 'met',
-    sampleCount: 64n,
-    scorePpm: 92_000n,
-    thresholdPpm: 25_000n,
-    probeTranscriptBytes: utf8('met-two-sample-quantization-transcript-1'),
-  })
-  const verdictB = signComputeDisputeVerdict(
-    ledger.ref,
-    verdictFromFingerprintAudit(jobB, auditFail1),
-    auditor,
-  )
-  ledger.apply(resolveComputeDispute(computeMarket, computeCfg, challengedJobB, {
-    jobId: jobB,
-    providerCheated: true,
-    verdict: verdictB,
-    by: CH,
-  }))
-
-  // Collateral ratchet: 1 slash raised PB's multiplier from 15_000 bps (1.5x) to 20_000 bps (2.0x)
-  ledger.apply(registerProvider(computeMarket, computeCfg, PB, 3_000n, standardOffer))
-  const ratchetedBondRefused = ledger.outcome(openComputeJob(computeMarket, computeCfg, {
-    buyer: CUR,
-    number: 1n,
-    provider: PB,
-    tier: 3,
-    modelDigest: modelB,
-    promptCommitment: promptB.commitment,
-    maxTokens: 2_000n,
-    pricePer1k: 1_000n,
-    escrow: 2_000n,
-    deadlineMs: ledger.now + 10_000n,
-    slaMs: 5_000n,
-    penaltyBps: 0n,
-  }))
-
-  // Record 2 failed statistical fingerprint audits -> auto-suspends Provider B (maxFingerprintFails = 2)
-  ledger.apply(recordFingerprintAudit(computeMarket, {
-    provider: PB,
-    passed: false,
-    audit: signFingerprintAudit(ledger.ref, auditFail1, auditor),
-    submitter: CH,
-  }))
-  const auditFail2 = buildFingerprintAudit({
-    market: computeMarket.at,
-    number: 1n,
-    provider: PB,
-    modelDigest: modelB,
-    method: 'logprob-drift',
-    sampleCount: 100n,
-    scorePpm: 115_000n,
-    thresholdPpm: 20_000n,
-    probeTranscriptBytes: utf8('logprob-drift-quantization-transcript-2'),
-  })
-  ledger.apply(recordFingerprintAudit(computeMarket, {
-    provider: PB,
-    passed: false,
-    audit: signFingerprintAudit(ledger.ref, auditFail2, auditor),
-    submitter: CH,
-  }))
-
-  // Suspended Provider B cannot accept new jobs
-  const suspendedProviderRefused = ledger.outcome(openComputeJob(computeMarket, computeCfg, {
-    buyer: CUR,
-    number: 1n,
-    provider: PB,
-    tier: 2,
-    modelDigest: modelB,
-    promptCommitment: promptB.commitment,
-    maxTokens: 1_000n,
-    pricePer1k: 1_000n,
-    escrow: 1_000n,
-    deadlineMs: ledger.now + 10_000n,
-    slaMs: 5_000n,
-    penaltyBps: 0n,
-  }))
-
-  // Honest Provider A passes statistical audit and completes a Tier 3 TOPLOC job on time
-  const modelA = digest('open-frontier-72b-fp8')
-  const auditPassA = buildFingerprintAudit({
-    market: computeMarket.at,
-    number: 0n,
-    provider: PA,
-    modelDigest: modelA,
-    method: 'single-token',
-    sampleCount: 32n,
-    scorePpm: 3_800n,
-    thresholdPpm: 15_000n,
-    probeTranscriptBytes: utf8('single-token-jsd-honest-provider-a'),
-  })
-  ledger.apply(recordFingerprintAudit(computeMarket, {
-    provider: PA,
-    passed: true,
-    audit: signFingerprintAudit(ledger.ref, auditPassA, auditor),
-    submitter: CH,
-  }))
-
-  const jobAToploc = computeJobId(computeMarket.at, CUR, 1n)
-  const promptAToploc = commitPrompt(modelA, utf8('toploc-training-eval-prompt'), digest('salt-a-toploc'))
-  ledger.apply(openComputeJob(computeMarket, computeCfg, {
-    buyer: CUR,
-    number: 1n,
-    provider: PA,
-    tier: 3,
-    modelDigest: modelA,
-    promptCommitment: promptAToploc.commitment,
-    maxTokens: 1_000n,
-    pricePer1k: 1_000n,
-    escrow: 1_000n,
-    deadlineMs: ledger.now + 10_000n,
-    slaMs: 5_000n,
-    penaltyBps: 500n,
-  }))
-  const openedAToploc = readJob(jobAToploc)
-  ledger.now += 2_000n
-  ledger.apply(deliverJob(computeMarket, computeCfg, openedAToploc, {
-    jobId: jobAToploc,
-    tokensUsed: 1_000n,
-    outputCommitment: commitOptimisticOutput({
-      profile: 'toploc',
-      jobId: jobAToploc,
-      outputBytes: utf8('verified-toploc-output'),
-      proofBytes: new Uint8Array(258).fill(7),
-      salt: digest('salt-a-toploc-out'),
-    }),
-    by: PA,
-  }))
-  ledger.now += computeCfg.challengeMs
-  ledger.apply(finalizeJob(computeMarket, computeCfg, openedAToploc, jobAToploc, PA))
+  // Provider A runs the same kind of job as it was asked, and nobody has to judge
+  const honest = runChecked(2n, PA, 'evaluation-3', resultOf('evaluation-3'), resultOf('evaluation-3'))
+  ledger.apply(market.settle(honest, readJob(honest)))
 
   // -------------------------------------------------------------------------
   // Stage 4: Autonomous Agent Operations
-  //   4a. Reputation-Gated Compute Runway & Tier 2 `dstack` Job
+  //   4a. Compute runway, and a sealed job for an executor whose reputation will do
   //   4b. Mode B Atomic Key-Reveal Private-Task Benchmark (`benchmark.wasm`)
   //   4c. Anti-MEV Uniform-Clearing Batch Auction (`solver_auction.wasm`)
   // -------------------------------------------------------------------------
@@ -437,10 +309,9 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     minAgeMs: 5_000n,
     minFreeBond: 4_000n,
     maxSlashes: 0n,
-    maxFingerprintFails: 0n,
   } as const
-  const providerAMeetsPolicy = meetsProviderPolicy(readProvider(PA), ledger.now, providerPolicy)
-  const providerBMeetsPolicy = meetsProviderPolicy(readProvider(PB), ledger.now, providerPolicy)
+  const providerAMeetsPolicy = meetsExecutorPolicy(readProvider(PA), ledger.now, providerPolicy)
+  const providerBMeetsPolicy = meetsExecutorPolicy(readProvider(PB), ledger.now, providerPolicy)
 
   // Agent treasury rejects compute refills to unallowlisted rogue Provider B
   const rogueComputeRefillRefused = ledger.outcome(refillCompute(agentTreasury, usd.resourceId, AG, PB, 200n))
@@ -450,45 +321,30 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
   ledger.apply(refillCompute(agentTreasury, usd.resourceId, AG, PA, 300n))
   ledger.apply(agentSpend(agentTreasury, usd.resourceId, AG, AG, 1_200n))
 
-  // Agent opens & settles a verified Tier 2 `dstack` confidential inference job with Provider A
-  const jobADstack = computeJobId(computeMarket.at, AG, 0n)
-  const promptADstack = commitPrompt(modelA, utf8('agent-research-synthesis-prompt'), digest('salt-a-dstack'))
-  ledger.apply(openComputeJob(computeMarket, computeCfg, {
+  // The agent asks for a sealed run that only Provider A may read (`peers: 0`), and pays for the units that it took: 800 of the 1,000 put aside
+  const agentJob = computeJobId(marketAccount.at, AG, 0n)
+  const agentResult = showing(agentJob, 'executor', claimOf(digest('result/research-synthesis'), 1_600_000_000n))
+  const agentOutput = digest('output/research-synthesis')
+  ledger.apply(market.ask({
     buyer: AG,
     number: 0n,
-    provider: PA,
-    tier: 2,
-    modelDigest: modelA,
-    promptCommitment: promptADstack.commitment,
-    maxTokens: 2_000n,
-    pricePer1k: 500n,
-    escrow: 1_000n,
+    request: digest('request/research-synthesis'),
+    work: digest('box/research-synthesis'),
+    executor: PA,
+    maxUnits: 2_000_000_000n,
+    price: 500n,
     deadlineMs: ledger.now + 10_000n,
-    slaMs: 5_000n,
-    penaltyBps: 1_000n,
+    lateMs: 5_000n,
+    lateBps: 1_000n,
+    coin: coinOf(agentJob),
+    sealed: true,
+    peers: 0n,
   }))
-  const openedADstack = readJob(jobADstack)
   ledger.now += 1_500n
-  const dstackOutputCommit = commitOutput(jobADstack, utf8('dstack-attested-research-weights'), digest('out-dstack'))
-  const dstackAtt = {
-    jobId: jobADstack,
-    providerStack: 'dstack',
-    enclaveMeasurement: digest('dstack-tdx-h100-measurement-a'),
-    modelDigest: modelA,
-    promptCommitment: promptADstack.commitment,
-    outputCommitment: dstackOutputCommit,
-    tokensUsed: 1_600n,
-    seed: 2026n,
-  }
-  ledger.apply(deliverJob(computeMarket, computeCfg, openedADstack, {
-    jobId: jobADstack,
-    tokensUsed: 1_600n,
-    outputCommitment: dstackOutputCommit,
-    attestation: signTeeComputeAttestation(ledger.ref, dstackAtt, auditor),
-    by: PA,
-  }))
-  ledger.now += computeCfg.challengeMs
-  ledger.apply(finalizeJob(computeMarket, computeCfg, openedADstack, jobADstack, AG))
+  ledger.apply(market.claim(agentJob, PA, agentResult, agentOutput))
+  ledger.apply(market.show(agentJob, PA, agentResult, { output: agentOutput }))
+  ledger.now += marketRules.windowMs
+  ledger.apply(market.settle(agentJob, readJob(agentJob)))
 
   // 4b. Curator's Private-Task Benchmark (`benchmark.wasm`) — Mode B Atomic Key-Reveal Fair Exchange
   const benchCfg: BenchmarkHubConfig = {
@@ -648,7 +504,8 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     D1, D2, AG, PA, PB, AUD, CH, CUR, SEL, RB,
     humanVault.at,
     agentTreasury.at,
-    computeMarket.at,
+    judgesAccount.at,
+    marketAccount.at,
     benchmarkHub.at,
     solverAuction.at,
   ]
@@ -670,8 +527,10 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     rivalBidderFinalTok: ledger.balance(RB, tok),
     providerA: finalPA,
     providerB: finalPB,
+    judgesFinalUsd: ledger.balance(judgesAccount.at, usd),
+    challengerFinalUsd: ledger.balance(CH, usd),
     providerAReputationBps: reputationBps(finalPA),
-    providerBEffectiveBondBps: effectiveBondBps(computeCfg.bondMultiplierBps, finalPB),
+    providerBEffectiveBondBps: effectiveBondBps(marketRules.bondBps, finalPB),
     providerAMeetsPolicy,
     providerBMeetsPolicy,
     benchmarkRevealedKeyMatches,
@@ -681,7 +540,8 @@ export function runAutonomousEconomyScenario(): AutonomousEconomyReport {
     guards: {
       singleDeviceCreateRefused,
       ratchetedBondRefused,
-      suspendedProviderRefused,
+      settleWithoutJudgesRefused,
+      barredProviderRefused,
       rogueComputeRefillRefused,
       wrongBenchmarkKeyRefused,
       agentSelfKillRefused,

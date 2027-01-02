@@ -53,7 +53,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 18** | Canonical `reviewIntent`, `forSigners`, and `maxGives` end-to-end properties. |
 | **Spec 21** | What stands in the topic of the releases of other apps for a page: `Offered`. |
 | **Spec 22** | Autonomous agent economy schemas: `AgentConstitution`, `AgentState`, `AgentSubtask`, `SubtaskVerdict`, `AgentWish`. |
-| **Spec 23** | Verified compute market schemas: `ComputeMarketConfig`, `ComputeProvider`, `ComputeJob`, `ZkComputeReceipt`, `TeeComputeAttestation`, `ComputeDisputeVerdict`, `FingerprintAudit`, `PromptCommitment`, `ComputeWish`. |
+| **Spec 23** | The market for computation: its terms (`Market`), what somebody offers and is known for (`Exec`), `Job`, and its wishes. What a run is, its request, box, output and the 40 bytes that are claimed of it are Chronolog's (`packages/derivations/src/runs.ts`). |
 | **Spec 25** | Application blueprint (examples layer, `crates/examples/benchmark`): `BenchmarkHubConfig`, `BenchmarkRecord`, `EvalSubmission`, `ZkScoreStatement`, `SaltedWasiJournalBridge`, `ResearchLineageNode`, `BenchmarkWish`. |
 | **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverJob`, `SolverWish`, `SolverAuctionWish`. |
 | **Spec 27** | Draft, not built: private value messages between logs. Sealed offers are the contracts of Spec 26: `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |

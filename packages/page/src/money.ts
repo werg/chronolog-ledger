@@ -47,7 +47,7 @@ export const ofMoney = ({ currency, decimals = 2, topic, programs, accounts, mem
       async known() {
         // What there is goes into the account of the passkey in use here
         const key = mine(context), account = key === '' ? '' : toHex(personOf(accounts.id, fromHex(key)).at)
-        return { me: app.identity.id, state: { money: { owner: app.can('admin'), begun: ledger.binding !== null, mine: account, currency, decimals }, page: await itself.known() } }
+        return { me: app.identity.id, state: { money: { owner: app.can('bind'), begun: ledger.binding !== null, mine: account, currency, decimals }, page: await itself.known() } }
       },
       concerns: () => true,
       async send(_, command) {

@@ -89,14 +89,14 @@ def Right.whose (r : Right) : String := if r.here then "This device" else "Anoth
 /-- More a day than in all would only look like a limit. -/
 def State.sane (s : State) (total each days : Nat) : Bool :=
   s.pay.dispute.isNone && 0 < each && each ≤ total && total < 2^128 && 0 < days && safeText s.pay.currency.name
-def means (s : State) (me : String) : Command → Option Sentence
+def means (s : State) (me : Reader) : Command → Option Sentence
   | .pay p => Pay.means s.pay me p
   | .allow total each days =>
       if s.sane total each days then
-        some ⟨.sheet, "Pay without your passkey, up to a limit", [⟨"This device can pay each day", s.pay.money each⟩, ⟨"In all at most", s.pay.money total⟩, ⟨"For so many days", days.repr⟩], some "Allow it", "en"⟩
+        some ⟨.sheet, "Pay without your passkey, up to a limit", [⟨"This device can pay each day", s.pay.money each⟩, ⟨"In all at most", s.pay.money total⟩, ⟨"For so many days", days.repr⟩], some "Allow it"⟩
       else none
   | .stop id => (s.right id).map fun r =>
-      ⟨.sheet, "End paying without your passkey", [⟨"Who can pay now", r.whose⟩, ⟨"Each day", s.pay.money r.each⟩, ⟨"Its number", r.id⟩], some "End it", "en"⟩
+      ⟨.sheet, "End paying without your passkey", [⟨"Who can pay now", r.whose⟩, ⟨"Each day", s.pay.money r.each⟩, ⟨"Its number", r.id⟩], some "End it"⟩
 
 def rules : Signed where
   State := State
@@ -185,13 +185,13 @@ theorem device_takes_nothing {s : State} {once : Digest32} {at_ to : PrincipalId
     (draw s once at_ to much input).gives = [] ∧ (draw s once at_ to much input).signers = [s.device] := ⟨rfl, rfl⟩
 
 /-- **There is enough for each payment** that has words, whoever signs it. -/
-theorem covered {s : State} {me : String} {p : Pay.Payment} {w : Sentence} (h : means s me (.pay p) = some w) :
+theorem covered {s : State} {me : Reader} {p : Pay.Payment} {w : Sentence} (h : means s me (.pay p) = some w) :
     p.much ≤ s.pay.me.has ∧ ∀ r, s.fits p.much = some r → p.much ≤ r.left := by
   obtain ⟨_, _, _, _, _, enough, _⟩ := Pay.means_sound (me := me) (show Pay.means s.pay me p = some w from h)
   exact ⟨enough, fun r found => (fits_ok found).2.2.2.1⟩
 
 /-- **They can always end it**, whatever else goes on, also while the ledger's signers are in dispute. -/
-theorem always_end {s : State} {me : String} : ∀ id r, s.right id = some r → (means s me (.stop id)).isSome := fun _ _ h => by simp [means, h]
+theorem always_end {s : State} {me : Reader} : ∀ id r, s.right id = some r → (means s me (.stop id)).isSome := fun _ _ h => by simp [means, h]
 
 -- ---- What somebody has before them
 
@@ -289,8 +289,8 @@ private def r : Right := ⟨"07", ⟨#[7]⟩, 50, 50, 200, true, true, "day"⟩
 private def s (r : Right) (has : Nat := 100) : State := { pay := { me := { bea with key := ⟨#[1]⟩, has }, others := [bea], currency := ⟨"points", ⟨#[]⟩, "d", ⟨#[]⟩, 2⟩, own := ⟨⟨#[8]⟩, 760, true⟩ }, device := ⟨#[9]⟩, today := 3, rights := [r] }
 example : [(s r).fits 50, (s r).fits 51, (s r 40).fits 50, (s { r with left := 4 }).fits 5, (s { r with here := false }).fits 5, (s { r with live := false }).fits 5].map (·.isSome)
     = [true, false, false, false, false, false] := by decide +kernel
-example : [means (s r) "me" (.pay ⟨⟨#[2]⟩, 50⟩), means (s r) "me" (.allow 500 80 30), means (s r) "me" (.stop "07")].map (·.isSome) = [true, true, true] := by decide +kernel
-example : [means (s r) "me" (.pay ⟨⟨#[2]⟩, 101⟩), means (s r) "me" (.allow 79 80 30), means (s r) "me" (.allow 1 0 30), means (s r) "me" (.allow 1 1 0), means (s r) "me" (.stop "08")].map (·.isSome)
+example : [means (s r) ⟨"me", "en"⟩ (.pay ⟨⟨#[2]⟩, 50⟩), means (s r) ⟨"me", "en"⟩ (.allow 500 80 30), means (s r) ⟨"me", "en"⟩ (.stop "07")].map (·.isSome) = [true, true, true] := by decide +kernel
+example : [means (s r) ⟨"me", "en"⟩ (.pay ⟨⟨#[2]⟩, 101⟩), means (s r) ⟨"me", "en"⟩ (.allow 79 80 30), means (s r) ⟨"me", "en"⟩ (.allow 1 0 30), means (s r) ⟨"me", "en"⟩ (.allow 1 1 0), means (s r) ⟨"me", "en"⟩ (.stop "08")].map (·.isSome)
     = [false, false, false, false, false] := by decide +kernel
 end
 

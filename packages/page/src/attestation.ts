@@ -7,7 +7,6 @@
  */
 import { REVIEW_GUARD_WASM_SHA256 } from '@chronolog-ledger/kit'
 import { GUARD_WASM_SHA256 } from '@chronolog/ui/guard-wasm'
-import type { ReleaseAttestation } from '@chronolog/ui/local-verify'
 
 /** What a proof is about. Each leaves something else to trust (`LEAVES`). */
 export type Basis =
@@ -68,8 +67,8 @@ export function summarize(parts: readonly Part[]): Summary {
 
 /** The programs that the proofs of this repository are about, by the ids that a ledger knows them by. */
 export const PROVED_PROGRAMS = {
-  account: '9dc9b03a02ceddc61a7fe42e2bbf7d6a41e302ce8d031b8da0521677f0a110cb',
-  terms: 'd3fc6f6e0af95cb1b22a7ef83e1e2d84dde22ed2edecd2c8dc01401e2d9a8502',
+  account: 'e5267f6b3d94b08b26009a216b55d4bc96ba80e3bd1586300786263d7683e686',
+  terms: '1f4060ba6be66b7ee2f2cdd4d97958cb0c6a7025e522e8050bb666b721e5b765',
 } as const
 
 const DEVICE: Relied = { id: 'device', says: 'this device, its browser, the passkey, and the mathematics of ML-DSA and SHA-256' }
@@ -116,7 +115,7 @@ export function windowAttestation(ids: { readonly account: string; readonly term
 
 /** What a page knows of the app that it runs. `release`: what came of checking it. */
 export interface Running {
-  readonly release: Pick<ReleaseAttestation, 'module' | 'releaseHash' | 'theorems'>
+  readonly release: { readonly module: string; readonly releaseHash: string; /** What this release was held to. */ readonly theorems: readonly string[] }
   /** Each sentence and each signed byte is worked out a second time without shortcuts, and nothing goes out where the two differ. */
   readonly strict: boolean
   /** It is drawn without a library of components. */

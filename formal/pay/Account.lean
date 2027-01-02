@@ -117,21 +117,21 @@ def Command.isOutbound : Command → Bool
   | .pay _ _ | .offer _ _ _ | .allow _ _ _ => true
   | .takeBack _ => false
 
-def means (s : State) (_ : String) : Command → Option Sentence
+def means (s : State) (_ : Reader) : Command → Option Sentence
   | .pay to much => if s.dispute.isSome then none else (s.byKey to).bind fun p =>
       if much > 0 && much ≤ s.me.has && s.payers.only p then
-        some (if much ≤ s.everyday then ⟨.action, Pay.labelOf s.payers p much, [], none, "en"⟩ else ⟨.sheet, Pay.labelOf s.payers p much, [], some "Pay", "en"⟩)
+        some (if much ≤ s.everyday then ⟨.action, Pay.labelOf s.payers p much, [], none⟩ else ⟨.sheet, Pay.labelOf s.payers p much, [], some "Pay"⟩)
       else none
   | .offer give least days =>
       if s.dispute.isNone && give > 0 && give ≤ s.me.has && least > 0 && days > 0 then
-        some ⟨.sheet, "Offer money", [⟨"Set aside", money give s.currency⟩, ⟨"For at least", money least s.quoteCurrency⟩, ⟨"Days", days.repr⟩], some "Offer it", "en"⟩
+        some ⟨.sheet, "Offer money", [⟨"Set aside", money give s.currency⟩, ⟨"For at least", money least s.quoteCurrency⟩, ⟨"Days", days.repr⟩], some "Offer it"⟩
       else none
   | .allow to much days => if s.dispute.isSome then none else (s.byKey to).bind fun p =>
       if much > 0 && much ≤ s.me.has && days > 0 && s.payers.only p then
-        some ⟨.sheet, "Let somebody take money", [⟨"Who", p.shown⟩, ⟨"Up to", money much s.currency⟩, ⟨"Days", days.repr⟩], some "Allow it", "en"⟩
+        some ⟨.sheet, "Let somebody take money", [⟨"Who", p.shown⟩, ⟨"Up to", money much s.currency⟩, ⟨"Days", days.repr⟩], some "Allow it"⟩
       else none
   | .takeBack id => (s.byId id).map fun a =>
-      if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none, "en"⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back", "en"⟩
+      if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back"⟩
 
 def rules : Signed where
   State := State
@@ -149,16 +149,16 @@ theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.i
   | allow _ _ _ => simp [rules, means, hd]
 
 /-- What is said of a command holds: there is such a person or thing, and enough money. -/
-theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) :
+theorem means_sound {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) :
     match c with
     | .pay to much => ∃ p ∈ s.others, p.key = to ∧ 0 < much ∧ much ≤ s.me.has ∧ (∀ q ∈ s.others, q.shown = p.shown → q.key = p.key) ∧
         w.title = Pay.labelOf s.payers p much ∧ (much ≤ s.everyday ∨ w.kind = .sheet)
     | .offer give least days => 0 < give ∧ give ≤ s.me.has ∧ 0 < least ∧
-        w = ⟨.sheet, "Offer money", [⟨"Set aside", money give s.currency⟩, ⟨"For at least", money least s.quoteCurrency⟩, ⟨"Days", days.repr⟩], some "Offer it", "en"⟩
+        w = ⟨.sheet, "Offer money", [⟨"Set aside", money give s.currency⟩, ⟨"For at least", money least s.quoteCurrency⟩, ⟨"Days", days.repr⟩], some "Offer it"⟩
     | .allow to much days => ∃ p ∈ s.others, p.key = to ∧ 0 < much ∧ much ≤ s.me.has ∧ (∀ q ∈ s.others, q.shown = p.shown → q.key = p.key) ∧
-        w = ⟨.sheet, "Let somebody take money", [⟨"Who", p.shown⟩, ⟨"Up to", money much s.currency⟩, ⟨"Days", days.repr⟩], some "Allow it", "en"⟩
+        w = ⟨.sheet, "Let somebody take money", [⟨"Who", p.shown⟩, ⟨"Up to", money much s.currency⟩, ⟨"Days", days.repr⟩], some "Allow it"⟩
     | .takeBack id => ∃ a ∈ s.asides, a.id = id ∧
-        w = if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none, "en"⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back", "en"⟩ := by
+        w = if s.plain a then ⟨.action, "Take back " ++ a.shown s, [], none⟩ else ⟨.sheet, "Take back money", [⟨"What", a.shown s⟩, ⟨"Its number", a.id⟩], some "Take it back"⟩ := by
   cases c with
   | pay to much =>
     simp only [means] at h

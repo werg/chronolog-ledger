@@ -148,7 +148,7 @@ def Side.money (side : Side) (n : Nat) : String := unitMoney side.currency.decim
 def State.counterpartyShown (s : State) : String :=
   safeOrDefault s.counterpartyName "counterparty" ++ " (" ++ safeOrDefault s.counterpartySource.tag "directory" ++ ")"
 
-def requiredTerms (s : State) (_ : String) : Command → List Field
+def requiredTerms (s : State) (_ : Reader) : Command → List Field
   | .lock give get days =>
       [⟨"With", s.counterpartyShown⟩,
        ⟨"You lock on " ++ s.giveSide.safeLabel, s.giveSide.money give⟩,
@@ -167,27 +167,27 @@ def requiredTerms (s : State) (_ : String) : Command → List Field
       | some h => [⟨"Ledger", s.getSide.safeLabel⟩, ⟨"Returns to counterparty", s.getSide.money h.much⟩, ⟨"Hold", safeOrDefault h.id "hold"⟩]
       | none => []
 
-def means (s : State) (me : String) : Command → Option Sentence
+def means (s : State) (me : Reader) : Command → Option Sentence
   | .lock give get days =>
       if s.anyDispute.isNone && give > 0 && give ≤ s.giveSide.has && get > 0 && days > 0 && give ≤ 2^128 - 1 then
-        some ⟨.sheet, "Lock cross-ledger deal", requiredTerms s me (.lock give get days), some "Lock funds", "en"⟩
+        some ⟨.sheet, "Lock cross-ledger deal", requiredTerms s me (.lock give get days), some "Lock funds"⟩
       else none
   | .settle =>
       match s.getHold with
       | some h => if s.getSide.dispute.isNone && !h.mine && !h.expired && h.much > 0 then
-          some ⟨.sheet, "Claim counterparty lock", requiredTerms s me .settle, some "Claim funds", "en"⟩
+          some ⟨.sheet, "Claim counterparty lock", requiredTerms s me .settle, some "Claim funds"⟩
         else none
       | none => none
   | .reclaim =>
       match s.giveHold with
       | some h => if h.mine && h.expired && h.much > 0 then
-          some ⟨.sheet, "Reclaim expired lock", requiredTerms s me .reclaim, some "Reclaim funds", "en"⟩
+          some ⟨.sheet, "Reclaim expired lock", requiredTerms s me .reclaim, some "Reclaim funds"⟩
         else none
       | none => none
   | .refund =>
       match s.getHold with
       | some h => if !h.mine && h.much > 0 then
-          some ⟨.sheet, "Return counterparty lock", requiredTerms s me .refund, some "Return funds", "en"⟩
+          some ⟨.sheet, "Return counterparty lock", requiredTerms s me .refund, some "Return funds"⟩
         else none
       | none => none
 
@@ -216,7 +216,7 @@ private theorem safeLines_cp (s : State) : safeLines s.counterpartyShown = true 
   unfold State.counterpartyShown
   exact safeLines_append (safeLines_append (safeLines_append h1 (by simp only [safeLines, safeLit])) h2) (by simp only [safeLines, safeLit])
 
-private theorem means_title {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) :
+private theorem means_title {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) :
     w.title = match c with
       | .lock _ _ _ => "Lock cross-ledger deal"
       | .settle => "Claim counterparty lock"
@@ -243,7 +243,7 @@ private theorem means_title {s : State} {me : String} {c : Command} {w : Sentenc
       | some hd => simp only [hg] at h; split at h <;> cases h; rfl
 
 /-- **Same words, same command** (and therefore exact same signed ledger bytes). -/
-theorem same_command {s : State} {me : String} {c₁ c₂ : Command} {w : Sentence}
+theorem same_command {s : State} {me : Reader} {c₁ c₂ : Command} {w : Sentence}
     (h₁ : means s me c₁ = some w) (h₂ : means s me c₂ = some w) : c₁ = c₂ := by
   have ht := (means_title h₁).symm.trans (means_title h₂)
   cases c₁ <;> cases c₂
@@ -591,7 +591,7 @@ theorem always_can_reclaim :
   | some h =>
       rw [hg] at hex
       obtain ⟨hmine, hexp, hpos⟩ := hex
-      let w : Sentence := ⟨.sheet, "Reclaim expired lock", requiredTerms s me .reclaim, some "Reclaim funds", "en"⟩
+      let w : Sentence := ⟨.sheet, "Reclaim expired lock", requiredTerms s me .reclaim, some "Reclaim funds"⟩
       refine ⟨["Reclaim expired lock"], .sheet, .reclaim, some .started, w, .sheet w.sheet, ?_, by simp [rules, means, hg, hmine, hexp, hpos, w], sheet_read_ok rfl, rfl⟩
       have hl := (lockControl_inert s m).2.2; have hs := (settleControl_inert s).2.2
       have hf := (refundControl_inert s).2.2; have hn := (noticeView_inert m).2.2

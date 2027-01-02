@@ -72,6 +72,8 @@ structure ShownZk where
   scope : Digest32
   cohortsMask : Nat
   validAtMinute : Nat
+  secretBeforeMinute : Nat
+  memberSinceMaxMinute : Nat
   least : U256
   msgKind : Nat
   to : Nat
@@ -89,6 +91,8 @@ def ShownZk.encode (z : ShownZk) : CborVal :=
     ("scope", .bytes z.scope),
     ("cohortsMask", .uint z.cohortsMask),
     ("validAtMinute", .uint z.validAtMinute),
+    ("secretBeforeMinute", .uint z.secretBeforeMinute),
+    ("memberSinceMaxMinute", .uint z.memberSinceMaxMinute),
     ("least", amountBytes z.least.val),
     ("msgKind", .uint z.msgKind),
     ("to", .uint z.to),

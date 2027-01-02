@@ -118,6 +118,8 @@ const givenPart = ({ of, root, throughMs, rows, zk }: ShownPart): NonNullable<Ba
       scope: zk.scope,
       cohortsMask: zk.cohortsMask,
       validAtMinute: Number(zk.validAtMinute),
+      secretBeforeMinute: Number(zk.secretBeforeMinute),
+      memberSinceMaxMinute: Number(zk.memberSinceMaxMinute),
       least: zk.least,
       msgKind: Number(zk.msgKind),
       to: Number(zk.to),

@@ -118,6 +118,8 @@ An agent's operational track record should travel across ledgers and marketplace
 
 Because `SubtaskVerdict` statements are domain-separated and bound to `(logId, domainId, agent, subtask, artifactHash)` via Chronolog's `StatementCore`, completed subcontracting verdicts form an independently verifiable, non-transferable reputation trail.
 
+Whoever runs programs for others in the market of [23 · Verified Compute](23-VERIFIED-COMPUTE.md) has such a record as one row, `exec/<id>`: jobs completed, checked, late and missed, bonds lost, and what lies there now. An agent reads it before it asks (`reputationBps`, `meetsExecutorPolicy` of the kit), on that ledger or as a shown row. The allowlist `computeProviders` stays apart from that: it says whom `refillCompute` may pay, and a job in the market is paid from what the agent has of its own.
+
 ---
 
 ## 5. Canonical Schemas and Hash Domains

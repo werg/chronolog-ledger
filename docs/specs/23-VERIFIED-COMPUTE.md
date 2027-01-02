@@ -1,178 +1,212 @@
-# 23 — 3-Tier Verified Compute Market Protocol
+# 23 — Paying for computation
 
-**Status:** Settlement contract and SDK built and tested (2026-12-26). **The contract checks no proof and no attestation itself.** For tiers 1 and 2 it believes a statement signed by the market's arbitrator, so an honest arbitrator is what those tiers rest on. No adapter to any vendor's attestation exists; §6 is what has been looked at, not what is connected. The arithmetic in `compute_sla` is proved in Lean over the Rust itself (`proof/ComputeSlaProof.lean`): each sum is the plain formula of §2 for any amounts, a split gives out all that there is and no more, and misconduct never makes a bond smaller.
+**Status:** The contract (`crates/contracts/compute`), its base with the laws (`crates/contracts/compute_sla`) and the model (`formal/tla/ComputeMarket.tla`) are written (2027-01-02). The plans and the desk are the kit's and the runtime's (`packages/kit/src/compute.ts`, `packages/runtime/src/compute-desk.ts`).
 
-This specification defines the **3-Tier Verified LLM Compute Market** on Chronolog Ledger: a practical, post-quantum, metered compute settlement protocol combining off-the-shelf verifiable inference stacks, statistical fingerprinting for closed frontier models, and certified on-log provider reputation.
+Somebody pays to have a program run, and can't see whether it was. Here the executor puts up a bond for each job, and a coin that neither side can foresee says whether others run it again, and who. If they all say the same it is settled. If not, judges run it, and whoever was wrong pays them.
 
-- Pure `#![no_std]` settlement, slashing & reputation base: [`crates/contracts/compute_sla/src/lib.rs`](../../crates/contracts/compute_sla/src/lib.rs)
-- Zero-import Wasm market contract: [`crates/contracts/compute/src/lib.rs`](../../crates/contracts/compute/src/lib.rs)
-- TypeScript SDK and integration tests: [`packages/kit/src/compute.ts`](../../packages/kit/src/compute.ts), [`packages/kit/src/compute.test.ts`](../../packages/kit/src/compute.test.ts)
+This works for runs that repeat to the byte: programs under Chronolog's runner. What a run is, its request, its box and its output are Chronolog's formats (`packages/derivations/src/runs.ts` there), and the ledger adds none. **Calls of a language model don't repeat, and there is no check for them here** (§7).
 
 ---
 
-## 1. Practical 3-Tier Architecture
+## 1. Who believes whom
 
-Verification cost must match workload economics. Spec 23 does **not** pretend to ZK-prove 70B+ parameter LLMs, nor does it reinvent hardware attestation or inference runtimes from scratch. One small, generic Wasm settlement contract (`compute.wasm`) settles all three practical tiers under a single escrow, billing, latency SLA, collateral, and reputation state machine:
+- **The executor** reads the input in plaintext and is bound by the bond.
+- **Peers** are executors who also check. A peer who is drawn **reads the input in plaintext** too. Nobody can make them forget it.
+- **The judges** are the members of the market's `checkers` account. So many of them have to agree as that account says. They only work if somebody differs, or if the buyer wanted them in any case (`wait: 1`). More liars among them than the account bears can take anybody's bond.
+- **The buyer** chooses how many peers (`peers`, 0 to 3) and how often (`chanceBps`). `peers: 0` means that only their own device checks.
 
-| Tier | Practical Workload Class | Verification Mechanism | Settlement Statement | Finality & Collateral |
-| --- | --- | --- | --- | --- |
-| **Tier 1** | Small deterministic verifiers only (reward models, classifiers, embeddings, deterministic tool runs, verification harnesses) | Chronolog `wasi-proc-v3` hash-based proofs (its `docs/WASM_NATIVE_PROOFS.md` — zero trusted setup) | `chronolog-ledger/compute/zk-receipt/v1` | **Instant atomic settlement** (`SettleTier1`); zero provider bond required |
-| **Tier 2** | Frontier open-weight LLM inference (70B–671B+ unmodified `vLLM` / NVIDIA NIM) | Turnkey Confidential GPU/CPU enclaves (NVIDIA CC `NVAT` + TDX/SEV-SNP, Phala `dstack`, NEAR AI Cloud, Tinfoil, Chutes) bridged across a PQ boundary (~4–8% overhead) | `chronolog-ledger/compute/tee-attestation/v1` | **Instant atomic settlement** when `challengeMs == 0`, or optional audit window `challengeMs > 0`; zero provider bond required |
-| **Tier 3** | Commodity open-weight GPUs & semi-verified closed frontier API resellers | Optimistic delivery + slashable collateral bond + open-weight commitments (**TOPLOC**, **PoL**, **PoSP** random sampling) OR black-box **statistical fingerprinting** (`MET`, `single-token`, `logprob-drift`, `agent-prov`) | `chronolog-ledger/compute/dispute-verdict/v1` & `chronolog-ledger/compute/fingerprint-audit/v1` | **Delayed settlement** after `challengeMs`; locks `ceil(escrow * effectiveBondBps / 10_000)` provider collateral |
+What is claimed of a run is 40 bytes: 32 of the result's hash, and the units of fuel, big-endian. Two values are no results: 40 bytes `ff` say that the run is as claimed and its output can't be had or opened, and 40 bytes `ee` that a peer couldn't open what it was given to work with. The executor may claim neither: else whoever delivers nothing would agree with the judges and be paid.
 
-### Job State Machine
+---
+
+## 2. The course of a job
+
+| | Who | Wish | |
+|---|---|---|---|
+| 1 | buyer | `ask` | takes the escrow and the pay for the checks, locks the executor's bond, and keeps the hash of a secret coin |
+| 2 | executor | `claim` or `refuse` | only a hash of what it claims |
+| 3 | buyer | `toss` | the coin. It and the claim's hash say whether peers check, and which |
+| 4 | executor | `open` | to those who were drawn, if the input is sealed |
+| 5 | each of them | `report` | again only a hash |
+| 6 | executor | `show` | what it claimed, and the output |
+| 7 | each of them | `show` | what it reported, and whether it got the output (`delivered`) |
+| 8 | judges | | only if somebody differs: they record the 40 bytes in their account |
+| 9 | anybody | `settle` | |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Open: "openJob (buyer escrows budget; Tier 3 locks effective bond)"
-    Open --> Settled: "settleTier1 (Tier 1 ZK receipt + reputation update)"
-    Open --> Settled: "deliver (Tier 2 TEE attestation, challengeMs == 0 + reputation)"
-    Open --> DeliveredPending: "deliver (Tier 2 challengeMs > 0, or Tier 3 provider)"
-    Open --> ExpiredRefunded: "refundExpired (atMs >= deadlineMs, unconditional)"
-    DeliveredPending --> Settled: "finalize (atMs >= deliveredMs + challengeMs + reputation)"
-    DeliveredPending --> Challenged: "challenge (challenger posts challengeBondBps of the escrow)"
-    Challenged --> Slashed: "resolveDispute (providerCheated == true -> slash + ratchet)"
-    Challenged --> Settled: "resolveDispute (providerCheated == false -> pay + reputation)"
-    Challenged --> Settled: "finalize (no word after disputeMs -> pay, challenger's bond back)"
+    [*] --> open: ask
+    open --> [*]: refuse, or nobody claims
+    open --> claimed: claim, with peers
+    open --> ready: claim, without
+    claimed --> drawn: toss
+    claimed --> ready: nobody drawn, or no toss in tossMs
+    drawn --> ready: all have reported, or their time is over
+    drawn --> [*]: no opening in openMs
+    ready --> shown: show
+    ready --> seen: show, and some have reported
+    ready --> heard: show, with wait 1
+    ready --> [*]: not shown in showMs
+    shown --> [*]: nobody objects in windowMs
+    shown --> heard: challenge
+    shown --> asked: missing, once
+    asked --> shown: show
+    asked --> [*]: no answer in showMs
+    seen --> heard: all have shown, or their time is over
+    seen --> shown: nobody has shown in showMs
+    heard --> [*]: all agree, or a note, or none in verdictMs
 ```
 
----
+A row says where an entry has brought a job. Where time alone has brought it since is worked out from that (`compute_sla::stage`), so nobody has to write anything for it.
 
-## 2. Billing, Latency SLA, Slashing & Reputation Mathematics
+**Nobody can copy.** What is claimed and what is reported are hashes with 32 random bytes in them, and are shown after all reports. Whoever hasn't run it has nothing to say. An executor may still *tell* a friend who is drawn: friends count as not checking.
 
-All settlement and reputation math is strictly integer (`u64` / `u128`), overflow-safe, zero-float, and implemented in `crates/contracts/compute_sla`.
+**Nobody can foresee the draw.** It is a hash of the job, the coin and the claim's hash. The buyer fixed its part with the ask, the executor its own with the claim. The first 8 bytes modulo 10,000 below `chanceBps` mean a check; the next 8 modulo the length of the list are where to begin. From there up to 16 are looked at, and taken if they are not the executor, the buyer, barred, or short of free bond for the stake. A buyer who never tosses gives up the check and its pay goes to the executor.
 
-### 2.1 Metered Token Billing (`bill_tokens`)
-
-Given `tokens_used: u64`, `max_tokens: u64`, `price_per_1k: u128`, and `escrow: u128`:
-
-1. Reject (`None`) if `tokens_used > max_tokens`.
-2. Compute `raw = tokens_used * price_per_1k` with checked `u128` multiplication.
-3. Compute overflow-safe ceiling division per 1,000 tokens:
-   - `cost = 0` if `raw == 0`
-   - `cost = (raw - 1) / 1_000 + 1` otherwise (exact `ceil(raw / 1_000)` without `raw + 999` overflow).
-4. Reject (`None`) if `cost > escrow`.
-5. Return `(provider_pay = cost, buyer_refund = escrow - cost)`.
-
-At `openJob`, the contract enforces `bill_tokens(max_tokens, max_tokens, price_per_1k, escrow).is_some()`. Unused tokens are refunded to the buyer automatically at settlement.
-
-### 2.2 Latency SLA Penalty (`apply_latency_sla`)
-
-- For Tier 1 and instant Tier 2: `elapsed_ms = at_ms.saturating_sub(created_ms)`.
-- For deferred Tier 2 and Tier 3: `elapsed_ms = delivered_ms.saturating_sub(created_ms)` (unaffected by `challengeMs`).
-- If `elapsed_ms <= sla_ms` or `penalty_bps == 0`: return `(provider_pay, buyer_refund)` unchanged.
-- Otherwise, let `bps = min(penalty_bps, 10_000)` and compute overflow-safe floor division:
-  `penalty = (provider_pay / 10_000) * bps + ((provider_pay % 10_000) * bps) / 10_000`.
-- Return `(provider_pay - penalty, buyer_refund + penalty)`. When `elapsed_ms > sla_ms`, the provider's `slaMisses` counter increments by 1.
-
-### 2.3 Dynamic Collateral Bond & Misconduct Ratchet (`effective_bond_bps`, `bond_required`)
-
-To make inference providership sticky and repeat cheating progressively unprofitable:
-
-- `effective_bond_bps(base_bond_bps, slashes, fingerprint_fails) = base_bond_bps + 5_000 * slashes + 2_500 * fingerprint_fails` (saturating `u64`).
-- `bond_required(escrow, eff_bps) = ceil(escrow * eff_bps / 10_000)`, decomposed overflow-safely as `(escrow / 10_000) * eff_bps + ceil(((escrow % 10_000) * eff_bps) / 10_000)`.
-- Clean providers lock only `base_bond_bps`; each slash adds +50% escrow collateral requirement, and each failed fingerprint audit adds +25%.
-
-### 2.4 Dispute Slashing Split (`slash_split`)
-
-When `provider_cheated == true`:
-
-1. `challenger_reward = floor(bond_locked * min(challenger_bps, 10_000) / 10_000)`
-2. `buyer_refund_and_comp = escrow + (bond_locked - challenger_reward)`
-3. `provider_remainder = 0` (full `bond_locked` forfeited; `Provider.slashes += 1`)
-4. Challenger's posted `challenge_bond` is returned in full alongside `challenger_reward`.
-
-When `provider_cheated == false`:
-
-1. Provider's `bond_locked` is unlocked; `completedJobs` / `totalTokensServed` / `slaMisses` update.
-2. Provider receives `provider_pay + challenge_bond` (forfeited by the false challenger).
-3. Buyer receives any unused-token + SLA `buyer_refund`.
-
-### 2.5 On-Log Provider Reputation (`reputation_bps`)
-
-Each provider's state row `prov/<providerId>` stores certified integer reputation counters updated atomically on every settlement, slash, and statistical fingerprint audit:
-
-- `completedJobs`, `totalTokensServed`, `slaMisses`, `slashes`, `fingerprintPasses`, `fingerprintFails`, `registeredMs`.
-- `reputation_bps(...) -> 0..=10_000` (zero floats):
-  - Brand-new provider (`trials == 0`): starts at `5_000` bps (50%), preventing instant Sybil equality with proven providers.
-  - Otherwise: `trials = completedJobs + fingerprintPasses + fingerprintFails`, `onTime = completedJobs.saturating_sub(slaMisses)`, `base = floor((onTime + fingerprintPasses) * 10_000 / trials)`.
-  - Sticky misconduct deductions: `score = base.saturating_sub(2_500 * slashes + 2_000 * fingerprintFails)`.
-- **Auto-Suspension:** If `MarketConfig.maxFingerprintFails > 0` and `Provider.fingerprintFails >= maxFingerprintFails`, `RecordFingerprintAudit` sets `Provider.active = false`. Suspended providers cannot accept new jobs or self-reactivate via `RegisterProvider`, though they can still withdraw unlocked bond.
-- **Cross-Log Portability:** Because `prov/<providerId>` is a standard Chronolog state-tree row, any autonomous agent on *any* Chronolog log can verify a provider's age (`registeredMs`), bond, slash count, and reputation via Chronolog `shown` proofs (`docs/SHOWN.md`) before routing prompts.
-
-### 2.6 Exact Conservation Invariants
-
-1. `bill_tokens(...) == Some((pay, refund)) ==> pay + refund == escrow`.
-2. `apply_latency_sla(pay, refund, ...) == (pay', refund') ==> pay' + refund' == pay + refund == escrow`.
-3. `slash_split(bond_locked, escrow, bps) == (buyer, challenger, provider) ==> buyer + challenger + provider == bond_locked + escrow`.
-4. `0 <= Provider.lockedBond <= Provider.bond`, and market account balance strictly equals `sum(Provider.bond) + sum(Job.escrow) + sum(Job.challengeBond)`.
-5. Any `Open` job with `atMs >= deadlineMs` can be refunded unconditionally to `buyer` via `RefundExpired`.
+**The output that isn't there.** Peers look at it before they show. Without a draw the buyer asks for it once more (`missing`), within `windowMs`, without a bond and once. The executor shows the same again within `showMs`, and the window starts anew. No answer ends the job as one that wasn't shown. Whoever has to show that an output is there and doesn't open has `challenge`.
 
 ---
 
-## 3. Tier 1 Alignment with Chronolog `wasi-proc-v3`
+## 3. The market
 
-Tier 1 targets **small deterministic workloads where hash-based validity proofs are practical today** (classifiers, reward models, embeddings, deterministic tool execution, verification harnesses) using Chronolog's existing WASI process proof system (its `docs/WASI_PROCESS_PROOFS.md`):
+An account with the program `compute`. It begins with its terms, which never change:
 
-- Hash-based, transparent, post-quantum proof systems only (those registered in Chronolog — zero trusted setup, zero classical elliptic curves).
-- The verifier checks the proof (`provedRun` of the runtime, for a program that prints what its answer rests on), confirms `(module, input, outputs)` match `(modelDigest, promptCommitment, outputCommitment, tokensUsed)`, names the run (`journalDigest`, the hash of its name), and emits an ML-DSA-65 signed `chronolog-ledger/compute/zk-receipt/v1` statement.
+| | |
+|---|---|
+| `asset` | what is paid in |
+| `checkers` | the account whose members judge |
+| `takeMs`, `tossMs`, `openMs`, `showMs`, `windowMs`, `verdictMs` | how long each step has; none is 0 |
+| `bondBps` | of the escrow, what an executor locks who never lost a bond; each lost one adds 5,000 |
+| `missBps` | of a bond or a stake, what it costs not to be there; at most 10,000 |
+| `checkPayBps` | of the most a job can cost, the pay for one check |
+| `judgeFee` | what the judges get from each who was wrong |
+| `finderBps` | of a lost bond, once the judges have theirs, what goes to who found it; at most 10,000 |
+| `challengeBondBps` | of the escrow, what a challenge costs; **at least 10,000** |
+| `maxSlashes` | who has lost so many bonds is barred; at least 1 |
 
----
+Rows: `exec/<id>` what somebody offers and is known for, `kem/<id>` the ML-KEM-768 key to which their boxes are sealed, `peer/<slot>` and `peers` the list of those who check, without gaps, `buyer/<id>` how many jobs they have asked for, and `job/<job id>` until it ends. The codecs are those of `crates/contracts/compute/src/lib.rs`.
 
-## 4. Strict Post-Quantum Boundary (Principle 7)
+**A job is named by where it stands:** `SHA-256("chronolog-ledger/compute/job/v1" || market || buyer || be_u64(number))`, where `number` counts this buyer's jobs. No name comes twice, so an old verdict never meets a new job, though the request be the same. The judges' note lies in their account under `note/result/<Base64 of the job id>`.
 
-Hardware TEE vendor roots (Intel TDX PCK/DCAP, AMD SEV-SNP VCEK, NVIDIA NRAS) currently use classical signatures (ECDSA / RSA). To strictly enforce **AGENTS.md Principle 7**:
+| Hash | Of |
+|---|---|
+| `chronolog-ledger/compute/coin/v1\0` | the coin, 32 bytes |
+| `chronolog-ledger/compute/draw/v1\0` | job, coin, the claim's hash |
+| `chronolog-ledger/compute/said/v1\0` | job, who, the 40 bytes, the output's hash (of a peer: zeros), 32 random bytes |
 
-1. **Zero classical cryptography ever enters `compute.wasm`, `compute_sla`, or ledger CBOR verification.**
-2. An off-log or enclave-resident **PQ Attestation Verifier** (or a quote verifier whose run is proved) verifies the off-the-shelf vendor quote chain and emits a strictly post-quantum **ML-DSA-65 signed statement** (`chronolog-ledger/compute/tee-attestation/v1`) binding `providerStack`, `enclaveMeasurement`, `modelDigest`, `promptCommitment`, `outputCommitment`, `tokensUsed`, and `seed`.
-3. `compute.wasm` stays small, generic, and 100% post-quantum: it validates only kernel-checked ML-DSA-65 statements.
+### 3.1 Wishes
 
----
+| Wish | Who | Refused with |
+|---|---|---|
+| `offer { executor, kemKey, deposit, longestMs, leastPrice, checks }` | executor. A judge publishes their key with `longestMs: 0` | 2, 3, 5, 7: leaves the list while a check is open |
+| `withdraw { executor, amount }` | executor | 2, 3, 4, 6 |
+| `ask { buyer, number, request, work, sealed, executor, maxUnits, price, escrow, deadlineMs, lateMs, lateBps, chanceBps, peers, coinHash, wait }` | buyer | 2, 3, 4, 5, 6, 10, 11, 12 |
+| `refuse { jobId, reason }` | executor, within `takeMs`. All goes back, and it is no fault | 3, 4, 7, 9 |
+| `claim { jobId, said }` | executor, before the deadline | 3, 4, 7, 9 |
+| `toss { jobId, secret }` | whoever has the coin | 2, 4, 7, 9 |
+| `open { jobId, party, opening }` | buyer or executor. Only the executor's counts as the opening for those drawn. Judges can use either | 3, 4 |
+| `report { jobId, peer, said }` | a drawn peer, who has as long as the executor had | 3, 4, 7, 9 |
+| `show { jobId, party, result, units, nonce, output, delivered }` | the executor with `output`, a peer with `delivered` | 2, 3, 4, 7, 8, 9, 10 |
+| `missing { jobId }` | buyer, once | 3, 4, 7, 9 |
+| `challenge { jobId, challenger }` | anybody but the executor, where nobody who was drawn has shown anything | 3, 4, 7, 9 |
+| `settle { jobId }` | anybody | 1, 4, 8 |
 
-## 5. Prompt & Output Privacy
+Fields are in canonical order, by length and then by bytes, after `kind`, so no field may come before that word. In `toss` the coin itself is `secret`.
 
-Only commitments stand on the ledger: `promptCommitment = SHA-256("chronolog-ledger/compute/prompt-commit/v1" || modelDigest || SHA-256(promptBytes) || salt)`, and a salted hash of the output. How the prompt itself reaches the provider is not part of this contract. It goes over Chronolog's encrypted channels between two devices, and the ledger has no envelope of its own for it.
+1 not named, 2 malformed, 3 not authorized, 4 not found, 5 barred, 6 not enough bond, 7 wrong state, 8 too early, 9 too late, 10 the bill, 11 not offered, 12 out of turn.
 
----
-
-## 6. Off-the-Shelf Integration Matrix
-
-### 6.1 Attested inference (Tiers 1 & 2)
-
-What could stand behind an arbitrator's word, none of it connected yet: NVIDIA's confidential GPUs with `nvattest`, Phala's `dstack`, NEAR AI Cloud, Tinfoil and Chutes for tier 2; Chronolog's `wasi-proc-v3` proofs for tier 1. A real adapter has to check the vendor's evidence, which is signed with classical cryptography, outside the ledger. The statement names the stack as free text (`providerStack`).
-
-### 6.2 Practical Open-Weight Optimistic Verification (Tier 3)
-
-All three proven blockchain/decentralized-AI mechanisms bind directly into `ComputeJob.outputCommitment` via `commitOptimisticOutput(...)` and settle via Tier 3 challenge/slash:
-
-| Profile (`OptimisticProfile`) | Mechanism | Overhead | What It Catches |
-| --- | --- | --- | --- |
-| **`toploc`** (Prime Intellect, ICML 2025, open-source) | Locality-sensitive hashing + polynomial commitment over top-k hidden activations (~258 bytes / 32 tokens) | ~1% | Silent quantization, layer pruning, model substitution, prompt tampering |
-| **`proof-of-logits`** (Ambient PoL) | Lightweight logit-fingerprint spot-checking over selected token steps | ~0.1% | Model swap and output fabrication at near-zero compute cost |
-| **`proof-of-sampling`** (Hyperbolic PoSP / spML) | Game-theoretic random audit sampling backed by slashable provider collateral bonds | ~1–5% amortized | Lazy/dishonest execution across arbitrary commodity GPUs |
-
-### 6.3 Statistical Fingerprinting for Closed Frontier Models & Black-Box APIs
-
-When reselling closed frontier APIs where neither weights nor hardware TEEs are accessible, auditors run periodic canary/fingerprint probes against bonded providers and submit integer-scored `FingerprintAudit` statements (`scorePpm`, `thresholdPpm` in parts-per-million, zero floats):
-
-| Method (`FingerprintMethod`) | Statistical Test | Practical Role |
-| --- | --- | --- |
-| **`met`** | Model Equality Testing — two-sample Maximum Mean Discrepancy (MMD) over completions | Detects silent model substitution, distillation swaps, or unannounced quantization |
-| **`single-token`** | "One Token Is Enough" — low-cost 1-token behavioral probes scored by Jensen-Shannon Divergence (JSD) | Ultra-cheap continuous canary monitoring per provider |
-| **`logprob-drift`** | Continuous mean-logprob drift tracking when endpoints expose `logprobs` | High-sensitivity detection of backend routing changes or temperature tampering |
-| **`agent-prov`** | Agentic Provenance (`AgentProv`) — MMD over structured tool-call / action distributions | Robust against system-prompt injection and hidden chain-of-thought reasoning |
-
-Failed fingerprint audits both:
-1. Update the provider's permanent on-log reputation (`RecordFingerprintAudit` -> increments `fingerprintFails`, ratchets future collateral multiplier via `effective_bond_bps`, and auto-suspends once `maxFingerprintFails` is reached), AND
-2. Convert directly into a Tier 3 `ComputeDisputeVerdict` (`verdictFromFingerprintAudit`) to slash the dishonest reseller's locked bond and refund/compensate affected buyers!
+`sealed` says whether those who are drawn need an opening. For a public input none is due, and the executor can't lose a bond for it. An executor sees from the request whether `sealed` is true, and refuses an ask where it isn't.
 
 ---
 
-## 7. Names, records and refusals
+## 4. The sums
 
-The records, the wishes and the refusals are those of `crates/contracts/compute/src/lib.rs`; `packages/kit/src/compute.ts` has the same codecs. What they have to hold:
+Whole numbers. **A price is for 10^9 units**, rounded up. No sum of a job is above 2^120, so that all of them together have room.
 
-- **A job is named by where it stands:** `jobId = SHA-256("chronolog-ledger/compute/job/v1" || market || buyer || be_u64(number))`, where `number` is how many jobs this buyer has opened in this market before (`buyer/<id>`). So no id comes twice, and a receipt or verdict about one job says nothing about another.
-- **An audit names the market and how many came before it,** so none counts twice or in another market.
-- **A provider says what they take** (`longestMs`, `leastPer1k`). No buyer can lock a provider's bond for longer or for less.
-- **A challenge costs a share of the escrow** (`challengeBondBps`), and nobody can challenge their own delivery. If the arbitrator says nothing within `disputeMs`, the delivery stands and the challenger has their bond back.
+- **Bill:** units times price, never more than the escrow. What is left goes back. Later than `lateMs` after the ask, `lateBps` of the pay go back too.
+- **Bond** of the executor for a job: the share of the escrow, and at least `judgeFee`. It is locked for this job alone, so many jobs at once never share one.
+- **Stake** of a drawn peer: the pay for a check and `judgeFee`.
+- **Bond** of a challenger: the share of the escrow, and at least `judgeFee`.
+
+### 4.1 How it ends
+
+| The job | Escrow | Executor's bond | Peers, or challenger |
+|---|---|---|---|
+| nobody claimed it in time | to the buyer | `missBps` to the buyer, the rest free; `missed + 1` | the pay for checks back to the buyer |
+| shown, and nobody objects | the bill to the executor, the rest to the buyer | free; `completed + 1` | no toss: pay for checks to the executor. Nobody drawn: to the buyer |
+| all who were drawn show the same, and got the output | the same | free; `checked + 1` besides | each its pay and stake |
+| no opening for those drawn, or not shown | to the buyer | lost to the buyer; `slashes + 1` | who did their part: pay and stake |
+| judges: as was claimed | as if agreed | free; `completed + 1`, `checked + 1` | who differed loses stake or bond: `judgeFee` to the judges, the rest to the executor |
+| judges: something else | to the buyer | lost: `judgeFee` to the judges, of the rest `finderBps` to the peers who were right, or to the challenger, and what is left to the buyer; `slashes + 1` | who was right: pay, stake, and that part. Who wasn't loses the stake |
+| judges say nothing for `verdictMs` | to the buyer | free, no fault | peers who showed something: pay and stake. A challenger's bond: to the executor |
+
+- A drawn peer who doesn't report or show loses `missBps` of the stake to the buyer, and its pay goes back.
+- Who said `ee` has the stake back and no pay. That goes to the judges, who did the work; if they said nothing, to the buyer.
+- Of a stake that is lost, the part as large as the pay goes to the executor if the claim was right, else to the buyer.
+- Pay for a place that nobody was drawn for stays with the job and goes back to the buyer when it ends.
+- A note that isn't 40 bytes long is no note.
+
+**Whoever settles has to name the judges' note** where it is for them to decide, whether it is there or not (else 1). So nobody can leave a verdict out.
+
+**Why silence ends so.** If silence paid the executor, whoever keeps the judges quiet would be paid for anything. Nobody earns from the escrow by silence, and judges earn only by speaking. A buyer can't use it either, since a challenge costs at least the escrow. With `wait: 1` the executor bears that risk, and can refuse the ask. So an honest executor can lose the pay of a job in one case, a liar *and* sleeping judges, and never a bond.
+
+---
+
+## 5. What makes cheating a loss
+
+A job pays 100 and costs 60 to run; a check pays 100, `judgeFee` is 200, the executor's bond 800, `finderBps` 2,500 (calculated, not measured).
+
+| A drawn peer | If the claim is right | If it is wrong |
+|---|---|---|
+| runs it and says what came out | +40 | +190 |
+| says something without running | −300 | −300 |
+| doesn't answer | −30 | −30 |
+
+Making something up pays less than working where `bond > (cost − pay · s) / s`. Here `s` is how often somebody finds out: the chance, times the share of drawn peers who are honest and awake, times how often the buyer tosses. With 0.72 for the second and 1 for the third, a chance of 25 % needs a bond over 233, 10 % over 733, 2 % over 4,067. This reckons with what one saves by not computing. Where a wrong answer is worth more than the job, chance and bond have to follow that.
+
+---
+
+## 6. What is proved, and what isn't
+
+**In Lean, over the Rust itself** (`crates/contracts/compute_sla/proof/ComputeSlaProof.lean`). `compute_sla` decides what follows what (`next`, `stage`), who is checked (`draw`) and who gets what (`end`), and the contract reads rows, asks who speaks, calls these and pays.
+
+| Law | |
+|---|---|
+| `bill_says`, `bill_less`, `late_says`, `bond_says`, `slash_says`, `miss_says`, `lock_says`, `withdraw_says` | each sum is the plain formula, for any numbers |
+| `reputation_says`, `known_le`, `known_worse`, `ratchet_says` | what somebody is known for; a lost bond never makes it better, and the next one larger |
+| `draw_says` | of 10,000 remainders just `chanceBps` are drawn, and the place lies in the list |
+| `next_once` | nothing leads out of an ended job, and a claim is taken once |
+| `end_keeps` | nothing is made or lost |
+| `end_wrong` | judges found something else: the executor gets nothing, and the bond is gone |
+| `end_honest` | they found what was claimed: the bill less lateness, and the bond is free |
+| `end_silent`, `end_buyer` | silence earns nothing of the escrow, and a buyer who counts on it has no more than if they had paid |
+| `end_checker`, `end_lazy` | who shows what the judges find has pay and stake, whatever the others say; who shows anything else has neither |
+| `end_comes` | from a time on that follows from its row, every job can end |
+| `cheat_says` | the inequality of §5, for any number of jobs side by side |
+
+**In TLA** (`formal/tla/ComputeMarket.tla`), for what goes over several jobs and entries, while anybody lies, sleeps or works together and the judges tell the truth or nothing: bonds hold just the locks of the open jobs; who works is paid unless the judges sleep, and loses no bond; a drawn peer who did their part loses nothing; no verdict meets another job; the draw is open until the claim is final, and the claim until all reports are; every job ends. Each of eight variants leaves one rule out and must fail: a job named by its request, a settlement that need not name the note, silence that pays, a challenge for less than the escrow, a coin before the claim, a claim shown before the reports, no loss for a missing opening, and peers who don't look at the output. The model has one or two jobs and one or two peers.
+
+**Tested, not proved:** that the contract's rows, hashes and payments are what these functions are told (`crates/contracts/compute/src/tests.rs`).
+
+**Not covered:** judges who lie together in such number as their account needs; friends of the executor among those drawn; whoever passes on what they read.
+
+---
+
+## 7. Where each ability of the old market went
+
+| Before | Now |
+|---|---|
+| tier 1, paid on a proof's receipt that the arbitrator signed | the judges look at the proof and record the 40 bytes, with `wait: 1` |
+| tier 2, paid on an enclave's attestation that the arbitrator signed | the same, if the judges take it. Such evidence is signed with classical cryptography, which stays outside the ledger as before |
+| tier 3, a bond and a window | `wait: 0` |
+| the arbitrator's verdict | the note of the `checkers` account. An account of one is the old arbitrator |
+| silence of the arbitrator pays the provider | silence pays nobody from the escrow (§4.1) |
+| `refundExpired`, `finalize`, `resolveDispute` | `settle`, the one end |
+| fingerprint audits | an auditor asks like anybody, and a wrong answer is a lost bond. For calls of a model, which don't repeat to the byte, there is **nothing** now |
+| suspension after failed audits | `maxSlashes` |
+| `tokensUsed`, `totalTokensServed` | units of fuel. The total can be added up from the log |
+| digests of model and prompt in the job | the request names the program and its input |
+| sealed prompts outside the contract | the executor's key is in the market, and the box is a content that the ask declares |
+| a provider's record shown to other logs | `exec/<id>`, as before (Chronolog's `docs/SHOWN.md`) |
+
+A task that isn't a run but that somebody can judge is an `ask` with `wait: 1`, in a market whose judges record the delivery they accept. `jobs` and the agent's subtasks (Spec 22) stay as they are.

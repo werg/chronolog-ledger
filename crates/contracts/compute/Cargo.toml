@@ -2,7 +2,7 @@
 name = "compute"
 version = "0.1.0"
 edition = "2021"
-description = "A 3-tier verified compute market settling ZK-proven, TEE-attested, and bonded optimistic jobs with metered billing and latency SLAs"
+description = "A market for computation: who runs a job, which peers are drawn to check it, and what everybody gets once it ends"
 
 [lib]
 crate-type = ["cdylib"]

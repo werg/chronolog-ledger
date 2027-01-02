@@ -2,4 +2,4 @@
 name = "compute_sla"
 version = "0.1.0"
 edition = "2021"
-description = "Pure no_std billing, latency SLA, collateral bond, and slashing math for verifiable compute markets"
+description = "What a job of the market for computation comes to: whether a claim is checked, which step may follow which, and who gets what"

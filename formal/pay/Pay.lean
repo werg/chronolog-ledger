@@ -95,13 +95,13 @@ def labelOf (s : State) (to : Person) (much : Nat) : String :=
 def State.only (s : State) (p : Person) : Bool := s.others.all fun q => decide (q.shown = p.shown → q.key = p.key)
 
 /-- Owner's structured `means`: includes recipient name, provenance, exact amount, and currency; halts during an equivocation dispute (S3). -/
-def means (s : State) (_ : String) (p : Payment) : Option Sentence :=
+def means (s : State) (_ : Reader) (p : Payment) : Option Sentence :=
   if s.dispute.isSome then none
   else match s.others.find? (·.key == p.to) with
   | none => none
   | some who =>
       if 0 < p.much && p.much ≤ s.me.has && s.only who && safeText who.name && safeText s.currency.name then
-        some ⟨.action, labelOf s who p.much, [], none, "en"⟩
+        some ⟨.action, labelOf s who p.much, [], none⟩
       else none
 
 def rules : Signed where
@@ -116,8 +116,8 @@ theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) (fun _ =>
   simp [rules, means, hd]
 
 /-- Any payment permitted by `means` has a uniquely named recipient in `others`, positive amount within balance, no active dispute, and exact title with name provenance. -/
-theorem means_sound {s : State} {me : String} {p : Payment} {w : Sentence} (h : means s me p = some w) :
-    ∃ who ∈ s.others, who.key = p.to ∧ w = ⟨.action, labelOf s who p.much, [], none, "en"⟩ ∧
+theorem means_sound {s : State} {me : Reader} {p : Payment} {w : Sentence} (h : means s me p = some w) :
+    ∃ who ∈ s.others, who.key = p.to ∧ w = ⟨.action, labelOf s who p.much, [], none⟩ ∧
       0 < p.much ∧ p.much ≤ s.me.has ∧ ∀ q ∈ s.others, q.shown = who.shown → q.key = who.key := by
   unfold means at h
   split at h
@@ -135,7 +135,7 @@ theorem means_sound {s : State} {me : String} {p : Payment} {w : Sentence} (h : 
       · cases h
 
 /-- **Same words, same payment:** what stands on the button says whom it pays, and how much. -/
-theorem same_payment {s : State} {me : String} {p q : Payment} {w : Sentence} (hp : means s me p = some w) (hq : means s me q = some w) : p = q := by
+theorem same_payment {s : State} {me : Reader} {p q : Payment} {w : Sentence} (hp : means s me p = some w) (hq : means s me q = some w) : p = q := by
   obtain ⟨a, _, ka, wa, _, _, only⟩ := means_sound (me := me) hp
   obtain ⟨b, hb, kb, wb, _⟩ := means_sound (me := me) hq
   have title := after ((Sentence.mk.injEq .. ▸ wa.symm.trans wb).2.1)

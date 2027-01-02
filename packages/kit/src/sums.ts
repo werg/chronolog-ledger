@@ -64,15 +64,73 @@ export function bidCost(quantity: bigint, priceNum: bigint): bigint {
   return dividedUp(quantity * priceNum, AUCTION_PRICE_SCALE)
 }
 
-/** What is known of a provider, in parts of 10 000, as `compute_sla::reputation_bps`: half where nothing is, and less for each time they were caught. */
-export function reputation(jobs: bigint, late: bigint, passes: bigint, fails: bigint, slashes: bigint): bigint {
+/** Prices of the market for computation are for so many units of fuel, as `compute_sla::PRICED_UNITS`. */
+//@ verify
+export const PRICED_UNITS = 1_000_000_000n
+/** What a run costs, and what is left of the escrow then. */
+export interface Bill { readonly pay: bigint; readonly rest: bigint }
+/** What so many units cost, rounded up, as `compute_sla::bill`. That one says no where `billable` does. */
+export function bill(units: bigint, price: bigint, escrow: bigint): Bill {
   //@ verify
-  //@ requires jobs >= 0n && late >= 0n && passes >= 0n && fails >= 0n && slashes >= 0n
+  //@ requires units >= 0n && price >= 0n
+  //@ ensures \result.pay >= 0n && \result.pay + \result.rest === escrow
+  //@ ensures \result.pay * 1000000000n >= units * price && \result.pay * 1000000000n < units * price + 1000000000n
+  const pay = dividedUp(units * price, PRICED_UNITS)
+  return { pay, rest: escrow - pay }
+}
+/** Whether so many units are no more than were agreed, and cost no more than there is. */
+export function billable(units: bigint, maxUnits: bigint, price: bigint, escrow: bigint): boolean {
+  //@ verify
+  //@ requires units >= 0n && price >= 0n
+  //@ ensures \result === (units <= maxUnits && bill(units, price, escrow).rest >= 0n)
+  return units <= maxUnits && bill(units, price, escrow).rest >= 0n
+}
+
+/** Where the escrow and the executor's bond go when nobody did the work in time. */
+export interface Missed { readonly buyer: bigint; readonly freed: bigint }
+/** The escrow goes back with a share of the bond, rounded down and never more than all of it, and the rest of the bond is free, as `compute_sla::miss_split`. */
+export function missSplit(locked: bigint, escrow: bigint, missBps: bigint): Missed {
+  //@ verify
+  //@ requires locked >= 0n && escrow >= 0n && missBps >= 0n
+  //@ ensures \result.buyer + \result.freed === locked + escrow
+  //@ ensures 0n <= \result.freed && \result.freed <= locked && escrow <= \result.buyer
+  //@ ensures missBps === 0n ==> \result.freed === locked
+  //@ ensures missBps >= 10000n ==> \result.freed === 0n
+  const lost = locked * (missBps > 10_000n ? 10_000n : missBps) / 10_000n
+  return { buyer: escrow + lost, freed: locked - lost }
+}
+
+/** What an executor is known for, in parts of 10 000, as `compute_sla::reputation_bps`: half where nothing is known; else, of all jobs done or missed, those done in time, and less for each bond lost. */
+export function reputation(completed: bigint, late: bigint, missed: bigint, slashes: bigint): bigint {
+  //@ verify
+  //@ requires completed >= 0n && late >= 0n && missed >= 0n && slashes >= 0n
   //@ ensures 0n <= \result && \result <= 10000n
   //@ ensures slashes >= 4n ==> \result === 0n
-  const trials = jobs + passes + fails, good = (jobs > late ? jobs - late : 0n) + passes
-  const base = trials === 0n ? 5_000n : good * 10_000n / trials, less = slashes * 2_500n + fails * 2_000n
+  const trials = completed + missed, good = completed > late ? completed - late : 0n
+  const base = trials === 0n ? 5_000n : good * 10_000n / trials, less = slashes * 2_500n
   return base > less ? base - less : 0n
+}
+
+/** Who besides the executor may read what a job holds: up to `drawn` out of `of`, with a chance of `percent` and `hundredths` of one in a hundred. */
+export interface Readers { readonly drawn: bigint; readonly of: bigint; readonly percent: bigint; readonly hundredths: bigint }
+/** `listed`: how many offer to check. `apart`: so many of them are the executor or the buyer, who are never drawn. */
+export function readersOf(peers: bigint, chanceBps: bigint, listed: bigint, apart: bigint): Readers {
+  //@ verify
+  //@ requires peers >= 0n && chanceBps >= 0n && 0n <= apart && apart <= listed
+  //@ ensures 0n <= \result.drawn && \result.drawn <= peers && \result.drawn <= \result.of
+  //@ ensures \result.of === listed - apart && (\result.drawn === peers || \result.drawn === \result.of)
+  //@ ensures \result.percent * 100n + \result.hundredths === chanceBps
+  //@ ensures 0n <= \result.hundredths && \result.hundredths < 100n
+  const percent = chanceBps / 100n
+  return { drawn: fromLane(listed - apart, peers), of: listed - apart, percent, hundredths: chanceBps - percent * 100n }
+}
+
+/** The least bond with which a wrong answer that brings `gain` doesn't pay, where so many of 10 000 are found out. */
+export function bondAgainst(gain: bigint, foundBps: bigint): bigint {
+  //@ verify
+  //@ requires gain >= 0n && foundBps > 0n
+  //@ ensures \result >= 0n && \result * foundBps >= gain * 10000n
+  return dividedUp(gain * 10_000n, foundBps)
 }
 
 /** One line of a transaction for one person: of what it is, whether it was theirs before, and whether it is afterwards. */

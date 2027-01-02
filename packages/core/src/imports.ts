@@ -56,6 +56,8 @@ export const ShownZk = record({
   scope: id,
   cohortsMask: u64,
   validAtMinute: u64,
+  secretBeforeMinute: u64,
+  memberSinceMaxMinute: u64,
   least: amount,
   msgKind: u64,
   to: u64,

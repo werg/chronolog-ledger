@@ -26,6 +26,8 @@ describe('ShownPart (self domain + GivenZk) and showsOf', () => {
       scope: id(4),
       cohortsMask: 0b101n,
       validAtMinute: 9_000n,
+      secretBeforeMinute: 8_000n,
+      memberSinceMaxMinute: 0xffff_ffffn,
       least: 250_000n,
       msgKind: 0n,
       to: 0n,

@@ -160,8 +160,8 @@ def readShownEntryRow (v : CborVal) : Result ShownEntryRow := do
   return ⟨← Read.list readPathStep p, ← Read.opt (Read.list readPathStep) t, ← Read.opt Read.bytes val⟩
 
 def readShownZk (v : CborVal) : Result ShownZk := do
-  let [to_, mark, depth, least, scope, shape, taken, msgKind, purpose, listRoot, verifier, anchorPath, cohortsMask, validAtMinute] ←
-    Read.record ["to", "mark", "depth", "least", "scope", "shape", "taken", "msgKind", "purpose", "listRoot", "verifier", "anchorPath", "cohortsMask", "validAtMinute"] v
+  let [to_, mark, depth, least, scope, shape, taken, msgKind, purpose, listRoot, verifier, anchorPath, cohortsMask, validAtMinute, secretBeforeMinute, memberSinceMaxMinute] ←
+    Read.record ["to", "mark", "depth", "least", "scope", "shape", "taken", "msgKind", "purpose", "listRoot", "verifier", "anchorPath", "cohortsMask", "validAtMinute", "secretBeforeMinute", "memberSinceMaxMinute"] v
     | throw Read.invalid
   return {
     verifier := ← Read.text verifier
@@ -173,6 +173,8 @@ def readShownZk (v : CborVal) : Result ShownZk := do
     scope := ← Read.digest scope
     cohortsMask := ← Read.u64 cohortsMask
     validAtMinute := ← Read.u64 validAtMinute
+    secretBeforeMinute := ← Read.u64 secretBeforeMinute
+    memberSinceMaxMinute := ← Read.u64 memberSinceMaxMinute
     least := ← Read.amount least
     msgKind := ← Read.u64 msgKind
     to := ← Read.u64 to_

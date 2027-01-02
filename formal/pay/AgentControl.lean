@@ -162,19 +162,19 @@ def limitFields (s : State) (l : Limits) : List Field :=
   [⟨"Each payment at most", money s l.maxPerTx⟩, ⟨"In each period at most", money s l.maxEpochDrawdown⟩, ⟨"For computing in each period", money s l.maxComputePerEpoch⟩,
    ⟨"Always kept back", money s l.minRunwayReserve⟩, ⟨"A period is", span l.epochMs⟩, ⟨"Longest promise", span l.longestTaskMs⟩]
 /-- What has to be said before somebody agrees. -/
-def requiredTerms (s : State) (_ : String) : Command → List Field
+def requiredTerms (s : State) (_ : Reader) : Command → List Field
   | .fund much => ⟨"Agent", s.agent⟩ :: ⟨"Amount", money s much⟩ :: limitFields s s.limits
   | .limits each period => ⟨"Agent", s.agent⟩ :: limitFields s (s.with_ each period)
   | .resume => ⟨"Agent", s.agent⟩ :: limitFields s s.limits
   | .stop => [⟨"Agent", s.agent⟩, ⟨"Comes back to you", money s (s.has - s.promised)⟩, ⟨"Stays promised for work", money s s.promised⟩]
   | .pause => []
 
-def means (s : State) (me : String) : Command → Option Sentence
-  | .fund much => if s.dispute.isNone && 0 < much && much ≤ s.myHas then some ⟨.sheet, "Put money in", requiredTerms s me (.fund much), some "Put in", "en"⟩ else none
-  | .limits each period => if s.dispute.isNone && s.owner then some ⟨.sheet, "Other limits", requiredTerms s me (.limits each period), some "Set limits", "en"⟩ else none
-  | .pause => if s.owner && !s.frozen then some ⟨.action, "Pause agent", [], none, "en"⟩ else none
-  | .resume => if s.dispute.isNone && s.owner && s.frozen then some ⟨.sheet, "Let agent go on", requiredTerms s me .resume, some "Let it go on", "en"⟩ else none
-  | .stop => if s.owner then some ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back", "en"⟩ else none
+def means (s : State) (me : Reader) : Command → Option Sentence
+  | .fund much => if s.dispute.isNone && 0 < much && much ≤ s.myHas then some ⟨.sheet, "Put money in", requiredTerms s me (.fund much), some "Put in"⟩ else none
+  | .limits each period => if s.dispute.isNone && s.owner then some ⟨.sheet, "Other limits", requiredTerms s me (.limits each period), some "Set limits"⟩ else none
+  | .pause => if s.owner && !s.frozen then some ⟨.action, "Pause agent", [], none⟩ else none
+  | .resume => if s.dispute.isNone && s.owner && s.frozen then some ⟨.sheet, "Let agent go on", requiredTerms s me .resume, some "Let it go on"⟩ else none
+  | .stop => if s.owner then some ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back"⟩ else none
 
 def rules : Signed where
   State := State
@@ -185,7 +185,7 @@ def rules : Signed where
 private theorem money_inj {s : State} {a b : Nat} (h : money s a = money s b) : a = b := (amount_then h).1
 
 /-- **The same words are the same command,** and so the same bytes. -/
-theorem same_command {s : State} {me : String} {c₁ c₂ : Command} {w : Sentence} (h₁ : means s me c₁ = some w) (h₂ : means s me c₂ = some w) : c₁ = c₂ := by
+theorem same_command {s : State} {me : Reader} {c₁ c₂ : Command} {w : Sentence} (h₁ : means s me c₁ = some w) (h₂ : means s me c₂ = some w) : c₁ = c₂ := by
   -- The equality is taken as it is: `cases` would compare the sentences letter by letter, in every check of this app
   cases c₁ <;> cases c₂ <;> simp only [means] at h₁ h₂ <;> split at h₁ <;> first
     | exact absurd h₁.symm (Option.some_ne_none _)
@@ -402,7 +402,7 @@ theorem always_can_stop : exitLiveness app (fun k => k.state.owner = true) (· =
   refine exitLiveness_of_view fun k m own => ?_
   rcases k with ⟨s, me⟩
   dsimp only at own
-  let w : Sentence := ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back", "en"⟩
+  let w : Sentence := ⟨.sheet, "Stop agent", requiredTerms s me .stop, some "Stop and take back"⟩
   refine ⟨["Stop agent"], .sheet, .stop, some .started, w, .sheet w.sheet, ?_, by simp [rules, means, own, w], sheet_read_ok rfl, rfl⟩
   have hg := (goControl_inert s).2.2; have hf := (fundControl_inert s m).2.2; have hl := (limitCard_inert s m).2.2; have hn := (noticeView_inert m).2.2
   change (view ⟨s, me⟩ m).Did ["Stop agent"] (.send .sheet .stop (some .started))

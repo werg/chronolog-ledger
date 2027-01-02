@@ -22,9 +22,9 @@ structure Command where
   currency : String
   deriving DecidableEq
 
-def means (s : State) (_ : String) (c : Command) : Option Sentence :=
+def means (s : State) (_ : Reader) (c : Command) : Option Sentence :=
   if s.owner = true ∧ s.begun = false ∧ c.to = s.mine ∧ c.currency = s.currency ∧ 0 < c.much ∧ c.much < 2^128 ∧ safeText c.currency = true then
-    some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount s.decimals c.much ++ " " ++ c.currency⟩, ⟨"It goes to your account, number", c.to⟩], some "Begin", "en"⟩
+    some ⟨.sheet, "Give this page its money", [⟨"All there will ever be", Pay.amount s.decimals c.much ++ " " ++ c.currency⟩, ⟨"It goes to your account, number", c.to⟩], some "Begin"⟩
   else none
 
 def acts : Acts where
@@ -46,7 +46,7 @@ theorem same_effect : acts.SameEffect := by
   rfl
 
 /-- **Only an owner, only once, and only to their own account.** -/
-theorem only_owner {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) : s.owner = true ∧ s.begun = false ∧ c.to = s.mine := by
+theorem only_owner {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) : s.owner = true ∧ s.begun = false ∧ c.to = s.mine := by
   simp only [means] at h
   split at h
   · rename_i ok; exact ⟨ok.1, ok.2.1, ok.2.2.1⟩
@@ -94,8 +94,8 @@ theorem silent : app.Quiet := fun k m => by
 /-! It says something: an owner can begin, and each kind that doesn't fit is refused. -/
 section
 private def s : State := ⟨true, false, "aa", "points", 2⟩
-example : (means s "ann" ⟨"aa", 100000, "points"⟩).map (·.fields.map (·.value)) = some ["1000.00 points", "aa"] := by decide +kernel
-example : [means s "ann" ⟨"bb", 1, "points"⟩, means s "ann" ⟨"aa", 0, "points"⟩, means s "ann" ⟨"aa", 1, "gold"⟩, means { s with begun := true } "ann" ⟨"aa", 1, "points"⟩, means { s with owner := false } "ann" ⟨"aa", 1, "points"⟩]
+example : (means s ⟨"ann", "en"⟩ ⟨"aa", 100000, "points"⟩).map (·.fields.map (·.value)) = some ["1000.00 points", "aa"] := by decide +kernel
+example : [means s ⟨"ann", "en"⟩ ⟨"bb", 1, "points"⟩, means s ⟨"ann", "en"⟩ ⟨"aa", 0, "points"⟩, means s ⟨"ann", "en"⟩ ⟨"aa", 1, "gold"⟩, means { s with begun := true } ⟨"ann", "en"⟩ ⟨"aa", 1, "points"⟩, means { s with owner := false } ⟨"ann", "en"⟩ ⟨"aa", 1, "points"⟩]
     = [none, none, none, none, none] := by decide +kernel
 end
 

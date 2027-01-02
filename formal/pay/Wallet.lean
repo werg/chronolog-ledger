@@ -61,7 +61,7 @@ theorem from_press_to_ledger {tr : List (TraceEvent rules)} {sent : List (Sent r
   Account.from_press_to_ledger alone onces my theirs history good timely forward only obeys
 
 /-- **It is signed for that ledger alone.** The transaction names the ledger under whose name it was pressed, and every other one refuses it. -/
-theorem for_that_ledger {s : rules.State} {me : String} {c : rules.Command} {w : Sentence} (h : rules.means s me c = some w) :
+theorem for_that_ledger {s : rules.State} {me : Reader} {c : rules.Command} {w : Sentence} (h : rules.means s me c = some w) :
     ∃ x, At.find s c.name = some x ∧ ∀ once, rules.bytes s c once = c.it.bytes x.state once ∧ ∀ b, c.it.deal x.state once = some b → b.logId = x.state.currency.logId ∧ b.domainId = x.state.currency.domainId := by
   obtain ⟨_, x, found, _, _, _, bytes⟩ := Signed.many_sound h
   refine ⟨x, found, fun once => ⟨bytes once, fun b is => ?_⟩⟩

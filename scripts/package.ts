@@ -54,7 +54,7 @@ const bundled = await build({
   bundle: true, splitting: true, format: 'esm', platform: 'neutral', target: 'es2022', conditions: ['import'], mainFields: ['module', 'main'],
   // Beside the entries, so that `content/` is at the same place for each
   outExtension: { '.js': '.mjs' }, chunkNames: '[name]-[hash]', legalComments: 'inline', charset: 'utf8', metafile: true, logLevel: 'silent',
-  external: ['node:*', '@chronolog/peer-session', '@chronolog/materializer', '@chronolog/ui'],
+  external: ['node:*', '@chronolog/peer-session', '@chronolog/materializer', '@chronolog/derivations', '@chronolog/ui'],
   // The ledger's programs as `tendriller/money` and `tendriller/approve` name them: those that are shipped here
   define: await programNames(await shippedBytes('rules-module'), await shippedBytes('book-module'), await shippedBytes('contracts/account'), await shippedBytes('contracts/terms')),
   plugins: [{ name: 'shipped-content', setup: b => {

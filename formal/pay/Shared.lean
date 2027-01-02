@@ -140,19 +140,19 @@ def money (s : State) (n : Nat) : String := amount s.decimals n ++ " " ++ s.unit
 def becomes (lacks : Nat) : String := if lacks = 0 then "It is paid now" else "It waits until it has " ++ lacks.repr ++ (if lacks = 1 then " more vote" else " more votes")
 def terms (s : State) (p : Person) (much : Nat) : List Field := [⟨"To", p.shown⟩, ⟨"Amount", money s much⟩, ⟨"Out of", s.accountName⟩]
 
-def means (s : State) (_ : String) : Command → Option Sentence
+def means (s : State) (_ : Reader) : Command → Option Sentence
   | .pay to much => if s.dispute.isSome then none else (s.byKey to).bind fun p =>
-      if 0 < much && much ≤ s.has && s.only p then some ⟨.sheet, if s.lacks = 0 then "Pay" else "Propose a payment", terms s p much ++ [⟨"What happens", becomes s.lacks⟩], some (if s.lacks = 0 then "Pay" else "Propose it"), "en"⟩
+      if 0 < much && much ≤ s.has && s.only p then some ⟨.sheet, if s.lacks = 0 then "Pay" else "Propose a payment", terms s p much ++ [⟨"What happens", becomes s.lacks⟩], some (if s.lacks = 0 then "Pay" else "Propose it")⟩
       else none
   | .agree id => if s.dispute.isSome then none else (s.byId id).bind fun w => (s.byKey w.to).bind fun p =>
       if !w.mine && !w.over && s.only p then
-        some ⟨.sheet, "Agree to a payment", terms s p w.much ++ [⟨"Agreed so far", w.said⟩, ⟨"What happens", becomes w.lacks⟩, ⟨"Proposal", id⟩], some "Agree", "en"⟩
+        some ⟨.sheet, "Agree to a payment", terms s p w.much ++ [⟨"Agreed so far", w.said⟩, ⟨"What happens", becomes w.lacks⟩, ⟨"Proposal", id⟩], some "Agree"⟩
       else none
   | .takeBack id => (s.byId id).bind fun w =>
-      if w.mine || w.over then some ⟨.sheet, if w.over then "Clear a proposal away" else "Take your word back", [⟨"Amount", money s w.much⟩, ⟨"Out of", s.accountName⟩, ⟨"Proposal", id⟩], some (if w.over then "Clear it away" else "Take it back"), "en"⟩
+      if w.mine || w.over then some ⟨.sheet, if w.over then "Clear a proposal away" else "Take your word back", [⟨"Amount", money s w.much⟩, ⟨"Out of", s.accountName⟩, ⟨"Proposal", id⟩], some (if w.over then "Clear it away" else "Take it back")⟩
       else none
   | .putIn much => if s.dispute.isNone && 0 < much && much ≤ s.myHas then
-      some ⟨.sheet, "Put money in", [⟨"Amount", money s much⟩, ⟨"Into", s.accountName⟩, ⟨"What happens", "It belongs to all of them, and they decide about it"⟩], some "Put it in", "en"⟩ else none
+      some ⟨.sheet, "Put money in", [⟨"Amount", money s much⟩, ⟨"Into", s.accountName⟩, ⟨"What happens", "It belongs to all of them, and they decide about it"⟩], some "Put it in"⟩ else none
 
 def rules : Signed where
   State := State
@@ -161,15 +161,15 @@ def rules : Signed where
   bytes := Command.bytes
 
 /-- What is said of a command holds. -/
-theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : means s me c = some w) : match c with
+theorem means_sound {s : State} {me : Reader} {c : Command} {w : Sentence} (h : means s me c = some w) : match c with
     | .pay to much => ∃ p ∈ s.people, p.key = to ∧ (∀ q ∈ s.people, q.shown = p.shown → q.key = p.key) ∧ 0 < much ∧ much ≤ s.has ∧
-        w = ⟨.sheet, if s.lacks = 0 then "Pay" else "Propose a payment", terms s p much ++ [⟨"What happens", becomes s.lacks⟩], some (if s.lacks = 0 then "Pay" else "Propose it"), "en"⟩
+        w = ⟨.sheet, if s.lacks = 0 then "Pay" else "Propose a payment", terms s p much ++ [⟨"What happens", becomes s.lacks⟩], some (if s.lacks = 0 then "Pay" else "Propose it")⟩
     | .agree id => ∃ o, s.byId id = some o ∧ ∃ p ∈ s.people, p.key = o.to ∧ (∀ q ∈ s.people, q.shown = p.shown → q.key = p.key) ∧
-        w = ⟨.sheet, "Agree to a payment", terms s p o.much ++ [⟨"Agreed so far", o.said⟩, ⟨"What happens", becomes o.lacks⟩, ⟨"Proposal", id⟩], some "Agree", "en"⟩
+        w = ⟨.sheet, "Agree to a payment", terms s p o.much ++ [⟨"Agreed so far", o.said⟩, ⟨"What happens", becomes o.lacks⟩, ⟨"Proposal", id⟩], some "Agree"⟩
     | .takeBack id => ∃ o, s.byId id = some o ∧
-        w = ⟨.sheet, if o.over then "Clear a proposal away" else "Take your word back", [⟨"Amount", money s o.much⟩, ⟨"Out of", s.accountName⟩, ⟨"Proposal", id⟩], some (if o.over then "Clear it away" else "Take it back"), "en"⟩
+        w = ⟨.sheet, if o.over then "Clear a proposal away" else "Take your word back", [⟨"Amount", money s o.much⟩, ⟨"Out of", s.accountName⟩, ⟨"Proposal", id⟩], some (if o.over then "Clear it away" else "Take it back")⟩
     | .putIn much => much ≤ s.myHas ∧
-        w = ⟨.sheet, "Put money in", [⟨"Amount", money s much⟩, ⟨"Into", s.accountName⟩, ⟨"What happens", "It belongs to all of them, and they decide about it"⟩], some "Put it in", "en"⟩ := by
+        w = ⟨.sheet, "Put money in", [⟨"Amount", money s much⟩, ⟨"Into", s.accountName⟩, ⟨"What happens", "It belongs to all of them, and they decide about it"⟩], some "Put it in"⟩ := by
   have named : ∀ {p : Person}, s.only p = true → ∀ q ∈ s.people, q.shown = p.shown → q.key = p.key := fun ok q hq e => of_decide_eq_true (List.all_eq_true.mp ok q hq) e
   cases c with
   | pay to much =>
@@ -207,7 +207,7 @@ theorem means_sound {s : State} {me : String} {c : Command} {w : Sentence} (h : 
 private theorem same_money {s : State} {a b : Nat} (h : money s a = money s b) : a = b := (amount_then h).1
 
 /-- **The same words are the same command,** and so the same bytes. -/
-theorem same_command {s : State} {me : String} {c d : Command} {w : Sentence} (hc : means s me c = some w) (hd : means s me d = some w) : c = d := by
+theorem same_command {s : State} {me : Reader} {c d : Command} {w : Sentence} (hc : means s me c = some w) (hd : means s me d = some w) : c = d := by
   have hc := means_sound hc
   have hd := means_sound hd
   cases c with
@@ -265,7 +265,7 @@ theorem halted_on_dispute : HaltedOnDispute rules.toWorld (·.dispute) Command.i
   | _ => simp [rules, means, hd]
 
 /-- **Whoever agreed to something that still waits can take that back,** in a dispute too. -/
-theorem word_comes_back {s : State} {me : String} {w : Waiting} (there : w ∈ s.waiting) (mine : w.mine = true) (one : ∀ v ∈ s.waiting, v.id = w.id → v = w) :
+theorem word_comes_back {s : State} {me : Reader} {w : Waiting} (there : w ∈ s.waiting) (mine : w.mine = true) (one : ∀ v ∈ s.waiting, v.id = w.id → v = w) :
     ∃ said, means s me (.takeBack w.id) = some said := by
   have found : s.byId w.id = some w := by
     unfold State.byId
