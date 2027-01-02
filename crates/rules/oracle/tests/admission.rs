@@ -1072,6 +1072,32 @@ fn admit_pays_surplus_spill_fund_and_recoup() {
     assert_eq!(h.money().pool.low(), pool_before + extra);
     assert_eq!(h.bal(h.at), h.money().total().unwrap());
 
+    // `fund` counts what stays in the account, and an admission counts what it brings. Both in one deal
+    // would count the same money twice, so this rests on the book asking a contract only once a deal.
+    let admit12 = Wish::Admit {
+        pays: Amount::from_u128(3 * BASE),
+        key: person_key(12),
+        who: person_who(12),
+        voucher: 2,
+        card: person_card(12),
+    };
+    let fund = Wish::Fund { amount: Amount::from_u128(3 * BASE) };
+    let (held, fund_ask, admit_ask) = (h.money(), h.ask_wish(&fund, vec![], vec![]), h.ask_wish(&admit12, vec![], vec![]));
+    for asks in [vec![fund_ask.clone(), admit_ask.clone()], vec![admit_ask, fund_ask]] {
+        assert_eq!(
+            h.submit(
+                person_who(2),
+                vec![person_who(2), person_who(12), person_key(12)],
+                vec![free(person_who(2), h.asset), free(h.at, h.asset)],
+                vec![Give { to: To::Account { owner: h.at }, from: 0, owed: false, amount: Amount::from_u128(3 * BASE) }],
+                asks,
+                &[],
+            ),
+            "ask:malformed"
+        );
+    }
+    assert_eq!(h.money(), held);
+
     // 9. Duplicate `key` or `who` -> KEY_TAKEN / WHO_TAKEN
     let dup_key = Wish::Admit {
         pays: Amount::from_u128(3 * BASE),

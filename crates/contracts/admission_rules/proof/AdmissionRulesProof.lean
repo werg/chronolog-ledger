@@ -341,6 +341,7 @@ theorem admission_bond_says (fee pays : U128) :
     simp only [WP.spec_ok]; left; exact ho
   | some min_pays =>
     obtain ⟨hfit, hmin⟩ := ho
+    dsimp only
     split <;> rename_i hlt
     · have hlt' : pays.val < 3 * fee.val := by
         have : pays.val < min_pays.val := by scalar_tac
@@ -895,7 +896,7 @@ theorem return_place_says (st : PlaceState) (has_case : Bool)
           step with sat_add_u32_says current_epoch admission_rules.RETURN_COOLDOWN_EPOCHS as ⟨nx, hnx⟩
           step with max_u32_says barred_until nx as ⟨nb, hnb⟩
           step with max_u32_says penalized_until nx as ⟨np, hnp⟩
-          refine ⟨rfl, rfl, rfl, left_at, rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+          refine ⟨left_at, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
           · rw [hne, haway]
           · rw [hnbe, haway]
           · rw [hnb]; exact Nat.le_max_left _ _
@@ -932,7 +933,7 @@ theorem voucher_penalty_monotone (v : VoucherVerdict) (epoch cur_bar cur_out : U
     step with sat_add_u32_says as ⟨u, _⟩
     step with max_u32_says cur_out u as ⟨o, ho⟩
     have hcur : cur_bar.val ≤ U32.max := by scalar_tac
-    exact ⟨by rw [hbf]; exact hcur, by rw [ho]; exact Nat.le_max_left _ _, fun _ => rfl⟩
+    exact ⟨by rw [hbf]; exact hcur, by rw [ho]; exact Nat.le_max_left _ _⟩
 
 /-- Law 7 (pure rules): `double_earlier_penalty` never shortens `barred_until` or `out_of_sets_until`. -/
 theorem double_earlier_penalty_monotone (epoch cur_bar cur_out : U32) :
