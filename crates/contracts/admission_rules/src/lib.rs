@@ -40,6 +40,10 @@ pub const BAR_CARELESS_EPOCHS: u32 = 6;
 pub const PENALTY_COMPLICIT_EPOCHS: u32 = 13;
 /// Epochs after a cleared challenge during which a new challenge requires the higher deposit (`8 b`).
 pub const COOLING_EPOCHS: u32 = 6;
+/// Epochs within which a named founder must claim their place via `found` (§6.4).
+pub const FOUNDER_CLAIM_EPOCHS: u32 = 2;
+/// Minimum epochs after `return` before a returned place counts or may vouch again (§3.3.1 rule 4).
+pub const RETURN_COOLDOWN_EPOCHS: u32 = 1;
 /// Standard challenge deposit multiple (`2 b`).
 pub const DEPOSIT_MULTIPLE: u128 = 2;
 /// Cooling-off challenge deposit multiple (`8 b`).
@@ -138,6 +142,27 @@ pub fn total_cost(fee: u128) -> Option<u128> {
     } else {
         Some(3 * fee)
     }
+}
+
+/// Refundable bond `pays - fee` when an admission brings `pays` for computed `fee` (§3.2).
+/// Returns `None` if `3 * fee` overflows or `pays < 3 * fee`; any amount above `3 * fee`
+/// is added to the refundable bond so nothing paid in is lost.
+pub fn admission_bond(fee: u128, pays: u128) -> Option<u128> {
+    match total_cost(fee) {
+        None => None,
+        Some(min_pays) => {
+            if pays < min_pays {
+                None
+            } else {
+                Some(pays - fee)
+            }
+        }
+    }
+}
+
+/// Whether a founder offer expiring at `until_epoch` may still be claimed at `current_epoch` (§6.4).
+pub fn founder_offer_open(until_epoch: u32, current_epoch: u32) -> bool {
+    current_epoch < until_epoch
 }
 
 /// Result of an epoch snapshot (§2.2, §2.4, §2.6).
@@ -705,7 +730,7 @@ pub fn transition_place(
                     silence_action: SilenceAction::Keep,
                 }),
                 PlaceState::Lapsed => Some(PlaceTransition {
-                    next_state: PlaceState::Left,
+                    next_state: PlaceState::Lapsed,
                     filling_delta: FillingDelta::Same,
                     bond_action: BondAction::Keep,
                     silence_action: SilenceAction::Keep,
@@ -762,7 +787,7 @@ pub fn transition_place(
                 silence_action: SilenceAction::Clear,
             }),
             PlaceState::Left => Some(PlaceTransition {
-                next_state: PlaceState::Left,
+                next_state: PlaceState::Lapsed,
                 filling_delta: FillingDelta::Same,
                 bond_action: BondAction::ForfeitToPool,
                 silence_action: SilenceAction::Clear,
@@ -776,13 +801,13 @@ pub fn transition_place(
                 bond_action: BondAction::Keep,
                 silence_action: SilenceAction::Clear,
             }),
-            PlaceState::Lapsed => Some(PlaceTransition {
+            PlaceState::Lapsed | PlaceState::Left => Some(PlaceTransition {
                 next_state: PlaceState::Live,
                 filling_delta: FillingDelta::Enter,
                 bond_action: BondAction::Keep,
                 silence_action: SilenceAction::Clear,
             }),
-            PlaceState::Left | PlaceState::Struck => None,
+            PlaceState::Struck => None,
         },
     }
 }
@@ -804,11 +829,93 @@ pub fn can_challenge(state: PlaceState, bond_state: BondState, has_case: bool) -
 }
 
 /// Whether a place may be rekeyed via an `answered` verdict (§3.3.1 rule 4, §6.5).
-/// Refused for `Left` (never comes back) and `Struck`.
+/// Allowed for `Live`, `Dormant`, `Lapsed`, and `Left` (returning `Left` to `Live`); refused only for `Struck`.
 pub fn can_rekey(state: PlaceState) -> bool {
     match state {
-        PlaceState::Live | PlaceState::Dormant | PlaceState::Lapsed => true,
-        PlaceState::Left | PlaceState::Struck => false,
+        PlaceState::Live | PlaceState::Dormant | PlaceState::Lapsed | PlaceState::Left => true,
+        PlaceState::Struck => false,
+    }
+}
+
+/// Resulting place state when a held bond ends (paid back or slashed by a bad poster) (§3.3.1 rule 4).
+/// A `Left` place becomes `Lapsed` so it can return only by being met (`answered`), not by `return`.
+pub fn state_after_bond_end(state: PlaceState) -> PlaceState {
+    match state {
+        PlaceState::Left => PlaceState::Lapsed,
+        PlaceState::Live | PlaceState::Dormant | PlaceState::Lapsed | PlaceState::Struck => state,
+    }
+}
+
+fn sub_or_zero_u32(a: u32, b: u32) -> u32 {
+    if a > b { a - b } else { 0 }
+}
+
+fn shift_bond_epoch(bond_state: BondState, bond_epoch: u32, away: u32) -> u32 {
+    match bond_state {
+        BondState::Held => sat_add_u32(bond_epoch, away),
+        BondState::Back | BondState::Slashed => bond_epoch,
+    }
+}
+
+/// Updated fields of a `Left` place returning to `Live` via `return` (§3.3.1 rule 4, §6.4).
+#[derive(Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct ReturnResult {
+    pub next_state: PlaceState,
+    pub filling_delta: FillingDelta,
+    pub epoch: u32,
+    pub bond_epoch: u32,
+    pub barred_until: u32,
+    pub penalized_until: u32,
+}
+
+/// Return a `Left` place to `Live` at `current_epoch` (§3.3.1 rule 4, §6.4).
+/// Refused (`None`) if not `Left`, a case is open, `silent_since` is set, or `left_epoch` is `None`.
+/// Moves `epoch` and (if `Held`) `bond_epoch` on by `away = current_epoch - left_epoch`, and raises
+/// `barred_until` and `penalized_until` to at least `current_epoch + 1` without shortening penalties.
+pub fn return_place(
+    state: PlaceState,
+    has_case: bool,
+    silent_since: Option<u32>,
+    left_epoch: Option<u32>,
+    admitted_epoch: u32,
+    bond_state: BondState,
+    bond_epoch: u32,
+    barred_until: u32,
+    penalized_until: u32,
+    current_epoch: u32,
+) -> Option<ReturnResult> {
+    match state {
+        PlaceState::Left => {}
+        PlaceState::Live | PlaceState::Dormant | PlaceState::Lapsed | PlaceState::Struck => {
+            return None;
+        }
+    }
+    if has_case {
+        return None;
+    }
+    match silent_since {
+        None => {}
+        Some(_) => return None,
+    }
+    match left_epoch {
+        None => None,
+        Some(left_at) => {
+            let away = sub_or_zero_u32(current_epoch, left_at);
+            let new_epoch = sat_add_u32(admitted_epoch, away);
+            let new_bond_epoch = shift_bond_epoch(bond_state, bond_epoch, away);
+            let next_ep = sat_add_u32(current_epoch, RETURN_COOLDOWN_EPOCHS);
+            let new_barred = max_u32(barred_until, next_ep);
+            let new_penalized = max_u32(penalized_until, next_ep);
+            Some(ReturnResult {
+                next_state: PlaceState::Live,
+                filling_delta: FillingDelta::Enter,
+                epoch: new_epoch,
+                bond_epoch: new_bond_epoch,
+                barred_until: new_barred,
+                penalized_until: new_penalized,
+            })
+        }
     }
 }
 
@@ -1514,6 +1621,52 @@ mod tests {
                 item.field("expected").as_bool()
             );
         }
+
+        // admission_bond vectors (§3.2 exact payment with pays)
+        for item in v.field("admission_bond").as_arr() {
+            let fee = item.field("fee").as_u128();
+            let pays = item.field("pays").as_u128();
+            let expected = item.field("expected").as_opt_u128();
+            assert_eq!(admission_bond(fee, pays), expected, "admission_bond({}, {})", fee, pays);
+        }
+
+        // return_place vectors (§3.3.1 rule 4)
+        for item in v.field("return_place").as_arr() {
+            let state = parse_place_state(item.field("state").as_str());
+            let has_case = item.field("has_case").as_bool();
+            let silent_since = item.field("silent_since").as_opt_u32();
+            let left_epoch = item.field("left_epoch").as_opt_u32();
+            let admitted_epoch = item.field("admitted_epoch").as_u32();
+            let bond_state = parse_bond_state(item.field("bond_state").as_str());
+            let bond_epoch = item.field("bond_epoch").as_u32();
+            let barred_until = item.field("barred_until").as_u32();
+            let penalized_until = item.field("penalized_until").as_u32();
+            let current_epoch = item.field("current_epoch").as_u32();
+            let res = return_place(
+                state,
+                has_case,
+                silent_since,
+                left_epoch,
+                admitted_epoch,
+                bond_state,
+                bond_epoch,
+                barred_until,
+                penalized_until,
+                current_epoch,
+            );
+            let exp = item.field("expected");
+            if exp.is_null() {
+                assert_eq!(res, None);
+            } else {
+                let rr = res.expect("expected Some ReturnResult");
+                assert_eq!(rr.next_state, parse_place_state(exp.field("next_state").as_str()));
+                assert_eq!(rr.filling_delta, parse_filling_delta(exp.field("filling_delta").as_str()));
+                assert_eq!(rr.epoch, exp.field("epoch").as_u32());
+                assert_eq!(rr.bond_epoch, exp.field("bond_epoch").as_u32());
+                assert_eq!(rr.barred_until, exp.field("barred_until").as_u32());
+                assert_eq!(rr.penalized_until, exp.field("penalized_until").as_u32());
+            }
+        }
     }
 
     #[test]
@@ -2132,12 +2285,12 @@ mod tests {
                         }
                         if matches!(ev, PlaceEvent::Lapse) {
                             assert!(matches!(st, PlaceState::Dormant | PlaceState::Left));
+                            assert_eq!(tr.next_state, PlaceState::Lapsed);
                             assert_eq!(tr.bond_action, BondAction::ForfeitToPool);
                             assert_eq!(tr.silence_action, SilenceAction::Clear);
                         }
-                        if matches!(st, PlaceState::Left) {
+                        if matches!(st, PlaceState::Left) && !matches!(ev, PlaceEvent::Answered) {
                             assert!(!fills(tr.next_state));
-                            assert!(!matches!(ev, PlaceEvent::Answered));
                         }
                     }
                 }
@@ -2186,10 +2339,75 @@ mod tests {
         assert_eq!(left_struck.bond_action, BondAction::Slash);
         assert_eq!(left_struck.silence_action, SilenceAction::Clear);
 
-        // §3.3.1 Rule 4: Left never comes back (`answered` and `rekey` refused; `stays` stays Left)
-        assert_eq!(transition_place(PlaceState::Left, false, PlaceEvent::Answered), None);
-        assert_eq!(transition_place(PlaceState::Left, true, PlaceEvent::Answered), None);
-        assert!(!can_rekey(PlaceState::Left));
+        // §3.3.1 Rule 4: One place for life; `return` shifts age & held bond by time away, keeps penalties,
+        // counts from next epoch; bond ending while left -> lapsed (`return` refused); lapsed + leave stays lapsed (`return` refused);
+        // `answered` and `rekey` bring a Left place back to Live immediately; `stays` keeps Left.
+        let rr = return_place(
+            PlaceState::Left,
+            false,
+            None,
+            Some(5),
+            2,
+            BondState::Held,
+            3,
+            BARRED_FOREVER,
+            20,
+            10,
+        )
+        .unwrap();
+        assert_eq!(rr.next_state, PlaceState::Live);
+        assert_eq!(rr.filling_delta, FillingDelta::Enter);
+        assert_eq!(rr.epoch, 7); // 2 + (10 - 5)
+        assert_eq!(rr.bond_epoch, 8); // 3 + (10 - 5)
+        assert_eq!(rr.barred_until, BARRED_FOREVER); // permanent bar kept
+        assert_eq!(rr.penalized_until, 20); // longer penalty kept (> 10 + 1)
+        assert!(!is_counted(rr.next_state, rr.epoch, 10, false, false, rr.penalized_until));
+
+        // Return without prior penalties: counted & may vouch only from next epoch (epoch + 1)
+        let rr2 = return_place(
+            PlaceState::Left,
+            false,
+            None,
+            Some(4),
+            0,
+            BondState::Back,
+            0,
+            0,
+            0,
+            9,
+        )
+        .unwrap();
+        assert_eq!(rr2.epoch, 5); // 0 + (9 - 4)
+        assert_eq!(rr2.bond_epoch, 0); // Back bond not shifted
+        assert_eq!(rr2.barred_until, 10); // 9 + 1
+        assert_eq!(rr2.penalized_until, 10); // 9 + 1
+        assert!(!is_counted(rr2.next_state, rr2.epoch, 9, false, false, rr2.penalized_until));
+        assert!(is_counted(rr2.next_state, rr2.epoch, 10, false, false, rr2.penalized_until));
+        assert!(!can_vouch(rr2.next_state, rr2.epoch, 9, false, false, false, rr2.barred_until));
+        assert!(can_vouch(rr2.next_state, rr2.epoch, 10, false, false, false, rr2.barred_until));
+
+        // Return refused with open case or silent_since set
+        assert_eq!(return_place(PlaceState::Left, true, None, Some(4), 0, BondState::Held, 0, 0, 0, 9), None);
+        assert_eq!(return_place(PlaceState::Left, false, Some(6), Some(4), 0, BondState::Held, 0, 0, 0, 9), None);
+
+        // Left while bond held, bond paid back (or slashed) -> state becomes Lapsed, `return` refused!
+        let after_payback = state_after_bond_end(PlaceState::Left);
+        assert_eq!(after_payback, PlaceState::Lapsed);
+        assert_eq!(return_place(after_payback, false, None, Some(4), 0, BondState::Back, 0, 0, 0, 15), None);
+        assert_eq!(state_after_bond_end(PlaceState::Live), PlaceState::Live);
+
+        // Lapsed, leave -> stays Lapsed, `return` refused!
+        let lapsed_leave = transition_place(PlaceState::Lapsed, false, PlaceEvent::Leave).unwrap();
+        assert_eq!(lapsed_leave.next_state, PlaceState::Lapsed);
+        assert_eq!(lapsed_leave.filling_delta, FillingDelta::Same);
+        assert_eq!(return_place(lapsed_leave.next_state, false, None, None, 0, BondState::Slashed, 0, 0, 0, 20), None);
+
+        // Left + answered -> Live immediately; can_rekey(Left) == true; Left + stays -> stays Left
+        let left_ans = transition_place(PlaceState::Left, true, PlaceEvent::Answered).unwrap();
+        assert_eq!(left_ans.next_state, PlaceState::Live);
+        assert_eq!(left_ans.filling_delta, FillingDelta::Enter);
+        assert_eq!(left_ans.silence_action, SilenceAction::Clear);
+        assert!(can_rekey(PlaceState::Left));
         assert!(!can_rekey(PlaceState::Struck));
         assert!(can_rekey(PlaceState::Live));
         assert!(can_rekey(PlaceState::Dormant));
@@ -2198,7 +2416,7 @@ mod tests {
         assert_eq!(left_stays.next_state, PlaceState::Left);
         assert_eq!(left_stays.silence_action, SilenceAction::Clear);
 
-        // §3.3.1 Rule 5: Leaving while dormant refused; Left -> Silent -> Lapse sends bond to pool
+        // §3.3.1 Rule 5: Leaving while dormant refused; Left -> Silent -> Lapse sends bond to pool & lapses!
         assert_eq!(transition_place(PlaceState::Dormant, false, PlaceEvent::Leave), None);
         assert_eq!(transition_place(PlaceState::Dormant, true, PlaceEvent::Leave), None);
         let left_silent = transition_place(PlaceState::Left, true, PlaceEvent::Silent).unwrap();
@@ -2215,15 +2433,25 @@ mod tests {
         assert!(!silence_lapsed(s10, 22));
         assert!(silence_lapsed(s10, 23));
         let left_lapse = transition_place(PlaceState::Left, false, PlaceEvent::Lapse).unwrap();
-        assert_eq!(left_lapse.next_state, PlaceState::Left);
+        assert_eq!(left_lapse.next_state, PlaceState::Lapsed);
         assert_eq!(left_lapse.filling_delta, FillingDelta::Same);
         assert_eq!(left_lapse.bond_action, BondAction::ForfeitToPool);
         assert_eq!(left_lapse.silence_action, SilenceAction::Clear);
         assert_eq!(apply_silence(s10, left_lapse.silence_action, 23), None);
+        assert_eq!(return_place(left_lapse.next_state, false, None, None, 0, BondState::Slashed, 0, 0, 0, 25), None);
         // Clearing silence via `stays` allows a mature bond to be released again
         let cleared = apply_silence(s10, left_stays.silence_action, 12);
         assert_eq!(cleared, None);
         assert!(bond_releasable(BondState::Held, 0, 13, false, cleared));
+
+        // §3.2 exact payment `admission_bond` and §6.4 `founder_offer_open`
+        assert_eq!(admission_bond(1_000, 2_999), None);
+        assert_eq!(admission_bond(1_000, 3_000), Some(2_000));
+        assert_eq!(admission_bond(1_000, 3_500), Some(2_500));
+        assert_eq!(admission_bond(THIRD_U128 + 1, u128::MAX), None);
+        assert!(founder_offer_open(2, 0));
+        assert!(founder_offer_open(2, 1));
+        assert!(!founder_offer_open(2, 2));
 
         // §3.3.1 Rules 6–7 & §3.3: Struck fake's bonds for others go to pool; never paid back to struck/complicit
         let se = struck_effects();

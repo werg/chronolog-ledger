@@ -9,11 +9,14 @@ from `src/lib.rs` by Charon and Aeneas):
 4. `turn` of `n` epochs equals `n` sequential single-epoch turns (`turn_one`), for every bucket
    state and every jump size.
 5. Place state transitions and §3.3.1 laws: `filling_delta` matches `fills`, `Struck` is absorbing,
-   `Leave` is refused while a case is open or `Dormant`, `Left` never returns and accepts
-   `Silent`/`Lapse`, `Lapse` only succeeds from `Dormant` or `Left`, `slash_held` and
-   `slash_other_bond` enforce single-reward and pool-whole slashing, `can_challenge` blocks
-   `Struck` and bondless `Left`, `bond_releasable` respects `bond_epoch` and `silent_since`, and
-   `is_tenured` distinguishes opening founders from added founders and allows non-`Held` bonds.
+   `Leave` is refused while a case is open or `Dormant` and keeps `Lapsed` as `Lapsed`, `Left`
+   returns via `return_place` (shifting age & held `bond_epoch`, preserving penalties, and requiring
+   the next epoch) unless its bond ended (becoming `Lapsed`, refusing `return`), `Left` accepts
+   `Answered`/`rekey`/`Silent`/`Lapse` (lapsing to `Lapsed`), `admission_bond` conserves `pays =
+   fee + bond`, penalties never shorten (Law 7), `slash_held` and `slash_other_bond` enforce
+   single-reward and pool-whole slashing, `can_challenge` blocks `Struck` and bondless `Left`,
+   `bond_releasable` respects `bond_epoch` and `silent_since`, and `is_tenured` distinguishes
+   opening founders from added founders and allows non-`Held` bonds.
 -/
 open Aeneas Aeneas.Std Result
 namespace AdmissionRulesProof
@@ -41,6 +44,16 @@ private theorem max_u32_val : admission_rules.MAX_U32.val = U32.max := by
 
 private theorem tenured_epochs_val : admission_rules.TENURED_EPOCHS.val = 13 := by
   simp [admission_rules.TENURED_EPOCHS]
+
+private theorem third_u128_val :
+    admission_rules.THIRD_U128.val = 113427455640312821154458202477256070485 := by
+  simp [admission_rules.THIRD_U128]
+
+private theorem barred_forever_val : admission_rules.BARRED_FOREVER.val = U32.max := by
+  simp [admission_rules.BARRED_FOREVER, U32.max, U32.numBits]
+
+private theorem return_cooldown_val : admission_rules.RETURN_COOLDOWN_EPOCHS.val = 1 := by
+  simp [admission_rules.RETURN_COOLDOWN_EPOCHS]
 
 /-! ## 1. Price curve and monotonicity in excess `E` -/
 
@@ -294,6 +307,51 @@ theorem price_refusal_upward_closed {base : U128} {e1 e2 : U64} (hle : e1.val �
 /-- **`price` never panics or overflows** on any `(base, e)`. -/
 theorem price_total (base : U128) (e : U64) : ∃ r, admission_rules.price base e = ok r :=
   let ⟨r, hr, _⟩ := ends (price_says base e); ⟨r, hr⟩
+
+/-- **`total_cost` computes `3 * fee` iff it fits in `u128`.** -/
+theorem total_cost_says (fee : U128) :
+    admission_rules.total_cost fee ⦃ r => match r with
+      | none => U128.max < 3 * fee.val
+      | some c => 3 * fee.val ≤ U128.max ∧ c.val = 3 * fee.val ⦄ := by
+  have ht := third_u128_val
+  have hmax : U128.max = 2 ^ 128 - 1 := by simp [U128.max, U128.numBits]
+  unfold admission_rules.total_cost
+  split <;> rename_i h
+  · have hgt : 113427455640312821154458202477256070485 < fee.val := by
+      rw [← ht]; scalar_tac
+    simp only [WP.spec_ok]; rw [hmax]; omega
+  · have hle : fee.val ≤ 113427455640312821154458202477256070485 := by
+      rw [← ht]; scalar_tac
+    have hfit : 3 * fee.val ≤ U128.max := by rw [hmax]; omega
+    step as ⟨c, hc⟩
+    have hc' : c.val = 3 * fee.val := by simpa using hc
+    exact ⟨hfit, hc'⟩
+
+/-- **`admission_bond` accepts iff `pays >= 3 * fee` (without overflow), conserving `fee + bond = pays`
+    with `bond >= 2 * fee` so every overpayment goes to the refundable bond (§3.2).** -/
+theorem admission_bond_says (fee pays : U128) :
+    admission_rules.admission_bond fee pays ⦃ r => match r with
+      | none => U128.max < 3 * fee.val ∨ pays.val < 3 * fee.val
+      | some b => 3 * fee.val ≤ U128.max ∧ 3 * fee.val ≤ pays.val ∧
+          fee.val + b.val = pays.val ∧ 2 * fee.val ≤ b.val ⦄ := by
+  unfold admission_rules.admission_bond
+  step with total_cost_says fee as ⟨o, ho⟩
+  cases o with
+  | none =>
+    simp only [WP.spec_ok]; left; exact ho
+  | some min_pays =>
+    obtain ⟨hfit, hmin⟩ := ho
+    split <;> rename_i hlt
+    · have hlt' : pays.val < 3 * fee.val := by
+        have : pays.val < min_pays.val := by scalar_tac
+        omega
+      simp only [WP.spec_ok]; right; exact hlt'
+    · have hge : 3 * fee.val ≤ pays.val := by
+        have : min_pays.val ≤ pays.val := by scalar_tac
+        omega
+      have hfe : fee.val ≤ pays.val := by omega
+      step as ⟨b, hb⟩
+      exact ⟨hfit, hge, by omega, by omega⟩
 
 /-! ## 2. Conservation of slashing and deposit shares -/
 
@@ -708,34 +766,183 @@ theorem leave_blocked_while_dormant (has_case : Bool) :
     admission_rules.transition_place .Dormant has_case .Leave = ok none := by
   cases has_case <;> simp [admission_rules.transition_place]
 
-/-- A `Left` place never returns to `Live` or `Dormant`, and `Answered` is refused (§3.3.1 rule 4). -/
-theorem left_never_returns (has_case : Bool) (ev : PlaceEvent) :
-    admission_rules.transition_place .Left has_case ev ⦃ r => ∀ tr, r = some tr →
-      tr.next_state ≠ .Live ∧ tr.next_state ≠ .Dormant ∧ ev ≠ .Answered ⦄ := by
-  unfold admission_rules.transition_place
-  cases ev <;> cases has_case <;> simp [WP.spec_ok]
+/-- `Leave` on a `Lapsed` place keeps it `Lapsed` so leaving and returning cannot replace the meeting (§3.3.1 rule 4). -/
+theorem lapsed_leave_stays_lapsed :
+    admission_rules.transition_place .Lapsed false .Leave = ok (some {
+      next_state := .Lapsed, filling_delta := .Same,
+      bond_action := .Keep, silence_action := .Keep }) := by
+  simp [admission_rules.transition_place]
+
+/-- On a `Left` place, `Stays` keeps it `Left` while `Answered` brings it back to `Live` and enters filling (§3.3.1 rule 4). -/
+theorem left_stays_and_answered (has_case : Bool) :
+    admission_rules.transition_place .Left has_case .Stays = ok (some {
+      next_state := .Left, filling_delta := .Same,
+      bond_action := .Keep, silence_action := .Clear }) ∧
+    admission_rules.transition_place .Left has_case .Answered = ok (some {
+      next_state := .Live, filling_delta := .Enter,
+      bond_action := .Keep, silence_action := .Clear }) := by
+  constructor <;> simp [admission_rules.transition_place]
 
 /-- A `Left` place accepts `Silent` (staying `Left` and starting silence) and `Lapse`
-    (staying `Left` and forfeiting its bond to the pool; §3.3.1 rule 5). -/
+    (becoming `Lapsed` and forfeiting its bond to the pool; §3.3.1 rules 4 & 5). -/
 theorem left_silent_and_lapse (has_case : Bool) :
     admission_rules.transition_place .Left has_case .Silent = ok (some {
       next_state := .Left, filling_delta := .Same,
       bond_action := .Keep, silence_action := .StartIfUnset }) ∧
     admission_rules.transition_place .Left has_case .Lapse = ok (some {
-      next_state := .Left, filling_delta := .Same,
+      next_state := .Lapsed, filling_delta := .Same,
       bond_action := .ForfeitToPool, silence_action := .Clear }) := by
   constructor <;> simp [admission_rules.transition_place]
 
-/-- `Lapse` only succeeds from `Dormant` (moving to `Lapsed`) or `Left` (staying `Left`),
-    forfeiting the bond to the pool and clearing silence (§3.3.1 rule 5, §4.2, Law 7). -/
+/-- `Lapse` only succeeds from `Dormant` or `Left`, transitioning both to `Lapsed`,
+    forfeiting the bond to the pool, and clearing silence (§3.3.1 rules 4–5, §4.2, Law 9). -/
 theorem lapse_only_from_dormant_or_left (st : PlaceState) (has_case : Bool) {tr : PlaceTransition}
     (h : admission_rules.transition_place st has_case .Lapse = ok (some tr)) :
-    ((st = .Dormant ∧ tr.next_state = .Lapsed ∧ tr.filling_delta = .Leave) ∨
-     (st = .Left ∧ tr.next_state = .Left ∧ tr.filling_delta = .Same)) ∧
-    tr.bond_action = .ForfeitToPool ∧ tr.silence_action = .Clear := by
+    ((st = .Dormant ∧ tr.filling_delta = .Leave) ∨
+     (st = .Left ∧ tr.filling_delta = .Same)) ∧
+    tr.next_state = .Lapsed ∧ tr.bond_action = .ForfeitToPool ∧ tr.silence_action = .Clear := by
   cases st <;> simp [admission_rules.transition_place] at h
-  · subst h; exact ⟨.inl ⟨rfl, rfl, rfl⟩, rfl, rfl⟩
-  · subst h; exact ⟨.inr ⟨rfl, rfl, rfl⟩, rfl, rfl⟩
+  · subst h; exact ⟨.inl ⟨rfl, rfl⟩, rfl, rfl, rfl⟩
+  · subst h; exact ⟨.inr ⟨rfl, rfl⟩, rfl, rfl, rfl⟩
+
+/-- `can_rekey` allows every non-`Struck` state (including `Left`, which returns to `Live`; §3.3.1 rule 4). -/
+theorem can_rekey_says (st : PlaceState) :
+    admission_rules.can_rekey st ⦃ b => b = true ↔ st ≠ .Struck ⦄ := by
+  cases st <;> simp [admission_rules.can_rekey, WP.spec_ok]
+
+/-- `state_after_bond_end` moves `Left` to `Lapsed` and leaves all other states unchanged (§3.3.1 rule 4). -/
+theorem state_after_bond_end_says (st : PlaceState) :
+    admission_rules.state_after_bond_end st ⦃ next =>
+      (st = .Left → next = .Lapsed) ∧ (st ≠ .Left → next = st) ⦄ := by
+  cases st <;> simp [admission_rules.state_after_bond_end, WP.spec_ok]
+
+theorem max_u32_says (a b : U32) :
+    admission_rules.max_u32 a b ⦃ r => r.val = max a.val b.val ⦄ := by
+  unfold admission_rules.max_u32
+  split <;> rename_i h
+  · have hgt : b.val < a.val := by scalar_tac
+    simp only [WP.spec_ok]; omega
+  · have hle : a.val ≤ b.val := by scalar_tac
+    simp only [WP.spec_ok]; omega
+
+theorem sub_or_zero_u32_says (a b : U32) :
+    admission_rules.sub_or_zero_u32 a b ⦃ r => r.val = a.val - b.val ⦄ := by
+  unfold admission_rules.sub_or_zero_u32
+  split <;> rename_i h
+  · have hgt : b.val < a.val := by scalar_tac
+    step as ⟨r, hr⟩
+    omega
+  · have hle : a.val ≤ b.val := by scalar_tac
+    simp [WP.spec_ok]; omega
+
+theorem shift_bond_epoch_says (bst : BondState) (bond_epoch away : U32) :
+    admission_rules.shift_bond_epoch bst bond_epoch away ⦃ r =>
+      r.val = match bst with | .Held => satAdd bond_epoch.val away.val | _ => bond_epoch.val ⦄ := by
+  unfold admission_rules.shift_bond_epoch
+  cases bst with
+  | Held =>
+    step with sat_add_u32_says bond_epoch away as ⟨r, hr⟩
+    exact hr
+  | Back => simp [WP.spec_ok]
+  | Slashed => simp [WP.spec_ok]
+
+/-- **`return_place` returns a `Left` place to `Live` iff no case is open, `silent_since` is unset,
+    and `left_epoch` is set:** shifts `epoch` (and held `bond_epoch`) forward by `away`, never
+    shortens `barred_until` or `penalized_until` (Law 7), and defers counting/vouching until at
+    least the next epoch (§3.3.1 rule 4). -/
+theorem return_place_says (st : PlaceState) (has_case : Bool)
+    (silent_since left_epoch : Option U32)
+    (admitted_epoch : U32) (bst : BondState)
+    (bond_epoch barred_until penalized_until current_epoch : U32) :
+    admission_rules.return_place st has_case silent_since left_epoch
+      admitted_epoch bst bond_epoch barred_until penalized_until current_epoch ⦃ r =>
+      match r with
+      | none => st ≠ .Left ∨ has_case = true ∨ silent_since ≠ none ∨ left_epoch = none
+      | some res =>
+        st = .Left ∧ has_case = false ∧ silent_since = none ∧
+        ∃ left_at, left_epoch = some left_at ∧
+          res.next_state = .Live ∧
+          res.filling_delta = .Enter ∧
+          res.epoch.val = satAdd admitted_epoch.val (current_epoch.val - left_at.val) ∧
+          res.bond_epoch.val = (match bst with
+            | .Held => satAdd bond_epoch.val (current_epoch.val - left_at.val)
+            | _ => bond_epoch.val) ∧
+          barred_until.val ≤ res.barred_until.val ∧
+          satAdd current_epoch.val 1 ≤ res.barred_until.val ∧
+          penalized_until.val ≤ res.penalized_until.val ∧
+          satAdd current_epoch.val 1 ≤ res.penalized_until.val ⦄ := by
+  have hrc := return_cooldown_val
+  unfold admission_rules.return_place
+  cases st with
+  | Live => simp [WP.spec_ok]
+  | Dormant => simp [WP.spec_ok]
+  | Lapsed => simp [WP.spec_ok]
+  | Struck => simp [WP.spec_ok]
+  | Left =>
+    cases has_case with
+    | true => simp [WP.spec_ok]
+    | false =>
+      cases silent_since with
+      | some _ => simp [WP.spec_ok]
+      | none =>
+        cases left_epoch with
+        | none => simp [WP.spec_ok]
+        | some left_at =>
+          simp only [Bool.false_eq_true, if_false]
+          step with sub_or_zero_u32_says current_epoch left_at as ⟨away, haway⟩
+          step with sat_add_u32_says admitted_epoch away as ⟨ne, hne⟩
+          step with shift_bond_epoch_says bst bond_epoch away as ⟨nbe, hnbe⟩
+          step with sat_add_u32_says current_epoch admission_rules.RETURN_COOLDOWN_EPOCHS as ⟨nx, hnx⟩
+          step with max_u32_says barred_until nx as ⟨nb, hnb⟩
+          step with max_u32_says penalized_until nx as ⟨np, hnp⟩
+          refine ⟨rfl, rfl, rfl, left_at, rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+          · rw [hne, haway]
+          · rw [hnbe, haway]
+          · rw [hnb]; exact Nat.le_max_left _ _
+          · rw [hnb, hnx, hrc]; exact Nat.le_max_right _ _
+          · rw [hnp]; exact Nat.le_max_left _ _
+          · rw [hnp, hnx, hrc]; exact Nat.le_max_right _ _
+
+/-- If a `Left` place's bond ends while away, it becomes `Lapsed` and `return` is refused (§3.3.1 rule 4). -/
+theorem return_refused_after_bond_end (has_case : Bool) (silent_since left_epoch : Option U32)
+    (admitted_epoch : U32) (bst : BondState)
+    (bond_epoch barred_until penalized_until current_epoch : U32) :
+    (do
+      let st' ← admission_rules.state_after_bond_end .Left
+      admission_rules.return_place st' has_case silent_since left_epoch
+        admitted_epoch bst bond_epoch barred_until penalized_until current_epoch) = ok none := by
+  simp [admission_rules.state_after_bond_end, admission_rules.return_place]
+
+/-- Law 7 (pure rules): `voucher_penalty` never shortens `barred_until` or `out_of_sets_until`,
+    and `Complicit` bars permanently (`BARRED_FOREVER`). -/
+theorem voucher_penalty_monotone (v : VoucherVerdict) (epoch cur_bar cur_out : U32) :
+    admission_rules.voucher_penalty v epoch cur_bar cur_out ⦃ p =>
+      cur_bar.val ≤ p.barred_until.val ∧ cur_out.val ≤ p.out_of_sets_until.val ∧
+      (v = .Complicit → p.barred_until = admission_rules.BARRED_FOREVER) ⦄ := by
+  have hbf := barred_forever_val
+  unfold admission_rules.voucher_penalty
+  cases v with
+  | None => simp [WP.spec_ok]
+  | Fair => simp [WP.spec_ok]
+  | Careless =>
+    step with sat_add_u32_says as ⟨u, _⟩
+    step with max_u32_says cur_bar u as ⟨b, hb⟩
+    exact ⟨by rw [hb]; exact Nat.le_max_left _ _, Nat.le_refl _, fun h => by cases h⟩
+  | Complicit =>
+    step with sat_add_u32_says as ⟨u, _⟩
+    step with max_u32_says cur_out u as ⟨o, ho⟩
+    have hcur : cur_bar.val ≤ U32.max := by scalar_tac
+    exact ⟨by rw [hbf]; exact hcur, by rw [ho]; exact Nat.le_max_left _ _, fun _ => rfl⟩
+
+/-- Law 7 (pure rules): `double_earlier_penalty` never shortens `barred_until` or `out_of_sets_until`. -/
+theorem double_earlier_penalty_monotone (epoch cur_bar cur_out : U32) :
+    admission_rules.double_earlier_penalty epoch cur_bar cur_out ⦃ p =>
+      cur_bar.val ≤ p.1.val ∧ cur_out.val ≤ p.2.val ⦄ := by
+  unfold admission_rules.double_earlier_penalty
+  step with sat_add_u32_says as ⟨u, _⟩
+  step with max_u32_says cur_bar u as ⟨b, hb⟩
+  step with max_u32_says cur_out u as ⟨o, ho⟩
+  exact ⟨by rw [hb]; exact Nat.le_max_left _ _, by rw [ho]; exact Nat.le_max_left _ _⟩
 
 /-- `can_challenge` refuses when a case is open, when `Struck`, or when `Left` with no bond held
     (§3.3.1 rule 3, §6.4). -/
@@ -828,6 +1035,8 @@ end AdmissionRulesProof
 #print axioms AdmissionRulesProof.price_monotone
 #print axioms AdmissionRulesProof.price_refusal_upward_closed
 #print axioms AdmissionRulesProof.price_total
+#print axioms AdmissionRulesProof.total_cost_says
+#print axioms AdmissionRulesProof.admission_bond_says
 #print axioms AdmissionRulesProof.slash_says
 #print axioms AdmissionRulesProof.slash_sums_to_bond
 #print axioms AdmissionRulesProof.slash_held_says
@@ -845,9 +1054,16 @@ end AdmissionRulesProof
 #print axioms AdmissionRulesProof.struck_is_absorbing
 #print axioms AdmissionRulesProof.leave_blocked_by_open_case
 #print axioms AdmissionRulesProof.leave_blocked_while_dormant
-#print axioms AdmissionRulesProof.left_never_returns
+#print axioms AdmissionRulesProof.lapsed_leave_stays_lapsed
+#print axioms AdmissionRulesProof.left_stays_and_answered
 #print axioms AdmissionRulesProof.left_silent_and_lapse
 #print axioms AdmissionRulesProof.lapse_only_from_dormant_or_left
+#print axioms AdmissionRulesProof.can_rekey_says
+#print axioms AdmissionRulesProof.state_after_bond_end_says
+#print axioms AdmissionRulesProof.return_place_says
+#print axioms AdmissionRulesProof.return_refused_after_bond_end
+#print axioms AdmissionRulesProof.voucher_penalty_monotone
+#print axioms AdmissionRulesProof.double_earlier_penalty_monotone
 #print axioms AdmissionRulesProof.can_challenge_says
 #print axioms AdmissionRulesProof.bond_releasable_says
 #print axioms AdmissionRulesProof.is_tenured_says

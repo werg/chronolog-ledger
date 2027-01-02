@@ -1,9 +1,12 @@
 //! Identity tree admission contract (Spec 31, Design T).
 //!
-//! Keeps the public tree of places, difficulty-adjusted admission fees and refundable bonds,
-//! membership sets (`sets/admitted`, `sets/counted`, `sets/tenured`), challenges (named and
-//! zero-knowledge Z2), governance-shown inspections/verdicts/payouts/config/succession,
-//! and key recovery. All curve arithmetic, epoch/bucket turns, share conservation, and
+//! Keeps the public tree of places (one place per person for life, with `leave` and `return`),
+//! difficulty-adjusted admission fees and exact `pays` refundable bonds (`spill` for pool overflow,
+//! `fund` for uncounted balance), membership sets (`sets/admitted`, `sets/counted`, `sets/tenured`),
+//! challenges (named and zero-knowledge Z2) with paid `appeal`, governance-shown inspections,
+//! verdicts, payouts, strictly ordered decisions (`decide`), self-signed founders (`found`),
+//! key recovery (`rekey`), and two-step reversible contract succession (`release`, `resume`,
+//! `import`, `finish`). All curve arithmetic, epoch/bucket turns, share conservation, and
 //! place-state transitions delegate to the Lean-proved `admission_rules` crate.
 #![forbid(unsafe_code)]
 
@@ -16,7 +19,7 @@ use contract::{decode, Mine, Needs, No, Question, State, Word};
 
 /// Base fuel units (`10_000` instructions each) for ordinary contract calls.
 const BASE_FUEL: u64 = 1_500;
-/// Extra fuel for `begin` (up to 64 founders), `admit`, `turn` (up to 32 layers), and `import`.
+/// Extra fuel for `begin`, `admit`, `turn`, `leave`, `return`, `decide`, `found`, and `import`.
 const HEAVY_FUEL: u64 = 3_500;
 
 #[cfg(target_arch = "wasm32")]
@@ -27,7 +30,15 @@ pub fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
         HEAVY_FUEL
     } else {
         match input.map_or(Err(contract::Malformed), decode::<Wish>) {
-            Ok(Wish::Admit { .. } | Wish::Turn {} | Wish::Import { .. }) => HEAVY_FUEL,
+            Ok(
+                Wish::Admit { .. }
+                | Wish::Turn {}
+                | Wish::Leave { .. }
+                | Wish::Return { .. }
+                | Wish::Decide { .. }
+                | Wish::Found { .. }
+                | Wish::Import { .. },
+            ) => HEAVY_FUEL,
             _ => BASE_FUEL,
         }
     };

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   addFresh,
+  admissionBond,
   applySilence,
   BARRED_FOREVER,
   bondCountsOpen,
@@ -19,6 +20,7 @@ import {
   excessParts,
   fills,
   FIRST_REFUSED_EXCESS,
+  founderOfferOpen,
   isCounted,
   isSeasoned,
   isTenured,
@@ -35,11 +37,13 @@ import {
   MIN_MEAN,
   price,
   Q,
+  returnPlace,
   silenceLapsed,
   slash,
   slashHeld,
   slashOtherBond,
   snapshot,
+  stateAfterBondEnd,
   struckEffects,
   totalCost,
   transitionPlace,
@@ -160,6 +164,31 @@ interface VectorsJson {
     readonly orphan: boolean
     readonly penalized_until: number
     readonly expected: boolean
+  }[]
+  readonly admission_bond: readonly {
+    readonly fee: string
+    readonly pays: string
+    readonly expected: string | null
+  }[]
+  readonly return_place: readonly {
+    readonly state: PlaceState
+    readonly has_case: boolean
+    readonly silent_since: number | null
+    readonly left_epoch: number | null
+    readonly admitted_epoch: number
+    readonly bond_state: BondState
+    readonly bond_epoch: number
+    readonly barred_until: number
+    readonly penalized_until: number
+    readonly current_epoch: number
+    readonly expected: null | {
+      readonly next_state: PlaceState
+      readonly filling_delta: FillingDelta
+      readonly epoch: number
+      readonly bond_epoch: number
+      readonly barred_until: number
+      readonly penalized_until: number
+    }
   }[]
 }
 
@@ -417,6 +446,39 @@ describe('admission-price (Design T unit T1)', () => {
           BigInt(v.penalized_until),
         ),
       ).toBe(v.expected)
+    }
+
+    for (const v of VECTORS.admission_bond) {
+      expect(admissionBond(BigInt(v.fee), BigInt(v.pays))).toBe(
+        v.expected === null ? null : BigInt(v.expected),
+      )
+    }
+
+    for (const v of VECTORS.return_place) {
+      const res = returnPlace(
+        v.state,
+        v.has_case,
+        v.silent_since === null ? null : BigInt(v.silent_since),
+        v.left_epoch === null ? null : BigInt(v.left_epoch),
+        BigInt(v.admitted_epoch),
+        v.bond_state,
+        BigInt(v.bond_epoch),
+        BigInt(v.barred_until),
+        BigInt(v.penalized_until),
+        BigInt(v.current_epoch),
+      )
+      if (v.expected === null) {
+        expect(res).toBeNull()
+      } else {
+        expect(res).toEqual({
+          nextState: v.expected.next_state,
+          fillingDelta: v.expected.filling_delta,
+          epoch: BigInt(v.expected.epoch),
+          bondEpoch: BigInt(v.expected.bond_epoch),
+          barredUntil: BigInt(v.expected.barred_until),
+          penalizedUntil: BigInt(v.expected.penalized_until),
+        })
+      }
     }
   })
 
@@ -891,12 +953,12 @@ describe('admission-price (Design T unit T1)', () => {
             }
             if (ev === 'lapse') {
               expect(st === 'dormant' || st === 'left').toBe(true)
+              expect(tr.nextState).toBe('lapsed')
               expect(tr.bondAction).toBe('forfeit_to_pool')
               expect(tr.silenceAction).toBe('clear')
             }
-            if (st === 'left') {
+            if (st === 'left' && ev !== 'answered') {
               expect(fills(tr.nextState)).toBe(false)
-              expect(ev).not.toBe('answered')
             }
           }
         }
@@ -950,10 +1012,55 @@ describe('admission-price (Design T unit T1)', () => {
       silenceAction: 'clear',
     })
 
-    // §3.3.1 Rule 4: Left never comes back (`answered` and `rekey` refused; `stays` stays Left)
-    expect(transitionPlace('left', false, 'answered')).toBeNull()
-    expect(transitionPlace('left', true, 'answered')).toBeNull()
-    expect(canRekey('left')).toBe(false)
+    // §3.3.1 Rule 4: One place for life; `return` shifts age & held bond by time away, keeps penalties,
+    // counts from next epoch; bond ending while left -> lapsed (`return` refused); lapsed + leave stays lapsed (`return` refused);
+    // `answered` and `rekey` bring Left back to Live; `stays` keeps Left.
+    const rr = returnPlace('left', false, null, 5n, 2n, 'held', 3n, BARRED_FOREVER, 20n, 10n)
+    expect(rr).toEqual({
+      nextState: 'live',
+      fillingDelta: 'enter',
+      epoch: 7n,
+      bondEpoch: 8n,
+      barredUntil: BARRED_FOREVER,
+      penalizedUntil: 20n,
+    })
+    const rr2 = returnPlace('left', false, null, 4n, 0n, 'back', 0n, 0n, 0n, 9n)
+    expect(rr2).toEqual({
+      nextState: 'live',
+      fillingDelta: 'enter',
+      epoch: 5n,
+      bondEpoch: 0n,
+      barredUntil: 10n,
+      penalizedUntil: 10n,
+    })
+    expect(isCounted('live', 5n, 9n, false, false, 10n)).toBe(false)
+    expect(isCounted('live', 5n, 10n, false, false, 10n)).toBe(true)
+    expect(canVouch('live', 5n, 9n, false, false, false, 10n)).toBe(false)
+    expect(canVouch('live', 5n, 10n, false, false, false, 10n)).toBe(true)
+    expect(returnPlace('left', true, null, 4n, 0n, 'held', 0n, 0n, 0n, 9n)).toBeNull()
+    expect(returnPlace('left', false, 6n, 4n, 0n, 'held', 0n, 0n, 0n, 9n)).toBeNull()
+
+    const afterPayback = stateAfterBondEnd('left')
+    expect(afterPayback).toBe('lapsed')
+    expect(returnPlace(afterPayback, false, null, 4n, 0n, 'back', 0n, 0n, 0n, 15n)).toBeNull()
+    expect(stateAfterBondEnd('live')).toBe('live')
+
+    const lapsedLeave = transitionPlace('lapsed', false, 'leave')
+    expect(lapsedLeave).toEqual({
+      nextState: 'lapsed',
+      fillingDelta: 'same',
+      bondAction: 'keep',
+      silenceAction: 'keep',
+    })
+    expect(returnPlace('lapsed', false, null, null, 0n, 'slashed', 0n, 0n, 0n, 20n)).toBeNull()
+
+    expect(transitionPlace('left', true, 'answered')).toEqual({
+      nextState: 'live',
+      fillingDelta: 'enter',
+      bondAction: 'keep',
+      silenceAction: 'clear',
+    })
+    expect(canRekey('left')).toBe(true)
     expect(canRekey('struck')).toBe(false)
     expect(canRekey('live')).toBe(true)
     expect(canRekey('dormant')).toBe(true)
@@ -966,7 +1073,7 @@ describe('admission-price (Design T unit T1)', () => {
       silenceAction: 'clear',
     })
 
-    // §3.3.1 Rule 5: Leaving while dormant refused; Left -> Silent -> Lapse sends bond to pool
+    // §3.3.1 Rule 5: Leaving while dormant refused; Left -> Silent -> Lapse sends bond to pool & becomes Lapsed
     expect(transitionPlace('dormant', false, 'leave')).toBeNull()
     expect(transitionPlace('dormant', true, 'leave')).toBeNull()
     const leftSilent = transitionPlace('left', true, 'silent')
@@ -984,13 +1091,22 @@ describe('admission-price (Design T unit T1)', () => {
     expect(silenceLapsed(s10, 23n)).toBe(true)
     const leftLapse = transitionPlace('left', false, 'lapse')
     expect(leftLapse).toEqual({
-      nextState: 'left',
+      nextState: 'lapsed',
       fillingDelta: 'same',
       bondAction: 'forfeit_to_pool',
       silenceAction: 'clear',
     })
     expect(applySilence(s10, 'clear', 23n)).toBeNull()
+    expect(returnPlace('lapsed', false, null, null, 0n, 'slashed', 0n, 0n, 0n, 25n)).toBeNull()
     expect(bondReleasable('held', 0n, 13n, false, applySilence(s10, 'clear', 12n))).toBe(true)
+
+    // §3.2 exact payment `admissionBond` & §6.4 `founderOfferOpen`
+    expect(admissionBond(1_000n, 2_999n)).toBeNull()
+    expect(admissionBond(1_000n, 3_000n)).toBe(2_000n)
+    expect(admissionBond(1_000n, 3_500n)).toBe(2_500n)
+    expect(founderOfferOpen(2n, 0n)).toBe(true)
+    expect(founderOfferOpen(2n, 1n)).toBe(true)
+    expect(founderOfferOpen(2n, 2n)).toBe(false)
 
     // §3.3.1 Rules 6–7 & §3.3: Struck fake's bonds for others go to pool; never paid back to struck/complicit
     expect(struckEffects()).toEqual({

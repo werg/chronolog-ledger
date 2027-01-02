@@ -214,12 +214,14 @@ const TLC_MODELS: readonly TlcModel[] = [
   { spec: 'ComputeMarket', config: 'ComputeMarket-early', expect: ['NobodyCopies'] },
   { spec: 'ComputeMarket', config: 'ComputeMarket-unopened', expect: ['CaughtLosesBond'] },
   { spec: 'ComputeMarket', config: 'ComputeMarket-unseen', expect: ['DeliveredOrNotPaid'] },
-  // Identity tree admission contract: laws 1, 2, 3 and 7 with one mutant each (Spec 31)
+  // Identity tree admission contract: laws 1, 2, 3, 7, 8 and 9 with one mutant each (Spec 31)
   { spec: 'AdmissionTree', config: 'AdmissionTree', expect: 'ok' },
   { spec: 'AdmissionTree', config: 'AdmissionTree-law1', expect: ['Law1_Solvent'] },
   { spec: 'AdmissionTree', config: 'AdmissionTree-law2', expect: ['Law2_CountsExact'] },
   { spec: 'AdmissionTree', config: 'AdmissionTree-law3', expect: ['Law3_UniqueIdentity'] },
-  { spec: 'AdmissionTree', config: 'AdmissionTree-law7', expect: ['Law7_VerdictRequired'] },
+  { spec: 'AdmissionTree', config: 'AdmissionTree-law7', expect: ['Law7_PenaltiesStay'] },
+  { spec: 'AdmissionTree', config: 'AdmissionTree-law8', expect: ['Law8_Succession'] },
+  { spec: 'AdmissionTree', config: 'AdmissionTree-law9', expect: ['Law9_VerdictRequired'] },
   // Paid standing tasks over several slots and seats (docs/specs/32-STANDING-TASKS.md §7). Each violation leaves one rule out: a bond for each bill, silence that pays nothing, only slots that
   // were due, one seat for a slot, a grace of two beats, a beat that declares its file, and a challenge for no less than the pay
   { spec: 'StandingTasks', config: 'StandingTasks', expect: 'ok' },

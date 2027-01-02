@@ -40,6 +40,10 @@ export const BAR_CARELESS_EPOCHS = 6n
 export const PENALTY_COMPLICIT_EPOCHS = 13n
 /** Epochs after a cleared challenge during which a new challenge requires the higher deposit (`8 b`). */
 export const COOLING_EPOCHS = 6n
+/** Epochs within which a named founder must claim their place via `found` (§6.4). */
+export const FOUNDER_CLAIM_EPOCHS = 2n
+/** Minimum epochs after `return` before a returned place counts or may vouch again (§3.3.1 rule 4). */
+export const RETURN_COOLDOWN_EPOCHS = 1n
 /** Standard challenge deposit multiple (`2 b`). */
 export const DEPOSIT_MULTIPLE = 2n
 /** Cooling-off challenge deposit multiple (`8 b`). */
@@ -85,6 +89,22 @@ export function bondOf(fee: bigint): bigint | null {
 export function totalCost(fee: bigint): bigint | null {
   if (fee < 0n || fee * 3n > MAX_U128) return null
   return fee * 3n
+}
+
+/**
+ * Refundable bond `pays - fee` when an admission brings `pays` for computed `fee` (§3.2).
+ * Returns `null` if `3 * fee` overflows or `pays < 3 * fee`; any amount above `3 * fee`
+ * is added to the refundable bond so nothing paid in is lost.
+ */
+export function admissionBond(fee: bigint, pays: bigint): bigint | null {
+  const minPays = totalCost(fee)
+  if (minPays === null || pays < minPays || pays > MAX_U128) return null
+  return pays - fee
+}
+
+/** Whether a founder offer expiring at `untilEpoch` may still be claimed at `currentEpoch` (§6.4). */
+export function founderOfferOpen(untilEpoch: bigint, currentEpoch: bigint): boolean {
+  return currentEpoch < untilEpoch
 }
 
 export interface Snapshot {
@@ -443,7 +463,7 @@ export function transitionPlace(
         return { nextState: 'left', fillingDelta: 'leave', bondAction: 'keep', silenceAction: 'keep' }
       }
       if (state === 'lapsed') {
-        return { nextState: 'left', fillingDelta: 'same', bondAction: 'keep', silenceAction: 'keep' }
+        return { nextState: 'lapsed', fillingDelta: 'same', bondAction: 'keep', silenceAction: 'keep' }
       }
       return null
     case 'struck':
@@ -470,14 +490,14 @@ export function transitionPlace(
         return { nextState: 'lapsed', fillingDelta: 'leave', bondAction: 'forfeit_to_pool', silenceAction: 'clear' }
       }
       if (state === 'left') {
-        return { nextState: 'left', fillingDelta: 'same', bondAction: 'forfeit_to_pool', silenceAction: 'clear' }
+        return { nextState: 'lapsed', fillingDelta: 'same', bondAction: 'forfeit_to_pool', silenceAction: 'clear' }
       }
       return null
     case 'answered':
       if (state === 'live' || state === 'dormant') {
         return { nextState: 'live', fillingDelta: 'same', bondAction: 'keep', silenceAction: 'clear' }
       }
-      if (state === 'lapsed') {
+      if (state === 'lapsed' || state === 'left') {
         return { nextState: 'live', fillingDelta: 'enter', bondAction: 'keep', silenceAction: 'clear' }
       }
       return null
@@ -497,7 +517,57 @@ export function canChallenge(state: PlaceState, bondState: BondState, hasCase: b
 
 /** Whether a place may be rekeyed via an `answered` verdict (§3.3.1 rule 4, §6.5). */
 export function canRekey(state: PlaceState): boolean {
-  return state === 'live' || state === 'dormant' || state === 'lapsed'
+  return state !== 'struck'
+}
+
+/**
+ * Resulting place state when a held bond ends (paid back or slashed by a bad poster) (§3.3.1 rule 4).
+ * A `'left'` place becomes `'lapsed'` so it can return only via inspection (`answered`), not `return`.
+ */
+export function stateAfterBondEnd(state: PlaceState): PlaceState {
+  return state === 'left' ? 'lapsed' : state
+}
+
+export interface ReturnResult {
+  readonly nextState: PlaceState
+  readonly fillingDelta: FillingDelta
+  readonly epoch: bigint
+  readonly bondEpoch: bigint
+  readonly barredUntil: bigint
+  readonly penalizedUntil: bigint
+}
+
+/**
+ * Return a `'left'` place to `'live'` at `currentEpoch` (§3.3.1 rule 4, §6.4).
+ * Refused (`null`) if not `'left'`, a case is open, `silentSince` is set, or `leftEpoch` is `null`.
+ * Moves `epoch` and (if `'held'`) `bondEpoch` on by `away = currentEpoch - leftEpoch`, and raises
+ * `barredUntil` and `penalizedUntil` to at least `currentEpoch + 1` without shortening penalties.
+ */
+export function returnPlace(
+  state: PlaceState,
+  hasCase: boolean,
+  silentSince: bigint | null,
+  leftEpoch: bigint | null,
+  admittedEpoch: bigint,
+  bondState: BondState,
+  bondEpoch: bigint,
+  barredUntil: bigint,
+  penalizedUntil: bigint,
+  currentEpoch: bigint,
+): ReturnResult | null {
+  if (state !== 'left' || hasCase || silentSince !== null || leftEpoch === null) return null
+  const away = currentEpoch > leftEpoch ? currentEpoch - leftEpoch : 0n
+  const epoch = satAddU32(admittedEpoch, away)
+  const nextBondEpoch = bondState === 'held' ? satAddU32(bondEpoch, away) : bondEpoch
+  const nextEp = satAddU32(currentEpoch, RETURN_COOLDOWN_EPOCHS)
+  return {
+    nextState: 'live',
+    fillingDelta: 'enter',
+    epoch,
+    bondEpoch: nextBondEpoch,
+    barredUntil: maxBigInt(barredUntil, nextEp),
+    penalizedUntil: maxBigInt(penalizedUntil, nextEp),
+  }
 }
 
 /**

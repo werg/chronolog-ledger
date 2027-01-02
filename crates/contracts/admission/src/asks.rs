@@ -1,20 +1,46 @@
-//! Handlers for `begin` and every ask of the `admission` contract (§6.4, §3.3, §3.3.1, §4, §5.4).
+//! Handlers for `begin` and every ask of the `admission` contract (§6.4, §3.2, §3.3, §3.3.1, §4, §5.4).
 use crate::state::*;
 use admission_rules::{
-    apply_silence, bond_of, bond_releasable, can_challenge, can_rekey, can_vouch,
+    admission_bond, apply_silence, bond_of, bond_releasable, can_challenge, can_rekey, can_vouch,
     child_bond_to_pool, complicit_parent_slash, deposit, double_earlier_penalty, epoch_of, excess,
-    is_counted, price, silence_lapsed, slash_held, slash_other_bond, total_cost, transition_place,
-    voucher_penalty, Ancestor, BondAction, DepositOutcome, PlaceEvent,
-    COOLING_DEPOSIT_MULTIPLE, COOLING_EPOCHS, DEPOSIT_MULTIPLE, MAX_BASE, MAX_BRANCHES,
-    MAX_DEPTH,
+    founder_offer_open, is_counted, price, return_place, silence_lapsed, slash_held,
+    slash_other_bond, state_after_bond_end, transition_place, voucher_penalty, Ancestor,
+    BondAction, DepositOutcome, PlaceEvent, APPEAL_DEPOSIT_MULTIPLE, COOLING_DEPOSIT_MULTIPLE,
+    COOLING_EPOCHS, DEPOSIT_MULTIPLE, FOUNDER_CLAIM_EPOCHS, MAX_BASE, MAX_BRANCHES, MAX_DEPTH,
 };
 use contract::{
-    asset_principal, can_freeze, decode, yes, Amount, Id, Look, Mine, MineLook, No, PathStep,
-    Question, State, To, Word, WordExt, MALFORMED,
+    can_freeze, decode, yes, Agrees, Amount, Id, Look, Mine, MineLook, No, PathStep, Question,
+    Source, State, To, Word, WordExt, MALFORMED,
 };
 use std::rc::Rc;
 
-/// Initialize a fresh identity tree or a successor contract importing from an ended predecessor.
+/// Sum of the signers' own `gives` in `asset` directed to `me` (Spec 04 §3, Design T §3.2).
+/// Used to refuse any ask with `pays` when the signers' gives to the contract exceed `pays`.
+fn incoming_signer_gives(q: &Question, me: &Id, asset: &Id) -> Result<u128, No> {
+    let mut sum: u128 = 0;
+    for g in &q.gives {
+        if g.to != (To::Account { owner: *me }) {
+            continue;
+        }
+        let Some(src) = q.from.get(g.from as usize) else {
+            continue;
+        };
+        let is_asset = match src {
+            Source::Account { resource_id, .. } => resource_id == asset,
+            Source::Supply { resource_id, unit } => unit.is_none() && resource_id == asset,
+        };
+        if is_asset {
+            if !g.amount.is_u128() {
+                return Err(OVERFLOW);
+            }
+            sum = sum.checked_add(g.amount.low()).ok_or(OVERFLOW)?;
+        }
+    }
+    Ok(sum)
+}
+
+/// Initialize a fresh identity tree (writing founder offers to be claimed via `found`)
+/// or a successor contract importing from a closing predecessor (§1.2, §6.4).
 pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let o: Opening = decode(first).map_err(|_| MALFORMED)?;
     if can_freeze(&o.asset) {
@@ -33,13 +59,12 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
         validate_zk_config(zk)?;
     }
 
-    let mut said = yes();
     if let Some(old_id) = o.predecessor {
         if !o.founders.is_empty() || old_id == mine.me {
             return Err(MALFORMED);
         }
-        let ended = mine.read::<EndedState>(&old_id, ENDED_KEY)?.ok_or(NOT_FOUND)?;
-        if ended.next != mine.me {
+        let closing = mine.read::<ClosingState>(&old_id, CLOSING_KEY)?.ok_or(NOT_FOUND)?;
+        if closing.next != mine.me {
             return Err(NOT_ALLOWED);
         }
         let old_tree = mine.read::<TreeState>(&old_id, TREE_KEY)?.ok_or(NOT_FOUND)?;
@@ -48,13 +73,7 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
         if old_cfg.asset != o.asset {
             return Err(MALFORMED);
         }
-        let total = old_money.total().ok_or(OVERFLOW)?;
-        if ended.total.low() != total {
-            return Err(WRONG_SUM);
-        }
-        if total > 0 {
-            said.keep(o.asset, total);
-        }
+        let _ = old_money.total().ok_or(OVERFLOW)?;
         // Every row counts its age in epoch numbers (§1.1). With another epoch length the count goes on
         // from the stored number, so that no bond matures at once and the number never stands still.
         let begun_ms = if o.epoch_ms == old_cfg.epoch_ms {
@@ -62,6 +81,16 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
         } else {
             let since = u64::from(old_tree.epoch).checked_mul(o.epoch_ms).ok_or(OVERFLOW)?;
             q.at_ms.checked_sub(since).ok_or(MALFORMED)?
+        };
+        let base_epoch_start = if o.base == old_cfg.base && old_cfg.base_epoch == old_tree.epoch {
+            old_cfg.base_epoch_start
+        } else {
+            o.base
+        };
+        let judge_through_ms = if o.judge == old_cfg.judge {
+            old_tree.judge_through_ms
+        } else {
+            0
         };
         let cfg = Config {
             zk: o.zk,
@@ -74,68 +103,42 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
             epoch_ms: o.epoch_ms,
             pool_most: o.pool_most,
             base_epoch: old_tree.epoch,
-            base_epoch_start: o.base,
+            base_epoch_start,
             config_notice_ms: o.config_notice_ms,
         };
+        let tree = TreeState { judge_through_ms, ..old_tree };
         state.set(CONFIG_KEY, &cfg)?;
-        state.set(TREE_KEY, &old_tree)?;
+        state.set(TREE_KEY, &tree)?;
         state.set(MONEY_KEY, &old_money)?;
         state.set(IMPORTING_KEY, &ImportState { from: old_id, imported_rows: 0 })?;
-        return Ok(said);
+        // Successor begins with no money; funds move only in the atomic `finish` + `release` entry (§6.4).
+        return Ok(yes());
     }
 
     if o.founders.len() < MIN_FOUNDERS || o.founders.len() > MAX_BRANCHES {
         return Err(MALFORMED);
     }
     for (i, f) in o.founders.iter().enumerate() {
+        if f.who == mine.me || f.key == mine.me {
+            return Err(MALFORMED);
+        }
         if o.founders[..i].iter().any(|prev| prev.who == f.who || prev.key == f.key) {
             return Err(MALFORMED);
         }
     }
 
-    let now_min = minute_of(q.at_ms);
-    let r = o.founders.len();
-    let mut tree = initial_tree(r);
-    for (idx, f) in o.founders.iter().enumerate() {
-        let place_id = idx as u32;
-        let place = Place {
-            fee: Amount::ZERO,
+    // Opening only names founders; each takes their place by signing `found` within 2 epochs (§1.2, §6.4).
+    let mut tree = initial_tree();
+    for f in &o.founders {
+        let offer = FounderOffer {
             key: f.key,
-            who: f.who,
-            bond: Amount::ZERO,
             card: f.card,
-            case: None,
-            open: 0,
-            size: 1,
-            depth: 1,
-            epoch: 0,
-            guard: None,
-            state: PlaceStatus::Live,
-            branch: idx as u16,
-            orphan: false,
-            voucher: None,
-            bond_epoch: 0,
-            bond_state: BondStatus::Back,
-            complicit: false,
-            confirmed: false,
-            barred_until: 0,
-            silent_since: None,
-            cleared_until: 0,
-            admitted_minute: now_min,
-            open_challenges: 0,
-            opening_founder: true,
-            penalized_until: 0,
+            opening: true,
+            until_epoch: FOUNDER_CLAIM_EPOCHS,
         };
-        save_place(state, &mut tree, place_id, &place)?;
-        set_row(state, &mut tree, &who_key(&f.who), &place_id)?;
-        set_row(state, &mut tree, &key_key(&f.key), &place_id)?;
-        let entry = SetEntry { place: place_id, since_minute: now_min };
-        set_row(state, &mut tree, &set_admitted_key(&f.key), &entry)?;
-        set_row(state, &mut tree, &set_counted_key(&f.key), &entry)?;
-        set_row(state, &mut tree, &set_tenured_key(&f.key), &entry)?;
+        set_row(state, &mut tree, &founder_key(&f.who), &offer)?;
     }
 
-    save_layer(state, &mut tree, &layer_key(1), &vec![1u32; r])?;
     let money = MoneyState { pool: Amount::ZERO, bonds: Amount::ZERO, deposits: Amount::ZERO };
     let cfg = Config {
         zk: o.zk,
@@ -154,7 +157,7 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
     state.set(CONFIG_KEY, &cfg)?;
     state.set(TREE_KEY, &tree)?;
     state.set(MONEY_KEY, &money)?;
-    Ok(said)
+    Ok(yes())
 }
 
 pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
@@ -166,9 +169,24 @@ pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result
     if let Some(imp) = state.get::<ImportState>(IMPORTING_KEY)? {
         return match wish {
             Wish::Import { keys } => handle_import(mine, state, imp, keys),
-            Wish::FinishImport {} => handle_finish_import(state, imp),
+            Wish::Finish {} => handle_finish(q, mine, state, imp),
             _ => Err(IMPORTING),
         };
+    }
+
+    if let Some(closing) = state.get::<ClosingState>(CLOSING_KEY)? {
+        return match wish {
+            Wish::Release {} => handle_release(q, mine, state, closing),
+            Wish::Resume {} => handle_resume(q, state, closing),
+            _ => Err(CLOSING),
+        };
+    }
+
+    if matches!(wish, Wish::Release {} | Wish::Resume {}) {
+        return Err(NOT_CLOSING);
+    }
+    if matches!(wish, Wish::Import { .. } | Wish::Finish {}) {
+        return Err(MALFORMED);
     }
 
     let mut cfg = state.get::<Config>(CONFIG_KEY)?.ok_or(MALFORMED)?;
@@ -188,8 +206,8 @@ pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result
     maybe_turn(state, &mut cfg, &mut tree, q.at_ms)?;
 
     match wish {
-        Wish::Admit { max_fee, key, who, voucher, card } => {
-            handle_admit(q, mine, state, &cfg, &mut tree, &mut money, voucher, who, key, card, max_fee)
+        Wish::Admit { pays, key, who, voucher, card } => {
+            handle_admit(q, mine, state, &cfg, &mut tree, &mut money, voucher, who, key, card, pays)
         }
         Wish::Turn {} => unreachable!(),
         Wish::Settle { place } => {
@@ -198,17 +216,29 @@ pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result
         Wish::Leave { place } => {
             handle_leave(q, mine, state, &mut tree, place)
         }
+        Wish::Return { place } => {
+            handle_return(q, mine, state, &mut tree, place)
+        }
         Wish::Mark { place } => {
             handle_mark(state, &mut tree, &mut money, place)
         }
-        Wish::Adopt { guard, place } => {
-            handle_adopt(q, mine, state, &cfg, &mut tree, &mut money, place, guard)
+        Wish::Adopt { pays, guard, place } => {
+            handle_adopt(q, mine, state, &cfg, &mut tree, &mut money, place, guard, pays)
         }
-        Wish::Challenge { text, payer, place, ground, by, max_deposit } => {
-            handle_challenge(q, mine, state, &cfg, &mut tree, &mut money, place, ground, text, payer, by, max_deposit)
+        Wish::Fund { amount } => {
+            handle_fund(q, mine, &cfg, state, &mut money, amount)
+        }
+        Wish::Spill {} => {
+            handle_spill(q, mine, &cfg, state, &mut money)
+        }
+        Wish::Challenge { pays, text, payer, place, ground, by } => {
+            handle_challenge(q, mine, state, &cfg, &mut tree, &mut money, place, ground, text, payer, by, pays)
         }
         Wish::Verdict { case } => {
             handle_verdict(q, mine, state, &cfg, &mut tree, &mut money, case)
+        }
+        Wish::Appeal { pays, case } => {
+            handle_appeal(q, mine, state, &cfg, &mut tree, &mut money, case, pays)
         }
         Wish::Inspect { case } => {
             handle_inspect(q, state, &cfg, &mut tree, case)
@@ -222,23 +252,21 @@ pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result
         Wish::Rekey { place, case, key, who } => {
             handle_rekey(q, mine, state, &cfg, &mut tree, &mut money, case, place, who, key)
         }
-        Wish::Config { decision } => {
-            handle_config(q, mine, state, &mut cfg, &mut tree, decision)
+        Wish::Decide { n } => {
+            handle_decide(q, mine, state, &mut cfg, &mut tree, n)
         }
-        Wish::Succeed { next, total, decision } => {
-            handle_succeed(q, mine, state, &cfg, &mut tree, &money, decision, next, total)
-        }
-        Wish::Import { .. } | Wish::FinishImport {} => Err(MALFORMED),
-        Wish::Fund { amount } => {
-            handle_fund(mine, &cfg, state, &mut money, amount)
+        Wish::Found { who } => {
+            handle_found(q, mine, state, &mut tree, who)
         }
         Wish::PruneMark { mark } => {
             handle_prune_mark(state, &mut tree, mark)
         }
+        Wish::Release {} | Wish::Resume {} | Wish::Import { .. } | Wish::Finish {} => unreachable!(),
     }
 }
 
-/// Slash a held bond backed by a struck or complicit poster whole to the pool (§3.3.1 rules 6–7).
+/// Slash a held bond backed by a struck or complicit poster whole to the pool (§3.3.1 rules 4, 6–7).
+/// If the backed place was `Left`, its ended bond turns it `Lapsed` so it cannot `return`.
 /// Returns `true` iff a bond was slashed.
 fn slash_bad_poster_bond(
     state: &mut State,
@@ -258,6 +286,11 @@ fn slash_bad_poster_bond(
     }
     let shares = slash_other_bond(p.bond.low(), p.bond_state.to_rules());
     p.bond_state = BondStatus::Slashed;
+    let next_st = PlaceStatus::from_rules(state_after_bond_end(p.state.to_rules()));
+    if next_st != p.state {
+        p.state = next_st;
+        p.left_epoch = None;
+    }
     poster.open = poster.open.checked_sub(1).ok_or(MALFORMED)?;
     save_place(state, tree, poster_id, &poster)?;
     let next_bonds = money.bonds.low().checked_sub(shares.pool).ok_or(MALFORMED)?;
@@ -279,10 +312,14 @@ fn handle_admit(
     who: Id,
     key: Id,
     card: Id,
-    max_fee: Amount,
+    pays: Amount,
 ) -> Result<Word, No> {
-    if !max_fee.is_u128() {
+    if !pays.is_u128() {
         return Err(MALFORMED);
+    }
+    // Nobody is admitted before 7 founders have taken their places (§6.4).
+    if (tree.next_branches as usize) < MIN_FOUNDERS {
+        return Err(TOO_FEW_FOUNDERS);
     }
     let v = load_place(state, voucher)?;
     if state.has(&who_key(&who)) {
@@ -337,33 +374,20 @@ fn handle_admit(
     let voucher_branch = ancestors[0].1.branch;
     let e = excess(new_depth as u8, tree.x, &tree.means, &anc_info, voucher_open);
     let fee = price(cfg.base.low(), e).ok_or(TOO_DEEP)?;
-    if fee > max_fee.low() {
-        return Err(PRICE_EXCEEDED);
+    // Exact payment (§3.2): `pays >= 3 * fee`, `fee` -> pool, `bond = pays - fee` (absorbing any surplus).
+    let bond = admission_bond(fee, pays.low()).ok_or(PAYS_TOO_LOW)?;
+    if incoming_signer_gives(q, &mine.me, &cfg.asset)? > pays.low() {
+        return Err(OVERPAID);
     }
-    let bond = bond_of(fee).ok_or(OVERFLOW)?;
-    let _ = total_cost(fee).ok_or(OVERFLOW)?;
-
-    // Route fee to pool up to `poolMost`, overflow directly to `sink` (§3.2).
-    let room = cfg.pool_most.low().saturating_sub(money.pool.low());
-    let to_pool = fee.min(room);
-    let to_sink = fee - to_pool;
-    let to_contract = bond.checked_add(to_pool).ok_or(OVERFLOW)?;
 
     let next_bonds = money.bonds.low().checked_add(bond).ok_or(OVERFLOW)?;
-    let next_pool = money.pool.low().checked_add(to_pool).ok_or(OVERFLOW)?;
+    let next_pool = money.pool.low().checked_add(fee).ok_or(OVERFLOW)?;
     let _ = next_bonds
         .checked_add(money.deposits.low())
         .and_then(|s| s.checked_add(next_pool))
         .ok_or(OVERFLOW)?;
 
-    said.want(mine.me, cfg.asset, to_contract);
-    if to_sink > 0 {
-        let sink_to = match &cfg.sink {
-            Sink::Account { owner } => *owner,
-            Sink::Destroy {} => asset_principal(&cfg.asset),
-        };
-        said.want(sink_to, cfg.asset, to_sink);
-    }
+    said.want(mine.me, cfg.asset, pays.low());
 
     let place_id = tree.places;
     tree.places = place_id.checked_add(1).ok_or(OVERFLOW)?;
@@ -400,6 +424,7 @@ fn handle_admit(
         bond_state: BondStatus::Held,
         complicit: false,
         confirmed: false,
+        left_epoch: None,
         barred_until: 0,
         silent_since: None,
         cleared_until: 0,
@@ -445,7 +470,7 @@ fn handle_settle(
     let mut said = yes();
     let mut changed = false;
 
-    // §3.3.1 rule 7: never pay a bond back to a struck or complicit poster; slash it to pool first.
+    // §3.3.1 rules 4 & 7: never pay a bond back to a struck or complicit poster; slash it to pool first.
     if slash_bad_poster_bond(state, tree, money, &mut p)? {
         if !p.confirmed && !p.orphan {
             p.orphan = true;
@@ -453,10 +478,12 @@ fn handle_settle(
         changed = true;
     }
 
-    // §3.3.1 rule 5: after 13 epochs of silence (and no open case), lapse and send bond to pool.
+    // §3.3.1 rules 4 & 5: after 13 epochs of silence (and no open case), lapse (both Dormant and Left -> Lapsed)
+    // and send any held bond to pool.
     if p.case.is_none() && silence_lapsed(p.silent_since, tree.epoch) {
         if let Some(tr) = transition_place(p.state.to_rules(), false, PlaceEvent::Lapse) {
             p.state = PlaceStatus::from_rules(tr.next_state);
+            p.left_epoch = None;
             p.silent_since = apply_silence(p.silent_since, tr.silence_action, tree.epoch);
             adjust_filling(state, tree, &mut p, tr.filling_delta)?;
             if tr.bond_action == BondAction::ForfeitToPool && p.bond_state == BondStatus::Held {
@@ -473,7 +500,8 @@ fn handle_settle(
         }
     }
 
-    // §3.2 & §3.3.1 rules 1 & 5: release mature bond back to voucher/guard.
+    // §3.2 & §3.3.1 rules 1, 4 & 5: release mature bond back to voucher/guard.
+    // If the place was `Left` when its bond was paid back, it becomes `Lapsed` (cannot `return`).
     if bond_releasable(
         p.bond_state.to_rules(),
         p.bond_epoch,
@@ -485,6 +513,11 @@ fn handle_settle(
         let mut poster = load_place(state, poster_id)?;
         let amt = p.bond.low();
         p.bond_state = BondStatus::Back;
+        let next_st = PlaceStatus::from_rules(state_after_bond_end(p.state.to_rules()));
+        if next_st != p.state {
+            p.state = next_st;
+            p.left_epoch = None;
+        }
         poster.open = poster.open.checked_sub(1).ok_or(MALFORMED)?;
         save_place(state, tree, poster_id, &poster)?;
         money.bonds = Amount::from_u128(money.bonds.low().checked_sub(amt).ok_or(MALFORMED)?);
@@ -522,14 +555,68 @@ fn handle_leave(
     }
     let tr = transition_place(p.state.to_rules(), p.case.is_some(), PlaceEvent::Leave)
         .ok_or(CANNOT_LEAVE)?;
+    if p.state == PlaceStatus::Lapsed {
+        // §3.3.1 rule 4: `leave` of a lapsed place only takes it out of `admitted`; it stays lapsed.
+        let ak = set_admitted_key(&p.key);
+        if !state.has(&ak) {
+            return Err(NOTHING_TO_DO);
+        }
+        drop_all_sets(state, tree, place, &p.key)?;
+        state.set(TREE_KEY, tree)?;
+        return Ok(said);
+    }
     p.state = PlaceStatus::from_rules(tr.next_state);
+    p.left_epoch = Some(tree.epoch);
     adjust_filling(state, tree, &mut p, tr.filling_delta)?;
     drop_all_sets(state, tree, place, &p.key)?;
-    if state.get::<u32>(&who_key(&p.who))? == Some(place) {
-        drop_row(state, tree, &who_key(&p.who))?;
+    // §3.3.1 rule 4 & Law 3: `who/<who>` and `key/<key>` stay bound to this place for life.
+    save_place(state, tree, place, &p)?;
+    state.set(TREE_KEY, tree)?;
+    Ok(said)
+}
+
+fn handle_return(
+    q: &Question,
+    mine: &Mine,
+    state: &mut State,
+    tree: &mut TreeState,
+    place: u32,
+) -> Result<Word, No> {
+    let mut p = load_place(state, place)?;
+    let mut said = yes();
+    if !q.speaks(&p.who, mine, &mut said) || !q.speaks(&p.key, mine, &mut said) {
+        return Err(NOT_ALLOWED);
     }
-    if state.get::<u32>(&key_key(&p.key))? == Some(place) {
-        drop_row(state, tree, &key_key(&p.key))?;
+    let res = return_place(
+        p.state.to_rules(),
+        p.case.is_some(),
+        p.silent_since,
+        p.left_epoch,
+        p.epoch,
+        p.bond_state.to_rules(),
+        p.bond_epoch,
+        p.barred_until,
+        p.penalized_until,
+        tree.epoch,
+    )
+    .ok_or(CANNOT_RETURN)?;
+
+    p.state = PlaceStatus::from_rules(res.next_state);
+    p.left_epoch = None;
+    p.epoch = res.epoch;
+    p.bond_epoch = res.bond_epoch;
+    p.barred_until = res.barred_until;
+    p.penalized_until = res.penalized_until;
+
+    adjust_filling(state, tree, &mut p, res.filling_delta)?;
+    let ak = set_admitted_key(&p.key);
+    if !state.has(&ak) {
+        set_row(
+            state,
+            tree,
+            &ak,
+            &SetEntry { place, since_minute: p.admitted_minute },
+        )?;
     }
     save_place(state, tree, place, &p)?;
     state.set(TREE_KEY, tree)?;
@@ -586,8 +673,9 @@ fn handle_adopt(
     money: &mut MoneyState,
     place: u32,
     guard: u32,
+    pays: Amount,
 ) -> Result<Word, No> {
-    if place == guard {
+    if place == guard || !pays.is_u128() {
         return Err(MALFORMED);
     }
     let mut p = load_place(state, place)?;
@@ -615,17 +703,25 @@ fn handle_adopt(
         return Err(CANNOT_VOUCH);
     }
 
+    let min_bond = bond_of(cfg.base.low()).ok_or(OVERFLOW)?;
+    if pays.low() < min_bond {
+        return Err(PAYS_TOO_LOW);
+    }
+    if incoming_signer_gives(q, &mine.me, &cfg.asset)? > pays.low() {
+        return Err(OVERPAID);
+    }
+
     // If the old struck/complicit poster's bond was not yet slashed by `mark`, slash it first.
     let _ = slash_bad_poster_bond(state, tree, money, &mut p)?;
 
-    let new_bond = bond_of(cfg.base.low()).ok_or(OVERFLOW)?;
+    let new_bond = pays.low();
     let next_bonds = money.bonds.low().checked_add(new_bond).ok_or(OVERFLOW)?;
     let _ = next_bonds
         .checked_add(money.deposits.low())
         .and_then(|s| s.checked_add(money.pool.low()))
         .ok_or(OVERFLOW)?;
 
-    // Re-load guard in case `slash_bad_poster_bond` modified state (cannot be guard, since guard is live/not complicit).
+    // Re-load guard in case `slash_bad_poster_bond` modified state.
     let mut g = load_place(state, guard)?;
     g.open = g.open.checked_add(1).ok_or(OVERFLOW)?;
     save_place(state, tree, guard, &g)?;
@@ -646,6 +742,56 @@ fn handle_adopt(
     Ok(said)
 }
 
+fn handle_fund(
+    q: &Question,
+    mine: &Mine,
+    cfg: &Config,
+    state: &mut State,
+    money: &mut MoneyState,
+    amount: Amount,
+) -> Result<Word, No> {
+    if !amount.is_u128() || amount == Amount::ZERO {
+        return Err(MALFORMED);
+    }
+    let next_pool = money.pool.low().checked_add(amount.low()).ok_or(OVERFLOW)?;
+    let new_total = money
+        .bonds
+        .low()
+        .checked_add(money.deposits.low())
+        .and_then(|s| s.checked_add(next_pool))
+        .ok_or(OVERFLOW)?;
+    // §3.2: ask the book to keep `bonds + deposits + pool + amount` instead of demanding a new payment,
+    // so both uncounted balances (e.g. from an account program) and concurrent payments are captured.
+    let _ = q.mine(&mine.me, &cfg.asset)?;
+    money.pool = Amount::from_u128(next_pool);
+    state.set(MONEY_KEY, money)?;
+    let mut said = yes();
+    said.keep(cfg.asset, new_total);
+    Ok(said)
+}
+
+fn handle_spill(
+    q: &Question,
+    mine: &Mine,
+    cfg: &Config,
+    state: &mut State,
+    money: &mut MoneyState,
+) -> Result<Word, No> {
+    if money.pool.low() <= cfg.pool_most.low() {
+        return Err(NOTHING_TO_DO);
+    }
+    let excess_pool = money.pool.low() - cfg.pool_most.low();
+    let to = match &cfg.sink {
+        Sink::Account { owner } => To::Account { owner: *owner },
+        Sink::Destroy {} => To::Supply { unit: None, resource_id: cfg.asset },
+    };
+    let mut said = yes();
+    said.pays_out(q.mine(&mine.me, &cfg.asset)?, excess_pool, to);
+    money.pool = cfg.pool_most;
+    state.set(MONEY_KEY, money)?;
+    Ok(said)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_challenge(
     q: &Question,
@@ -659,23 +805,21 @@ fn handle_challenge(
     text: Id,
     payer: Id,
     by: Challenger,
-    max_deposit: Amount,
+    pays: Amount,
 ) -> Result<Word, No> {
-    if !max_deposit.is_u128() {
+    if !pays.is_u128() {
         return Err(MALFORMED);
     }
     let mut target = load_place(state, place)?;
     if !can_challenge(target.state.to_rules(), target.bond_state.to_rules(), target.case.is_some()) {
         return Err(CANNOT_CHALLENGE);
     }
+    // §3.3.1 rule 4 & §4.1: `double` may name any earlier place (< place), including Left and Struck.
     if let Ground::Double { other } = ground {
         if other >= place {
             return Err(MALFORMED);
         }
-        let other_p = load_place(state, other)?;
-        if matches!(other_p.state, PlaceStatus::Left | PlaceStatus::Struck) {
-            return Err(MALFORMED);
-        }
+        let _ = load_place(state, other)?;
     }
 
     let mut said = yes();
@@ -688,10 +832,14 @@ fn handle_challenge(
     } else {
         DEPOSIT_MULTIPLE
     };
-    let dep = cfg.base.low().checked_mul(mult).ok_or(OVERFLOW)?;
-    if dep > max_deposit.low() {
+    let min_dep = cfg.base.low().checked_mul(mult).ok_or(OVERFLOW)?;
+    if pays.low() < min_dep {
         return Err(DEPOSIT_TOO_LOW);
     }
+    if incoming_signer_gives(q, &mine.me, &cfg.asset)? > pays.low() {
+        return Err(OVERPAID);
+    }
+    let dep = pays.low();
 
     let named_challenger = match by {
         Challenger::Named { place: by_place } => {
@@ -727,11 +875,7 @@ fn handle_challenge(
             }
             let expected_scope = challenge_scope(&mine.me, tree.epoch, slot);
             let expected_purpose = challenge_purpose(place, &ground, &text, &payer);
-            let part = q
-                .shown
-                .iter()
-                .find(|p| p.zk.is_some())
-                .ok_or(BAD_ZK)?;
+            let part = q.shown.iter().find(|p| p.zk.is_some()).ok_or(BAD_ZK)?;
             let zk = part.zk.as_ref().ok_or(BAD_ZK)?;
             if part.of != zk_cfg.of {
                 return Err(BAD_ZK);
@@ -789,6 +933,7 @@ fn handle_challenge(
         place,
         ground,
         deposit: Amount::from_u128(dep),
+        appealed: false,
         opened_ms: q.at_ms,
         reported: true,
         challenger: named_challenger,
@@ -800,6 +945,82 @@ fn handle_challenge(
     state.set(MONEY_KEY, money)?;
     state.set(TREE_KEY, tree)?;
     said.want(mine.me, cfg.asset, dep);
+    Ok(said)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_appeal(
+    q: &Question,
+    mine: &Mine,
+    state: &mut State,
+    cfg: &Config,
+    tree: &mut TreeState,
+    money: &mut MoneyState,
+    case: Id,
+    pays: Amount,
+) -> Result<Word, No> {
+    if !pays.is_u128() {
+        return Err(MALFORMED);
+    }
+    let ck = case_key(&case);
+    let mut case_rec = state.get::<CaseRecord>(&ck)?.ok_or(NO_CASE)?;
+    let payer = case_rec.payer.ok_or(NOT_ALLOWED)?;
+    let mut said = yes();
+    if !q.speaks(&payer, mine, &mut said) {
+        return Err(NOT_ALLOWED);
+    }
+    if case_rec.appealed {
+        return Err(ALREADY_APPEALED);
+    }
+
+    let suffix = [
+        PathStep::Text { value: "first".into() },
+        PathStep::Bytes { value: case.as_slice().into() },
+    ];
+    let (first, through_ms): (ShownFirstDecision, u64) =
+        read_judge_row(q, &cfg.judge, tree, &suffix)?;
+    if through_ms < case_rec.opened_ms {
+        return Err(STALE_ROOT);
+    }
+    if through_ms < first.decided_ms {
+        return Err(NOT_FINAL);
+    }
+    if first.place != case_rec.place {
+        return Err(CASE_MISMATCH);
+    }
+    if !matches!(first.outcome, VerdictOutcome::Stays) {
+        return Err(BAD_VERDICT);
+    }
+    if q.at_ms > first.appeal_until_ms {
+        return Err(TOO_LATE);
+    }
+
+    let min_appeal = cfg.base.low().checked_mul(APPEAL_DEPOSIT_MULTIPLE).ok_or(OVERFLOW)?;
+    if pays.low() < min_appeal {
+        return Err(DEPOSIT_TOO_LOW);
+    }
+    if incoming_signer_gives(q, &mine.me, &cfg.asset)? > pays.low() {
+        return Err(OVERPAID);
+    }
+
+    let added = pays.low();
+    let new_case_dep = case_rec.deposit.low().checked_add(added).ok_or(OVERFLOW)?;
+    let next_deposits = money.deposits.low().checked_add(added).ok_or(OVERFLOW)?;
+    let _ = money
+        .bonds
+        .low()
+        .checked_add(next_deposits)
+        .and_then(|s| s.checked_add(money.pool.low()))
+        .ok_or(OVERFLOW)?;
+
+    case_rec.deposit = Amount::from_u128(new_case_dep);
+    case_rec.appealed = true;
+    set_row(state, tree, &ck, &case_rec)?;
+    money.deposits = Amount::from_u128(next_deposits);
+    tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
+    state.set(MONEY_KEY, money)?;
+    state.set(TREE_KEY, tree)?;
+    said.want(mine.me, cfg.asset, added);
     Ok(said)
 }
 
@@ -830,10 +1051,7 @@ fn handle_inspect(
         if other >= insp.place {
             return Err(MALFORMED);
         }
-        let other_p = load_place(state, other)?;
-        if matches!(other_p.state, PlaceStatus::Left | PlaceStatus::Struck) {
-            return Err(MALFORMED);
-        }
+        let _ = load_place(state, other)?;
     }
 
     let rec = CaseRecord {
@@ -842,6 +1060,7 @@ fn handle_inspect(
         place: insp.place,
         ground: insp.ground,
         deposit: Amount::ZERO,
+        appealed: false,
         opened_ms: q.at_ms,
         reported: false,
         challenger: None,
@@ -877,6 +1096,9 @@ fn handle_verdict(
     let (v, through_ms): (ShownVerdict, u64) = read_judge_row(q, &cfg.judge, tree, &suffix)?;
     if v.round != 1 && v.round != 2 {
         return Err(MALFORMED);
+    }
+    if case_rec.appealed && v.round != 2 {
+        return Err(BAD_VERDICT);
     }
     if through_ms < case_rec.opened_ms {
         return Err(STALE_ROOT);
@@ -922,7 +1144,7 @@ fn handle_verdict(
         Ok(())
     };
 
-    // Settle challenge deposit if any (§4.1).
+    // Settle combined challenge + appeal deposit with one fate (§4.1, §4.2).
     let dep = case_rec.deposit.low();
     if dep > 0 {
         let dep_outcome = match v.outcome {
@@ -949,19 +1171,14 @@ fn handle_verdict(
             let tr = transition_place(target.state.to_rules(), false, PlaceEvent::Struck)
                 .ok_or(MALFORMED)?;
             target.state = PlaceStatus::from_rules(tr.next_state);
+            target.left_epoch = None;
             target.silent_since = apply_silence(target.silent_since, tr.silence_action, tree.epoch);
 
             // Apply filling delta BEFORE loading sponsor/earlier so ancestor `size` is never overwritten.
             adjust_filling(state, tree, &mut target, tr.filling_delta)?;
 
-            // Drop identity index & sets ONLY if still pointing to this place (§3.3.1 rule 4).
-            if state.get::<u32>(&who_key(&target.who))? == Some(place_id) {
-                drop_row(state, tree, &who_key(&target.who))?;
-            }
-            if state.get::<u32>(&key_key(&target.key))? == Some(place_id) {
-                drop_row(state, tree, &key_key(&target.key))?;
-                drop_all_sets(state, tree, place_id, &target.key)?;
-            }
+            // Out of all sets; `who/` and `key/` stay bound to this place for life (§3.3.1 rule 4, Law 3).
+            drop_all_sets(state, tree, place_id, &target.key)?;
 
             // Slash target's own bond (single reporter reward only if still Held; §3.3, §3.3.1 rule 6).
             let own_was_held = target.bond_state == BondStatus::Held;
@@ -996,13 +1213,14 @@ fn handle_verdict(
                 sponsor.barred_until = vp.barred_until;
                 sponsor.penalized_until = vp.out_of_sets_until;
                 if matches!(v.voucher, VoucherTag::Complicit) {
-                    // "Half of the bond that stands behind that voucher" (§3.3) is taken once, by the first
-                    // such finding: else every further fake of theirs would halve what is left again.
+                    // Half of sponsor's own held bond is taken once, by the first `complicit` finding (§3.3).
                     let first_finding = !sponsor.complicit;
                     sponsor.complicit = true;
                     drop_counted_and_tenured(state, tree, sponsor_id, &sponsor.key)?;
-                    // One step up: half of sponsor's own held bond goes to pool, rest stays Held (§3.3, §3.3.1 rules 1 & 8).
-                    if first_finding && vp.penalize_parent_voucher && sponsor.bond_state == BondStatus::Held {
+                    if first_finding
+                        && vp.penalize_parent_voucher
+                        && sponsor.bond_state == BondStatus::Held
+                    {
                         let (to_pool, remaining) = complicit_parent_slash(sponsor.bond.low());
                         sponsor.bond = Amount::from_u128(remaining);
                         money.bonds = Amount::from_u128(
@@ -1016,18 +1234,20 @@ fn handle_verdict(
                 save_place(state, tree, sponsor_id, &sponsor)?;
             }
 
-            // Two accounts of one person (§3.3): earlier place stays, out of counted/tenured & barred 13 epochs.
+            // Two accounts of one person (§3.3): earlier stays as it is; if not struck, barred & out of sets 13 epochs.
             if let Ground::Double { other } = case_rec.ground {
                 let mut earlier = load_place(state, other)?;
-                let (new_bar, new_out) = double_earlier_penalty(
-                    tree.epoch,
-                    earlier.barred_until,
-                    earlier.penalized_until,
-                );
-                earlier.barred_until = new_bar;
-                earlier.penalized_until = new_out;
-                drop_counted_and_tenured(state, tree, other, &earlier.key)?;
-                save_place(state, tree, other, &earlier)?;
+                if earlier.state != PlaceStatus::Struck {
+                    let (new_bar, new_out) = double_earlier_penalty(
+                        tree.epoch,
+                        earlier.barred_until,
+                        earlier.penalized_until,
+                    );
+                    earlier.barred_until = new_bar;
+                    earlier.penalized_until = new_out;
+                    drop_counted_and_tenured(state, tree, other, &earlier.key)?;
+                    save_place(state, tree, other, &earlier)?;
+                }
             }
         }
         VerdictOutcome::Stays => {
@@ -1059,15 +1279,18 @@ fn handle_verdict(
                 let tr = transition_place(target.state.to_rules(), false, PlaceEvent::Silent)
                     .ok_or(MALFORMED)?;
                 target.state = PlaceStatus::from_rules(tr.next_state);
-                target.silent_since = apply_silence(target.silent_since, tr.silence_action, tree.epoch);
+                target.silent_since =
+                    apply_silence(target.silent_since, tr.silence_action, tree.epoch);
                 drop_counted_and_tenured(state, tree, place_id, &target.key)?;
             }
             save_place(state, tree, place_id, &target)?;
         }
         VerdictOutcome::Answered => {
+            // §3.3.1 rule 4: `answered` brings both `Lapsed` and `Left` places back to `Live` at once.
             let tr = transition_place(target.state.to_rules(), false, PlaceEvent::Answered)
                 .ok_or(CANNOT_ANSWER)?;
             target.state = PlaceStatus::from_rules(tr.next_state);
+            target.left_epoch = None;
             target.silent_since = apply_silence(target.silent_since, tr.silence_action, tree.epoch);
             adjust_filling(state, tree, &mut target, tr.filling_delta)?;
             if is_effectively_orphan(state, &target)? {
@@ -1239,7 +1462,7 @@ fn handle_rekey(
         return Err(KEY_TAKEN);
     }
 
-    // Remove old identity mappings and set rows.
+    // Move identity mappings and set rows from old keys to new keys (Law 3).
     if state.get::<u32>(&who_key(&p.who))? == Some(place) {
         drop_row(state, tree, &who_key(&p.who))?;
     }
@@ -1254,9 +1477,11 @@ fn handle_rekey(
         let tr = transition_place(p.state.to_rules(), false, PlaceEvent::Answered)
             .ok_or(CANNOT_REKEY)?;
         p.state = PlaceStatus::from_rules(tr.next_state);
+        p.left_epoch = None;
         p.silent_since = apply_silence(p.silent_since, tr.silence_action, tree.epoch);
         adjust_filling(state, tree, &mut p, tr.filling_delta)?;
     } else {
+        p.left_epoch = None;
         p.silent_since = None;
     }
     if is_effectively_orphan(state, &p)? {
@@ -1294,190 +1519,301 @@ fn handle_rekey(
     Ok(said)
 }
 
-fn handle_config(
+/// Record decision `n` as `void`, advance `tree.last_decision` so later decisions are never blocked (§6.4).
+fn mark_decision_void(
+    state: &mut State,
+    tree: &mut TreeState,
+    n: u32,
+    through_ms: u64,
+) -> Result<Word, No> {
+    set_row(state, tree, &decided_key(n), &DecisionStatus::Void)?;
+    tree.last_decision = n;
+    tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
+    state.set(TREE_KEY, tree)?;
+    Ok(yes())
+}
+
+/// Check whether a `ConfigPatch` is intrinsically void by its content and current `cfg.base` (§6.4).
+fn is_config_patch_void(patch: &ConfigPatch, cfg: &Config, me: &Id) -> bool {
+    if patch.clear_zk && patch.zk.is_some() {
+        return true;
+    }
+    if let Some(new_base) = patch.base {
+        if !new_base.is_u128() || new_base.low() == 0 || new_base.low() > MAX_BASE {
+            return true;
+        }
+        let cur = cfg.base.low();
+        let nb = new_base.low();
+        if nb.saturating_mul(2) < cur || nb > cur.saturating_mul(2) {
+            return true;
+        }
+    }
+    if let Some(sink) = &patch.sink {
+        if validate_sink(sink, me).is_err() {
+            return true;
+        }
+    }
+    if let Some(pool_most) = patch.pool_most {
+        if !pool_most.is_u128() {
+            return true;
+        }
+    }
+    if let Some(pay) = &patch.pay {
+        if validate_pay_caps(pay).is_err() {
+            return true;
+        }
+    }
+    if patch.config_notice_ms == Some(0) {
+        return true;
+    }
+    if !patch.clear_zk {
+        if let Some(zk) = &patch.zk {
+            if validate_zk_config(zk).is_err() {
+                return true;
+            }
+        }
+    }
+    if let Some(judge) = &patch.judge {
+        if validate_judge(judge).is_err() {
+            return true;
+        }
+    }
+    false
+}
+
+fn handle_decide(
     q: &Question,
     mine: &Mine,
     state: &mut State,
     cfg: &mut Config,
     tree: &mut TreeState,
-    decision: Id,
+    n: u32,
 ) -> Result<Word, No> {
-    let dk = decided_key(&decision);
-    if state.has(&dk) {
-        return Err(ALREADY_TAKEN);
+    let expected_n = tree.last_decision.checked_add(1).ok_or(OVERFLOW)?;
+    if n != expected_n {
+        return Err(WRONG_DECISION);
     }
     let suffix = [
-        PathStep::Text { value: "config".into() },
-        PathStep::Bytes { value: decision.as_slice().into() },
+        PathStep::Text { value: "decision".into() },
+        PathStep::Bytes { value: n.to_be_bytes().as_slice().into() },
     ];
-    let (d, through_ms): (ShownConfigDecision, u64) = read_judge_row(q, &cfg.judge, tree, &suffix)?;
-    if d.ready_at_ms < d.decided_ms.saturating_add(cfg.config_notice_ms) {
-        return Err(NOTICE_TOO_SHORT);
+    let (raw, through_ms) = read_judge_raw(q, &cfg.judge, tree, &suffix)?;
+
+    // Something that can't be read is void and uses up its number (§6.4).
+    let Ok(d) = decode::<ShownDecision>(raw) else {
+        return mark_decision_void(state, tree, n, through_ms);
+    };
+
+    if through_ms < d.decided_ms {
+        return Err(NOT_FINAL);
     }
-    if through_ms < d.ready_at_ms || q.at_ms < d.ready_at_ms {
+    let notice = match &d.what {
+        DecisionWhat::Succeed { .. } => cfg.config_notice_ms.max(SUCCEED_NOTICE_MS),
+        DecisionWhat::Config { .. } | DecisionWhat::Founder { .. } => cfg.config_notice_ms,
+    };
+    if q.at_ms < d.decided_ms.saturating_add(notice) {
         return Err(NOT_READY);
     }
 
-    if let Some(new_base) = d.base {
-        if !new_base.is_u128() || new_base.low() == 0 || new_base.low() > MAX_BASE {
-            return Err(BASE_STEP_TOO_LARGE);
-        }
-        let anchor = cfg.base_epoch_start.low();
-        let nb = new_base.low();
-        if nb.saturating_mul(2) < anchor || nb > anchor.saturating_mul(2) {
-            return Err(BASE_STEP_TOO_LARGE);
-        }
-        cfg.base = new_base;
-    }
-    if let Some(sink) = d.sink {
-        validate_sink(&sink, &mine.me)?;
-        cfg.sink = sink;
-    }
-    if let Some(pool_most) = d.pool_most {
-        if !pool_most.is_u128() {
-            return Err(MALFORMED);
-        }
-        cfg.pool_most = pool_most;
-    }
-    if let Some(pay) = d.pay {
-        validate_pay_caps(&pay)?;
-        cfg.pay = pay;
-    }
-    if let Some(notice) = d.config_notice_ms {
-        if notice == 0 {
-            return Err(MALFORMED);
-        }
-        cfg.config_notice_ms = notice;
-    }
-    if d.clear_zk {
-        cfg.zk = None;
-    } else if let Some(zk) = d.zk {
-        validate_zk_config(&zk)?;
-        cfg.zk = Some(zk);
-    }
-    let mut judge_changed = false;
-    if let Some(judge) = d.judge {
-        validate_judge(&judge)?;
-        if judge != cfg.judge {
-            cfg.judge = judge;
-            judge_changed = true;
-        }
-    }
+    match d.what {
+        DecisionWhat::Config { patch } => {
+            // Void is decided by content and prior decisions alone; carried out whole or not at all (§6.4).
+            if is_config_patch_void(&patch, cfg, &mine.me) {
+                return mark_decision_void(state, tree, n, through_ms);
+            }
+            // Within 2x of current base, but outside 2x of epoch-start base -> not void, waits for next epoch (§6.4).
+            if let Some(new_base) = patch.base {
+                let start = cfg.base_epoch_start.low();
+                let nb = new_base.low();
+                if nb.saturating_mul(2) < start || nb > start.saturating_mul(2) {
+                    return Err(BASE_STEP_TOO_LARGE);
+                }
+            }
 
-    if let Some(f) = d.add_founder {
-        if tree.next_branches as usize >= MAX_BRANCHES {
-            return Err(TOO_DEEP);
-        }
-        if state.has(&who_key(&f.who)) {
-            return Err(WHO_TAKEN);
-        }
-        if state.has(&key_key(&f.key)) {
-            return Err(KEY_TAKEN);
-        }
-        let place_id = tree.places;
-        let branch = tree.next_branches as u16;
-        tree.places = place_id.checked_add(1).ok_or(OVERFLOW)?;
-        tree.next_branches = tree.next_branches.checked_add(1).ok_or(OVERFLOW)?;
+            if let Some(new_base) = patch.base {
+                cfg.base = new_base;
+            }
+            if let Some(sink) = patch.sink {
+                cfg.sink = sink;
+            }
+            if let Some(pool_most) = patch.pool_most {
+                cfg.pool_most = pool_most;
+            }
+            if let Some(pay) = patch.pay {
+                cfg.pay = pay;
+            }
+            if let Some(new_notice) = patch.config_notice_ms {
+                cfg.config_notice_ms = new_notice;
+            }
+            if patch.clear_zk {
+                cfg.zk = None;
+            } else if let Some(zk) = patch.zk {
+                cfg.zk = Some(zk);
+            }
+            let mut judge_changed = false;
+            if let Some(judge) = patch.judge {
+                if judge != cfg.judge {
+                    cfg.judge = judge;
+                    judge_changed = true;
+                }
+            }
 
-        let now_min = minute_of(q.at_ms);
-        let founder = Place {
-            fee: Amount::ZERO,
-            key: f.key,
-            who: f.who,
-            bond: Amount::ZERO,
-            card: f.card,
-            case: None,
-            open: 0,
-            size: 1,
-            depth: 1,
-            epoch: tree.epoch,
-            guard: None,
-            state: PlaceStatus::Live,
-            branch,
-            orphan: false,
-            voucher: None,
-            bond_epoch: tree.epoch,
-            bond_state: BondStatus::Back,
-            complicit: false,
-            confirmed: false,
-            barred_until: 0,
-            silent_since: None,
-            cleared_until: 0,
-            admitted_minute: now_min,
-            open_challenges: 0,
-            // Governance-added founders are NOT tenured until 13 epochs later (§1.2).
-            opening_founder: false,
-            penalized_until: 0,
-        };
-        save_place(state, tree, place_id, &founder)?;
-        set_row(state, tree, &who_key(&f.who), &place_id)?;
-        set_row(state, tree, &key_key(&f.key), &place_id)?;
-        let entry = SetEntry { place: place_id, since_minute: now_min };
-        set_row(state, tree, &set_admitted_key(&f.key), &entry)?;
-        set_row(state, tree, &set_counted_key(&f.key), &entry)?;
-
-        let mut l1 = load_layer(state, &layer_key(1), tree.next_branches as usize)?;
-        l1[usize::from(branch)] = 1;
-        save_layer(state, tree, &layer_key(1), &l1)?;
+            set_row(state, tree, &decided_key(n), &DecisionStatus::Done)?;
+            tree.last_decision = n;
+            // If `judge` changes, the decision numbers go on under the new one (§6.4).
+            tree.judge_through_ms = if judge_changed { 0 } else { tree.judge_through_ms.max(through_ms) };
+            state.set(CONFIG_KEY, cfg)?;
+            state.set(TREE_KEY, tree)?;
+            Ok(yes())
+        }
+        DecisionWhat::Founder { founder } => {
+            if founder.who == mine.me || founder.key == mine.me {
+                return mark_decision_void(state, tree, n, through_ms);
+            }
+            let offer = FounderOffer {
+                key: founder.key,
+                card: founder.card,
+                opening: false,
+                until_epoch: tree.epoch.saturating_add(FOUNDER_CLAIM_EPOCHS),
+            };
+            set_row(state, tree, &founder_key(&founder.who), &offer)?;
+            set_row(state, tree, &decided_key(n), &DecisionStatus::Done)?;
+            tree.last_decision = n;
+            tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
+            state.set(TREE_KEY, tree)?;
+            Ok(yes())
+        }
+        DecisionWhat::Succeed { next } => {
+            if next == mine.me || state.has(&tried_key(&next)) {
+                return mark_decision_void(state, tree, n, through_ms);
+            }
+            set_row(state, tree, &tried_key(&next), &n)?;
+            set_row(state, tree, &decided_key(n), &DecisionStatus::Done)?;
+            tree.last_decision = n;
+            tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
+            state.set(TREE_KEY, tree)?;
+            state.set(CLOSING_KEY, &ClosingState { next, since_ms: q.at_ms })?;
+            Ok(yes())
+        }
     }
-
-    tree.judge_through_ms = if judge_changed { 0 } else { tree.judge_through_ms.max(through_ms) };
-    set_row(state, tree, &dk, &q.at_ms)?;
-    state.set(CONFIG_KEY, cfg)?;
-    state.set(TREE_KEY, tree)?;
-    Ok(yes())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_succeed(
+fn handle_found(
     q: &Question,
     mine: &Mine,
     state: &mut State,
-    cfg: &Config,
     tree: &mut TreeState,
-    money: &MoneyState,
-    decision: Id,
-    next: Id,
-    total: Amount,
+    who: Id,
 ) -> Result<Word, No> {
-    if next == mine.me || !total.is_u128() {
-        return Err(MALFORMED);
+    let fk = founder_key(&who);
+    let offer = state.get::<FounderOffer>(&fk)?.ok_or(NOT_FOUND)?;
+    if !founder_offer_open(offer.until_epoch, tree.epoch) {
+        return Err(TOO_LATE);
     }
-    let suffix = [
-        PathStep::Text { value: "succeed".into() },
-        PathStep::Bytes { value: decision.as_slice().into() },
-    ];
-    let (d, through_ms): (ShownSucceedDecision, u64) = read_judge_row(q, &cfg.judge, tree, &suffix)?;
-    if d.next != next {
-        return Err(CASE_MISMATCH);
+    if tree.next_branches as usize >= MAX_BRANCHES {
+        return Err(TOO_DEEP);
     }
-    if d.ready_at_ms < d.decided_ms.saturating_add(SUCCEED_NOTICE_MS) {
-        return Err(NOTICE_TOO_SHORT);
+    if state.has(&who_key(&who)) {
+        return Err(WHO_TAKEN);
     }
-    if through_ms < d.ready_at_ms || q.at_ms < d.ready_at_ms {
-        return Err(NOT_READY);
+    if state.has(&key_key(&offer.key)) {
+        return Err(KEY_TAKEN);
     }
-    let expected = money.total().ok_or(OVERFLOW)?;
-    if total.low() != expected {
-        return Err(WRONG_SUM);
-    }
-    if let Some(dt) = d.total {
-        if !dt.is_u128() || dt.low() != expected {
-            return Err(WRONG_SUM);
-        }
+    let mut said = yes();
+    if !q.speaks(&who, mine, &mut said) || !q.speaks(&offer.key, mine, &mut said) {
+        return Err(NOT_ALLOWED);
     }
 
-    let mut said = yes();
-    if expected > 0 {
-        said.pays_out(q.mine(&mine.me, &cfg.asset)?, expected, To::Account { owner: next });
+    let place_id = tree.places;
+    let branch = tree.next_branches as u16;
+    tree.places = place_id.checked_add(1).ok_or(OVERFLOW)?;
+    tree.next_branches = tree.next_branches.checked_add(1).ok_or(OVERFLOW)?;
+
+    let now_min = minute_of(q.at_ms);
+    let founder = Place {
+        fee: Amount::ZERO,
+        key: offer.key,
+        who,
+        bond: Amount::ZERO,
+        card: offer.card,
+        case: None,
+        open: 0,
+        size: 1,
+        depth: 1,
+        epoch: tree.epoch,
+        guard: None,
+        state: PlaceStatus::Live,
+        branch,
+        orphan: false,
+        voucher: None,
+        bond_epoch: tree.epoch,
+        bond_state: BondStatus::Back,
+        complicit: false,
+        confirmed: false,
+        left_epoch: None,
+        barred_until: 0,
+        silent_since: None,
+        cleared_until: 0,
+        admitted_minute: now_min,
+        open_challenges: 0,
+        // Founders named in the opening are tenured at once; later ones after 13 epochs (§1.2, §6.4).
+        opening_founder: offer.opening,
+        penalized_until: 0,
+    };
+    save_place(state, tree, place_id, &founder)?;
+    set_row(state, tree, &who_key(&who), &place_id)?;
+    set_row(state, tree, &key_key(&offer.key), &place_id)?;
+    let entry = SetEntry { place: place_id, since_minute: now_min };
+    set_row(state, tree, &set_admitted_key(&offer.key), &entry)?;
+    set_row(state, tree, &set_counted_key(&offer.key), &entry)?;
+    if offer.opening {
+        set_row(state, tree, &set_tenured_key(&offer.key), &entry)?;
     }
-    tree.judge_through_ms = tree.judge_through_ms.max(through_ms);
+
+    let mut l1 = load_layer(state, &layer_key(1), tree.next_branches as usize)?;
+    l1[usize::from(branch)] = 1;
+    save_layer(state, tree, &layer_key(1), &l1)?;
+
+    drop_row(state, tree, &fk)?;
     state.set(TREE_KEY, tree)?;
+    Ok(said)
+}
+
+fn handle_release(
+    q: &Question,
+    mine: &Mine,
+    state: &mut State,
+    closing: ClosingState,
+) -> Result<Word, No> {
+    let mut said = yes();
+    // Successor must be asked before this contract in the same entry and agree to it (§6.4).
+    if !q.speaks(&closing.next, mine, &mut said) {
+        return Err(NOT_ALLOWED);
+    }
+    let cfg = state.get::<Config>(CONFIG_KEY)?.ok_or(MALFORMED)?;
+    let money = state.get::<MoneyState>(MONEY_KEY)?.ok_or(MALFORMED)?;
+    let total = money.total().ok_or(OVERFLOW)?;
+    if total > 0 {
+        said.pays_out(q.mine(&mine.me, &cfg.asset)?, total, To::Account { owner: closing.next });
+    }
+    state.drop(CLOSING_KEY);
     state.set(
         ENDED_KEY,
-        &EndedState { at_ms: q.at_ms, next, total: Amount::from_u128(expected) },
+        &EndedState { at_ms: q.at_ms, next: closing.next, total: Amount::from_u128(total) },
     )?;
     Ok(said)
+}
+
+fn handle_resume(
+    q: &Question,
+    state: &mut State,
+    closing: ClosingState,
+) -> Result<Word, No> {
+    if q.at_ms < closing.since_ms.saturating_add(RESUME_WAIT_MS) {
+        return Err(TOO_EARLY);
+    }
+    state.drop(CLOSING_KEY);
+    Ok(yes())
 }
 
 fn handle_import(
@@ -1496,6 +1832,7 @@ fn handle_import(
             || key == MONEY_KEY
             || key == ENDED_KEY
             || key == IMPORTING_KEY
+            || key == CLOSING_KEY
         {
             return Err(MALFORMED);
         }
@@ -1510,36 +1847,42 @@ fn handle_import(
     Ok(yes())
 }
 
-fn handle_finish_import(state: &mut State, imp: ImportState) -> Result<Word, No> {
+fn handle_finish(
+    q: &Question,
+    mine: &Mine,
+    state: &mut State,
+    imp: ImportState,
+) -> Result<Word, No> {
+    let cfg = state.get::<Config>(CONFIG_KEY)?.ok_or(MALFORMED)?;
     let tree = state.get::<TreeState>(TREE_KEY)?.ok_or(MALFORMED)?;
+    let money = state.get::<MoneyState>(MONEY_KEY)?.ok_or(MALFORMED)?;
     if imp.imported_rows != tree.rows {
         return Err(NOT_READY);
     }
-    state.drop(IMPORTING_KEY);
-    Ok(yes())
-}
-
-fn handle_fund(
-    mine: &Mine,
-    cfg: &Config,
-    state: &mut State,
-    money: &mut MoneyState,
-    amount: Amount,
-) -> Result<Word, No> {
-    if !amount.is_u128() || amount == Amount::ZERO {
-        return Err(MALFORMED);
+    // §6.4: one entry asks first `next`: `finish`, then the predecessor: `release`.
+    let my_pos = q.asks.iter().position(|a| a.at == mine.me).ok_or(MALFORMED)?;
+    let old_pos = q.asks.iter().position(|a| a.at == imp.from).ok_or(NOT_ALLOWED)?;
+    if old_pos <= my_pos {
+        return Err(NOT_ALLOWED);
     }
-    let next_pool = money.pool.low().checked_add(amount.low()).ok_or(OVERFLOW)?;
-    let _ = money
-        .bonds
-        .low()
-        .checked_add(money.deposits.low())
-        .and_then(|s| s.checked_add(next_pool))
-        .ok_or(OVERFLOW)?;
-    money.pool = Amount::from_u128(next_pool);
-    state.set(MONEY_KEY, money)?;
+    let old_ask = &q.asks[old_pos];
+    if old_ask.first.is_some() {
+        return Err(NOT_ALLOWED);
+    }
+    let old_input = old_ask.input.as_deref().ok_or(NOT_ALLOWED)?;
+    let old_wish: Wish = decode(old_input).map_err(|_| NOT_ALLOWED)?;
+    if !matches!(old_wish, Wish::Release {}) {
+        return Err(NOT_ALLOWED);
+    }
+
+    let total = money.total().ok_or(OVERFLOW)?;
     let mut said = yes();
-    said.want(mine.me, cfg.asset, amount.low());
+    if total > 0 {
+        let _ = q.mine(&mine.me, &cfg.asset)?;
+        said.keep(cfg.asset, total);
+    }
+    said.agrees = Agrees::To { accounts: vec![imp.from] };
+    state.drop(IMPORTING_KEY);
     Ok(said)
 }
 

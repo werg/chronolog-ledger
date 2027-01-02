@@ -319,7 +319,7 @@
       "state": "lapsed",
       "has_case": false,
       "event": "leave",
-      "expected": { "next_state": "left", "filling_delta": "same", "bond_action": "keep", "silence_action": "keep" }
+      "expected": { "next_state": "lapsed", "filling_delta": "same", "bond_action": "keep", "silence_action": "keep" }
     },
     {
       "state": "live",
@@ -361,7 +361,7 @@
       "state": "left",
       "has_case": false,
       "event": "answered",
-      "expected": null
+      "expected": { "next_state": "live", "filling_delta": "enter", "bond_action": "keep", "silence_action": "clear" }
     },
     {
       "state": "left",
@@ -379,7 +379,7 @@
       "state": "left",
       "has_case": false,
       "event": "lapse",
-      "expected": { "next_state": "left", "filling_delta": "same", "bond_action": "forfeit_to_pool", "silence_action": "clear" }
+      "expected": { "next_state": "lapsed", "filling_delta": "same", "bond_action": "forfeit_to_pool", "silence_action": "clear" }
     },
     {
       "state": "left",
@@ -421,5 +421,107 @@
     { "state": "live", "admitted_epoch": 0, "current_epoch": 19, "is_opening_founder": false, "bond_state": "back", "orphan": false, "penalized_until": 20, "expected": false },
     { "state": "live", "admitted_epoch": 0, "current_epoch": 20, "is_opening_founder": false, "bond_state": "back", "orphan": true, "penalized_until": 0, "expected": false },
     { "state": "dormant", "admitted_epoch": 0, "current_epoch": 20, "is_opening_founder": true, "bond_state": "back", "orphan": false, "penalized_until": 0, "expected": false }
+  ],
+  "admission_bond": [
+    { "fee": "1000", "pays": "2999", "expected": null },
+    { "fee": "1000", "pays": "3000", "expected": "2000" },
+    { "fee": "1000", "pays": "3001", "expected": "2001" },
+    { "fee": "1000", "pays": "10000", "expected": "9000" },
+    { "fee": "113427455640312821154458202477256070485", "pays": "340282366920938463463374607431768211455", "expected": "226854911280625642308916404954512140970" },
+    { "fee": "113427455640312821154458202477256070486", "pays": "340282366920938463463374607431768211455", "expected": null }
+  ],
+  "return_place": [
+    {
+      "state": "left",
+      "has_case": false,
+      "silent_since": null,
+      "left_epoch": 5,
+      "admitted_epoch": 2,
+      "bond_state": "held",
+      "bond_epoch": 3,
+      "barred_until": 4294967295,
+      "penalized_until": 20,
+      "current_epoch": 10,
+      "expected": {
+        "next_state": "live",
+        "filling_delta": "enter",
+        "epoch": 7,
+        "bond_epoch": 8,
+        "barred_until": 4294967295,
+        "penalized_until": 20
+      }
+    },
+    {
+      "state": "left",
+      "has_case": false,
+      "silent_since": null,
+      "left_epoch": 4,
+      "admitted_epoch": 0,
+      "bond_state": "back",
+      "bond_epoch": 0,
+      "barred_until": 0,
+      "penalized_until": 0,
+      "current_epoch": 9,
+      "expected": {
+        "next_state": "live",
+        "filling_delta": "enter",
+        "epoch": 5,
+        "bond_epoch": 0,
+        "barred_until": 10,
+        "penalized_until": 10
+      }
+    },
+    {
+      "state": "left",
+      "has_case": true,
+      "silent_since": null,
+      "left_epoch": 4,
+      "admitted_epoch": 0,
+      "bond_state": "held",
+      "bond_epoch": 0,
+      "barred_until": 0,
+      "penalized_until": 0,
+      "current_epoch": 9,
+      "expected": null
+    },
+    {
+      "state": "left",
+      "has_case": false,
+      "silent_since": 6,
+      "left_epoch": 4,
+      "admitted_epoch": 0,
+      "bond_state": "held",
+      "bond_epoch": 0,
+      "barred_until": 0,
+      "penalized_until": 0,
+      "current_epoch": 9,
+      "expected": null
+    },
+    {
+      "state": "lapsed",
+      "has_case": false,
+      "silent_since": null,
+      "left_epoch": 4,
+      "admitted_epoch": 0,
+      "bond_state": "back",
+      "bond_epoch": 0,
+      "barred_until": 0,
+      "penalized_until": 0,
+      "current_epoch": 15,
+      "expected": null
+    },
+    {
+      "state": "struck",
+      "has_case": false,
+      "silent_since": null,
+      "left_epoch": 4,
+      "admitted_epoch": 0,
+      "bond_state": "slashed",
+      "bond_epoch": 0,
+      "barred_until": 0,
+      "penalized_until": 0,
+      "current_epoch": 15,
+      "expected": null
+    }
   ]
 }
