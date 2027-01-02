@@ -4,7 +4,7 @@ At level 1 you keep your interface and prove nothing. At level 2 the page is wri
 
 **Not for real money yet:** there was no outside review.
 
-Checked on 2 January 2027 against npm: `@chronolog/ledger` 0.17.0 and `@chronolog/ui` 0.26.0. That ledger needs `@chronolog/peer-session` and `@chronolog/ui` 0.22.6. The source here is on 0.26.0, and its next release will need that.
+Checked on 2 January 2027: `@chronolog/ledger` 0.18.0, which needs `@chronolog/peer-session` and `@chronolog/ui` 0.26.0.
 
 ## Level 1: the approval window
 
@@ -61,7 +61,7 @@ serveApprovals({
 
 Headers: [APPROVALS.md](https://github.com/werg/chronolog/blob/main/docs/APPROVALS.md#the-window). Passkeys belong to its hostname: choose that for good.
 
-Tendriller serves one at `/passkey/approve`. **It knows only the programs of ledger 0.16.0 today** and refuses accounts of 0.17.0.
+Tendriller serves one at `/passkey/approve`. **It knows only the programs of ledger 0.16.0 today** and refuses accounts of any later ledger.
 
 ### What the person sees
 
@@ -76,7 +76,7 @@ It offers no button for:
 - terms that leave open what is paid to whom;
 - signed statements, rows of another log, an asset without its definition, or unreadable bytes.
 
-A contract that doesn't hear the signature, such as a pool in the kit's `trade`, isn't refused. The window shows the money, not what the contract does. In ledger 0.17.0 such a contract could still act on an account's word, and so change something where the person holds a role; this is fixed in the source and not yet released.
+A contract that doesn't hear the signature, such as a pool in the kit's `trade`, isn't refused. The window shows the money, not what the contract does. Such a contract rests on nobody's word; before ledger 0.18.0 it could still act on an account's, and so change something where the person holds a role.
 
 ### What it protects against
 
