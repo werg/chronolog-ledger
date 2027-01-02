@@ -522,9 +522,7 @@ theorem change_obeys_wish (ownDirect ownOk helpersDirect helpersOk : Bool) (wait
   · simp [WP.spec_ok]
   · simp [WP.spec_ok]
   · simp only [↓reduceIte, Bool.false_eq_true, or_false]
-    split <;> rename_i h <;> simp only [WP.spec_ok]
-    · refine ⟨⟨fun _ => ⟨rfl, by scalar_tac⟩, fun _ => rfl⟩, rfl, rfl, rfl, rfl⟩
-    · refine ⟨⟨fun hx => by cases hx, fun hx => by exfalso; have := hx.2; scalar_tac⟩, rfl, rfl, rfl, rfl⟩
+    split <;> rename_i h <;> simp [WP.spec_ok] <;> scalar_tac
   · simp [WP.spec_ok]
 
 /-- Only an allowed `Act` or `Change` ever drops the plan's open word. -/
