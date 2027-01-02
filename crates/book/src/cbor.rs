@@ -2,7 +2,8 @@
 //!
 //! The canonical form leaves no choice: a map's keys are texts, sorted, shorter ones first. So a
 //! record is read field by field in that order, and whatever differs from it is malformed.
-use alloc::{rc::Rc, vec::Vec};
+use crate::described::Shape;
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use core::ops::Deref;
 
 pub use crate::reader::{all_of, ensure, head, place, whole, write_bytes, write_text, write_whole, Malformed, Read, Reader, MAX_DEPTH};
@@ -13,6 +14,10 @@ pub const MAX_PART_BYTES: usize = 1024 * 1024;
 /// What is written, for the macros here, which others use too.
 pub type Buffer = Vec<u8>;
 pub trait Cbor: Sized {
+    /// How it is written, for whoever reads it without this program (`described`).
+    const SHAPE: Shape;
+    /// Where its type stands in the source, for one of a program's own.
+    const NAME: &'static str = "";
     fn read(r: &mut Reader) -> Read<Self>;
     fn write(&self, out: &mut Vec<u8>);
 }
@@ -46,7 +51,25 @@ pub fn write_all<'a, T: Cbor + 'a>(out: &mut Vec<u8>, xs: impl ExactSizeIterator
     xs.for_each(|x| x.write(out));
 }
 
+/// Of a program that is begun with nothing.
+impl Cbor for () {
+    const SHAPE: Shape = Shape::Empty;
+    fn read(_: &mut Reader) -> Read<Self> {
+        Ok(())
+    }
+    fn write(&self, _: &mut Vec<u8>) {}
+}
+/// For a description alone: bytes that are no such value, which a program keeps and reads as they are.
+pub struct Raw;
+impl Cbor for Raw {
+    const SHAPE: Shape = Shape::Raw;
+    fn read(_: &mut Reader) -> Read<Self> {
+        Err(Malformed)
+    }
+    fn write(&self, _: &mut Vec<u8>) {}
+}
 impl Cbor for u64 {
+    const SHAPE: Shape = Shape::Uint;
     fn read(r: &mut Reader) -> Read<Self> {
         r.uint()
     }
@@ -55,6 +78,7 @@ impl Cbor for u64 {
     }
 }
 impl Cbor for u32 {
+    const SHAPE: Shape = Shape::Uint;
     fn read(r: &mut Reader) -> Read<Self> {
         r.uint()?.try_into().map_err(|_| Malformed)
     }
@@ -63,6 +87,7 @@ impl Cbor for u32 {
     }
 }
 impl Cbor for u16 {
+    const SHAPE: Shape = Shape::Uint;
     fn read(r: &mut Reader) -> Read<Self> {
         r.uint()?.try_into().map_err(|_| Malformed)
     }
@@ -71,6 +96,7 @@ impl Cbor for u16 {
     }
 }
 impl Cbor for bool {
+    const SHAPE: Shape = Shape::Flag;
     fn read(r: &mut Reader) -> Read<Self> {
         r.boolean()
     }
@@ -79,6 +105,7 @@ impl Cbor for bool {
     }
 }
 impl Cbor for Rc<str> {
+    const SHAPE: Shape = Shape::Text;
     fn read(r: &mut Reader) -> Read<Self> {
         Ok(r.text()?.into())
     }
@@ -87,6 +114,7 @@ impl Cbor for Rc<str> {
     }
 }
 impl Cbor for Rc<[u8]> {
+    const SHAPE: Shape = Shape::Bytes;
     fn read(r: &mut Reader) -> Read<Self> {
         Ok(r.bytes()?.into())
     }
@@ -95,6 +123,7 @@ impl Cbor for Rc<[u8]> {
     }
 }
 impl<const N: usize> Cbor for [u8; N] {
+    const SHAPE: Shape = Shape::Sized(N);
     fn read(r: &mut Reader) -> Read<Self> {
         r.bytes()?.try_into().map_err(|_| Malformed)
     }
@@ -103,6 +132,7 @@ impl<const N: usize> Cbor for [u8; N] {
     }
 }
 impl<T: Cbor> Cbor for Option<T> {
+    const SHAPE: Shape = Shape::Maybe(&T::SHAPE);
     fn read(r: &mut Reader) -> Read<Self> {
         r.some().then(|| T::read(r)).transpose()
     }
@@ -114,11 +144,22 @@ impl<T: Cbor> Cbor for Option<T> {
     }
 }
 impl<T: Cbor> Cbor for Vec<T> {
+    const SHAPE: Shape = Shape::List(&T::SHAPE);
     fn read(r: &mut Reader) -> Read<Self> {
         (0..r.array()?).map(|_| T::read(r)).collect()
     }
     fn write(&self, out: &mut Vec<u8>) {
         write_all(out, self.iter());
+    }
+}
+/// A value inside another of its own type.
+impl<T: Cbor> Cbor for Box<T> {
+    const SHAPE: Shape = Shape::Again(T::NAME);
+    fn read(r: &mut Reader) -> Read<Self> {
+        T::read(r).map(Box::new)
+    }
+    fn write(&self, out: &mut Vec<u8>) {
+        (**self).write(out);
     }
 }
 
@@ -138,6 +179,7 @@ impl Deref for Canonical {
     }
 }
 impl Cbor for Canonical {
+    const SHAPE: Shape = Shape::Bytes;
     fn read(r: &mut Reader) -> Read<Self> {
         Self::new(r.bytes()?.into())
     }
@@ -146,15 +188,18 @@ impl Cbor for Canonical {
     }
 }
 
-/// A record: its fields with their names on the wire, in the order of the canonical form.
+/// A record: its fields with their names on the wire, in the order of the canonical form. What a field is for people may stand after its name, and then in brackets what
+/// its value stands for (`unit!`): `until_ms: u64 = "untilMs" as "Ends" (time)`.
 #[macro_export]
 macro_rules! record {
-    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $field:ident: $ty:ty = $key:literal,)* }) => {
+    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $field:ident: $ty:ty = $key:literal $(as $label:literal)? $(($($unit:tt)+))?,)* }) => {
         $(#[$doc])*
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct $name { $($(#[$note])* pub $field: $ty,)* }
-        const _: () = assert!($crate::cbor::sorted(&[$($key),*]));
+        const _: () = assert!($crate::cbor::sorted(&[$($key),*]), "the keys of a record stand in order: shorter ones first, then by their letters");
         impl $crate::cbor::Cbor for $name {
+            const NAME: &'static str = concat!(module_path!(), "::", stringify!($name));
+            const SHAPE: $crate::described::Shape = $crate::described!($name, $crate::described::Form::Record($crate::fields![$($key $ty, ($($label)?) ($($($unit)+)?);)*]));
             fn read(r: &mut $crate::cbor::Reader) -> $crate::cbor::Read<Self> {
                 r.fields([$($key),*].len() as u64)?;
                 Ok(Self { $($field: { r.key($key)?; $crate::cbor::Cbor::read(r)? },)* })
@@ -169,12 +214,16 @@ macro_rules! record {
 /// One of several records, told apart by `kind`, which is the shortest name in each and so the first.
 #[macro_export]
 macro_rules! choice {
-    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $case:ident = $tag:literal { $($(#[$said:meta])* $field:ident: $ty:ty = $key:literal),* },)* }) => {
+    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $case:ident = $tag:literal $(as $about:literal)? { $($(#[$said:meta])* $field:ident: $ty:ty = $key:literal $(as $label:literal)? $(($($unit:tt)+))?),* },)* }) => {
         $(#[$doc])*
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum $name { $($(#[$note])* $case { $($(#[$said])* $field: $ty),* },)* }
-        const _: () = { $(assert!($crate::cbor::sorted(&["kind" $(, $key)*]));)* };
+        const _: () = { $(assert!($crate::cbor::sorted(&["kind" $(, $key)*]), "the keys of a case stand in order after `kind`: so each is longer than that, or comes after it in the alphabet");)* };
         impl $crate::cbor::Cbor for $name {
+            const NAME: &'static str = concat!(module_path!(), "::", stringify!($name));
+            const SHAPE: $crate::described::Shape = $crate::described!($name, $crate::described::Form::Choice(&[$($crate::described::Case {
+                tag: $tag, label: concat!($($about)?), fields: $crate::fields![$($key $ty, ($($label)?) ($($($unit)+)?);)*],
+            }),*]));
             fn read(r: &mut $crate::cbor::Reader) -> $crate::cbor::Read<Self> {
                 let n = r.map()?;
                 r.key("kind")?;
@@ -204,11 +253,13 @@ macro_rules! choice {
 /// One of several names.
 #[macro_export]
 macro_rules! names {
-    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $case:ident = $tag:literal,)* }) => {
+    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $case:ident = $tag:literal $(as $about:literal)?,)* }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum $name { $($(#[$note])* $case,)* }
         impl $crate::cbor::Cbor for $name {
+            const NAME: &'static str = concat!(module_path!(), "::", stringify!($name));
+            const SHAPE: $crate::described::Shape = $crate::described!($name, $crate::described::Form::Names(&[$($crate::described::Case { tag: $tag, label: concat!($($about)?), fields: &[] }),*]));
             fn read(r: &mut $crate::cbor::Reader) -> $crate::cbor::Read<Self> {
                 match r.text()? { $($tag => Ok(Self::$case),)* _ => Err($crate::cbor::Malformed) }
             }

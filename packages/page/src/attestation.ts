@@ -11,18 +11,19 @@ import { DELIVERY, DEVICE, summarize, type Guarantee, type Part, type Relied, ty
 interface Proved { readonly id: string; readonly name: string; readonly basis: 'rust' | 'model'; readonly gives: readonly Guarantee[] }
 /** The programs that the proofs of this repository are about, by the ids that a ledger knows them by. */
 export const PROVED_PROGRAMS = {
-  book: { id: '6c7dfcb65167833702d618abf27ac1523930c0f39a5d946d7bd7ffc0be4e3638', name: 'The money book', basis: 'model', gives: [
+  book: { id: '0d58dc40721a01aaf61693f5d17758f6d92da3e7ac2ef79ed488de70cdc7faf9', name: 'The money book', basis: 'model', gives: [
     { id: 'book:no-more-leaves', says: 'no more leaves a key than what its window showed, each once', theorem: 'Window.never_more_than_shown' },
-    { id: 'book:cap', says: 'no account gives more than the cap of what it was asked', theorem: 'Window.took_bounded_by_maxGives' }] },
-  account: { id: 'e5267f6b3d94b08b26009a216b55d4bc96ba80e3bd1586300786263d7683e686', name: 'Accounts', basis: 'rust', gives: [
+    { id: 'book:cap', says: 'no account gives more than the cap of what it was asked', theorem: 'Window.took_bounded_by_maxGives' },
+    { id: 'book:lets-go', says: 'whatever a contract answers, only what the transaction names as its own, or an asset that it issues, leaves it, and only to those named for it', theorem: 'Review.lets_go_only_shown' }] },
+  account: { id: 'df208017dd1238afd22a6dcabe1f822a86cd5270d0488b6486173270c705b796', name: 'Accounts', basis: 'rust', gives: [
     { id: 'account:by-leave', says: 'an account gives only by the word of those who decide about it, or within a right', theorem: 'RightsProof.only_act_or_take_emits_gives' },
     { id: 'account:limits', says: 'nobody takes more by a right than it allows in a period', theorem: 'RightsProof.never_more_in_a_period' }] },
-  terms: { id: '1f4060ba6be66b7ee2f2cdd4d97958cb0c6a7025e522e8050bb666b721e5b765', name: 'What is set aside', basis: 'rust', gives: [
+  terms: { id: '5ba2ccc534c3c22c8a5045cc0fa9f7d100375b9c898ca9d3415a09a34f2b0822', name: 'What is set aside', basis: 'rust', gives: [
     { id: 'terms:as-said', says: 'what is set aside leaves only as its terms say', theorem: 'ConditionsProof.yes_says' }] },
-  pool: { id: 'faef94aa2284ffe071756dd1cd3d76916060b88b53b673a0b0fadf120c45e9f2', name: 'The pool', basis: 'rust', gives: [
+  pool: { id: '322234aa0a2506610167c7b65d43f3772db37631b45ec92bfbcf112f604315e8', name: 'The pool', basis: 'rust', gives: [
     { id: 'pool:fair', says: 'no trade makes a share worth less', theorem: 'PoolProof.trade_says' },
     { id: 'pool:leave', says: 'whoever leaves gets the exact part of everything', theorem: 'PoolProof.leave_says' }] },
-  agent: { id: 'd79c06ef77f23f8a1db665f72ff93c23cdb410c5ff5fab8daf51f061901dfa22', name: 'The agent\u2019s purse', basis: 'rust', gives: [
+  agent: { id: 'd6b0397374998ee66662d1b46164affca046bc50fd6ce558ca8ab18efcb54cab', name: 'The agent\u2019s purse', basis: 'rust', gives: [
     { id: 'agent:limits', says: 'all payments of a period together keep to its limits', theorem: 'RunwayProof.never_more_in_an_epoch' },
     { id: 'agent:stops', says: 'while it is stopped, nothing is ordered or paid out of it', theorem: 'PowersProof.a_stop_stops' }] },
 } as const satisfies Record<string, Proved>
@@ -54,8 +55,10 @@ export function windowAttestation(ids: { readonly account: string; readonly term
       { id: 'window:sums', says: 'the sums and lines are those of the transaction' },
       { id: 'window:gate', says: 'it refuses where something couldn\u2019t be shown' },
       { id: 'window:words', says: 'the words for each line, and the numbers that its last look goes by, are right' },
+      { id: 'window:maker', says: 'what a contract that this window doesn\u2019t know calls things, and what it does inside, is the word of whoever made it' },
       { id: 'ledger:book', says: 'that the ledger runs the money book which the proofs are about. This window doesn\u2019t see which one it has' },
       { id: 'book:no-more-leaves', says: 'the ledger takes no more than what was shown' },
+      { id: 'book:lets-go', says: 'no more leaves a contract than what was shown' },
       { id: 'account:by-leave', says: 'an account does as it was asked' },
       DELIVERY, DEVICE,
     ] },

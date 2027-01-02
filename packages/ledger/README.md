@@ -45,7 +45,7 @@ button.onclick = async () => {
 }
 ```
 
-The window shows the transaction from its own bytes, and amounts by the asset's definition, whose hash is its id. It reads nothing from the ledger. What the page calls something stands there as the page's words. It asks nobody about what it can't explain. Whoever serves the window adds it with one line:
+The window shows the transaction from its own bytes, and amounts by the asset's definition, whose hash is its id. It reads nothing from the ledger. What the page calls something stands there as the page's words. Any contract can be asked: the window shows what could leave it, and every value that it is told, with the names that its module gives them, marked as its maker's words. It asks nobody about what it can't show. Whoever serves the window adds it with one line:
 
 ```js
 import { transactionKind } from '@chronolog/ledger/approval'

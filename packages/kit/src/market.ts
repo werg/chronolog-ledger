@@ -30,8 +30,8 @@ export type PoolTicket = Of<typeof PoolTicket>
 /** Shares that somebody has laid down to have a say, and from when on they count. */
 export const PoolSay = record({ from: u64, shares: u64 })
 export const BOOK_KEY = utf8('book')
-export const ticketKey = (ticket: Uint8Array): Uint8Array => concatBytes(utf8('out'), ticket)
-export const sayKey = (owner: Uint8Array): Uint8Array => concatBytes(utf8('say'), owner)
+export const ticketKey = (ticket: Uint8Array): Uint8Array => concatBytes(utf8('out/'), ticket)
+export const sayKey = (owner: Uint8Array): Uint8Array => concatBytes(utf8('say/'), owner)
 /** A tenth a day. A tenth of the shares stops the trading for three days, once in thirty. */
 export const USUAL_LIMIT: PoolLimit = { days: 10, oneIn: 10, holdMs: 30n * 86_400_000n, stopMs: 3n * 86_400_000n, stopper: null }
 

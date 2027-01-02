@@ -1,13 +1,11 @@
 //! Solver auction for arbitrary asset swaps (`offers` has the proved arithmetic).
 //! Once ended, the job drops its state and writes a closed marker (no kernel `over` flag, Spec 04 §6).
-use contract::{choice, decode, prefixed, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
+use contract::{choice, prefixed, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, State, Word, WordExt, MALFORMED};
 use offers::{lost, place, turns};
 
 pub const MAX_OFFERS: usize = 12;
 pub const MAX_PARTS: usize = 8;
 const OFFER_TAG: &str = "chronolog-ledger/offer/v1";
-const JOB: &[u8] = b"job";
-const CLOSED: &[u8] = b"closed";
 
 const NOT_AUTHORIZED: No = No(3);
 const BAD_PHASE: No = No(4);
@@ -26,41 +24,41 @@ record! {
         bond: Amount = "bond",
         amount: Option<Amount> = "amount",
         solver: Id = "solver",
-        commit_hash: Id = "commitHash",
+        commit_hash: Id = "commitHash" as "The seal on the offer",
     }
 }
 record! {
     Terms {
-        sell: Id = "sell",
-        want: Id = "want",
-        least: Amount = "least",
-        amount: Amount = "amount",
-        bond_of: Id = "bondOf",
-        turn_ms: u64 = "turnMs",
-        least_bond: Amount = "leastBond",
-        open_end_ms: u64 = "openEndMs",
-        offers_end_ms: u64 = "offersEndMs",
+        sell: Id = "sell" as "The asset that is given" (asset),
+        want: Id = "want" as "The asset that is wanted" (asset),
+        least: Amount = "least" as "At least so much of it" (sum "want"),
+        amount: Amount = "amount" as "How much is given" (sum "sell"),
+        bond_of: Id = "bondOf" as "The asset of the bonds" (asset),
+        turn_ms: u64 = "turnMs" as "How long each winner has to deliver" (span),
+        least_bond: Amount = "leastBond" as "The least bond" (sum "bondOf"),
+        open_end_ms: u64 = "openEndMs" as "Offers are opened until" (time),
+        offers_end_ms: u64 = "offersEndMs" as "Offers are taken until" (time),
     }
 }
 record! {
     Job {
-        done: Option<Id> = "done",
+        done: Option<Id> = "done" as "Who delivered",
         owner: Id = "owner",
         terms: Terms = "terms",
         offers: Vec<Offered> = "offers",
     }
 }
-record! { Part { to: Id = "to", amount: Amount = "amount", } }
+record! { Part { to: Id = "to", amount: Amount = "amount" (sum "job:terms.sell"), } }
 
 record! {
     /// What one begins with, and so what its id stands for.
-    Opening { owner: Id = "owner", terms: Terms = "terms", }
+    Opening { owner: Id = "owner" as "Whose order it is", terms: Terms = "terms", }
 }
 choice! { Wish {
-    Offer = "offer" { stake: Amount = "stake", solver: Id = "solver", commit_hash: Id = "commitHash" },
-    Open = "open" { salt: Id = "salt", amount: Amount = "amount", solver: Id = "solver" },
-    Settle = "settle" { parts: Vec<Part> = "parts", solver: Id = "solver" },
-    End = "end" {},
+    Offer = "offer" as "Make a sealed offer, with a bond" { stake: Amount = "stake" as "The bond, which is lost if the winner does not deliver" (sum "job:terms.bondOf"), solver: Id = "solver" as "Who offers", commit_hash: Id = "commitHash" as "The seal on the offer" },
+    Open = "open" as "Open a sealed offer" { salt: Id = "salt", amount: Amount = "amount" as "So much is offered" (sum "job:terms.want"), solver: Id = "solver" as "Who offered" },
+    Settle = "settle" as "Deliver what was offered and take what is given" { parts: Vec<Part> = "parts" as "Where it goes", solver: Id = "solver" as "Who offered" },
+    End = "end" as "End it and give back what is left" {},
 } }
 
 fn commitment(job: &Id, solver: &Id, amount: u128, salt: &Id) -> Id {
@@ -80,12 +78,15 @@ fn over(q: &Question, terms: &Terms) -> Result<usize, No> {
     Ok(usize::try_from(since / terms.turn_ms.max(1)).unwrap_or(usize::MAX))
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    JOB = "job": Job,
+    CLOSED = "closed": bool as "It has ended",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(650, first, input)
 }
-fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { owner, terms } = decode(first).map_err(|_| MALFORMED)?;
+fn begin(Opening { owner, terms }: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut said = yes();
     let amount = some(&terms.amount)?;
     some(&terms.least)?;
@@ -97,11 +98,10 @@ fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<W
     state.set(JOB, &Job { done: None, owner, terms, offers: Vec::new() })?;
     Ok(said)
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     if state.has(CLOSED) {
         return Err(ALREADY_DONE);
     }
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
     let mut said = yes();
     match wish {
         Wish::Offer { stake: bond, solver, commit_hash } => {

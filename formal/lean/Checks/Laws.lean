@@ -508,6 +508,14 @@ def cappedHeard : Heard := cappedDid.heard.getD 0 nobodyHeard
 #guard (transition drawsIn (at_ 2) cappedDraws).code == "accepted"
 applies Review.ask_gives_bounded_step by fun (h : Goes drawsIn (at_ 2) cappedDraws) (x : cappedHeard ∈ cappedDid.heard) (c : cappedHeard.contract.ask.maxGives = some cappedCaps) =>
   Review.ask_gives_bounded_step (carried (ran_ok h)) x c (assetOf coin.resourceId)
+def cappedGive : Give := cappedHeard.said.gives.getD 0 nothingGiven
+applies Review.lets_go_only_shown by fun (h : Goes drawsIn (at_ 2) cappedDraws) (x : cappedHeard ∈ cappedDid.heard) (g : cappedGive ∈ cappedHeard.said.gives) =>
+  Review.lets_go_only_shown (carried (ran_ok h)) x g
+def silentDraws : Entry := signedEntry "bob" { draws.deal with sources := [], asks := draws.deal.asks.map fun a => { a with input := some (yes []), pays := [] } }
+def silentDid : Accepted := ran drawsIn (at_ 2) silentDraws
+def silentHeard : Heard := silentDid.heard.getD 0 nobodyHeard
+applies Review.nothing_named_nothing_goes by fun (h : Goes drawsIn (at_ 2) silentDraws) (x : silentHeard ∈ silentDid.heard) =>
+  Review.nothing_named_nothing_goes (carried (ran_ok h)) x (fun _ m => nomatch m)
 applies Window.ask_gives_bounded_run by fun (p : Plays (at_ 2) [(drawsIn, cappedDraws)])
   (x : cappedHeard ∈ cappedDid.heard) (c : cappedHeard.contract.ask.maxGives = some cappedCaps) =>
   Window.ask_gives_bounded_run p.run.book ⟨drawsIn, cappedDraws.toBookTx cappedDid.prepared.ownDigest, cappedDid⟩ (List.mem_cons_self ..) cappedHeard x cappedCaps c (assetOf coin.resourceId)

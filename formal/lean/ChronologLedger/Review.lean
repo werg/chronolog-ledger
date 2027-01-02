@@ -203,6 +203,52 @@ theorem nothing_hidden {ls : List Line} (shown : lines tx.deal.sources a.settled
   refine ⟨l, List.mem_filter.mpr ⟨hl, ?_⟩, ho, amount, to_⟩
   simp [ho, origin, Origin.owner, to_, away]
 
+/-- A contract that was asked is asked what the deal says, in the deal's order. -/
+theorem asked_as {i : Nat} {t : Contract} (ht : a.loaded.contracts[i]? = some t) : tx.deal.asks[i]? = some t.ask ∧ t.id = t.ask.at_ := by
+  have lenC := collect_length h.reads.contracts
+  have ilt : i < (tx.deal.asks.zip a.prepared.brings).length := lenC ▸ (List.getElem?_eq_some_iff.mp ht).1
+  obtain ⟨ab, hab⟩ : ∃ ab, (tx.deal.asks.zip a.prepared.brings)[i]? = some ab := ⟨_, List.getElem?_eq_getElem ilt⟩
+  obtain ⟨t', ht', ok⟩ := collect_get h.reads.contracts hab
+  cases ht.symm.trans ht'
+  obtain ⟨hask, _⟩ := List.getElem?_zip_eq_some.mp hab
+  simp only [readContract, Except.ok.injEq] at ok
+  subst ok
+  exact ⟨hask, rfl⟩
+
+/-- **A contract that nobody can read lets go only what the deal alone says it could** (`mayLeave` in `review.ts`), whatever it answers. Each give of it is out of a place that the
+    deal names and that is its own, or of an asset that it issues, and goes to somebody whom its ask names for just that asset, or is destroyed. How much at most,
+    `ask_gives_bounded_step` says. So a window can show somebody all that could leave a contract before it runs. -/
+theorem lets_go_only_shown {x : Heard} (hx : x ∈ a.heard) {g : Give} (hg : g ∈ x.said.gives) :
+    ∃ src, tx.deal.sources[g.from_]? = some src ∧
+      (match src with
+        | .account k => k.1 = x.contract.id
+        | .supply y => ∃ d, (s.ledgered tx.deal).definitions y.resourceId = some d ∧ d.issuerPrincipalId = x.contract.id) ∧
+      ∀ p, g.to_ = .account p → ∃ q ∈ x.contract.ask.pays, q.to_ = p ∧ q.of_ = (origin src).what := by
+  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
+  obtain ⟨t, _, ht, _, hears⟩ := (ask_ok h).2 i x hi
+  have asked := List.mem_of_getElem? (asked_as h (hears.contract ▸ ht : a.loaded.contracts[i]? = some x.contract)).1
+  have al : Allows (a.allowed s tx.deal) x.contract g := hears.contract ▸ hearGive_ok (hearGives_each hears.gives g hg)
+  obtain ⟨src, at_, own⟩ := al.own
+  have at_ : tx.deal.sources[g.from_]? = some src := at_
+  refine ⟨src, at_, ?_, fun p e => ?_⟩
+  · cases src with
+    | account k => simpa only [heardFrom, require_ok] using own
+    | supply y =>
+      obtain ⟨d, known, _, issuer⟩ := mint_ok (show mayMint (s.ledgered tx.deal) (· == x.contract.id) y (assetPrincipal y.resourceId) = .ok () from own)
+      exact ⟨d, known, by simpa using issuer⟩
+  · obtain ⟨q, hq, what, to_⟩ := al.pays p e
+    have hl : line tx.deal.sources g = some ⟨origin src, g.amount.val, g.to_⟩ := by simp [line, at_]
+    obtain ⟨lot, there, same⟩ := same_asset h hl
+    exact ⟨q, hq, to_, (resourceOf_assetOf ((accepted_sized h).pays _ asked q hq)).symm.trans ((congrArg resourceOf (what lot there)).trans same)⟩
+
+/-- So a contract of which the deal names nothing lets nothing go. -/
+theorem nothing_named_nothing_goes {x : Heard} (hx : x ∈ a.heard)
+    (none_ : ∀ src ∈ tx.deal.sources, ∃ k, src = .account k ∧ k.1 ≠ x.contract.id) : x.said.gives = [] := by
+  refine List.eq_nil_iff_forall_not_mem.mpr fun g hg => ?_
+  obtain ⟨src, at_, own, _⟩ := lets_go_only_shown h hx hg
+  obtain ⟨k, rfl, other⟩ := none_ src (List.mem_of_getElem? at_)
+  exact other own
+
 /-- **Ask spend ceiling over an accepted transition (Spec 18 §6):** for any heard ask `x ∈ a.heard`
     that declared `maxGives = some caps`, whatever its Wasm program returned, the total amount
     `x` moves of any asset `asset` is at most `capOf caps asset`. -/

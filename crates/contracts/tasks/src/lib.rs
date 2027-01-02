@@ -59,42 +59,42 @@ record! {
     Terms {
         /// So many beats are kept of each executor.
         keep: u64 = "keep",
-        asset: Id = "asset",
+        asset: Id = "asset" as "Everything is paid in" (asset),
         /// Each executor writes one beat for each period of so many ms, in the next one.
-        beat_ms: u64 = "beatMs",
+        beat_ms: u64 = "beatMs" (span),
         /// How long after the end of a task its last slots can be billed.
-        bill_ms: u64 = "billMs",
+        bill_ms: u64 = "billMs" as "How long after its end a task can be billed" (span),
         /// Of a bill or an act, what an executor locks for it who never lost a bond.
-        bond_bps: u64 = "bondBps",
-        answer_ms: u64 = "answerMs",
+        bond_bps: u64 = "bondBps" as "The part of a bill that is locked as a bond" (bps),
+        answer_ms: u64 = "answerMs" as "How long an answer may take" (span),
         /// The account whose members judge.
-        checkers: Id = "checkers",
+        checkers: Id = "checkers" as "The account whose members judge",
         /// What they get from each who was wrong.
-        judge_fee: Amount = "judgeFee",
+        judge_fee: Amount = "judgeFee" as "What the judges get from each who was wrong" (sum "asset"),
         /// How long one can ask about a bill or an act, and say that an answer is wrong.
-        window_ms: u64 = "windowMs",
+        window_ms: u64 = "windowMs" as "How long a bill can be questioned" (span),
         /// Of a lost bond, once the judges have theirs, what goes to who found it.
-        finder_bps: u64 = "finderBps",
-        verdict_ms: u64 = "verdictMs",
-        max_slashes: u64 = "maxSlashes",
+        finder_bps: u64 = "finderBps" as "What goes to who found a fault" (bps),
+        verdict_ms: u64 = "verdictMs" (span),
+        max_slashes: u64 = "maxSlashes" as "Who lost so many bonds is out",
         /// What a question costs that is answered. It is the executor's.
-        question_fee: Amount = "questionFee",
-        challenge_bond_bps: u64 = "challengeBondBps",
+        question_fee: Amount = "questionFee" as "What a question costs" (sum "asset"),
+        challenge_bond_bps: u64 = "challengeBondBps" as "The bond for a challenge" (bps),
     }
 }
 record! {
     /// `exec/<id>`: what somebody offers, what lies for it, and what they are known for.
     Exec {
-        bond: Amount = "bond",
-        locked: Amount = "locked",
-        since_ms: u64 = "sinceMs",
-        slashes: u64 = "slashes",
+        bond: Amount = "bond" as "The bond" (sum "terms:asset"),
+        locked: Amount = "locked" as "Of it, locked for bills" (sum "terms:asset"),
+        since_ms: u64 = "sinceMs" (time),
+        slashes: u64 = "slashes" as "Bonds lost",
         /// So many slots were paid.
-        completed: u64 = "completed",
+        completed: u64 = "completed" as "Runs that were paid",
         /// For each slot.
-        least_each: Amount = "leastEach",
+        least_each: Amount = "leastEach" as "The least for each run" (sum "terms:asset"),
         /// For 10^9 units.
-        least_price: Amount = "leastPrice",
+        least_price: Amount = "leastPrice" as "The least price for a billion units" (sum "terms:asset"),
     }
 }
 record! {
@@ -103,8 +103,8 @@ record! {
         who: Id = "who",
         /// The first slot that it hasn't billed.
         next: u64 = "next",
-        from_ms: Option<u64> = "fromMs",
-        until_ms: Option<u64> = "untilMs",
+        from_ms: Option<u64> = "fromMs" (time),
+        until_ms: Option<u64> = "untilMs" (time),
     }
 }
 impl Seat {
@@ -115,15 +115,15 @@ impl Seat {
 record! {
     /// What the runs of a task may pay by themselves.
     MayPay {
-        to: Vec<Id> = "to",
+        to: Vec<Id> = "to" as "To these alone",
         /// At most so much in each period.
-        each: Amount = "each",
-        total: Amount = "total",
+        each: Amount = "each" as "At most so much in each period" (sum "terms:asset"),
+        total: Amount = "total" as "At most so much in all" (sum "terms:asset"),
         /// How long after a slot was due it may still act.
-        late_ms: u64 = "lateMs",
+        late_ms: u64 = "lateMs" as "How long after its time a run may still pay" (span),
         /// How long an act stands announced, so that it can be stopped. 0: it pays at once.
-        wait_ms: u64 = "waitMs",
-        period_ms: u64 = "periodMs",
+        wait_ms: u64 = "waitMs" as "How long a payment can be stopped" (span),
+        period_ms: u64 = "periodMs" as "How long a period is" (span),
     }
 }
 record! { Spent { all: Amount = "all", latest: Amount = "latest", period: u64 = "period", } }
@@ -131,28 +131,28 @@ record! {
     /// `deal/<id>`: a task that somebody has run for pay, until all of it is over.
     Deal {
         /// So many bills and acts haven't ended.
-        open: u64 = "open",
+        open: u64 = "open" as "Bills and payments that wait",
         /// The id of its record in Chronolog.
-        task: Id = "task",
+        task: Id = "task" as "The task in the log",
         used: Spent = "used",
         /// What lies for acts.
-        aside: Amount = "aside",
+        aside: Amount = "aside" as "What lies here for its payments" (sum "terms:asset"),
         owner: Id = "owner",
         /// For 10^9 units.
-        price: Amount = "price",
-        seats: Vec<Seat> = "seats",
+        price: Amount = "price" as "The price for a billion units" (sum "terms:asset"),
+        seats: Vec<Seat> = "seats" as "Who runs it",
         /// What lies for bills.
-        escrow: Amount = "escrow",
-        may_pay: Option<MayPay> = "mayPay",
-        ended_ms: Option<u64> = "endedMs",
-        every_ms: u64 = "everyMs",
-        first_ms: u64 = "firstMs",
-        grace_ms: u64 = "graceMs",
+        escrow: Amount = "escrow" as "What lies here for its runs" (sum "terms:asset"),
+        may_pay: Option<MayPay> = "mayPay" as "What its runs may pay by themselves",
+        ended_ms: Option<u64> = "endedMs" (time),
+        every_ms: u64 = "everyMs" (span),
+        first_ms: u64 = "firstMs" (time),
+        grace_ms: u64 = "graceMs" (span),
         /// The first slot that may still act.
         next_act: u64 = "nextAct",
         /// What a slot is paid beside its units.
-        per_slot: Amount = "perSlot",
-        until_ms: u64 = "untilMs",
+        per_slot: Amount = "perSlot" (sum "terms:asset"),
+        until_ms: u64 = "untilMs" (time),
         max_units: u64 = "maxUnits",
     }
 }
@@ -179,10 +179,10 @@ record! {
     Asked {
         n: u64 = "n",
         /// From when its time runs.
-        at: u64 = "at",
+        at: u64 = "at" (time),
         who: Id = "who",
         /// What whoever asked put up against the answer.
-        bond: Amount = "bond",
+        bond: Amount = "bond" (sum "terms:asset"),
         leaf: Option<Id> = "leaf",
         said: Option<Claim> = "said",
         state: Standing = "state",
@@ -192,9 +192,9 @@ record! {
     /// `item/<id>`: slots that were billed, or an act, until nobody can ask about it any more.
     Item {
         /// Whom an act pays. None: it is a bill, which pays its executor.
-        to: Option<Id> = "to",
+        to: Option<Id> = "to" as "Who is paid",
         /// What is still to be paid.
-        pay: Amount = "pay",
+        pay: Amount = "pay" as "What is still to be paid" (sum "terms:asset"),
         asks: Vec<Asked> = "asks",
         deal: Id = "deal",
         /// Of an act, the run that asked for it.
@@ -206,18 +206,18 @@ record! {
         /// Of a bill, the units that it counts for each slot.
         units: u64 = "units",
         /// What it was about at first, whether it is paid or not.
-        worth: Amount = "worth",
-        locked: Amount = "locked",
+        worth: Amount = "worth" (sum "terms:asset"),
+        locked: Amount = "locked" (sum "terms:asset"),
         /// Of an act, from when it can be carried out.
-        pays_ms: u64 = "paysMs",
+        pays_ms: u64 = "paysMs" as "Can be paid from" (time),
         /// From when the time to ask runs.
-        since_ms: u64 = "sinceMs",
+        since_ms: u64 = "sinceMs" (time),
         executor: Id = "executor",
     }
 }
 record! {
     /// One line of a bill: for each slot of `first..after` its price, and `units`, of which every one of them took at least so many.
-    Line { after: u64 = "after", first: u64 = "first", units: u64 = "units", deal_id: Id = "dealId", }
+    Line { after: u64 = "after" as "Up to this run, and without it", first: u64 = "first" as "From this run on", units: u64 = "units" as "Units of each", deal_id: Id = "dealId" as "The task" (row "deal/"), }
 }
 record! {
     /// What a leaf of Chronolog's stands for beside its task and slot (`chronolog-task-leaf/v1`).
@@ -226,55 +226,49 @@ record! {
 choice! {
     Wish {
         /// Takes the deposit into the bond, and sets what its maker takes.
-        Offer = "offer" { kem_key: Rc<[u8]> = "kemKey", deposit: Amount = "deposit", executor: Id = "executor", least_each: Amount = "leastEach", least_price: Amount = "leastPrice" },
-        Withdraw = "withdraw" { amount: Amount = "amount", executor: Id = "executor" },
-        Begin = "begin" {
-            task: Id = "task",
-            aside: Amount = "aside",
-            owner: Id = "owner",
-            price: Amount = "price",
-            seats: Vec<Id> = "seats",
-            escrow: Amount = "escrow",
-            may_pay: Option<MayPay> = "mayPay",
-            every_ms: u64 = "everyMs",
-            first_ms: u64 = "firstMs",
-            grace_ms: u64 = "graceMs",
-            per_slot: Amount = "perSlot",
-            until_ms: u64 = "untilMs",
-            max_units: u64 = "maxUnits"
+        Offer = "offer" as "Offer to run tasks, with a bond" { kem_key: Rc<[u8]> = "kemKey" as "The key that tasks are sealed for", deposit: Amount = "deposit" as "Added to the bond" (sum "terms:asset"), executor: Id = "executor" as "Who runs them", least_each: Amount = "leastEach" as "The least for each run" (sum "terms:asset"), least_price: Amount = "leastPrice" as "The least price for a billion units" (sum "terms:asset") },
+        Withdraw = "withdraw" as "Take some of the bond back" { amount: Amount = "amount" as "How much" (sum "terms:asset"), executor: Id = "executor" as "Whose bond" (row "exec/") },
+        Begin = "begin" as "Have a task run again and again, for pay" {
+            task: Id = "task" as "The task in the log",
+            aside: Amount = "aside" as "Set aside for what its runs pay" (sum "terms:asset"),
+            owner: Id = "owner" as "Whose task it is",
+            price: Amount = "price" as "The price for a billion units" (sum "terms:asset"),
+            seats: Vec<Id> = "seats" as "Who runs it" (row "exec/"),
+            escrow: Amount = "escrow" as "Set aside for its runs" (sum "terms:asset"),
+            may_pay: Option<MayPay> = "mayPay" as "What its runs may pay by themselves",
+            every_ms: u64 = "everyMs" as "One run in each" (span),
+            first_ms: u64 = "firstMs" as "The first run" (time),
+            grace_ms: u64 = "graceMs" as "How late a run may be" (span),
+            per_slot: Amount = "perSlot" as "For each run beside its units" (sum "terms:asset"),
+            until_ms: u64 = "untilMs" as "No run after" (time),
+            max_units: u64 = "maxUnits" as "At most so many units in each run"
         },
         /// A seat serves the task from now on.
-        Take = "take" { deal_id: Id = "dealId", executor: Id = "executor" },
+        Take = "take" as "Take a seat and run the task" { deal_id: Id = "dealId" as "The task" (row "deal/"), executor: Id = "executor" as "Who runs it" },
         /// And no slot after now, for good.
-        Leave = "leave" { deal_id: Id = "dealId", executor: Id = "executor" },
-        TopUp = "topUp" { aside: Amount = "aside", deal_id: Id = "dealId", escrow: Amount = "escrow" },
+        Leave = "leave" as "Leave a seat, for good" { deal_id: Id = "dealId" as "The task" (row "deal/"), executor: Id = "executor" as "Who leaves" },
+        TopUp = "topUp" as "Set more aside for a task" { aside: Amount = "aside" as "For what its runs pay" (sum "terms:asset"), deal_id: Id = "dealId" as "The task" (row "deal/"), escrow: Amount = "escrow" as "For its runs" (sum "terms:asset") },
         /// No slot is due any more after now.
-        End = "end" { deal_id: Id = "dealId" },
+        End = "end" as "End a task now" { deal_id: Id = "dealId" as "The task" (row "deal/") },
         /// Gives back what is left, once nothing can be billed any more.
-        Finish = "finish" { deal_id: Id = "dealId" },
+        Finish = "finish" as "Give back what is left of a task" { deal_id: Id = "dealId" as "The task" (row "deal/") },
         /// The list of leaves of one period, by its root in Chronolog's state tree. The entry declares the file that has them and the sealed outputs.
-        Beat = "beat" { root: Id = "root", count: u64 = "count", period: u64 = "period", executor: Id = "executor", file_hash: Id = "fileHash" },
-        Bill = "bill" { lines: Vec<Line> = "lines", executor: Id = "executor" },
+        Beat = "beat" as "Write down the runs of a period" { root: Id = "root", count: u64 = "count" as "So many runs", period: u64 = "period", executor: Id = "executor" as "Who ran them", file_hash: Id = "fileHash" },
+        Bill = "bill" as "Bill runs" { lines: Vec<Line> = "lines", executor: Id = "executor" as "Who ran them" },
         /// Pays what the run of a slot says, which `opening` shows.
-        Pay = "pay" { slot: u64 = "slot", payee: Id = "payee", amount: Amount = "amount", deal_id: Id = "dealId", opening: Opening = "opening", executor: Id = "executor" },
+        Pay = "pay" as "Pay what a run says" { slot: u64 = "slot" as "The run", payee: Id = "payee" as "Who is paid", amount: Amount = "amount" as "How much" (sum "terms:asset"), deal_id: Id = "dealId" as "The task" (row "deal/"), opening: Opening = "opening", executor: Id = "executor" as "Who ran it" },
         /// An act has waited long enough.
-        CarryOut = "carryOut" { item_id: Id = "itemId" },
-        Stop = "stop" { party: Id = "party", item_id: Id = "itemId" },
-        Question = "question" { slot: u64 = "slot", asker: Id = "asker", item_id: Id = "itemId" },
+        CarryOut = "carryOut" as "Carry out a payment that has waited long enough" { item_id: Id = "itemId" as "The payment" (row "item/") },
+        Stop = "stop" as "Stop a payment" { party: Id = "party" as "Who stops it", item_id: Id = "itemId" as "The payment" (row "item/") },
+        Question = "question" as "Question a run, for a fee" { slot: u64 = "slot" as "The run", asker: Id = "asker" as "Who asks", item_id: Id = "itemId" as "The bill or payment" (row "item/") },
         /// Whoever has it can show it: the leaf says by itself whose it is.
-        Answer = "answer" { asker: Id = "asker", index: u64 = "index", proof: Rc<[u8]> = "proof", item_id: Id = "itemId", opening: Opening = "opening" },
+        Answer = "answer" as "Answer a question about a run" { asker: Id = "asker" as "Who asked", index: u64 = "index", proof: Rc<[u8]> = "proof", item_id: Id = "itemId" as "The bill or payment" (row "item/"), opening: Opening = "opening" },
         /// What was shown is wrong, says whoever asked for it.
-        Challenge = "challenge" { asker: Id = "asker", item_id: Id = "itemId" },
-        Settle = "settle" { item_id: Id = "itemId" },
+        Challenge = "challenge" as "Say that an answer is wrong, with a bond" { asker: Id = "asker" as "Who says so", item_id: Id = "itemId" as "The bill or payment" (row "item/") },
+        Settle = "settle" as "Settle a bill or a payment" { item_id: Id = "itemId" as "The bill or payment" (row "item/") },
     }
 }
 
-fn exec_key(id: &Id) -> Vec<u8> { [b"exec/", &id[..]].concat() }
-fn kem_key(id: &Id) -> Vec<u8> { [b"kem/", &id[..]].concat() }
-fn deal_key(id: &Id) -> Vec<u8> { [b"deal/", &id[..]].concat() }
-/// That there was such a deal. It stays, so a deal comes once and each of its slots acts once.
-fn past_key(id: &Id) -> Vec<u8> { [b"past/", &id[..]].concat() }
-fn item_key(id: &Id) -> Vec<u8> { [b"item/", &id[..]].concat() }
 fn beat_key(cfg: &Terms, who: &Id, period: u64) -> Vec<u8> { [&b"beat/"[..], who, &((period % cfg.keep) as u16).to_be_bytes()].concat() }
 
 fn deal_id(me: &Id, owner: &Id, task: &Id) -> Id {
@@ -433,7 +427,16 @@ impl Looks<'_> {
     }
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    TERMS = "terms": Terms,
+    exec_key(id) = "exec/": Exec as "Somebody who runs tasks",
+    kem_key(id) = "kem/": contract::Raw as "The key that tasks are sealed for",
+    deal_key(id) = "deal/": Deal as "A task that somebody has run",
+    past_key(id) = "past/": bool as "There was such a task",
+    item_key(id) = "item/": Item as "A bill or a payment that waits",
+    _(rest) = "beat/": Beat as "The runs of a period",
+}
+contract::program! { needs, begin, run, first: Terms, input: Wish, rows: ROWS }
 /// Nobody who asks can raise this, so it is far above what each thing takes. A bill looks for every slot at the beats of up to four seats.
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     let slots = match input.map(decode::<Wish>) {
@@ -442,8 +445,7 @@ fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     };
     Needs::of(5_000 + 32 * slots, first, input)
 }
-fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let cfg: Terms = decode(first).map_err(|_| MALFORMED)?;
+fn begin(cfg: Terms, _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     let times = [cfg.beat_ms, cfg.bill_ms, cfg.answer_ms, cfg.window_ms, cfg.verdict_ms];
     if times.iter().any(|ms| !(1..=MOST_WAIT).contains(ms)) || cfg.finder_bps > 10_000 || cfg.challenge_bond_bps < 10_000 || cfg.max_slashes == 0 {
         return Err(MALFORMED);
@@ -454,12 +456,11 @@ fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word
     }
     sum(&cfg.judge_fee)?;
     sum(&cfg.question_fee)?;
-    state.set(b"terms", &cfg)?;
+    state.set(TERMS, &cfg)?;
     Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
-    let cfg = state.get::<Terms>(b"terms")?.ok_or(MALFORMED)?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let cfg = state.get::<Terms>(TERMS)?.ok_or(MALFORMED)?;
     let mut said = yes();
     handle(q, mine, state, &cfg, wish, &mut said)?;
     Ok(said)

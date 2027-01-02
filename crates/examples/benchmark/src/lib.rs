@@ -19,45 +19,43 @@ const NOTHING_TO_RECLAIM: No = No(12);
 const MAX_REVEAL_KEY_BYTES: usize = 256;
 const ZK_SCORE_STATEMENT_TYPE: &str = "chronolog-ledger/benchmark/zk-score/v1";
 
-fn bench_key(bench_id: &Id) -> Vec<u8> { [&b"bench/"[..], &bench_id[..]].concat() }
 fn query_key(bench_id: &Id, principal: &Id) -> Vec<u8> { [&b"q/"[..], &bench_id[..16], &principal[..16]].concat() }
-fn sub_key(sub_id: &Id) -> Vec<u8> { [&b"sub/"[..], &sub_id[..]].concat() }
 
-record! { HubConfig { asset: Id = "asset", proof_verifier: Id = "proofVerifier", reveal_window_ms: u64 = "revealWindowMs", } }
+record! { HubConfig { asset: Id = "asset" as "Everything is paid in" (asset), proof_verifier: Id = "proofVerifier" as "Who checks proofs", reveal_window_ms: u64 = "revealWindowMs" as "How long a winner has to show the key" (span), } }
 record! {
     Benchmark {
         max_fuel: u64 = "maxFuel",
-        sponsor: Id = "sponsor",
-        query_fee: Amount = "queryFee",
+        sponsor: Id = "sponsor" as "Who pays the bounty",
+        query_fee: Amount = "queryFee" as "What a submission costs" (sum "hub:asset"),
         suite_root: Id = "suiteRoot",
         target_ppm: u64 = "targetPpm",
         best_winner: Option<Id> = "bestWinner",
-        deadline_ms: u64 = "deadlineMs",
-        max_queries: u32 = "maxQueries",
+        deadline_ms: u64 = "deadlineMs" as "Until" (time),
+        max_queries: u32 = "maxQueries" as "Submissions for each author",
         revealed_key: Option<Rc<[u8]>> = "revealedKey",
         best_score_ppm: u64 = "bestScorePpm",
-        evaluator_ref: Id = "evaluatorRef",
-        locked_bounty: Amount = "lockedBounty",
+        evaluator_ref: Id = "evaluatorRef" as "The program that scores",
+        locked_bounty: Amount = "lockedBounty" (sum "hub:asset"),
         threshold_ppm: u64 = "thresholdPpm",
         pending_winner: Option<Id> = "pendingWinner",
-        bounty_remaining: Amount = "bountyRemaining",
+        bounty_remaining: Amount = "bountyRemaining" (sum "hub:asset"),
         pending_score_ppm: u64 = "pendingScorePpm",
         min_improvement_ppm: u64 = "minImprovementPpm",
         pending_key_commitment: Option<Id> = "pendingKeyCommitment",
-        pending_reveal_deadline_ms: u64 = "pendingRevealDeadlineMs",
+        pending_reveal_deadline_ms: u64 = "pendingRevealDeadlineMs" (time),
     }
 }
 record! { QueryCount { used: u32 = "used", } }
-record! { Submission { author: Id = "author", scored: bool = "scored", bench_id: Id = "benchId", candidate_ref: Id = "candidateRef", key_commitment: Option<Id> = "keyCommitment", } }
+record! { Submission { author: Id = "author", scored: bool = "scored", bench_id: Id = "benchId" as "The benchmark" (row "bench/"), candidate_ref: Id = "candidateRef" as "What is scored", key_commitment: Option<Id> = "keyCommitment", } }
 record! {
     ZkScoreStatement {
-        sub_id: Id = "subId",
-        bench_id: Id = "benchId",
+        sub_id: Id = "subId" as "The submission" (row "sub/"),
+        bench_id: Id = "benchId" as "The benchmark" (row "bench/"),
         fuel_used: u64 = "fuelUsed",
         score_ppm: u64 = "scorePpm",
         suite_root: Id = "suiteRoot",
-        candidate_ref: Id = "candidateRef",
-        evaluator_ref: Id = "evaluatorRef",
+        candidate_ref: Id = "candidateRef" as "What is scored",
+        evaluator_ref: Id = "evaluatorRef" as "The program that scores",
         key_commitment: Option<Id> = "keyCommitment",
     }
 }
@@ -65,12 +63,12 @@ record! {
 record! {
     /// Canonical score question bound into `place` (`examples/benchmark-demo/run.ts::ScoreQuestion`).
     ScoreQuestion {
-        sub_id: Id = "subId",
-        bench_id: Id = "benchId",
+        sub_id: Id = "subId" as "The submission" (row "sub/"),
+        bench_id: Id = "benchId" as "The benchmark" (row "bench/"),
         max_fuel: u64 = "maxFuel",
         suite_root: Id = "suiteRoot",
-        candidate_ref: Id = "candidateRef",
-        evaluator_ref: Id = "evaluatorRef",
+        candidate_ref: Id = "candidateRef" as "What is scored",
+        evaluator_ref: Id = "evaluatorRef" as "The program that scores",
         key_commitment: Option<Id> = "keyCommitment",
     }
 }
@@ -143,24 +141,30 @@ fn parse_evaluator_stdout(raw: &[u8]) -> Option<ParsedEval> {
 
 record! {
     /// What one begins with, and so what its id stands for.
-    Opening { asset: Id = "asset", proof_verifier: Id = "proofVerifier", reveal_window_ms: u64 = "revealWindowMs", }
+    Opening { asset: Id = "asset" as "Everything is paid in" (asset), proof_verifier: Id = "proofVerifier" as "Who checks proofs", reveal_window_ms: u64 = "revealWindowMs" as "How long a winner has to show the key" (span), }
 }
 choice! { Wish {
-    CreateBenchmark = "createBenchmark" {
-        bounty: Amount = "bounty", bench_id: Id = "benchId", max_fuel: u64 = "maxFuel", sponsor: Id = "sponsor",
-        query_fee: Amount = "queryFee", suite_root: Id = "suiteRoot", target_ppm: u64 = "targetPpm", deadline_ms: u64 = "deadlineMs",
-        max_queries: u32 = "maxQueries", evaluator_ref: Id = "evaluatorRef", threshold_ppm: u64 = "thresholdPpm", min_improvement_ppm: u64 = "minImprovementPpm"
+    CreateBenchmark = "createBenchmark" as "Put up a bounty for the best score" {
+        bounty: Amount = "bounty" as "The bounty" (sum "hub:asset"), bench_id: Id = "benchId" as "The benchmark" (row "bench/"), max_fuel: u64 = "maxFuel", sponsor: Id = "sponsor" as "Who pays the bounty",
+        query_fee: Amount = "queryFee" as "What a submission costs" (sum "hub:asset"), suite_root: Id = "suiteRoot", target_ppm: u64 = "targetPpm", deadline_ms: u64 = "deadlineMs" as "Until" (time),
+        max_queries: u32 = "maxQueries" as "Submissions for each author", evaluator_ref: Id = "evaluatorRef" as "The program that scores", threshold_ppm: u64 = "thresholdPpm", min_improvement_ppm: u64 = "minImprovementPpm"
     },
-    SubmitEval = "submitEval" { sub_id: Id = "subId", author: Id = "author", bench_id: Id = "benchId", candidate_ref: Id = "candidateRef", key_commitment: Option<Id> = "keyCommitment" },
-    RecordZkScore = "recordZkScore" { sub_id: Id = "subId", bench_id: Id = "benchId", fuel_used: u64 = "fuelUsed", score_ppm: u64 = "scorePpm" },
+    SubmitEval = "submitEval" as "Submit something to be scored" { sub_id: Id = "subId" as "The submission" (row "sub/"), author: Id = "author" as "Who gets the bounty", bench_id: Id = "benchId" as "The benchmark" (row "bench/"), candidate_ref: Id = "candidateRef" as "What is scored", key_commitment: Option<Id> = "keyCommitment" },
+    RecordZkScore = "recordZkScore" as "Record a score that the checker signed" { sub_id: Id = "subId" as "The submission" (row "sub/"), bench_id: Id = "benchId" as "The benchmark" (row "bench/"), fuel_used: u64 = "fuelUsed", score_ppm: u64 = "scorePpm" },
     /// Trustless on-chain `wasm-native/v1` verification via Chronolog's `state.zk_verify`: no `proofVerifier` signature required.
-    RecordVerifiedZkScore = "recordVerifiedZkScore" { sub_id: Id = "subId", bench_id: Id = "benchId", proof_ref: Id = "proofRef" },
-    RevealKey = "revealKey" { bench_id: Id = "benchId", secret_key: Rc<[u8]> = "secretKey" },
-    ForfeitUnrevealed = "forfeitUnrevealed" { bench_id: Id = "benchId" },
-    ReclaimExpired = "reclaimExpired" { bench_id: Id = "benchId" },
+    RecordVerifiedZkScore = "recordVerifiedZkScore" as "Record a score by its proof" { sub_id: Id = "subId" as "The submission" (row "sub/"), bench_id: Id = "benchId" as "The benchmark" (row "bench/"), proof_ref: Id = "proofRef" },
+    RevealKey = "revealKey" as "Show the key and take the bounty" { bench_id: Id = "benchId" as "The benchmark" (row "bench/"), secret_key: Rc<[u8]> = "secretKey" },
+    ForfeitUnrevealed = "forfeitUnrevealed" as "Drop a winner who did not show the key" { bench_id: Id = "benchId" as "The benchmark" (row "bench/") },
+    ReclaimExpired = "reclaimExpired" as "Take back a bounty that nobody won" { bench_id: Id = "benchId" as "The benchmark" (row "bench/") },
 } }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    HUB = "hub": HubConfig,
+    bench_key(id) = "bench/": Benchmark as "A benchmark",
+    _(rest) = "q/": QueryCount as "Submissions of an author",
+    sub_key(id) = "sub/": Submission as "A submission",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS, statements: { ZK_SCORE_STATEMENT_TYPE => ZkScoreStatement } }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     let base = match input.and_then(|b| decode::<Wish>(b).ok()) {
         Some(Wish::RecordVerifiedZkScore { .. }) => 750_000,
@@ -168,15 +172,13 @@ fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     };
     Needs::of(base, first, input)
 }
-fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { asset, proof_verifier, reveal_window_ms } = decode(first).map_err(|_| MALFORMED)?;
+fn begin(Opening { asset, proof_verifier, reveal_window_ms }: Opening, _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     if reveal_window_ms == 0 { return Err(MALFORMED); }
-    state.set(b"hub", &HubConfig { asset, proof_verifier, reveal_window_ms })?;
+    state.set(HUB, &HubConfig { asset, proof_verifier, reveal_window_ms })?;
     Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
-    let hub = state.get::<HubConfig>(b"hub")?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let hub = state.get::<HubConfig>(HUB)?;
     let mut said = yes();
     match (wish, hub) {
         (

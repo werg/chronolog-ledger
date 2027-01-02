@@ -97,12 +97,13 @@ interface Word {
 ## 5. How it is written and run
 
 ```rust
-contract::program!(needs, begin, run);
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs         // from what it is begun and asked with alone: how much work, and whose keys it looks at
-fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
+fn begin(first: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No>
 ```
 
+- **The macro reads what it is told** as the types that stand there. What isn't in that form is `no:2` before the program sees it.
 - **The macro calls `begin` where the ask has `first`, then `run` where it has `input`,** and puts the two words together: the gives, keeps and wants of both, what either agrees to, and whom either relies on. A no from either is the answer. A program that keeps nothing to begin with takes empty first words (`solver_auction`).
 - **What a program is asked its needs with** (`bound`) is `{ first: bstr | null; input: bstr | null }` (`Told`): the input of `first`, and the ask's `input`.
 - **The macro is a thin shell** around Chronolog's words. What decides stays plain Rust without them, so its laws can be proved over that very source (§7). One in another language says the same words itself.
@@ -113,6 +114,24 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
 - **It can ask another module for its verdict** (`State::verdict`), which is how a `watch` checks what another ledger did ([07](07-DISPUTES.md)). On a ledger that others check there is none.
 
 **What it costs** (Spec 03 §2.2). It runs on the fuel that its ask names and on what it takes to be told the deal. *All of that counts for the entry, used or not,* and what the contract reads and writes is paid from it, with the evidence that somebody elsewhere would need. So what an entry counts follows from its bytes, no outcome holds a number that a compiler could change, and whoever orders knows the sum before anything runs. A client tries the entry first and names a little more than it took.
+
+### 5.1 Words: what a module says of itself
+
+*"I hope that our system is capable of handling arbitrary ledger interactions and not just payments"* (the owner, 2027-01-02). So somebody has to be able to read what they tell a contract of which their window never heard. Each module carries a description of that in a custom section, `words`, which the runner passes over.
+
+```rust
+record! { Job { from: Id = "from" as "Who ordered it", what: Rc<[u8]> = "what" as "What is to be done" (text), } }
+choice! { Wish { Done = "done" as "Say that jobs are done" { names: Vec<Id> = "names" as "Jobs that are done" (row "job/") }, } }
+```
+
+- **It can't drift from the program.** The macros that read a value write its description (`record!`, `choice!`, `names!`, `rows!`, `program!`), and `conformance/kit-parity.test.ts` reads by it all that the kit's suites tell a contract, and every row that one keeps.
+- **Nobody can exchange it.** A program's id is the hash of its module. A page hands over the bytes, and who gets them checks that (`wordsOf`).
+- **It holds** the types of `first`, `input`, `brings`, of the statements that it goes by and of the rows of its state. Each field and case can have a *label* for people and a *unit*: a time (`time`, `span`), a part of 10,000 (`bps`), an asset (`asset`), so much of the asset that stands there (`sum book:of`), one of a list (`item`), a row of its state (`row "job/"`), text in bytes (`text`), or bytes that are themselves such a value (`holds`). The form is at the top of `crates/book/src/described.rs`. One in another language writes the same text.
+- **A label is its maker's word.** It is at most 80 letters of whatever language, with plain punctuation: no digit, quote, bracket or sign of a currency, nothing that isn't seen and nothing that runs from right to left. So it can't pass for an amount, or for a line of a window's own. A module with another label has no words.
+- **Whoever shows an input shows all of it.** `told` gives its lines, `written` makes the bytes out of those lines again, and both have to be the same.
+- *A module without words* is a contract like any other. Somebody who is asked about it sees the bare names of its fields, and a warning.
+
+What a window makes of them is in [18 §4.1](18-END-TO-END.md).
 
 ## 6. A contract's program stays
 

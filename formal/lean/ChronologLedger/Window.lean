@@ -257,17 +257,7 @@ theorem took_bounded_by_maxGives {c : BatchContext} {s : LedgerState} {tx : Book
     {mine : PrincipalId} {asset : ResourceId} {bound : Nat} (noDirect : tx.deal.gives = [])
     (capped : ∀ ask ∈ tx.deal.asks, ask.at_ = mine → ∃ caps, ask.maxGives = some caps ∧ capOf caps (assetOf asset) ≤ bound) :
     took ⟨c, tx, a⟩ (mine, asset) ≤ bound := by
-  have contract_ask : ∀ (i : Nat) (t : Contract), a.loaded.contracts[i]? = some t → tx.deal.asks[i]? = some t.ask ∧ t.id = t.ask.at_ := by
-    intro i t ht
-    have lenC := collect_length h.reads.contracts
-    have ilt : i < (tx.deal.asks.zip a.prepared.brings).length := lenC ▸ (List.getElem?_eq_some_iff.mp ht).1
-    obtain ⟨ab, hab⟩ : ∃ ab, (tx.deal.asks.zip a.prepared.brings)[i]? = some ab := ⟨_, List.getElem?_eq_getElem ilt⟩
-    obtain ⟨t', ht', ok⟩ := collect_get h.reads.contracts hab
-    cases ht.symm.trans ht'
-    obtain ⟨hask, _⟩ := List.getElem?_zip_eq_some.mp hab
-    simp only [readContract, Except.ok.injEq] at ok
-    subst ok
-    exact ⟨hask, rfl⟩
+  have contract_ask := fun i t ht => asked_as h (i := i) (t := t) ht
   have heard_nodup : (a.heard.map (·.contract.id)).Nodup := by
     have asks_nd : (tx.deal.asks.map (·.at_)).Nodup := by
       have shapes := h.opened.asks

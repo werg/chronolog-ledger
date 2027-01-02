@@ -23,7 +23,7 @@ const BASE_FUEL: u64 = 1_500;
 const HEAVY_FUEL: u64 = 3_500;
 
 #[cfg(target_arch = "wasm32")]
-contract::program!(needs, begin, run);
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 
 pub fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     let base = if first.is_some() {
@@ -45,10 +45,10 @@ pub fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(base, first, input)
 }
 
-pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+pub fn begin(first: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     asks::begin(first, q, mine, state)
 }
 
-pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    asks::run(input, q, mine, state)
+pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    asks::run(wish, q, mine, state)
 }

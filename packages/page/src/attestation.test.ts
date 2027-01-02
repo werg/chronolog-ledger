@@ -30,7 +30,7 @@ describe('what is proved, and what is left to trust', () => {
     expect(looked).toBeGreaterThan(10)
   })
   it('leaves to trust what no proof here covers', () => {
-    expect(windowAttestation(windows).trusted.map(t => t.relied.id)).toEqual(expect.arrayContaining(['window:words', 'ledger:book', 'device', 'delivery', 'model:is-the-code', 'checker:dafny']))
+    expect(windowAttestation(windows).trusted.map(t => t.relied.id)).toEqual(expect.arrayContaining(['window:words', 'window:maker', 'ledger:book', 'device', 'delivery', 'model:is-the-code', 'checker:dafny']))
     const { trusted, closed } = summarize(all)
     expect(trusted.map(t => t.relied.id)).toEqual(expect.arrayContaining(['ledger:told', 'contract:shell', 'compiler:rust', 'model:is-the-code']))
     expect(closed.map(c => c.relied.id)).toEqual(['book:no-more-leaves', 'account:by-leave'])

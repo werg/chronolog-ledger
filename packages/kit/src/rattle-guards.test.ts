@@ -19,16 +19,16 @@ describe('Rattle-proved Wasm-byte guards (zero imports, zero axioms, zero rustc/
     expect(() => ProvedReviewGuardWasm.fromBytes(tampered)).toThrow(REVIEW_GUARD_WASM_SHA256)
 
     const guard = defaultProvedReviewGuardWasm()
-    for (const isKnownProgram of [false, true]) {
-      for (const hasPinnedLaws of [false, true]) {
-        for (const hasMaxGives of [false, true]) {
+    for (const readHere of [false, true]) {
+      for (const toldShown of [false, true]) {
+        for (const mostShown of [false, true]) {
           for (const termsAmbiguous of [false, true]) {
             for (const otherConcerns of [0, 1]) {
               for (const hiddenOutgoingCount of [0, 1]) {
                 for (const exceedsCap of [false, true]) {
                   for (const allLinesShown of [false, true]) {
                     const expected =
-                      (isKnownProgram || (hasPinnedLaws && hasMaxGives)) &&
+                      toldShown && (readHere || mostShown) &&
                       !termsAmbiguous &&
                       otherConcerns === 0 &&
                       hiddenOutgoingCount === 0 &&
@@ -38,7 +38,7 @@ describe('Rattle-proved Wasm-byte guards (zero imports, zero axioms, zero rustc/
                         : 'refuse'
                     expect(
                       guard.decide({
-                        isKnownProgram, hasPinnedLaws, hasMaxGives, termsAmbiguous,
+                        readHere, toldShown, mostShown, termsAmbiguous,
                         otherConcerns, hiddenOutgoingCount, exceedsCap, allLinesShown,
                       }),
                     ).toBe(expected)

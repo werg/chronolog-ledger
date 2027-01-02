@@ -84,12 +84,6 @@ pub const ALREADY_APPEALED: No = No(51);
 
 // ---- Singleton meta row keys (not counted in `tree.rows` and not imported via `import`) ----
 
-pub const CONFIG_KEY: &[u8] = b"config";
-pub const TREE_KEY: &[u8] = b"tree";
-pub const MONEY_KEY: &[u8] = b"money";
-pub const ENDED_KEY: &[u8] = b"ended";
-pub const IMPORTING_KEY: &[u8] = b"importing";
-pub const CLOSING_KEY: &[u8] = b"closing";
 
 // ---- Wire & state schema ----
 
@@ -194,54 +188,54 @@ names! {
 choice! {
     /// Where surplus pool fees above `poolMost` go when `spill` runs (§3.1, §3.2, §6.4).
     Sink {
-        Account = "account" { owner: Id = "owner" },
-        Destroy = "destroy" {},
+        Account = "account" as "To an account" { owner: Id = "owner" },
+        Destroy = "destroy" as "Destroyed" {},
     }
 }
 
 choice! {
     /// Claim asserted by a challenge or inspection (§4.1).
     Ground {
-        Nobody = "nobody" {},
-        Double = "double" { other: u32 = "other" },
-        Taken = "taken" {},
-        Name = "name" {},
+        Nobody = "nobody" as "There is no such person" {},
+        Double = "double" as "The same person has another place" { other: u32 = "other" as "The other place" (row "place/") },
+        Taken = "taken" as "Somebody else uses the place" {},
+        Name = "name" as "The name is wrong" {},
     }
 }
 
 choice! {
     /// Who authorizes a challenge: a named counted place or a Z2 seat proof (§4.1, §5.4).
     Challenger {
-        Named = "named" { place: u32 = "place" },
-        Zk = "zk" { slot: u16 = "slot" },
+        Named = "named" as "By a member who is named" { place: u32 = "place" as "Their place" (row "place/") },
+        Zk = "zk" as "By a member who stays unnamed" { slot: u16 = "slot" },
     }
 }
 
 record! {
     /// One founder named in the opening or by a governance `founder` decision (§1.2, §6.4).
     FounderOpening {
-        key: Id = "key",
-        who: Id = "who",
-        card: Id = "card",
+        key: Id = "key" as "The key",
+        who: Id = "who" as "The account that is paid",
+        card: Id = "card" as "The card",
     }
 }
 
 record! {
     /// Pending founder offer stored at `founder/<who>` until claimed by `found` (§1.2, §6.4).
     FounderOffer {
-        key: Id = "key",
-        card: Id = "card",
+        key: Id = "key" as "The key",
+        card: Id = "card" as "The card",
         opening: bool = "opening",
-        until_epoch: u32 = "untilEpoch",
+        until_epoch: u32 = "untilEpoch" as "It is kept until this epoch begins",
     }
 }
 
 record! {
     /// Maximum pool payout per role per case (`pay` ask; §4.3, §6.4).
     PayCaps {
-        juror: Amount = "juror",
-        random: Amount = "random",
-        inspector: Amount = "inspector",
+        juror: Amount = "juror" as "At most for a juror",
+        random: Amount = "random" as "At most for a juror drawn by lot",
+        inspector: Amount = "inspector" as "At most for an inspector",
     }
 }
 
@@ -260,7 +254,7 @@ record! {
         of: ShownFrom = "of",
         verifier: Rc<str> = "verifier",
         anchor_path: Vec<PathStep> = "anchorPath",
-        max_root_age_ms: u64 = "maxRootAgeMs",
+        max_root_age_ms: u64 = "maxRootAgeMs" (span),
         counted_cohort_mask: u64 = "countedCohortMask",
     }
 }
@@ -269,16 +263,16 @@ record! {
     /// Immutable opening parameters hashed into the contract account id (§6.4).
     Opening {
         zk: Option<ZkConfig> = "zk",
-        pay: PayCaps = "pay",
-        base: Amount = "base",
-        sink: Sink = "sink",
-        asset: Id = "asset",
-        judge: Judge = "judge",
-        epoch_ms: u64 = "epochMs",
-        founders: Vec<FounderOpening> = "founders",
-        pool_most: Amount = "poolMost",
-        predecessor: Option<Id> = "predecessor",
-        config_notice_ms: u64 = "configNoticeMs",
+        pay: PayCaps = "pay" as "What a case may pay",
+        base: Amount = "base" as "The least fee" (sum "asset"),
+        sink: Sink = "sink" as "Where fees go that the pool has no room for",
+        asset: Id = "asset" as "Fees and bonds are paid in" (asset),
+        judge: Judge = "judge" as "Whose decisions count",
+        epoch_ms: u64 = "epochMs" as "How long an epoch is" (span),
+        founders: Vec<FounderOpening> = "founders" as "The first members",
+        pool_most: Amount = "poolMost" as "At most so much in the pool" (sum "asset"),
+        predecessor: Option<Id> = "predecessor" as "The contract that it follows",
+        config_notice_ms: u64 = "configNoticeMs" as "How long a change is announced" (span),
     }
 }
 
@@ -287,16 +281,16 @@ record! {
     Config {
         zk: Option<ZkConfig> = "zk",
         pay: PayCaps = "pay",
-        base: Amount = "base",
+        base: Amount = "base" as "The least fee" (sum "asset"),
         sink: Sink = "sink",
-        asset: Id = "asset",
+        asset: Id = "asset" as "Fees and bonds are paid in" (asset),
         judge: Judge = "judge",
-        begun_ms: u64 = "begunMs",
-        epoch_ms: u64 = "epochMs",
-        pool_most: Amount = "poolMost",
+        begun_ms: u64 = "begunMs" (time),
+        epoch_ms: u64 = "epochMs" (span),
+        pool_most: Amount = "poolMost" (sum "asset"),
         base_epoch: u32 = "baseEpoch",
         base_epoch_start: Amount = "baseEpochStart",
-        config_notice_ms: u64 = "configNoticeMs",
+        config_notice_ms: u64 = "configNoticeMs" (span),
     }
 }
 
@@ -312,16 +306,16 @@ record! {
         max_depth: u16 = "maxDepth",
         last_decision: u32 = "lastDecision",
         next_branches: u32 = "nextBranches",
-        judge_through_ms: u64 = "judgeThroughMs",
+        judge_through_ms: u64 = "judgeThroughMs" (time),
     }
 }
 
 record! {
     /// Segregated accounting buckets stored under `b"money"` (Law 1: `balance >= bonds + deposits + pool`).
     MoneyState {
-        pool: Amount = "pool",
-        bonds: Amount = "bonds",
-        deposits: Amount = "deposits",
+        pool: Amount = "pool" (sum "config:asset"),
+        bonds: Amount = "bonds" (sum "config:asset"),
+        deposits: Amount = "deposits" (sum "config:asset"),
     }
 }
 
@@ -334,17 +328,17 @@ impl MoneyState {
 record! {
     /// Written under `b"closing"` by a `succeed` decision while awaiting `finish` + `release` or `resume` (§6.4).
     ClosingState {
-        next: Id = "next",
-        since_ms: u64 = "sinceMs",
+        next: Id = "next" as "The contract that goes on",
+        since_ms: u64 = "sinceMs" (time),
     }
 }
 
 record! {
     /// Written under `b"ended"` when `release` pays out and closes this contract instance (§6.4).
     EndedState {
-        at_ms: u64 = "atMs",
-        next: Id = "next",
-        total: Amount = "total",
+        at_ms: u64 = "atMs" (time),
+        next: Id = "next" as "The contract that goes on",
+        total: Amount = "total" (sum "config:asset"),
     }
 }
 
@@ -359,7 +353,7 @@ record! {
 record! {
     /// Value of `sets/{admitted,counted,tenured}/<key>` read by Chronolog's set source (§6.3).
     SetEntry {
-        place: u32 = "place",
+        place: u32 = "place" as "The place" (row "place/"),
         since_minute: u32 = "sinceMinute",
     }
 }
@@ -367,21 +361,21 @@ record! {
 record! {
     /// Row stored at `place/<u32 be>` (§1.4, §3.3, §3.3.1, §4.1).
     Place {
-        fee: Amount = "fee",
-        key: Id = "key",
-        who: Id = "who",
-        bond: Amount = "bond",
-        card: Id = "card",
-        case: Option<Id> = "case",
+        fee: Amount = "fee" as "The fee that was paid" (sum "config:asset"),
+        key: Id = "key" as "The key",
+        who: Id = "who" as "The account that is paid",
+        bond: Amount = "bond" as "The bond" (sum "config:asset"),
+        card: Id = "card" as "The card",
+        case: Option<Id> = "case" as "The case that is open" (row "case/"),
         open: u32 = "open",
         size: u32 = "size",
         depth: u16 = "depth",
         epoch: u32 = "epoch",
-        guard: Option<u32> = "guard",
+        guard: Option<u32> = "guard" (row "place/"),
         state: PlaceStatus = "state",
         branch: u16 = "branch",
         orphan: bool = "orphan",
-        voucher: Option<u32> = "voucher",
+        voucher: Option<u32> = "voucher" as "Who vouched" (row "place/"),
         bond_epoch: u32 = "bondEpoch",
         bond_state: BondStatus = "bondState",
         complicit: bool = "complicit",
@@ -401,12 +395,12 @@ record! {
     /// Open challenge or inspection case stored at `case/<id>` (§4.1, §4.2).
     CaseRecord {
         text: Option<Id> = "text",
-        payer: Option<Id> = "payer",
-        place: u32 = "place",
+        payer: Option<Id> = "payer" as "Who paid the deposit",
+        place: u32 = "place" as "The place" (row "place/"),
         ground: Ground = "ground",
-        deposit: Amount = "deposit",
-        appealed: bool = "appealed",
-        opened_ms: u64 = "openedMs",
+        deposit: Amount = "deposit" as "The deposit" (sum "config:asset"),
+        appealed: bool = "appealed" as "Somebody has appealed",
+        opened_ms: u64 = "openedMs" (time),
         reported: bool = "reported",
         challenger: Option<u32> = "challenger",
     }
@@ -416,7 +410,7 @@ record! {
     /// Row shown from `judge` at `[...prefix, "cases", caseId]` (§4.5, §6.4).
     ShownVerdict {
         card: Option<Id> = "card",
-        place: u32 = "place",
+        place: u32 = "place" as "The place" (row "place/"),
         round: u16 = "round",
         ground: Ground = "ground",
         new_key: Option<Id> = "newKey",
@@ -442,7 +436,7 @@ record! {
 record! {
     /// Row shown from `judge` at `[...prefix, "inspect", caseId]` (§6.4).
     ShownInspect {
-        place: u32 = "place",
+        place: u32 = "place" as "The place" (row "place/"),
         ground: Ground = "ground",
         issued_ms: u64 = "issuedMs",
     }
@@ -492,71 +486,83 @@ record! {
 choice! {
     /// Asks accepted by the `admission` contract (§6.4, §3.2, §3.3.1, §4.2).
     Wish {
-        Admit = "admit" {
-            pays: Amount = "pays",
-            key: Id = "newKey",
-            who: Id = "newWho",
-            voucher: u32 = "voucher",
-            card: Id = "cardHash"
+        Admit = "admit" as "Vouch for a new member and pay the fee and the bond" {
+            pays: Amount = "pays" as "So much is paid for fee and bond" (sum "config:asset"),
+            key: Id = "newKey" as "The key of the new member",
+            who: Id = "newWho" as "The account that gets the bond back",
+            voucher: u32 = "voucher" as "Who vouches" (row "place/"),
+            card: Id = "cardHash" as "The card of the new member"
         },
-        Turn = "turn" {},
-        Settle = "settle" { place: u32 = "place" },
-        Leave = "leave" { place: u32 = "place" },
-        Return = "return" { place: u32 = "place" },
-        Mark = "mark" { place: u32 = "place" },
-        Adopt = "adopt" { pays: Amount = "pays", guard: u32 = "guard", place: u32 = "place" },
-        Fund = "fund" { amount: Amount = "amount" },
-        Spill = "spill" {},
-        Challenge = "challenge" {
-            pays: Amount = "pays",
-            text: Id = "text",
-            payer: Id = "payer",
-            place: u32 = "place",
-            ground: Ground = "ground",
-            by: Challenger = "sender"
+        Turn = "turn" as "Bring the epoch up to date" {},
+        Settle = "settle" as "Give back a bond that has waited long enough" { place: u32 = "place" as "The place" (row "place/") },
+        Leave = "leave" as "Give up a place" { place: u32 = "place" as "The place" (row "place/") },
+        Return = "return" as "Come back to a place that was given up" { place: u32 = "place" as "The place" (row "place/") },
+        Mark = "mark" as "Say that somebody is still there" { place: u32 = "place" as "The place" (row "place/") },
+        Adopt = "adopt" as "Look after a place whose voucher is gone" {
+            pays: Amount = "pays" as "So much is paid as a bond" (sum "config:asset"),
+            guard: u32 = "guard" as "Who looks after it" (row "place/"),
+            place: u32 = "place" as "The place" (row "place/")
         },
-        Verdict = "verdict" { case: Id = "caseId" },
-        Appeal = "appeal" { pays: Amount = "pays", case: Id = "caseId" },
-        Inspect = "inspect" { case: Id = "caseId" },
-        Pay = "pay" { payee: Id = "payee", case: Id = "caseId" },
-        Expire = "expire" { case: Id = "caseId" },
-        Rekey = "rekey" {
-            place: u32 = "place",
-            case: Id = "caseId",
-            key: Id = "newKey",
-            who: Id = "newWho"
+        Fund = "fund" as "Give money to the pool" { amount: Amount = "amount" as "How much" (sum "config:asset") },
+        Spill = "spill" as "Send on what the pool has no room for" {},
+        Challenge = "challenge" as "Challenge a place, with a deposit" {
+            pays: Amount = "pays" as "So much is paid as a deposit" (sum "config:asset"),
+            text: Id = "text" as "The hash of the reasons",
+            payer: Id = "payer" as "Who gets the deposit back",
+            place: u32 = "place" as "The place" (row "place/"),
+            ground: Ground = "ground" as "Why",
+            by: Challenger = "sender" as "Who challenges"
         },
-        Decide = "decide" { n: u32 = "number" },
-        Found = "found" { who: Id = "founder" },
-        Release = "release" {},
-        Resume = "resume" {},
-        Import = "import" { keys: Vec<Rc<[u8]>> = "rowKeys" },
-        Finish = "finish" {},
-        PruneMark = "pruneMark" { mark: Id = "mark" },
+        Verdict = "verdict" as "Carry out a verdict" { case: Id = "caseId" as "The case" (row "case/") },
+        Appeal = "appeal" as "Appeal against a first decision, with a deposit" {
+            pays: Amount = "pays" as "So much is paid as a deposit" (sum "config:asset"),
+            case: Id = "caseId" as "The case" (row "case/")
+        },
+        Inspect = "inspect" as "Open an inspection" { case: Id = "caseId" as "The name of the case" },
+        Pay = "pay" as "Pay somebody who worked on a case" { payee: Id = "payee" as "Who is paid", case: Id = "caseId" as "The case" },
+        Expire = "expire" as "Close a case that nobody decided" { case: Id = "caseId" as "The case" (row "case/") },
+        Rekey = "rekey" as "Give a place another key" {
+            place: u32 = "place" as "The place" (row "place/"),
+            case: Id = "caseId" as "The case that decided it",
+            key: Id = "newKey" as "The new key",
+            who: Id = "newWho" as "The account that is paid from then on"
+        },
+        Decide = "decide" as "Carry out the next decision of those who govern" { n: u32 = "number" as "Which decision, by its number" },
+        Found = "found" as "Take a place that was kept for a founder" { who: Id = "founder" as "The account of the founder" (row "founder/") },
+        Release = "release" as "Hand all the money over to the contract that goes on" {},
+        Resume = "resume" as "Go on here, since the other contract did not take over" {},
+        Import = "import" as "Copy rows from the contract before this one" { keys: Vec<Rc<[u8]>> = "rowKeys" },
+        Finish = "finish" as "End the copying" {},
+        PruneMark = "pruneMark" as "Drop a mark that has run out" { mark: Id = "mark" as "The mark" (row "mark/") },
     }
 }
 
 // ---- Key builders (every key <= 46 bytes <= MAX_KEY_BYTES 64) ----
 
-pub fn place_key(place: u32) -> Vec<u8> {
-    let mut k = Vec::with_capacity(10);
-    k.extend_from_slice(b"place/");
-    k.extend_from_slice(&place.to_be_bytes());
-    k
-}
-
-pub fn who_key(who: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(36);
-    k.extend_from_slice(b"who/");
-    k.extend_from_slice(who);
-    k
-}
-
-pub fn key_key(key: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(36);
-    k.extend_from_slice(b"key/");
-    k.extend_from_slice(key);
-    k
+contract::rows! { pub ROWS;
+    CONFIG_KEY = "config": Config as "How it is set",
+    TREE_KEY = "tree": TreeState,
+    MONEY_KEY = "money": MoneyState as "What it holds",
+    ENDED_KEY = "ended": EndedState as "It has ended",
+    IMPORTING_KEY = "importing": ImportState,
+    CLOSING_KEY = "closing": ClosingState as "It is being handed over",
+    place_key(u32) = "place/": Place as "A place",
+    who_key(id) = "who/": u32 as "The place of an account",
+    key_key(id) = "key/": u32 as "The place of a key",
+    _(rest) = "kid/": () as "Who was vouched for by whom",
+    _(rest) = "layer/": Vec<u32>,
+    _(rest) = "fresh/": Vec<u32>,
+    case_key(id) = "case/": CaseRecord as "A case that is open",
+    taken_key(id) = "taken/": u64 as "A case that was decided",
+    rekeyed_key(id) = "rekeyed/": u64 as "A case that gave a place another key",
+    decided_key(u32) = "decided/": DecisionStatus as "A decision that was carried out, or came to nothing",
+    founder_key(id) = "founder/": FounderOffer as "A place that is kept for a founder",
+    tried_key(id) = "tried/": u32 as "A contract that did not take over",
+    mark_key(id) = "mark/": u32 as "A seat that has challenged in this epoch",
+    _(id) = "paid/": Amount as "Somebody who was paid for a case",
+    set_admitted_key(id) = "sets/admitted/": SetEntry as "Somebody who has a place",
+    set_counted_key(id) = "sets/counted/": SetEntry as "Somebody who counts",
+    set_tenured_key(id) = "sets/tenured/": SetEntry as "Somebody who has counted for long",
 }
 
 pub fn kid_key(voucher: u32, place: u32) -> Vec<u8> {
@@ -583,55 +589,6 @@ pub fn fresh_key(slot: u32, depth: u16) -> Vec<u8> {
     k
 }
 
-pub fn case_key(case: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(37);
-    k.extend_from_slice(b"case/");
-    k.extend_from_slice(case);
-    k
-}
-
-pub fn taken_key(case: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(38);
-    k.extend_from_slice(b"taken/");
-    k.extend_from_slice(case);
-    k
-}
-
-pub fn rekeyed_key(case: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(40);
-    k.extend_from_slice(b"rekeyed/");
-    k.extend_from_slice(case);
-    k
-}
-
-pub fn decided_key(n: u32) -> Vec<u8> {
-    let mut k = Vec::with_capacity(12);
-    k.extend_from_slice(b"decided/");
-    k.extend_from_slice(&n.to_be_bytes());
-    k
-}
-
-pub fn founder_key(who: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(40);
-    k.extend_from_slice(b"founder/");
-    k.extend_from_slice(who);
-    k
-}
-
-pub fn tried_key(next: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(38);
-    k.extend_from_slice(b"tried/");
-    k.extend_from_slice(next);
-    k
-}
-
-pub fn mark_key(mark: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(37);
-    k.extend_from_slice(b"mark/");
-    k.extend_from_slice(mark);
-    k
-}
-
 pub fn paid_digest(case: &Id, to: &Id) -> Id {
     let mut pre = [0u8; 64];
     pre[..32].copy_from_slice(case);
@@ -644,27 +601,6 @@ pub fn paid_key(case: &Id, to: &Id) -> Vec<u8> {
     let mut k = Vec::with_capacity(37);
     k.extend_from_slice(b"paid/");
     k.extend_from_slice(&digest);
-    k
-}
-
-pub fn set_admitted_key(key: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(46);
-    k.extend_from_slice(b"sets/admitted/");
-    k.extend_from_slice(key);
-    k
-}
-
-pub fn set_counted_key(key: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(45);
-    k.extend_from_slice(b"sets/counted/");
-    k.extend_from_slice(key);
-    k
-}
-
-pub fn set_tenured_key(key: &Id) -> Vec<u8> {
-    let mut k = Vec::with_capacity(45);
-    k.extend_from_slice(b"sets/tenured/");
-    k.extend_from_slice(key);
     k
 }
 

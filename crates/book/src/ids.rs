@@ -118,6 +118,7 @@ impl core::ops::Deref for DomainId {
     }
 }
 impl Cbor for DomainId {
+    const SHAPE: crate::described::Shape = crate::described::Shape::Text;
     fn read(r: &mut Reader) -> Read<Self> {
         Self::new(r.text()?)
     }
@@ -155,6 +156,7 @@ impl Amount {
     }
 }
 impl Cbor for Amount {
+    const SHAPE: crate::described::Shape = crate::described::Shape::Amount;
     fn read(r: &mut Reader) -> Read<Self> {
         Ok(Self(Cbor::read(r)?))
     }
@@ -190,6 +192,7 @@ macro_rules! sized {
             fn deref(&self) -> &[u8] { &self.0 }
         }
         impl Cbor for $name {
+        const SHAPE: crate::described::Shape = crate::described::Shape::Sized($n);
             fn read(r: &mut Reader) -> Read<Self> {
                 let b = r.bytes()?;
                 if b.len() == $n { Ok(Self(b.into())) } else { Err(Malformed) }

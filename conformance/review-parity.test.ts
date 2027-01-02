@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { array, bytes, encodeLedgerCbor, equalBytes, Deal, Give, ownHash, sha256, toCbor, toHex } from '@chronolog-ledger/core'
 import { acting, asset, group, mayAsk, newAccount, ownerOf, pay, reviewIntent, rules, sheet, terms, type Asking, type Giving, type IntentPlan, type IntentReview, type Known, type Line, type Party, type Signable } from '@chronolog-ledger/kit'
 import { program, TestLedger, TEST_LEDGER, testSigner } from '@chronolog-ledger/kit/testing'
-import { encode, oracle, random } from './ledger-fixtures.js'
+import { answer, encode, obedient, oracle, random } from './ledger-fixtures.js'
 
 /**
  * What somebody is shown before they sign (`packages/kit/src/review.ts`), held against two others: what the programs of a replica then do to everybody's accounts, and
@@ -52,7 +52,7 @@ function world(seed: number) {
     seen.push({ entry, review })
     // The last look of a window, which works it all out by itself, has nothing against what this review says, and does once the first thing that leaves somebody is gone from it
     const at = entry.deal.asks.map(a => a.at), near = reviewIntent(entry, [alice, ...at], find), shown = {
-      goes: near.pays, destroys: near.destroys, concerns: 0, ambiguous: false,
+      goes: near.pays, destroys: near.destroys, concerns: 0, ambiguous: false, told: [], mayLeave: [], statements: [], shows: 0,
       nets: [[alice], ...at.map(a => [a])].map(of => { const { gives, receives } = sheet(near.lines, of); return { of, gives, gets: receives } }),
     }
     expect(mayAsk(entry.deal, [alice], find, () => true, shown), `${seed}/${i}`).toBe(true)
@@ -118,4 +118,35 @@ describe('what somebody is shown before they sign', () => {
     expect([review.lines, sheet(review.lines, [alice]), l.enters({ deal: wrong })]).toEqual([[], { gives: [], receives: [] }, 'deal:malformed'])
     expect(oracle('review', [encode([Deal.encode(wrong), ownHash(own), [], []])])).toEqual([{ code: 'unexplained' }])
   })
+  it.each([1, 2, 3])('says all that a contract nobody can read could let go, whatever it then answers: world %i', seed => {
+    const r = random(seed), at = new Uint8Array(32).fill(41), readable: Known = { ...find, wordsOf: () => null }, everybody = [alice, bob, mallory, at], counts = { accepted: 0, capped: 0, refused: 0, left: 0 }
+    const l = new TestLedger(people, { assets, standing: [{ at, program: obedient.id }], accounts: [alice, bob, at].flatMap(owner => assets.map(a => ({ owner, resourceId: a.resourceId, amount: 1_000n }))) })
+    for (let i = 0; i < 150; i++) {
+      const lies = r.chance(0.6), sum = () => ({ resourceId: r.pick(assets).resourceId, amount: BigInt(1 + r.below(20)) })
+      // What the plan says it would give, and what it does answer: another sum, somebody else's money, somebody else who gets it, or it is destroyed
+      const other = (g: Give, n: number): Give => ({ ...g, ...r.chance(0.4) && { amount: BigInt(1 + r.below(40)) }, ...r.chance(0.2) && { from: r.below(n) }, ...r.chance(0.3) && { to: { kind: 'account', owner: r.pick(everybody) } } })
+      const ask: Asking = {
+        at, program: obedient.id, signers: [alice], input: deal => answer({ gives: lies ? deal.gives.map(g => other(g, 4)) : deal.gives }),
+        ...r.chance(0.5) && { maxGives: assets.map(a => ({ of: a.resourceId, max: BigInt(r.below(40)) })).sort((a, b) => toHex(a.of) < toHex(b.of) ? -1 : 1) },
+      }
+      const entry = l.sign({ asks: [ask], gives: [...Array.from({ length: 1 + r.below(3) }, () => pay({ from: ask, to: r.pick([alice, bob, mallory]), ...sum() }).gives![0]!), ...r.chance(0.4) ? pay({ from: bob, to: alice, ...sum() }).gives! : []] })
+      const [part] = reviewIntent(entry, mallory, readable).asks, before = l.state, done = l.run(entry)
+      expect(part!.told).not.toBe(null)
+      if (!done.ok) { counts.refused++; continue }
+      counts.accepted++
+      l.state = done.state
+      const own = entry.deal.gives.map(g => ({ ...g, source: entry.deal.from[g.from]! }))
+      for (const { resourceId } of assets) {
+        const may = part!.mayLeave.find(x => equalBytes(x.of, resourceId)), change = (who: Uint8Array) => done.state.balance(who, resourceId) - before.balance(who, resourceId)
+        // What the signers give is theirs to answer for, line by line. The rest is the contract's
+        const signed = (who: Uint8Array) => own.filter(g => g.source.kind === 'account' && equalBytes(g.source.resourceId, resourceId)).reduce((n, g) => n + (g.to.kind === 'account' && equalBytes(g.to.owner, who) ? g.amount : 0n) - (g.source.kind === 'account' && equalBytes(g.source.owner, who) ? g.amount : 0n), 0n)
+        const left = -(change(at) - signed(at))
+        if (left > 0n) counts.left++
+        if (may?.most != null) counts.capped++
+        expect(left <= (may ? may.most ?? left : 0n), `${seed}/${i}`).toBe(true)
+        for (const who of [alice, bob, mallory]) if (change(who) !== signed(who)) expect(may!.to.some(x => equalBytes(x, who)), `${seed}/${i}`).toBe(true)
+      }
+    }
+    expect(Math.min(counts.accepted, counts.capped, counts.refused, counts.left)).toBeGreaterThan(10)
+  }, 60_000)
 })

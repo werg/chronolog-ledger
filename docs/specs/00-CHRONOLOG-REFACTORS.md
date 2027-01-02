@@ -41,7 +41,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 01** | No format. The questions a reader keeps apart, and the ways to believe a state. |
 | **Spec 02** | The shared types of its §2, and the ordering lanes as the ledger uses them. |
 | **Spec 03** | Assets (`ResourceDescriptor`) and their ids, accounts and theirs (`First`), balances, marks, statements, the contents of the tables, the entry in its layers (`Payload`, `Own`, `BookInput`, `Deal`), the stages and their codes, prices of work. |
-| **Spec 04** | What an ask names, the question a program gets, its answer, and the contracts there are. |
+| **Spec 04** | What an ask names, the question a program gets, its answer, the words that a module has for its own inputs, and the contracts there are. |
 | **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
 | **Spec 06** | How the ledger reads the rows Chronolog shows it of another log, and the bridge. |
 | **Spec 07** | `BookOf`, claims about steps and their evidence, and the checked vault (`watch`). |

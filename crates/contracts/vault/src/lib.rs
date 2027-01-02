@@ -8,35 +8,35 @@ use contract::{account_id, can_freeze, choice, decode, record, yes, Amount, Begi
 use passage::{fits, is_closed, show, Clock};
 use rights::decided;
 
-record! { Claims { at: Id = "at", asset: Id = "asset", } }
+record! { Claims { at: Id = "at" as "The account that lets claims go over there", asset: Id = "asset" as "The claims over there", } }
 record! { Vault {
     /// What has been deposited and not paid out again. Anything else that somebody sends is a gift, which nothing here counts.
-    held: Amount = "held",
-    peer: Peer = "peer",
-    asset: Id = "asset",
-    limit: Amount = "limit",
+    held: Amount = "held" as "What was deposited and not paid out again" (sum "asset"),
+    peer: Peer = "peer" as "The ledger where the claims are",
+    asset: Id = "asset" as "The asset" (asset),
+    limit: Amount = "limit" as "At most so much" (sum "asset"),
     claims: Option<Claims> = "claims",
-    latest: Option<Shown> = "latest",
-    wait_ms: u64 = "waitMs",
+    latest: Option<Shown> = "latest" as "The latest state seen of the other ledger",
+    wait_ms: u64 = "waitMs" as "How long without news until it can be closed" (span),
     closing: Option<u64> = "closing",
-    founder: Id = "founder",
+    founder: Id = "founder" as "Who names the claims",
     /// The program of accounts that several decide about, whose words for who speaks it reads over there.
-    accounts: Id = "accounts",
+    accounts: Id = "accounts" as "The program of accounts about which several decide",
 } }
 record! {
     /// What one begins with, and so what its id stands for.
-    Opening { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", wait_ms: u64 = "waitMs", founder: Id = "founder", accounts: Id = "accounts", }
+    Opening { peer: Peer = "peer" as "The ledger where the claims are", asset: Id = "asset" as "The asset" (asset), limit: Amount = "limit" as "At most so much" (sum "asset"), wait_ms: u64 = "waitMs" as "How long without news until it can be closed" (span), founder: Id = "founder" as "Who names the claims", accounts: Id = "accounts" as "The program of accounts about which several decide", }
 }
 choice! { Wish {
-    Answer = "answer" { claims: Claims = "claims" },
-    Deposit = "deposit" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount", refund: Id = "refund" },
-    Arrived = "arrived" { name: Id = "name" },
-    Pay = "pay" { name: Id = "name" },
-    Close = "close" {},
-    Show = "show" {},
+    Answer = "answer" as "Name the claims that count, for good" { claims: Claims = "claims" },
+    Deposit = "deposit" as "Deposit here for claims on the other ledger" { name: Id = "name" as "The name of the deposit", payee: Id = "payee" as "Who gets the claims over there", amount: Amount = "amount" as "How much" (sum "vault:asset"), refund: Id = "refund" as "Who gets it back if it does not arrive" },
+    Arrived = "arrived" as "Say that a deposit has arrived over there" { name: Id = "name" as "The name of the deposit" (row "in/") },
+    Pay = "pay" as "Pay out an exit from over there" { name: Id = "name" as "The name of the exit" },
+    Close = "close" as "Begin to close it" {},
+    Show = "show" as "Show it a later state of the other ledger" {},
     /// `first`: what `principal` began with, where it is an account and no key.
-    Leave = "leave" { first: Option<Begins> = "first", payee: Id = "payee", principal: Id = "principal" },
-    Return = "return" { name: Id = "name" },
+    Leave = "leave" as "Leave with what somebody has in the last state" { first: Option<Begins> = "first" as "What their account began with", payee: Id = "payee" as "Who is paid here", principal: Id = "principal" as "Whose claims they are" },
+    Return = "return" as "Give back a deposit that never arrived" { name: Id = "name" as "The name of the deposit" (row "in/") },
 } }
 
 impl Vault {
@@ -79,21 +79,26 @@ fn speak_for(v: &Vault, x: &ShownPart, mine: &Mine, principal: &Id, first: &Begi
     Ok(rules.own.threshold > 0 && decided(&weights, &said, rules.own.threshold))
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    VAULT = "vault": Vault,
+    _(id) = "in/": Deposit as "A deposit on its way",
+    _(id) = "in/": u64 as "A deposit that arrived",
+    _(id) = "out/": u64 as "An exit that was paid",
+    _(id) = "left/": u64 as "Somebody who left",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(600, first, input)
 }
-fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { peer, asset, limit, wait_ms, founder, accounts } = decode(first).map_err(|_| MALFORMED)?;
+fn begin(Opening { peer, asset, limit, wait_ms, founder, accounts }: Opening, _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     if !limit.is_u128() || limit == Amount::ZERO {
         return Err(MALFORMED);
     }
-    state.set(b"vault", &Vault { held: Amount::ZERO, peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder, accounts })?;
+    state.set(VAULT, &Vault { held: Amount::ZERO, peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder, accounts })?;
     Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
-    let mut v = state.get::<Vault>(b"vault")?.ok_or(MALFORMED)?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let mut v = state.get::<Vault>(VAULT)?.ok_or(MALFORMED)?;
     let mut said = yes();
     match (wish, v.claims.clone()) {
         (Wish::Answer { claims }, None) => {
@@ -212,6 +217,6 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.drop(&key);
         }
     }
-    state.set(b"vault", &v)?;
+    state.set(VAULT, &v)?;
     Ok(said)
 }

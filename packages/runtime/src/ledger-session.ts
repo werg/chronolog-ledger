@@ -13,7 +13,7 @@
  * (`status`, `readFinal`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  BATCH_LIMITS, batchConfig, isLawShown, accountSubject, deviceSubjectOf, shownId, type BatchBindingConfig, proposalIdOf, putGenesis, sequenceBatchDigest,
+  BATCH_LIMITS, batchConfig, isLawShown, accountSubject, deviceSubjectOf, shownId, type BatchBindingConfig, proposalIdOf, putGenesis, readBlobDag, sequenceBatchDigest,
   type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type Law, type LawClaim, type LawPolicy, type LogApplicationSession, type LogSession, type LogSessionSnapshot, type PrincipalId, type ShownRecord, type SignerChange,
 } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
@@ -526,6 +526,11 @@ export class LedgerSession {
   async frozen(owner: Uint8Array, resourceId: Uint8Array): Promise<Frozen | null> { return (await this.#rules({ kind: 'frozen', owner, resourceId }))[0] }
   /** What stands in the state of an account's program; null: nothing. */
   async state(at: Uint8Array, key: Uint8Array): Promise<Uint8Array | null> { return (await this.read({ kind: 'state', account: at, rowKey: key }))[0] }
+  /** The module of a contract, or null where nobody here has it. */
+  async module(program: Uint8Array): Promise<Uint8Array | null> {
+    const hash = toHex(program), read = () => readBlobDag(this.cas, hash, 'any').catch(() => null)
+    return await read() ?? (await this.session.fetchContent([hash]).catch(() => null), await read())
+  }
   /** The contracts that match `filter`, by their account's id (hex), each with its program (hex). */
   async contracts({ at, program, named }: ContractFilter = {}): Promise<Map<string, string>> {
     void this.inForce

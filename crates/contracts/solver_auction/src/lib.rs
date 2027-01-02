@@ -1,6 +1,6 @@
 //! Sealed bids for one lot, and one price for everybody who wins (`auction` has the proved arithmetic).
 use auction::{ceil_cost, clear_uniform_batch, forfeited, Bid};
-use contract::{choice, decode, prefixed, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
+use contract::{choice, prefixed, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 
 pub const MAX_BIDDERS: usize = 6;
 const BID_TAG: &str = "chronolog-ledger/bid-commit/v1";
@@ -23,7 +23,7 @@ record! {
         bidder: Id = "bidder",
         deposit: Amount = "deposit",
         quantity: u64 = "quantity",
-        commit_hash: Id = "commitHash",
+        commit_hash: Id = "commitHash" as "The seal on the bid",
         max_price_num: u64 = "maxPriceNum",
     }
 }
@@ -31,51 +31,48 @@ record! {
     Round {
         bids: Vec<Sealed> = "bids",
         seller: Id = "seller",
-        supply: u64 = "supply",
+        supply: u64 = "supply" as "How much is sold" (sum "sellAsset"),
         cleared: bool = "cleared",
-        forfeit: Amount = "forfeit",
-        pay_asset: Id = "payAsset",
-        sell_asset: Id = "sellAsset",
-        commit_end_ms: u64 = "commitEndMs",
-        reveal_end_ms: u64 = "revealEndMs",
-        reserve_price: u64 = "reservePrice",
-        clearing_price: u64 = "clearingPrice",
+        forfeit: Amount = "forfeit" as "Lost by who does not open a bid" (sum "payAsset"),
+        pay_asset: Id = "payAsset" as "Paid in" (asset),
+        sell_asset: Id = "sellAsset" as "What is sold" (asset),
+        commit_end_ms: u64 = "commitEndMs" as "Sealed bids until" (time),
+        reveal_end_ms: u64 = "revealEndMs" as "Bids are opened until" (time),
+        reserve_price: u64 = "reservePrice" as "The least price",
+        clearing_price: u64 = "clearingPrice" as "The price that all who won pay",
     }
 }
 
 choice! { Wish {
-    OpenRound = "openRound" {
-        seller: Id = "seller",
-        supply: u64 = "supply",
-        forfeit: Amount = "forfeit",
-        round_id: Id = "roundId",
-        pay_asset: Id = "payAsset",
-        sell_asset: Id = "sellAsset",
-        commit_end_ms: u64 = "commitEndMs",
-        reveal_end_ms: u64 = "revealEndMs",
-        reserve_price: u64 = "reservePrice"
+    OpenRound = "openRound" as "Put something up for auction" {
+        seller: Id = "seller" as "Who sells",
+        supply: u64 = "supply" as "How much is sold" (sum "sellAsset"),
+        forfeit: Amount = "forfeit" as "Lost by who does not open a bid" (sum "payAsset"),
+        round_id: Id = "roundId" as "The name of the auction",
+        pay_asset: Id = "payAsset" as "Paid in" (asset),
+        sell_asset: Id = "sellAsset" as "What is sold" (asset),
+        commit_end_ms: u64 = "commitEndMs" as "Sealed bids until" (time),
+        reveal_end_ms: u64 = "revealEndMs" as "Bids are opened until" (time),
+        reserve_price: u64 = "reservePrice" as "The least price"
     },
-    CommitBid = "commitBid" {
-        bidder: Id = "bidder",
-        deposit: Amount = "deposit",
-        round_id: Id = "roundId",
-        commit_hash: Id = "commitHash"
+    CommitBid = "commitBid" as "Make a sealed bid, with a deposit" {
+        bidder: Id = "bidder" as "Who bids",
+        deposit: Amount = "deposit" as "The deposit, which pays the bid",
+        round_id: Id = "roundId" as "The auction" (row "round/"),
+        commit_hash: Id = "commitHash" as "The seal on the bid"
     },
-    RevealBid = "revealBid" {
+    RevealBid = "revealBid" as "Open a sealed bid" {
         salt: Id = "salt",
-        bidder: Id = "bidder",
-        round_id: Id = "roundId",
-        quantity: u64 = "quantity",
-        max_price_num: u64 = "maxPriceNum"
+        bidder: Id = "bidder" as "Who bid",
+        round_id: Id = "roundId" as "The auction" (row "round/"),
+        quantity: u64 = "quantity" as "How much they want",
+        max_price_num: u64 = "maxPriceNum" as "The highest price they pay"
     },
-    ClearRound = "clearRound" { round_id: Id = "roundId" },
+    ClearRound = "clearRound" as "Work out who won and pay everybody" { round_id: Id = "roundId" as "The auction" (row "round/") },
 } }
 
 fn commitment(round: &Id, bidder: &Id, price: u64, quantity: u64, salt: &Id) -> Id {
     prefixed(BID_TAG, &[&round[..], bidder, &price.to_be_bytes(), &quantity.to_be_bytes(), salt].concat())
-}
-fn round_key(id: &Id) -> Vec<u8> {
-    [b"round/", &id[..]].concat()
 }
 fn running(state: &State, id: &Id) -> Result<(Vec<u8>, Round), No> {
     let key = round_key(id);
@@ -86,16 +83,18 @@ fn running(state: &State, id: &Id) -> Result<(Vec<u8>, Round), No> {
     Ok((key, round))
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    round_key(id) = "round/": Round as "An auction",
+}
+contract::program! { needs, begin, run, first: (), input: Wish, rows: ROWS }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(400, first, input)
 }
 /// It keeps nothing of its own to begin with: whoever sells opens a round.
-fn begin(first: &[u8], _: &Question, _: &Mine, _: &mut State) -> Result<Word, No> {
-    if first.is_empty() { Ok(yes()) } else { Err(MALFORMED) }
+fn begin((): (), _: &Question, _: &Mine, _: &mut State) -> Result<Word, No> {
+    Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut said = yes();
     match wish {
         Wish::OpenRound { seller, supply, forfeit, round_id, pay_asset, sell_asset, commit_end_ms, reveal_end_ms, reserve_price } => {

@@ -19,10 +19,10 @@ const MAX_ANSWER: usize = 65_536;
 record! {
     /// What a vault / watch pins of another ledger: its money book alone (Spec 07 §3.1).
     BookOf {
-        log_id: Id = "logId",
+        log_id: Id = "logId" as "The log of the other ledger",
         config: Rc<[u8]> = "config",
-        program: Id = "program",
-        domain_id: DomainId = "domainId",
+        program: Id = "program" as "The program of its money book",
+        domain_id: DomainId = "domainId" as "The other ledger",
     }
 }
 impl BookOf {
@@ -34,14 +34,14 @@ impl BookOf {
 record! {
     /// A posted claim advancing the watched book's branch root from `from` to `to` in `count` steps.
     Claim {
-        to: Id = "to",
-        book: Id = "book",
-        from: Id = "from",
-        count: u64 = "count",
-        steps: Id = "steps",
+        to: Id = "to" as "The new state",
+        book: Id = "book" as "The money book",
+        from: Id = "from" as "The state it goes on from",
+        count: u64 = "count" as "So many steps",
+        steps: Id = "steps" as "The steps",
         /// Up to when the state it goes on from has everything. So no step is dated before that.
-        from_ms: u64 = "fromMs",
-        through_ms: u64 = "throughMs",
+        from_ms: u64 = "fromMs" as "From" (time),
+        through_ms: u64 = "throughMs" as "Has everything up to" (time),
     }
 }
 
@@ -125,8 +125,8 @@ pub fn step_keys_hash(above: Option<&Id>, topics: Option<&Id>) -> Option<Id> {
 choice! {
     /// Evidence delivered to `watch` via `mine.brings` (`ask.brings`).
     Evidence {
-        Data = "data" { steps: Vec<ShownStep> = "steps" },
-        Step = "step" {
+        Data = "data" as "All steps" { steps: Vec<ShownStep> = "steps" },
+        Step = "step" as "One step, whole" {
             path: Vec<Id> = "path",
             above: Above = "above",
             after: Id = "after",
@@ -138,7 +138,7 @@ choice! {
             edit_keys: Option<Rc<[u8]>> = "editKeys",
             committed: Option<Id> = "committed"
         },
-        Refused = "refused" {
+        Refused = "refused" as "Why the book refuses a transaction" {
             above: Above = "above",
             book: BookOf = "bookOf",
             carried: Rc<[u8]> = "carried",

@@ -3,38 +3,42 @@ use bridge::{row_of, shown, Deposit, Exit, Peer, IN, OUT};
 use contract::{choice, decode, record, yes, Amount, To, Id, Look, Mine, MintedBy, Needs, No, Question, State, Word, WordExt, MALFORMED};
 
 record! { Book {
-    peer: Peer = "peer",
-    asset: Id = "asset",
-    vault: Id = "vault",
+    peer: Peer = "peer" as "The ledger where the vault is",
+    asset: Id = "asset" as "The claims" (asset),
+    vault: Id = "vault" as "The vault over there",
 } }
 record! {
     /// What one begins with, and so what its id stands for.
-    Opening { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", vault: Id = "vault", }
+    Opening { peer: Peer = "peer" as "The ledger where the vault is", asset: Id = "asset" as "The claims" (asset), limit: Amount = "limit" as "All claims that there can be" (sum "asset"), vault: Id = "vault" as "The vault over there", }
 }
 choice! { Wish {
-    Enter = "enter" { name: Id = "name" },
-    Leave = "leave" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount" },
-    Paid = "paid" { name: Id = "name" },
+    Enter = "enter" as "Take out claims on a deposit over there" { name: Id = "name" as "The name of the deposit" },
+    Leave = "leave" as "Give claims back to be paid over there" { name: Id = "name" as "The name of the exit", payee: Id = "payee" as "Who is paid over there", amount: Amount = "amount" as "How much" (sum "claims:asset") },
+    Paid = "paid" as "Say that an exit has been paid over there" { name: Id = "name" as "The name of the exit" (row "out/") },
 } }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    CLAIMS = "claims": Book,
+    _(id) = "in/": u64 as "A deposit whose claims were taken out",
+    _(id) = "out/": Exit as "Claims that were given back",
+    _(id) = "out/": u64 as "An exit that was paid",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(600, first, input)
 }
-fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { peer, asset, limit, vault } = decode(first).map_err(|_| MALFORMED)?;
+fn begin(Opening { peer, asset, limit, vault }: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut said = yes();
     let all = q.defined.iter().any(|d| d.id == asset && d.definition.minted_by == MintedBy::Nobody && d.definition.max_supply == Some(limit));
     if !all || !limit.is_u128() {
         return Err(MALFORMED);
     }
     said.want(mine.me, asset, limit.low());
-    state.set(b"claims", &Book { peer, asset, vault })?;
+    state.set(CLAIMS, &Book { peer, asset, vault })?;
     Ok(said)
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
-    let book = state.get::<Book>(b"claims")?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let book = state.get::<Book>(CLAIMS)?;
     let mut said = yes();
     match (wish, book) {
         (Wish::Enter { name }, Some(b)) => {

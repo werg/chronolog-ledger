@@ -67,14 +67,24 @@ Tendriller serves one at `/passkey/approve`. **It knows only the programs of led
 
 Which site asks, a title such as *Pay 12.5 “points” [1]?*, what moves, and the recipient's id. Your names for people stand apart, as "The page calls …".
 
+Any contract can be asked, not only accounts. Then the title is *Let a contract act on your word?*, and the window shows:
+
+- what could leave the contract, how much at most, and to whom. The ledger enforces that;
+- every value that the contract is told, with the contract's own names for them, marked as its maker's words;
+- what the input is about, such as the order with that number, as it stood at a time that the log signed.
+
+`approveIn` hands all of that over. Contracts built with `contract::program!` carry their words in the module ([Spec 04 §5.1](specs/04-PROGRAMS.md)). One without them is shown with bare field names and a warning.
+
+The window can't say whether the contract is a good one. Say what it does on your page, and set `maxGives` in the ask, or the window warns that nothing limits what it gives away.
+
 ### What it refuses
 
 It offers no button for:
 
-- a contract that hears the signature and isn't `account.wasm` or `terms.wasm`, such as an agent's. A host can add one by pinning its laws (`laws`), if the transaction caps what it gives (`maxGives`);
+- a contract that hears the signature, if its module is missing or its input isn't in the ledger's encoding or is too long to read (300 lines, 20,000 characters). Whoever serves the window can refuse all contracts but `account.wasm` and `terms.wasm` with `others: false`, and can pin laws that are proved of a contract (`laws`), which are then shown;
 - a right to take without limit, or money set aside that anybody can have for nothing;
 - terms that leave open what is paid to whom;
-- signed statements, rows of another log, an asset without its definition, or unreadable bytes.
+- a signed statement, or bytes that a contract alone is shown, which weren't handed over; an asset without its definition; or unreadable bytes.
 
 A contract that doesn't hear the signature, such as a pool in the kit's `trade`, isn't refused. The window shows the money, not what the contract does. Such a contract rests on nobody's word; before ledger 0.18.0 it could still act on an account's, and so change something where the person holds a role.
 
@@ -83,6 +93,7 @@ A contract that doesn't hear the signature, such as a pool in the kit's `trade`,
 A hacked page can't sign for the passkey or hide what a transaction takes. But:
 
 - It can ask for the wrong payment. The person must compare the id.
+- It can choose which contract is asked, and for what. The person must read it, and what a contract's maker calls something can be false.
 - Whoever serves the window could serve a false one.
 - The page can spend its own key's money and any allowance.
 

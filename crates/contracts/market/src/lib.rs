@@ -1,44 +1,44 @@
 //! A pool of two assets (`pool` and `leaving` have the proved arithmetic).
 //! Nobody changes the program of a pool that others have money in: its owner opens another, and people move over when they like.
-use contract::{Agrees, asset_principal, choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
+use contract::{Agrees, asset_principal, choice, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, State, MALFORMED};
 use leaving::{announce, begin as empty_line, bring, may_stop, on, take, Kept, Queue};
 use pool::{leave, open, trade, Pool, Terms};
 
 record! {
     Limit {
-        days: u32 = "days",
-        one_in: u32 = "oneIn",
-        hold_ms: u64 = "holdMs",
-        stop_ms: u64 = "stopMs",
-        stopper: Option<Id> = "stopper",
+        days: u32 = "days" as "Days that an exit waits at most",
+        one_in: u32 = "oneIn" as "One in so many shares can stop it",
+        hold_ms: u64 = "holdMs" as "How long shares have to lie here before they have a say" (span),
+        stop_ms: u64 = "stopMs" as "How long a stop lasts" (span),
+        stopper: Option<Id> = "stopper" as "Who else may stop it",
     }
 }
 record! {
     Line { day: u64 = "day", left: u64 = "left", most: Vec<u64> = "most", within: u64 = "within", through: Amount = "through", announced: Amount = "announced", }
 }
-record! { Limited { open: u64 = "open", limit: Limit = "limit", lines: Vec<Line> = "lines", stopper_from: u64 = "stopperFrom", stopped_until: u64 = "stoppedUntil", } }
+record! { Limited { open: u64 = "open" as "Exits that wait", limit: Limit = "limit", lines: Vec<Line> = "lines", stopper_from: u64 = "stopperFrom" (time), stopped_until: u64 = "stoppedUntil" (time), } }
 record! {
-    Book { of: Vec<Id> = "of", has: Vec<u64> = "has", limit: Option<Limited> = "limit", share: Id = "share", shares: u64 = "shares", }
+    Book { of: Vec<Id> = "of" as "The two assets" (asset), has: Vec<u64> = "has" as "What it has of each" (sum "of"), limit: Option<Limited> = "limit", share: Id = "share" as "Its shares" (asset), shares: u64 = "shares" as "How many shares there are" (sum "share"), }
 }
 record! {
-    Ticket { day: u64 = "day", gets: Vec<u64> = "gets", payee: Id = "payee", places: Vec<Amount> = "places", }
+    Ticket { day: u64 = "day", gets: Vec<u64> = "gets" as "What is still to come of each asset" (sum "book:of"), payee: Id = "payee", places: Vec<Amount> = "places", }
 }
 record! {
-    Say { from: u64 = "from", shares: u64 = "shares", }
+    Say { from: u64 = "from" as "They count from" (time), shares: u64 = "shares" as "Shares that lie here" (sum "book:share"), }
 }
 
 choice! { Wish {
-    Open = "open" { limit: Option<Limit> = "limit", payee: Id = "payee", share: Id = "share", of: Vec<Id> = "assets", puts: Vec<u64> = "brings" },
-    Swap = "swap" { side: u32 = "side", least: u64 = "least", payee: Id = "payee", brings: u64 = "brings" },
-    Leave = "leave" { payee: Id = "payee", shares: u64 = "shares", ticket: Option<Id> = "ticket" },
-    Collect = "collect" { ticket: Id = "ticket" },
-    Keep = "keep" { who: Id = "owner", shares: u64 = "shares" },
-    Back = "back" { who: Id = "owner" },
-    Stop = "stop" { who: Vec<Id> = "owners" },
+    Open = "open" as "Open the pool" { limit: Option<Limit> = "limit" as "How fast money may leave", payee: Id = "payee" as "Who gets the first shares", share: Id = "share" as "The shares" (asset), of: Vec<Id> = "assets" as "The two assets" (asset), puts: Vec<u64> = "brings" as "What is put in of each" (sum "assets") },
+    Swap = "swap" as "Swap one asset for the other" { side: u32 = "side" as "Which of the two is given, counted from zero" (item "book:of"), least: u64 = "least" as "At least so much of the other, in its smallest units", payee: Id = "payee" as "Who gets it", brings: u64 = "brings" as "So much is given, in its smallest units" },
+    Leave = "leave" as "Give back shares for what they stand for" { payee: Id = "payee" as "Who gets it", shares: u64 = "shares" as "How many shares" (sum "book:share"), ticket: Option<Id> = "ticket" as "The name of a place in line" },
+    Collect = "collect" as "Pay out a place in line whose turn has come" { ticket: Id = "ticket" as "The place in line" (row "out/") },
+    Keep = "keep" as "Lay shares here to have a say" { who: Id = "owner" as "Whose they are", shares: u64 = "shares" as "How many shares" (sum "book:share") },
+    Back = "back" as "Take all shares back that lie here" { who: Id = "owner" as "Whose they are" (row "say/") },
+    Stop = "stop" as "Stop all swaps for a while" { who: Vec<Id> = "owners" as "Whose shares say so" (row "say/") },
 } }
 record! {
     /// What a pool begins with: who may open it. Money can lie there before it is opened.
-    Opening { owner: Id = "owner", }
+    Opening { owner: Id = "owner" as "Who may open the pool", }
 }
 
 const NOT_LET: No = No(3);
@@ -88,9 +88,6 @@ fn hand_out(q: &Question, me: &Id, book: &Book, ticket: &mut Ticket, said: &mut 
     }
     Ok(ticket.gets.iter().any(|n| *n > 0))
 }
-fn key(kind: &str, id: &Id) -> Vec<u8> {
-    [kind.as_bytes(), id].concat()
-}
 
 struct Swap { brings: usize }
 impl Terms for Swap {
@@ -104,22 +101,26 @@ impl Terms for Swap {
     }
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    OWNER = "owner": Id as "Who may open it",
+    BOOK = "book": Book as "The pool",
+    say_key(id) = "say/": Say as "Shares that have a say",
+    out_key(id) = "out/": Ticket as "A place in line",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(850, first, input)
 }
-fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { owner } = decode(first).map_err(|_| MALFORMED)?;
-    state.set(b"owner", &owner)?;
+fn begin(Opening { owner }: Opening, _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    state.set(OWNER, &owner)?;
     Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
-    let book = state.get::<Book>(b"book")?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let book = state.get::<Book>(BOOK)?;
     let (mut said, day) = (yes(), q.at_ms / DAY_MS);
     let mut b = match (&wish, book) {
         (Wish::Open { payee, of, share, limit, puts }, None) => {
-            let owner = state.get::<Id>(b"owner")?.ok_or(MALFORMED)?;
+            let owner = state.get::<Id>(OWNER)?.ok_or(MALFORMED)?;
             if !q.speaks(&owner, mine, &mut said) {
                 return Err(NO_SAY);
             }
@@ -133,7 +134,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             said.want(mine.me, of[1], puts[1].into());
             let pool = open(puts.clone()).ok_or(MALFORMED)?;
             said.spends(q.unmade(share)?, pool.shares.into(), To::Account { owner: *payee });
-            state.set(b"book", &Book { of: of.clone(), has: pool.has, limit, share: *share, shares: pool.shares })?;
+            state.set(BOOK, &Book { of: of.clone(), has: pool.has, limit, share: *share, shares: pool.shares })?;
             said.agrees = Agrees::Deal {};
             return Ok(said);
         }
@@ -172,7 +173,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             let (pool, out) = leave(pool, shares).ok_or(NOT_LET)?;
             (b.has, b.shares) = (pool.has, pool.shares);
             if let (Some(ticket), Some(limited)) = (ticket, &mut b.limit) {
-                let k = key("out", &ticket);
+                let k = out_key(&ticket);
                 if state.has(&k) { return Err(MALFORMED); }
                 let mut places = Vec::new();
                 for (i, n) in out.iter().enumerate() {
@@ -192,7 +193,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             }
         }
         Wish::Collect { ticket } => {
-            let k = key("out", &ticket);
+            let k = out_key(&ticket);
             let Some(mut waits) = state.get::<Ticket>(&k)? else { return Err(MALFORMED) };
             let limited = b.limit.as_mut().ok_or(MALFORMED)?;
             for i in 0..limited.lines.len() {
@@ -209,7 +210,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         }
         Wish::Keep { who, shares } => {
             let limited = b.limit.as_ref().ok_or(MALFORMED)?;
-            let k = key("say", &who);
+            let k = say_key(&who);
             let existing = state.get::<Say>(&k)?;
             if !q.speaks(&who, mine, &mut said) { return Err(NO_SAY); }
             let sum = existing.map_or(0, |s| s.shares).checked_add(shares).filter(|_| shares > 0).ok_or(MALFORMED)?;
@@ -218,7 +219,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             return Ok(said);
         }
         Wish::Back { who } => {
-            let k = key("say", &who);
+            let k = say_key(&who);
             let Some(existing) = state.get::<Say>(&k)? else { return Err(MALFORMED) };
             if !q.speaks(&who, mine, &mut said) { return Err(NO_SAY); }
             said.pays_out(q.mine(&mine.me, &b.share)?, existing.shares.into(), To::Account { owner: who });
@@ -236,7 +237,7 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
                 if who.len() > MAX_SAY || !who.windows(2).all(|w| w[0] < w[1]) { return Err(MALFORMED); }
                 let mut kept = Vec::new();
                 for who in &who {
-                    let k = key("say", who);
+                    let k = say_key(who);
                     let Some(existing) = state.get::<Say>(&k)? else { return Err(NO_SAY) };
                     if !q.speaks(who, mine, &mut said) { return Err(NO_SAY); }
                     kept.push(Kept { amount: existing.shares, from: existing.from });
@@ -247,6 +248,6 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             limited.stopped_until = limited.stopped_until.max(q.at_ms.saturating_add(limited.limit.stop_ms));
         }
     }
-    state.set(b"book", &b)?;
+    state.set(BOOK, &b)?;
     Ok(said)
 }

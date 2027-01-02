@@ -302,7 +302,7 @@ export function contracts(): Scenario[] {
   s.run('a new one of a program that nobody has', { ...nothing, asks: [tell(null, {}, { program: NO_PROGRAM })] }, 'program:none@4')
   s.run('it says no, with its number', { asks: [tell(CHEST, {}, { input: answer({ no: 1505 }) })] }, 'no:1505@4')
   s.run('two of them, and the second says no', { asks: [chest, tell(SHELF, {}, { input: answer({ no: 2 }) })] }, 'no:2@4')
-  s.run('it can\'t read what it is asked', { asks: [tell(CHEST, {}, { input: encode('yes') })] }, 'no:1@4')
+  s.run('it can\'t read what it is asked', { asks: [tell(CHEST, {}, { input: encode('yes') })] }, 'no:2@4')
   s.run('it never answers', { asks: [tell(CHEST, {}, { input: answer(null) })] }, limit)
   s.run('it says yes to nothing', { asks: [chest] })
 

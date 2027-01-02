@@ -1,7 +1,7 @@
 import { askingFor, type AskingMore } from './asking.js'
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { contentRef, equalBytes, principalId, rulesHash, toHex, type GenesisForm } from '@chronolog-ledger/core'
-import { idOf, keySigner, Wallet, type AskBelow, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Needs, type Principal, type Signable, type terms } from '@chronolog-ledger/kit'
+import { idOf, keySigner, Wallet, type AskBelow, type Beside, type Cosigner, type Drawn, type IntentReview, type LedgerTerms, type Needs, type Principal, type Signable, type terms } from '@chronolog-ledger/kit'
 import { LedgerSession, type Asset, type Dispute, type LawPolicy, type LedgerOptions, type LedgerPrograms, type RulesForm, type RulesStand, type ShownRecord, type SubmitResult, type ContractFilter } from '@chronolog-ledger/runtime/page'
 
 import type { TransactionAsked } from './asked.js'
@@ -29,6 +29,8 @@ export interface LedgerStatus {
 }
 /** A deal waiting for its person. `id` is the name that is signed (hex), so a proposal names exactly what will be. */
 export interface Proposal { readonly id: string; readonly what: Signable; readonly review: IntentReview }
+/** A deal that someone else drew up. */
+export type Considered = Signable & Beside
 /** Someone else's signature on the same deal, from their own `sign`. */
 export interface Signature { readonly publicKey: Uint8Array; readonly signature: Uint8Array }
 /** What somebody gave for a deal in the approval window: their signature on it. */
@@ -66,8 +68,8 @@ export interface LedgerCalls {
   propose(drawn: Drawn, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Sign a proposal and submit it. One that others sign too needs their signatures. */
   approve(id: string, others?: readonly Approved[]): Promise<SubmitResult>
-  /** Review a deal someone else drew up, to sign it for them. */
-  consider(what: Signable, accounts?: readonly Uint8Array[]): Promise<Proposal>
+  /** Review a deal someone else drew up, to sign it for them. `brings`, `statements`: what it has only the hash of, for the approval window to show. */
+  consider(what: Considered, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Sign a proposal without submitting it. */
   sign(id: string): Promise<Signature>
   /**
@@ -101,11 +103,11 @@ const refused = (code: string, message: string) => Object.assign(new Error(messa
 export function ledgerExtension(options: LedgerOptions = {}) {
   return async ({ app, identity }: WorkerContext) => {
     const ledger = LedgerSession.on(app, options), signer = keySigner(identity)
-    const waiting = new Map<string, { readonly what: Signable; readonly drawn: Drawn | null }>()
+    const waiting = new Map<string, { readonly what: Considered; readonly drawn: Drawn | null }>()
     const me: Principal = { principalId: signer.principalId, publicKey: signer.publicKey }
     // The key signs only the deal that was reviewed
     const wallet = (id: string, accounts?: readonly Uint8Array[]) => new Wallet(ledger, signer, (_, what) => toHex(idOf(what)) === id, accounts)
-    const wait = async (what: Signable, drawn: Drawn | null, accounts?: readonly Uint8Array[]): Promise<Proposal> => {
+    const wait = async (what: Considered, drawn: Drawn | null, accounts?: readonly Uint8Array[]): Promise<Proposal> => {
       const id = toHex(idOf(what)), review = await wallet(id, accounts).review(what)
       waiting.set(id, { what, drawn })
       for (const old of [...waiting.keys()].slice(0, -WAITING)) waiting.delete(old)
@@ -134,8 +136,8 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       lots: named => ledger.lots(named),
       needs: below => ledger.needs(below),
       async bring(program) { await ledger.putContent(program); return contentRef(program) },
-      propose: async (drawn, accounts) => { const mine = structuredClone(drawn); return wait({ deal: mine.deal, own: mine.own }, mine, accounts) },
-      consider: async ({ deal, own }, accounts) => wait(structuredClone({ deal, own }), null, accounts),
+      propose: async (drawn, accounts) => { const mine = structuredClone(drawn); return wait({ deal: mine.deal, own: mine.own, brings: mine.brings, statements: mine.statements }, mine, accounts) },
+      consider: async ({ deal, own, brings = [], statements = [] }, accounts) => wait(structuredClone({ deal, own, brings, statements }), null, accounts),
       async approve(id, others = []) {
         const { drawn, what } = take(id)
         if (!drawn) throw refused('LEDGER_PROPOSAL_FOREIGN', 'Whoever drew this deal up submits it')
@@ -156,7 +158,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
       async asking(id, who, more) {
         const waits = waiting.get(id)
         if (!waits) throw refused('LEDGER_PROPOSAL_UNKNOWN', 'This proposal was answered already or is too old')
-        return await askingFor(ledger, waits.what, who, more)
+        return await askingFor(ledger, (domain, rows) => app.show(domain, rows), waits.what, who, more)
       },
       async decline(id) { waiting.delete(id) },
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId) ?? null, lasts: ledger.lasts(factId) } },

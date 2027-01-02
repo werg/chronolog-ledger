@@ -41,8 +41,7 @@ fn incoming_signer_gives(q: &Question, me: &Id, asset: &Id) -> Result<u128, No> 
 
 /// Initialize a fresh identity tree (writing founder offers to be claimed via `found`)
 /// or a successor contract importing from a closing predecessor (§1.2, §6.4).
-pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let o: Opening = decode(first).map_err(|_| MALFORMED)?;
+pub fn begin(o: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     if can_freeze(&o.asset) {
         return Err(CAN_BE_FROZEN);
     }
@@ -160,11 +159,10 @@ pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Resu
     Ok(yes())
 }
 
-pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     if state.has(ENDED_KEY) {
         return Err(ENDED);
     }
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
 
     if let Some(imp) = state.get::<ImportState>(IMPORTING_KEY)? {
         return match wish {

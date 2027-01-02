@@ -1,5 +1,6 @@
 //! The contract with tasks of its own, over Chronolog's host words on a map. What `tasks_base` decides is tested and proved there.
 use super::*;
+use contract::decode;
 use chronolog_tree::Id as Tree;
 use contract::{DomainId, ShownRead};
 use std::collections::BTreeMap;
@@ -114,7 +115,7 @@ impl World {
     fn of(cfg: &Terms) -> Self {
         host::ROWS.take();
         let w = Self { at: 10_000, held: 0, notes: BTreeMap::new(), files: BTreeMap::new() };
-        begin(&encode(cfg), &w.question(), &w.mine(&[], &[]), &mut State::own()).expect("it begins");
+        begin(cfg.clone(), &w.question(), &w.mine(&[], &[]), &mut State::own()).expect("it begins");
         w
     }
     /// Alice and Bob serve a task of the owner's that has a slot in each period from 10 100 on, until 11 000.
@@ -138,7 +139,7 @@ impl World {
     }
     fn ask_of(&mut self, signers: &[Id], wish: &Wish, notes_of: &[Id]) -> Result<Paid, u32> {
         let before = host::ROWS.with_borrow(Clone::clone);
-        let word = match run(&encode(wish), &self.question(), &self.mine(signers, notes_of), &mut State::own()) {
+        let word = match run(wish.clone(), &self.question(), &self.mine(signers, notes_of), &mut State::own()) {
             Ok(word) => word,
             Err(No(code)) => {
                 host::ROWS.set(before);
@@ -277,7 +278,7 @@ fn it_begins_only_with_terms_that_hold() {
         Terms { keep: 10, ..terms() },
         Terms { judge_fee: Amount::from_u128(MOST + 1), ..terms() },
     ] {
-        assert_eq!(begin(&encode(&broken), &w.question(), &w.mine(&[], &[]), &mut State::own()), Err(MALFORMED));
+        assert_eq!(begin(broken.clone(), &w.question(), &w.mine(&[], &[]), &mut State::own()), Err(MALFORMED));
     }
 }
 

@@ -14,24 +14,24 @@ pub const OTHER_ROW: No = No(8);
 /// Somebody could freeze it, and so keep others from what they have a right to here.
 pub const CAN_BE_FROZEN: No = No(13);
 
-record! { #[derive(Copy)] Shown { root: Id = "root", through_ms: u64 = "throughMs", } }
+record! { #[derive(Copy)] Shown { root: Id = "root" as "The state", through_ms: u64 = "throughMs" as "Has everything up to" (time), } }
 choice! {
     /// Whose word for the state of another ledger is taken.
     Word {
         /// A Chronolog source configured on this domain (`setSource`, docs/SHOWN.md).
-        Source = "source" { name: Rc<str> = "name" },
+        Source = "source" as "A source that this ledger is set to read" { name: Rc<str> = "name" },
         /// That of an account's program on this ledger (such as `watch`), which says under `STANDS` which state stands.
-        Account = "account" { account: Id = "account" },
+        Account = "account" as "An account of this ledger" { account: Id = "account" },
     }
 }
-record! { Peer { by: Word = "by", log: Id = "log", domain: DomainId = "domain", } }
+record! { Peer { by: Word = "by" as "Whose word for the other ledger counts", log: Id = "log" as "The log of the other ledger", domain: DomainId = "domain" as "The other ledger", } }
 pub const STANDS: &[u8] = b"stands";
 
 pub const IN: &[u8] = b"in/";
 pub const OUT: &[u8] = b"out/";
 pub const LEFT: &[u8] = b"left/";
-record! { Deposit { to: Id = "to", back: Id = "back", amount: Amount = "amount", } }
-record! { Exit { to: Id = "to", amount: Amount = "amount", } }
+record! { Deposit { to: Id = "to" as "Who gets the claim over there", back: Id = "back" as "Who gets it back if it does not arrive", amount: Amount = "amount", } }
+record! { Exit { to: Id = "to" as "Who gets it over there", amount: Amount = "amount", } }
 pub fn row_of(kind: &[u8], name: &Id) -> Vec<u8> {
     [kind, name].concat()
 }

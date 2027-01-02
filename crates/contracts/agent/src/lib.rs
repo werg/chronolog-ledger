@@ -39,79 +39,68 @@ pub const LIFECYCLE_ASLEEP: u64 = 1;
 pub const LIFECYCLE_HIBERNATING: u64 = 2;
 pub const LIFECYCLE_RETIRED: u64 = 3;
 
-const AGENT_KEY: &[u8] = b"agent";
-const GOVERNANCE_KEY: &[u8] = b"governance";
 const VERDICT_STATEMENT: &str = "chronolog-ledger/agent/subtask-verdict/v1";
 const ORDER_AUTH_STATEMENT: &str = "chronolog-ledger/agent/order-auth/v1";
 
-fn task_key(number: u64) -> Vec<u8> {
-    [&b"task/"[..], &number.to_be_bytes()].concat()
-}
-fn order_key(order_ref: &Id) -> Vec<u8> {
-    [&b"order/"[..], &order_ref[..]].concat()
-}
-fn amend_key(proposal_id: u64) -> Vec<u8> {
-    [&b"amend/"[..], &proposal_id.to_be_bytes()].concat()
-}
 fn named_twice(of: &[Id]) -> bool {
     of.len() > MAX_NAMED || of.iter().enumerate().any(|(i, p)| of[..i].contains(p))
 }
 
 record! {
     AgentConstitution {
-        epoch_ms: u64 = "epochMs",
-        max_per_tx: Amount = "maxPerTx",
-        longest_task_ms: u64 = "longestTaskMs",
-        max_epoch_drawdown: Amount = "maxEpochDrawdown",
-        min_runway_reserve: Amount = "minRunwayReserve",
-        max_compute_per_epoch: Amount = "maxComputePerEpoch",
+        epoch_ms: u64 = "epochMs" as "How long a period is" (span),
+        max_per_tx: Amount = "maxPerTx" as "At most so much at once" (sum "agent:asset"),
+        longest_task_ms: u64 = "longestTaskMs" as "The longest time a task may take" (span),
+        max_epoch_drawdown: Amount = "maxEpochDrawdown" as "At most so much in each period" (sum "agent:asset"),
+        min_runway_reserve: Amount = "minRunwayReserve" as "So much always stays" (sum "agent:asset"),
+        max_compute_per_epoch: Amount = "maxComputePerEpoch" as "At most so much for computing in each period" (sum "agent:asset"),
     }
 }
 record! {
     AgentState {
         /// What was counted with `begin` and `fund` and hasn't left. What somebody else sends it lies there until `fund` counts it.
-        held: Amount = "held",
-        agent: Id = "agent",
-        asset: Id = "asset",
+        held: Amount = "held" as "What it holds" (sum "asset"),
+        agent: Id = "agent" as "The agent",
+        asset: Id = "asset" as "The asset" (asset),
         epoch: u64 = "epoch",
-        owner: Id = "owner",
+        owner: Id = "owner" as "The owner",
         tasks: u64 = "tasks",
         frozen: bool = "frozen",
         verifiers: Vec<Id> = "verifiers",
-        encumbered: Amount = "encumbered",
-        compute_spent: Amount = "computeSpent",
+        encumbered: Amount = "encumbered" as "Set aside for tasks" (sum "asset"),
+        compute_spent: Amount = "computeSpent" as "Spent on computing in this period" (sum "asset"),
         constitution: AgentConstitution = "constitution",
-        economic_spent: Amount = "economicSpent",
+        economic_spent: Amount = "economicSpent" as "Spent otherwise in this period" (sum "asset"),
         compute_providers: Vec<Id> = "computeProviders",
     }
 }
 record! {
     BeneficiarySpec {
-        cap: Option<Amount> = "cap",
+        cap: Option<Amount> = "cap" as "At most so much" (sum "agent:asset"),
         who: Id = "who",
-        share_bps: u64 = "shareBps",
+        share_bps: u64 = "shareBps" as "Their share" (bps),
     }
 }
 record! {
     Beneficiary {
-        cap: Option<Amount> = "cap",
+        cap: Option<Amount> = "cap" as "At most so much" (sum "agent:asset"),
         who: Id = "who",
-        paid: Amount = "paid",
-        share_bps: u64 = "shareBps",
+        paid: Amount = "paid" (sum "agent:asset"),
+        share_bps: u64 = "shareBps" as "Their share" (bps),
     }
 }
 record! {
     SuccessorPolicy {
-        key: Id = "key",
-        code_hash: Option<Id> = "codeHash",
-        ready_at_ms: u64 = "readyAtMs",
+        key: Id = "key" as "The key that takes over",
+        code_hash: Option<Id> = "codeHash" as "The code that has to run",
+        ready_at_ms: u64 = "readyAtMs" as "Not before" (time),
     }
 }
 record! {
     /// Cross-log anchor tying this treasury to the agent's own home/identity log via Chronolog `shown` rows.
     IdentityAnchor {
-        domain: DomainId = "domain",
-        row_key: Rc<[u8]> = "rowKey",
+        domain: DomainId = "domain" as "The ledger of its identity",
+        row_key: Rc<[u8]> = "rowKey" (text),
         source: Rc<str> = "source",
         account: Id = "account",
         generation: u64 = "generation",
@@ -127,67 +116,67 @@ record! {
 }
 record! {
     GovernanceOpening {
-        waker: Option<Id> = "waker",
-        guardian: Option<Id> = "guardian",
-        reviewer: Option<Id> = "reviewer",
-        caretaker: Option<Id> = "caretaker",
-        sovereign: bool = "sovereign",
-        max_pause_ms: u64 = "maxPauseMs",
-        wind_down_to: Option<Id> = "windDownTo",
-        beneficiaries: Vec<BeneficiarySpec> = "beneficiaries",
-        identity_anchor: Option<IdentityAnchor> = "identityAnchor",
-        amendment_delay_ms: u64 = "amendmentDelayMs",
+        waker: Option<Id> = "waker" as "Who may wake it",
+        guardian: Option<Id> = "guardian" as "Who may pause it",
+        reviewer: Option<Id> = "reviewer" as "Who has to agree to changes",
+        caretaker: Option<Id> = "caretaker" as "Who looks after it",
+        sovereign: bool = "sovereign" as "Nobody owns it",
+        max_pause_ms: u64 = "maxPauseMs" as "The longest pause" (span),
+        wind_down_to: Option<Id> = "windDownTo" as "Who gets what is left",
+        beneficiaries: Vec<BeneficiarySpec> = "beneficiaries" as "Who gets a share of a surplus",
+        identity_anchor: Option<IdentityAnchor> = "identityAnchor" as "Where its identity is kept",
+        amendment_delay_ms: u64 = "amendmentDelayMs" as "How long a change waits" (span),
     }
 }
 record! {
     GovernanceState {
-        waker: Option<Id> = "waker",
-        guardian: Option<Id> = "guardian",
-        reviewer: Option<Id> = "reviewer",
-        caretaker: Option<Id> = "caretaker",
+        waker: Option<Id> = "waker" as "Who may wake it",
+        guardian: Option<Id> = "guardian" as "Who may pause it",
+        reviewer: Option<Id> = "reviewer" as "Who has to agree to changes",
+        caretaker: Option<Id> = "caretaker" as "Who looks after it",
         lifecycle: u64 = "lifecycle",
         proposals: u64 = "proposals",
-        sovereign: bool = "sovereign",
+        sovereign: bool = "sovereign" as "Nobody owns it",
         successor: Option<SuccessorPolicy> = "successor",
-        max_pause_ms: u64 = "maxPauseMs",
-        wind_down_to: Option<Id> = "windDownTo",
-        beneficiaries: Vec<Beneficiary> = "beneficiaries",
+        max_pause_ms: u64 = "maxPauseMs" as "The longest pause" (span),
+        wind_down_to: Option<Id> = "windDownTo" as "Who gets what is left",
+        beneficiaries: Vec<Beneficiary> = "beneficiaries" as "Who gets a share of a surplus",
         /// Proposals before this one count no more: whoever approved them then may not be who approves now.
         first_proposal: u64 = "firstProposal",
-        paused_until_ms: u64 = "pausedUntilMs",
-        identity_anchor: Option<IdentityAnchor> = "identityAnchor",
-        amendment_delay_ms: u64 = "amendmentDelayMs",
+        paused_until_ms: u64 = "pausedUntilMs" (time),
+        identity_anchor: Option<IdentityAnchor> = "identityAnchor" as "Where its identity is kept",
+        amendment_delay_ms: u64 = "amendmentDelayMs" as "How long a change waits" (span),
     }
 }
 choice! { RoleChange {
-    Keep = "keep" {},
-    Set = "set" { member: Id = "member" },
-    Clear = "clear" {},
+    Keep = "keep" as "Stays as it is" {},
+    Set = "set" as "Becomes" { member: Id = "member" },
+    Clear = "clear" as "Nobody any more" {},
 } }
 record! {
     /// What is to be another way. An owner does it at once (`amend`), and an agent without one by an amendment.
     AmendmentChange {
-        agent: Option<Id> = "agent",
-        waker: RoleChange = "waker",
-        guardian: RoleChange = "guardian",
-        reviewer: RoleChange = "reviewer",
-        caretaker: RoleChange = "caretaker",
-        verifiers: Option<Vec<Id>> = "verifiers",
-        max_pause_ms: Option<u64> = "maxPauseMs",
-        wind_down_to: RoleChange = "windDownTo",
-        constitution: Option<AgentConstitution> = "constitution",
-        question_hash: Option<Id> = "questionHash",
-        beneficiaries: Option<Vec<BeneficiarySpec>> = "beneficiaries",
-        identity_anchor: Option<IdentityAnchor> = "identityAnchor",
-        amendment_delay_ms: Option<u64> = "amendmentDelayMs",
-        compute_providers: Option<Vec<Id>> = "computeProviders",
+        agent: Option<Id> = "agent" as "The agent",
+        waker: RoleChange = "waker" as "Who may wake it",
+        guardian: RoleChange = "guardian" as "Who may pause it",
+        reviewer: RoleChange = "reviewer" as "Who has to agree to changes",
+        caretaker: RoleChange = "caretaker" as "Who looks after it",
+        verifiers: Option<Vec<Id>> = "verifiers" as "Who checks its tasks",
+        max_pause_ms: Option<u64> = "maxPauseMs" as "The longest pause" (span),
+        wind_down_to: RoleChange = "windDownTo" as "Who gets what is left",
+        constitution: Option<AgentConstitution> = "constitution" as "Its limits",
+        question_hash: Option<Id> = "questionHash" as "The question that was put",
+        beneficiaries: Option<Vec<BeneficiarySpec>> = "beneficiaries" as "Who gets a share of a surplus",
+        identity_anchor: Option<IdentityAnchor> = "identityAnchor" as "Where its identity is kept",
+        amendment_delay_ms: Option<u64> = "amendmentDelayMs" as "How long a change waits" (span),
+        compute_providers: Option<Vec<Id>> = "computeProviders" as "Who may be paid for computing",
     }
 }
 record! {
     AmendmentProposal {
         change: AmendmentChange = "change",
-        ready_at_ms: Option<u64> = "readyAtMs",
-        proposed_at_ms: u64 = "proposedAtMs",
+        ready_at_ms: Option<u64> = "readyAtMs" as "Can be brought in from" (time),
+        proposed_at_ms: u64 = "proposedAtMs" (time),
         /// By whoever the purse belongs to: the agent once it is sovereign, and its owner before.
         holder_approved: bool = "agentApproved",
         reviewer_approved: bool = "reviewerApproved",
@@ -196,101 +185,101 @@ record! {
 record! {
     OrderRecord {
         paid: bool = "paid",
-        payee: Id = "payee",
-        compute: bool = "compute",
-        max_amount: Amount = "maxAmount",
-        expires_at_ms: u64 = "expiresAtMs",
+        payee: Id = "payee" as "Who is paid",
+        compute: bool = "compute" as "It is for computing",
+        max_amount: Amount = "maxAmount" as "At most so much" (sum "agent:asset"),
+        expires_at_ms: u64 = "expiresAtMs" as "Ends" (time),
     }
 }
 record! {
     OrderAuthStatement {
         agent: Id = "agent",
-        payee: Id = "payee",
-        compute: bool = "compute",
-        order_ref: Id = "orderRef",
-        max_amount: Amount = "maxAmount",
-        expires_at_ms: u64 = "expiresAtMs",
+        payee: Id = "payee" as "Who is paid",
+        compute: bool = "compute" as "It is for computing",
+        order_ref: Id = "orderRef" as "The name of the order",
+        max_amount: Amount = "maxAmount" as "At most so much" (sum "agent:asset"),
+        expires_at_ms: u64 = "expiresAtMs" as "Ends" (time),
     }
 }
 record! {
     Subtask {
-        budget: Amount = "budget",
+        budget: Amount = "budget" as "What it is paid" (sum "agent:asset"),
         worker: Id = "worker",
         verifier: Id = "verifier",
-        deadline_ms: u64 = "deadlineMs",
+        deadline_ms: u64 = "deadlineMs" (time),
     }
 }
 record! {
     SubtaskVerdict {
         agent: Id = "agent",
         subtask: u64 = "subtask",
-        artifact_hash: Id = "artifactHash",
+        artifact_hash: Id = "artifactHash" as "What was delivered",
     }
 }
 
 record! {
     /// What one begins with, and so what its id stands for.
     Opening {
-        agent: Id = "agent",
-        asset: Id = "asset",
-        owner: Id = "owner",
-        amount: Amount = "amount",
-        epoch_ms: u64 = "epochMs",
-        max_per_tx: Amount = "maxPerTx",
-        verifiers: Vec<Id> = "verifiers",
+        agent: Id = "agent" as "The agent",
+        asset: Id = "asset" as "The asset" (asset),
+        owner: Id = "owner" as "The owner",
+        amount: Amount = "amount" as "What it starts with" (sum "asset"),
+        epoch_ms: u64 = "epochMs" as "How long a period is" (span),
+        max_per_tx: Amount = "maxPerTx" as "At most so much at once" (sum "agent:asset"),
+        verifiers: Vec<Id> = "verifiers" as "Who checks its tasks",
         governance: Option<GovernanceOpening> = "governance",
-        longest_task_ms: u64 = "longestTaskMs",
-        compute_providers: Vec<Id> = "computeProviders",
-        max_epoch_drawdown: Amount = "maxEpochDrawdown",
-        min_runway_reserve: Amount = "minRunwayReserve",
-        max_compute_per_epoch: Amount = "maxComputePerEpoch",
+        longest_task_ms: u64 = "longestTaskMs" as "The longest time a task may take" (span),
+        compute_providers: Vec<Id> = "computeProviders" as "Who may be paid for computing",
+        max_epoch_drawdown: Amount = "maxEpochDrawdown" as "At most so much in each period" (sum "agent:asset"),
+        min_runway_reserve: Amount = "minRunwayReserve" as "So much always stays" (sum "agent:asset"),
+        max_compute_per_epoch: Amount = "maxComputePerEpoch" as "At most so much for computing in each period" (sum "agent:asset"),
     }
 }
 choice! { Wish {
-    Fund = "fund" { amount: Amount = "amount" },
-    Spend = "spend" { to: Id = "payee", amount: Amount = "amount" },
-    RefillCompute = "refillCompute" { amount: Amount = "amount", provider: Id = "provider" },
-    PostSubtask = "postSubtask" {
-        budget: Amount = "budget",
-        worker: Id = "worker",
-        number: u64 = "subtask",
-        verifier: Id = "verifier",
-        deadline_ms: u64 = "deadlineMs"
+    Fund = "fund" as "Count money that it was sent" { amount: Amount = "amount" as "How much" (sum "agent:asset") },
+    Spend = "spend" as "Pay somebody" { to: Id = "payee" as "Who is paid", amount: Amount = "amount" as "How much" (sum "agent:asset") },
+    RefillCompute = "refillCompute" as "Pay for computing" { amount: Amount = "amount" as "How much" (sum "agent:asset"), provider: Id = "provider" as "Who is paid" },
+    PostSubtask = "postSubtask" as "Set money aside for a task" {
+        budget: Amount = "budget" as "What the task is paid" (sum "agent:asset"),
+        worker: Id = "worker" as "Who does it",
+        number: u64 = "subtask" as "The number of the new task",
+        verifier: Id = "verifier" as "Who checks it",
+        deadline_ms: u64 = "deadlineMs" as "Until" (time)
     },
-    SettleSubtask = "settleSubtask" { number: u64 = "subtask", artifact_hash: Id = "artifactHash" },
-    ReclaimSubtask = "reclaimSubtask" { number: u64 = "subtask" },
-    SetFrozen = "setFrozen" { frozen: bool = "frozen" },
-    Amend = "amend" { change: AmendmentChange = "change" },
-    KillSwitch = "killSwitch" { to: Id = "payee" },
-    Graduate = "graduate" { governance: GovernanceOpening = "governance" },
-    GuardianPause = "guardianPause" { duration_ms: u64 = "durationMs" },
-    GuardianUnpause = "guardianUnpause" {},
-    DistributeSurplus = "distributeSurplus" { amount: Amount = "amount" },
-    AuthorizeOrder = "authorizeOrder" {
-        payee: Id = "payee",
-        compute: bool = "compute",
-        order_ref: Id = "orderRef",
-        max_amount: Amount = "maxAmount",
-        expires_at_ms: u64 = "expiresAtMs"
+    SettleSubtask = "settleSubtask" as "Pay for a task that was done" { number: u64 = "subtask" as "The task" (row "task/"), artifact_hash: Id = "artifactHash" as "What was delivered" },
+    ReclaimSubtask = "reclaimSubtask" as "Take money back from a task that is late" { number: u64 = "subtask" as "The task" (row "task/") },
+    SetFrozen = "setFrozen" as "Freeze it or let it go on" { frozen: bool = "frozen" },
+    Amend = "amend" as "Change its rules at once" { change: AmendmentChange = "change" },
+    KillSwitch = "killSwitch" as "Take everything out" { to: Id = "payee" as "Who gets it" },
+    Graduate = "graduate" as "Make it its own master, for good" { governance: GovernanceOpening = "governance" },
+    GuardianPause = "guardianPause" as "Pause it" { duration_ms: u64 = "durationMs" as "For so long" (span) },
+    GuardianUnpause = "guardianUnpause" as "End the pause" {},
+    DistributeSurplus = "distributeSurplus" as "Share out a surplus" { amount: Amount = "amount" as "How much" (sum "agent:asset") },
+    AuthorizeOrder = "authorizeOrder" as "Allow an order that is paid later" {
+        payee: Id = "payee" as "Who is paid",
+        compute: bool = "compute" as "It is for computing",
+        order_ref: Id = "orderRef" as "The name of the order",
+        max_amount: Amount = "maxAmount" as "At most so much" (sum "agent:asset"),
+        expires_at_ms: u64 = "expiresAtMs" as "Ends" (time)
     },
-    ExecuteOrder = "executeOrder" { amount: Amount = "amount", order_ref: Id = "orderRef" },
-    PayOrder = "payOrder" {
-        payee: Id = "payee",
-        amount: Amount = "amount",
-        compute: bool = "compute",
-        order_ref: Id = "orderRef",
-        max_amount: Amount = "maxAmount",
-        expires_at_ms: u64 = "expiresAtMs"
+    ExecuteOrder = "executeOrder" as "Pay an order that was allowed" { amount: Amount = "amount" as "How much" (sum "agent:asset"), order_ref: Id = "orderRef" as "The order" (row "order/") },
+    PayOrder = "payOrder" as "Pay an order that the agent signed" {
+        payee: Id = "payee" as "Who is paid",
+        amount: Amount = "amount" as "How much" (sum "agent:asset"),
+        compute: bool = "compute" as "It is for computing",
+        order_ref: Id = "orderRef" as "The name of the order",
+        max_amount: Amount = "maxAmount" as "At most so much" (sum "agent:asset"),
+        expires_at_ms: u64 = "expiresAtMs" as "Ends" (time)
     },
-    ProposeAmendment = "proposeAmendment" { change: AmendmentChange = "change", proposal_id: u64 = "proposalId" },
-    ApproveAmendment = "approveAmendment" { proposal_id: u64 = "proposalId" },
-    CancelAmendment = "cancelAmendment" { proposal_id: u64 = "proposalId" },
-    EnactAmendment = "enactAmendment" { proposal_id: u64 = "proposalId" },
-    SetSuccessor = "setSuccessor" { successor: Option<SuccessorPolicy> = "successor" },
-    ActivateSuccessor = "activateSuccessor" { code_hash: Option<Id> = "codeHash" },
-    SyncIdentity = "syncIdentity" {},
-    SetLifecycle = "setLifecycle" { state: u64 = "state" },
-    WindDown = "windDown" {},
+    ProposeAmendment = "proposeAmendment" as "Propose other rules" { change: AmendmentChange = "change", proposal_id: u64 = "proposalId" as "The number of the proposal" },
+    ApproveAmendment = "approveAmendment" as "Agree to a proposal" { proposal_id: u64 = "proposalId" as "The proposal" (row "amend/") },
+    CancelAmendment = "cancelAmendment" as "Drop a proposal" { proposal_id: u64 = "proposalId" as "The proposal" (row "amend/") },
+    EnactAmendment = "enactAmendment" as "Bring in a proposal" { proposal_id: u64 = "proposalId" as "The proposal" (row "amend/") },
+    SetSuccessor = "setSuccessor" as "Name who takes over" { successor: Option<SuccessorPolicy> = "successor" },
+    ActivateSuccessor = "activateSuccessor" as "Take over as the named successor" { code_hash: Option<Id> = "codeHash" as "The code that runs" },
+    SyncIdentity = "syncIdentity" as "Take over the identity from its own ledger" {},
+    SetLifecycle = "setLifecycle" as "Put it to sleep, wake it or retire it" { state: u64 = "state" as "Zero for active, then asleep, hibernating, retired" },
+    WindDown = "windDown" as "Wind it down and pay out what is left" {},
 } }
 
 impl AgentConstitution {
@@ -629,11 +618,18 @@ fn load_governance(state: &State) -> Result<GovernanceState, No> {
     Ok(state.get::<GovernanceState>(GOVERNANCE_KEY)?.unwrap_or_else(GovernanceState::default_owned))
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    AGENT_KEY = "agent": AgentState as "What it has and may",
+    GOVERNANCE_KEY = "governance": GovernanceState as "Who decides what",
+    task_key(u64) = "task/": Subtask as "A task",
+    order_key(id) = "order/": OrderRecord as "An order",
+    amend_key(u64) = "amend/": AmendmentProposal as "A proposal",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS, statements: { VERDICT_STATEMENT => SubtaskVerdict, ORDER_AUTH_STATEMENT => OrderAuthStatement } }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(1200, first, input)
 }
-fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+fn begin(first: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let Opening {
         agent,
         asset,
@@ -648,7 +644,7 @@ fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<W
         max_epoch_drawdown,
         min_runway_reserve,
         max_compute_per_epoch,
-    } = decode(first).map_err(|_| MALFORMED)?;
+    } = first;
     let constitution = AgentConstitution {
         epoch_ms,
         max_per_tx,
@@ -686,8 +682,7 @@ fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<W
     Ok(said)
 }
 
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut s = state.get::<AgentState>(AGENT_KEY)?.ok_or(MALFORMED)?;
     let mut g = load_governance(state)?;
     let mut said = yes();

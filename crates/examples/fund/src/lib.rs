@@ -12,7 +12,7 @@ use contract::{
 record! {
     /// What a strategy has to keep (Chronolog's `lawId`), and who says whether it does.
     /// When `checkers` is empty and `liars == 0`, Chronolog's authority `shown` register (`state.law_shown`, C5) decides.
-    Law { law: Id = "law", liars: u32 = "liars", checkers: Vec<Id> = "checkers", }
+    Law { law: Id = "law" as "The law that a strategy has to keep", liars: u32 = "liars" as "So many of the checkers may lie", checkers: Vec<Id> = "checkers" as "Who checks proofs", }
 }
 record! {
     /// One runtime-tested `'answer'` law for `TradesUnder` (C5 part 3).
@@ -20,7 +20,7 @@ record! {
 }
 record! {
     /// `of`: what the law calls ku, and corn. `owner`: who may take money out and choose the strategy, a person or an account about which several decide.
-    Fund { of: Vec<Id> = "of", law: Option<Law> = "law", owner: Id = "owner", }
+    Fund { of: Vec<Id> = "of" as "The two assets" (asset), law: Option<Law> = "law" as "The law that a strategy has to keep", owner: Id = "owner" as "Who may take money out and choose the strategy", }
 }
 /// That a program keeps the law: which proof was checked, and the marks of that run, which nobody knows who hasn't run it.
 const KEEPS: &str = "chronolog-ledger/example/keeps-law/v1";
@@ -35,25 +35,27 @@ record! {
 }
 choice! { Wish {
     /// Money for the fund to trade with, which comes with this entry or came before. What it wasn't asked to count, it doesn't trade with.
-    Put = "put" { side: u32 = "side", amount: u64 = "amount" },
+    Put = "put" as "Count money for the fund" { side: u32 = "side" as "Which of the two assets, counted from zero" (item "fund:of"), amount: u64 = "amount" as "How much, in its smallest units" },
     /// `units`: what the strategy may take of the entry's fuel.
-    Deal = "deal" { note: u64 = "note", side: u32 = "side", least: u64 = "least", payee: Id = "payee", units: u32 = "units", brings: u64 = "brings", program: Id = "program" },
-    Withdraw = "withdraw" { side: u32 = "side", payee: Id = "payee", amount: u64 = "amount" },
+    Deal = "deal" as "Trade with the fund" { note: u64 = "note" as "A number for the strategy", side: u32 = "side" as "Which of the two is given, counted from zero" (item "fund:of"), least: u64 = "least" as "At least so much of the other, in its smallest units", payee: Id = "payee" as "Who gets it", units: u32 = "units" as "What the strategy may use of the fuel", brings: u64 = "brings" as "So much is given, in its smallest units", program: Id = "program" as "The strategy" },
+    Withdraw = "withdraw" as "Take money out of the fund" { side: u32 = "side" as "Which of the two assets, counted from zero" (item "fund:of"), payee: Id = "payee" as "Who gets it", amount: u64 = "amount" as "How much, in its smallest units" },
     /// `begins`: it never stood below this fund before.
-    Trades = "trades" { begins: bool = "begins", program: Id = "program" },
+    Trades = "trades" as "Choose the strategy that trades" { begins: bool = "begins" as "It is new here", program: Id = "program" as "The strategy" },
     /// Have a strategy trade under Chronolog C5 child-topic `laws` and/or runtime-`tested` `'answer'` laws.
-    TradesUnder = "tradesUnder" { laws: Vec<Id> = "laws", begins: bool = "begins", tested: Vec<TestedLawSpec> = "tested", program: Id = "program" },
+    TradesUnder = "tradesUnder" as "Choose the strategy that trades, and its laws" { laws: Vec<Id> = "laws", begins: bool = "begins" as "It is new here", tested: Vec<TestedLawSpec> = "tested" as "Laws that are tested as it runs", program: Id = "program" as "The strategy" },
     /// Another law from now on, or none. No strategy trades until one is chosen again.
-    Under = "under" { under: Option<Law> = "under" },
-    Stop = "stop" { program: Id = "program" },
+    Under = "under" as "Set the law that strategies have to keep" { under: Option<Law> = "under" as "The law, or none" },
+    Stop = "stop" as "Stop a strategy that broke the law" { program: Id = "program" as "The strategy" },
 } }
-const FUND: &[u8] = b"fund";
-/// What it holds of its two assets, as it has counted it in and out.
-const HAS: &[u8] = b"has";
-const STRATEGY: &[u8] = b"strategy";
+contract::rows! { ROWS;
+    FUND = "fund": Fund as "The fund",
+    HAS = "has": Vec<u64> as "What it holds of its two assets, as it counted it",
+    STRATEGY = "strategy": Id as "The strategy that trades",
+    stopped_key(id) = "stopped/": u64 as "A strategy that broke a law",
+}
 /// Where it stands that this program was found to break this law.
 fn stopped(law: &Law, program: &Id) -> Vec<u8> {
-    [&b"stopped/"[..], &sha256(&[law.law, *program].concat())].concat()
+    stopped_key(&sha256(&[law.law, *program].concat()))
 }
 
 const NO_DEAL: No = No(3);
@@ -62,7 +64,7 @@ const NOT_YOURS: No = No(5);
 const NOT_THERE: No = No(6);
 const NOT_CHECKED: No = No(7);
 
-contract::program_with_parts!(&["strategies/*"], needs, begin, admit, settle);
+contract::program_with_parts! { &["strategies/*"], needs, begin, admit, settle, first: Opening, input: Wish, rows: ROWS, statements: { KEEPS => Keeps, BREAKS => Breaks } }
 
 fn place(program: &Id) -> String {
     format!("strategies/{}", program.iter().map(|b| format!("{b:02x}")).collect::<String>())
@@ -95,8 +97,8 @@ fn side_of(side: u32) -> Result<usize, No> {
     usize::try_from(side).ok().filter(|i| *i < 2).ok_or(MALFORMED)
 }
 
-fn admit(input: &[u8], _: &Question, _: &Mine, state: &State) -> Result<AdmitParts, No> {
-    let Wish::Deal { program, note, side, brings, .. } = decode(input).map_err(|_| MALFORMED)? else { return Ok(AdmitParts::default()) };
+fn admit(wish: Wish, _: &Question, _: &Mine, state: &State) -> Result<AdmitParts, No> {
+    let Wish::Deal { program, note, side, brings, .. } = wish else { return Ok(AdmitParts::default()) };
     if state.get::<Id>(STRATEGY)? != Some(program) {
         return Err(NO_DEAL);
     }
@@ -120,8 +122,7 @@ fn sound(law: &Law) -> bool {
         || (law.checkers.len() <= 64 && law.checkers.windows(2).all(|two| two[0] < two[1]) && law.checkers.len() > law.liars as usize)
 }
 
-fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { terms } = decode(first).map_err(|_| MALFORMED)?;
+fn begin(Opening { terms }: Opening, _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     if terms.of.len() != 2 || terms.of[0] == terms.of[1] || !terms.law.as_ref().is_none_or(sound) {
         return Err(MALFORMED);
     }
@@ -129,8 +130,7 @@ fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word
     state.set(HAS, &vec![0u64, 0])?;
     Ok(yes())
 }
-fn settle(input: &[u8], q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer], state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+fn settle(wish: Wish, q: &Question, mine: &Mine, _: &[u8], below: &[PartAnswer], state: &mut State) -> Result<Word, No> {
     let (mut said, mut fund) = (yes(), state.get::<Fund>(FUND)?.ok_or(MALFORMED)?);
     let owners = |fund: &Fund, said: &mut Word| if q.speaks(&fund.owner, mine, said) { Ok(()) } else { Err(NOT_YOURS) };
     match wish {

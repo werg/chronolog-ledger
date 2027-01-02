@@ -138,27 +138,28 @@ export function filterOutgoingPays(lines: readonly LineRef[], self: readonly str
 }
 
 /**
- * Fail-closed `unknown-program` concern gate for an ask in `reviewIntent`.
- * Proved: whenever an ask targets `atMe` and `speaksToMe`, is neither bounded by pinned laws + `maxGives`
- * nor decoded as a known `account`/`terms` opening or input, this MUST return `true`.
+ * Fail-closed check for an ask in `reviewIntent` that this person's signature speaks to: does what it tells the contract stand on the screen? Either a known `account` or `terms` program's
+ * own words say it (`hasOpening` and the others), or `shown` does: every line of its bytes, as `words.ts` reads them.
+ * Proved: an ask with a part that neither says is a concern, always, and one that doesn't hear this person, or is said whole, never is.
  */
-export function isUnknownProgramConcern(
-  boundedByLaw: boolean,
+export function isUnreadConcern(
+  speaksToMe: boolean,
+  shown: boolean,
   hasFirst: boolean,
   hasOpening: boolean,
   hasTerms: boolean,
   hasInput: boolean,
   hasWish: boolean,
   hasTakes: boolean,
-  atMe: boolean,
-  speaksToMe: boolean,
+  hasBrings: boolean,
 ): boolean {
   //@ verify
-  //@ ensures atMe && speaksToMe && !boundedByLaw && hasFirst && !hasOpening && !hasTerms ==> \result === true
-  //@ ensures atMe && speaksToMe && !boundedByLaw && hasInput && !hasWish && !hasTakes ==> \result === true
-  //@ ensures (!atMe || !speaksToMe || boundedByLaw) ==> \result === false
-  if (!atMe || !speaksToMe || boundedByLaw) return false
-  return (hasFirst && !hasOpening && !hasTerms) || (hasInput && !hasWish && !hasTakes)
+  //@ ensures speaksToMe && !shown && hasFirst && !hasOpening && !hasTerms ==> \result === true
+  //@ ensures speaksToMe && !shown && hasInput && !hasWish && !hasTakes ==> \result === true
+  //@ ensures speaksToMe && !shown && hasBrings ==> \result === true
+  //@ ensures (!speaksToMe || shown) ==> \result === false
+  if (!speaksToMe || shown) return false
+  return (hasFirst && !hasOpening && !hasTerms) || (hasInput && !hasWish && !hasTakes) || hasBrings
 }
 
 /**

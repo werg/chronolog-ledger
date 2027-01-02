@@ -10,12 +10,12 @@ use rights::{take, Limit, Used};
 const MAX_TAKERS: usize = 16;
 const MAX_PARTS: usize = 16;
 
-record! { Taken { all: Amount = "all", latest: Amount = "latest", period: u64 = "period", } }
-record! { Aside { used: Taken = "used", terms: Terms = "terms", until_ms: Option<u64> = "untilMs", } }
-record! { Part { to: Id = "to", amount: Amount = "amount", } }
+record! { Taken { all: Amount = "all" as "In all", latest: Amount = "latest" as "In the latest period", period: u64 = "period" as "The latest period", } }
+record! { Aside { used: Taken = "used" as "What has been taken", terms: Terms = "terms", until_ms: Option<u64> = "untilMs" as "Until when it holds" (time), } }
+record! { Part { to: Id = "to", amount: Amount = "amount" (sum "terms:terms.of"), } }
 choice! { Ask {
-    Take = "take" { parts: Vec<Part> = "parts", taker: Option<Id> = "taker" },
-    Back = "back" { taker: Option<Id> = "taker", amount: Amount = "amount" },
+    Take = "take" as "Take from what is set aside" { parts: Vec<Part> = "parts" as "How much, and where it goes", taker: Option<Id> = "taker" as "Who takes it" },
+    Back = "back" as "Give it back to its owner" { taker: Option<Id> = "taker" as "Who gives it back", amount: Amount = "amount" as "How much" (sum "terms:terms.of") },
 } }
 
 /// The terms don't let it through.
@@ -23,9 +23,11 @@ const NOT_SO: No = No(3);
 const NOT_YOURS: No = No(4);
 /// Nothing was set aside here, or all of it is gone.
 const NOTHING: No = No(5);
-const KEY: &[u8] = b"terms";
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    KEY = "terms": Aside as "What is set aside",
+}
+contract::program! { needs, begin, run, first: Terms, input: Ask, rows: ROWS, also: [Price, Form] }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(350, first, input)
 }
@@ -48,8 +50,7 @@ fn sane_form(f: &Form) -> bool {
     (!f.payer || f.takers.is_none() && f.to.is_none()) && sane_rest(f.bound, &f.until, &f.period, &f.price, &f.takers)
 }
 
-fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let t: Terms = decode(first).map_err(|_| MALFORMED)?;
+fn begin(t: Terms, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let amount = some(t.amount)?;
     // What begins takes no ask in the same entry: who has it is said before anybody takes from it
     let asked = q.asks.iter().any(|a| a.at == mine.me && a.input.is_some());
@@ -68,8 +69,7 @@ fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<W
     Ok(word)
 }
 
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let ask: Ask = decode(input).map_err(|_| MALFORMED)?;
+fn run(ask: Ask, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut aside = state.get::<Aside>(KEY)?.ok_or(NOTHING)?;
     let t = &aside.terms;
     let mut word = yes();

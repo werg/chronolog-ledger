@@ -3,7 +3,7 @@
 //!
 //! What follows what and who gets what is `compute_sla`, which is proved. Here rows are read, it is asked who speaks, and it is paid.
 use compute_sla::{self as sla, bill, bond_required, can_withdraw, effective_bond_bps, lock_bond, Answer, Answers, Fate, Op, Rates, Said, Stage, Times, MOST};
-use contract::{choice, decode, names, prefixed, record, yes, Amount, Id, Look, Mine, MineLook, Needs, No, Question, State, To, Word, WordExt, MALFORMED};
+use contract::{choice, names, prefixed, record, yes, Amount, Id, Look, Mine, MineLook, Needs, No, Question, State, To, Word, WordExt, MALFORMED};
 use std::rc::Rc;
 
 const NOT_AUTHORIZED: No = No(3);
@@ -31,47 +31,47 @@ const MOST_UNITS: u64 = (1 << 53) - 1;
 record! {
     /// What a market begins with, and so what its id stands for.
     Market {
-        asset: Id = "asset",
-        open_ms: u64 = "openMs",
-        show_ms: u64 = "showMs",
-        take_ms: u64 = "takeMs",
-        toss_ms: u64 = "tossMs",
+        asset: Id = "asset" as "Everything is paid in" (asset),
+        open_ms: u64 = "openMs" (span),
+        show_ms: u64 = "showMs" (span),
+        take_ms: u64 = "takeMs" (span),
+        toss_ms: u64 = "tossMs" (span),
         /// Of the escrow, what an executor locks for a job who never lost a bond.
-        bond_bps: u64 = "bondBps",
+        bond_bps: u64 = "bondBps" as "The part of a job that is locked as a bond" (bps),
         /// Of a bond or a stake, what it costs not to be there.
-        miss_bps: u64 = "missBps",
+        miss_bps: u64 = "missBps" as "What it costs not to be there" (bps),
         /// The account whose members judge.
-        checkers: Id = "checkers",
+        checkers: Id = "checkers" as "The account whose members judge",
         /// What they get from each who was wrong.
-        judge_fee: Amount = "judgeFee",
-        window_ms: u64 = "windowMs",
+        judge_fee: Amount = "judgeFee" as "What the judges get from each who was wrong" (sum "asset"),
+        window_ms: u64 = "windowMs" (span),
         /// Of a lost bond, once the judges have theirs, what goes to who found it.
-        finder_bps: u64 = "finderBps",
-        verdict_ms: u64 = "verdictMs",
-        max_slashes: u64 = "maxSlashes",
+        finder_bps: u64 = "finderBps" as "What goes to who found a fault" (bps),
+        verdict_ms: u64 = "verdictMs" (span),
+        max_slashes: u64 = "maxSlashes" as "Who lost so many bonds is out",
         /// Of the most that a job can cost, what one check of it is paid.
-        check_pay_bps: u64 = "checkPayBps",
-        challenge_bond_bps: u64 = "challengeBondBps",
+        check_pay_bps: u64 = "checkPayBps" as "What a check is paid" (bps),
+        challenge_bond_bps: u64 = "challengeBondBps" as "The bond for a challenge" (bps),
     }
 }
 record! {
     /// `exec/<id>`: what somebody offers, what lies for it, and what they are known for.
     Exec {
-        bond: Amount = "bond",
+        bond: Amount = "bond" as "The bond" (sum "market:asset"),
         late: u64 = "late",
         /// Their place in the list of those who check.
         slot: Option<u64> = "slot",
         /// So many checks that they were drawn for are open.
         drawn: u64 = "drawn",
-        locked: Amount = "locked",
+        locked: Amount = "locked" as "Of it, locked for jobs" (sum "market:asset"),
         missed: u64 = "missed",
         checked: u64 = "checked",
-        since_ms: u64 = "sinceMs",
-        slashes: u64 = "slashes",
-        completed: u64 = "completed",
-        longest_ms: u64 = "longestMs",
+        since_ms: u64 = "sinceMs" (time),
+        slashes: u64 = "slashes" as "Bonds lost",
+        completed: u64 = "completed" as "Jobs done",
+        longest_ms: u64 = "longestMs" as "The longest job" (span),
         /// For 10^9 units.
-        least_price: Amount = "leastPrice",
+        least_price: Amount = "leastPrice" as "The least price for a billion units" (sum "market:asset"),
     }
 }
 names! {
@@ -120,7 +120,7 @@ record! {
     }
 }
 record! { Openings { buyer: Option<Id> = "buyer", executor: Option<Id> = "executor", } }
-record! { Challenger { who: Id = "who", bond: Amount = "bond", } }
+record! { Challenger { who: Id = "who", bond: Amount = "bond" (sum "market:asset"), } }
 record! {
     /// `job/<job id>`, from the ask to the end.
     Job {
@@ -130,92 +130,86 @@ record! {
         said: Option<Id> = "said",
         /// 1: the judges decide in any case.
         wait: u32 = "wait",
-        work: Id = "work",
+        work: Id = "work" as "What is to be computed",
         buyer: Id = "buyer",
-        drawn: Vec<Peer> = "drawn",
+        drawn: Vec<Peer> = "drawn" as "Who checks it",
         /// So many checks are paid for.
-        peers: u64 = "peers",
+        peers: u64 = "peers" as "Checks that are paid for",
         phase: Phase = "phase",
-        price: Amount = "price",
+        price: Amount = "price" as "The price for a billion units" (sum "market:asset"),
         shown: Option<Claim> = "shown",
-        escrow: Amount = "escrow",
-        late_ms: u64 = "lateMs",
+        escrow: Amount = "escrow" as "What lies here for it" (sum "market:asset"),
+        late_ms: u64 = "lateMs" (span),
         /// The executor's bond for it.
-        locked: Amount = "locked",
+        locked: Amount = "locked" as "The bond for it" (sum "market:asset"),
         /// Those who were drawn can read it.
         opened: bool = "opened",
         output: Option<Id> = "output",
         /// Only the executor can read it, so those who are drawn need an opening.
         sealed: bool = "sealed",
         tossed: bool = "tossed",
-        asked_ms: u64 = "askedMs",
-        late_bps: u64 = "lateBps",
+        asked_ms: u64 = "askedMs" (time),
+        late_bps: u64 = "lateBps" (bps),
         /// The buyer has asked for the output once more.
         missing: bool = "missing",
         request: Id = "request",
-        since_ms: u64 = "sinceMs",
-        check_pay: Amount = "checkPay",
+        since_ms: u64 = "sinceMs" (time),
+        check_pay: Amount = "checkPay" (sum "market:asset"),
         executor: Id = "executor",
         max_units: u64 = "maxUnits",
         openings: Openings = "openings",
         challenge: Option<Challenger> = "challenge",
-        chance_bps: u64 = "chanceBps",
-        claimed_ms: u64 = "claimedMs",
-        deadline_ms: u64 = "deadlineMs",
+        chance_bps: u64 = "chanceBps" (bps),
+        claimed_ms: u64 = "claimedMs" (time),
+        deadline_ms: u64 = "deadlineMs" (time),
     }
 }
 choice! {
     Wish {
         /// Takes the deposit into the bond, and sets what its maker takes and whether they check.
-        Offer = "offer" { checks: bool = "checks", kem_key: Rc<[u8]> = "kemKey", deposit: Amount = "deposit", executor: Id = "executor", longest_ms: u64 = "longestMs", least_price: Amount = "leastPrice" },
-        Withdraw = "withdraw" { amount: Amount = "amount", executor: Id = "executor" },
-        Ask = "ask" {
-            wait: u32 = "wait",
-            work: Id = "work",
-            buyer: Id = "buyer",
-            peers: u64 = "peers",
-            price: Amount = "price",
-            escrow: Amount = "escrow",
-            late_ms: u64 = "lateMs",
+        Offer = "offer" as "Offer to run jobs, with a bond" { checks: bool = "checks" as "Also check the work of others", kem_key: Rc<[u8]> = "kemKey" as "The key that jobs are sealed for", deposit: Amount = "deposit" as "Added to the bond" (sum "market:asset"), executor: Id = "executor" as "Who runs them", longest_ms: u64 = "longestMs" as "The longest job" (span), least_price: Amount = "leastPrice" as "The least price for a billion units" (sum "market:asset") },
+        Withdraw = "withdraw" as "Take some of the bond back" { amount: Amount = "amount" as "How much" (sum "market:asset"), executor: Id = "executor" as "Whose bond" (row "exec/") },
+        Ask = "ask" as "Have something computed" {
+            wait: u32 = "wait" as "Judges decide in any case if this is one",
+            work: Id = "work" as "What is to be computed",
+            buyer: Id = "buyer" as "Who pays and who gets back the rest",
+            peers: u64 = "peers" as "So many others check it",
+            price: Amount = "price" as "The price for a billion units" (sum "market:asset"),
+            escrow: Amount = "escrow" as "At most so much is paid" (sum "market:asset"),
+            late_ms: u64 = "lateMs" as "How late it may be" (span),
             number: u64 = "number",
-            sealed: bool = "sealed",
-            late_bps: u64 = "lateBps",
-            request: Id = "request",
-            coin_hash: Id = "coinHash",
-            executor: Id = "executor",
-            max_units: u64 = "maxUnits",
-            chance_bps: u64 = "chanceBps",
-            deadline_ms: u64 = "deadlineMs"
+            sealed: bool = "sealed" as "Only the executor can read it",
+            late_bps: u64 = "lateBps" as "The price falls by this if it is late" (bps),
+            request: Id = "request" as "The request in the log",
+            coin_hash: Id = "coinHash" as "The seal on the coin that decides about checks",
+            executor: Id = "executor" as "Who is to run it" (row "exec/"),
+            max_units: u64 = "maxUnits" as "At most so many units",
+            chance_bps: u64 = "chanceBps" as "How likely it is checked" (bps),
+            deadline_ms: u64 = "deadlineMs" as "Until" (time)
         },
-        Refuse = "refuse" { job_id: Id = "jobId", reason: Reason = "reason" },
-        Claim = "claim" { said: Id = "said", job_id: Id = "jobId" },
+        Refuse = "refuse" as "Turn a job down" { job_id: Id = "jobId" as "The job" (row "job/"), reason: Reason = "reason" as "Why" },
+        Claim = "claim" as "Say that a job is done" { said: Id = "said" as "The seal on its result", job_id: Id = "jobId" as "The job" (row "job/") },
         /// Whoever has the coin, which is `secret` until then.
-        Toss = "toss" { job_id: Id = "jobId", secret: Id = "secret" },
-        Open = "open" { job_id: Id = "jobId", party: Id = "party", opening: Id = "opening" },
-        Report = "report" { peer: Id = "peer", said: Id = "said", job_id: Id = "jobId" },
+        Toss = "toss" as "Show the coin that decides about checks" { job_id: Id = "jobId" as "The job" (row "job/"), secret: Id = "secret" as "The coin" },
+        Open = "open" as "Let those who check read the job" { job_id: Id = "jobId" as "The job" (row "job/"), party: Id = "party", opening: Id = "opening" },
+        Report = "report" as "Say what a check came to, sealed" { peer: Id = "peer" as "Who checked", said: Id = "said" as "The seal on the result", job_id: Id = "jobId" as "The job" (row "job/") },
         /// The executor shows with its `output`, and a peer with whether that was `delivered`.
-        Show = "show" {
-            job_id: Id = "jobId",
+        Show = "show" as "Show a result" {
+            job_id: Id = "jobId" as "The job" (row "job/"),
             nonce: Id = "nonce",
-            party: Id = "party",
-            units: u64 = "units",
+            party: Id = "party" as "Whose result",
+            units: u64 = "units" as "Units it took",
             output: Option<Id> = "output",
             result: Id = "result",
-            delivered: Option<bool> = "delivered"
+            delivered: Option<bool> = "delivered" as "Whether the output could be had"
         },
         /// The buyer can't get the output or can't open it.
-        Missing = "missing" { job_id: Id = "jobId" },
-        Challenge = "challenge" { job_id: Id = "jobId", challenger: Id = "challenger" },
-        Settle = "settle" { job_id: Id = "jobId" },
+        Missing = "missing" as "Say that the output is missing" { job_id: Id = "jobId" as "The job" (row "job/") },
+        Challenge = "challenge" as "Say that a result is wrong, with a bond" { job_id: Id = "jobId" as "The job" (row "job/"), challenger: Id = "challenger" as "Who says so" },
+        Settle = "settle" as "Settle a job" { job_id: Id = "jobId" as "The job" (row "job/") },
     }
 }
 
-fn exec_key(id: &Id) -> Vec<u8> { [b"exec/", &id[..]].concat() }
-fn kem_key(id: &Id) -> Vec<u8> { [b"kem/", &id[..]].concat() }
-fn job_key(id: &Id) -> Vec<u8> { [b"job/", &id[..]].concat() }
-fn buyer_key(id: &Id) -> Vec<u8> { [b"buyer/", &id[..]].concat() }
-fn peer_key(slot: u64) -> Vec<u8> { [&b"peer/"[..], &slot.to_be_bytes()].concat() }
-const PEERS: &[u8] = b"peers";
 
 /// By the buyer's next number, so a name never comes again, and what was found of one job says nothing about another.
 fn job_id(market: &Id, buyer: &Id, number: u64) -> Id {
@@ -399,24 +393,31 @@ fn drawn(state: &mut State, cfg: &Market, job: &Job, place: u64, listed: u64) ->
     Ok(found)
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    MARKET = "market": Market,
+    PEERS = "peers": u64 as "So many who check",
+    exec_key(id) = "exec/": Exec as "Somebody who runs jobs",
+    kem_key(id) = "kem/": contract::Raw as "The key that jobs are sealed for",
+    job_key(id) = "job/": Job as "A job",
+    buyer_key(id) = "buyer/": u64 as "So many jobs of a buyer",
+    peer_key(u64) = "peer/": Id as "Somebody who checks",
+}
+contract::program! { needs, begin, run, first: Market, input: Wish, rows: ROWS }
 /// Nobody who asks can raise this, so it is far above the heaviest thing asked here, which settles a job or draws for one (about 1 100 units).
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(5_000, first, input)
 }
-fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let cfg: Market = decode(first).map_err(|_| MALFORMED)?;
+fn begin(cfg: Market, _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     let times = [cfg.take_ms, cfg.toss_ms, cfg.open_ms, cfg.show_ms, cfg.window_ms, cfg.verdict_ms];
     if times.contains(&0) || cfg.finder_bps > 10_000 || cfg.miss_bps > 10_000 || cfg.challenge_bond_bps < 10_000 || cfg.max_slashes == 0 {
         return Err(MALFORMED);
     }
     sum(&cfg.judge_fee)?;
-    state.set(b"market", &cfg)?;
+    state.set(MARKET, &cfg)?;
     Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
-    let cfg = state.get::<Market>(b"market")?.ok_or(MALFORMED)?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let cfg = state.get::<Market>(MARKET)?.ok_or(MALFORMED)?;
     let mut said = yes();
     handle(q, mine, state, &cfg, wish, &mut said)?;
     Ok(said)

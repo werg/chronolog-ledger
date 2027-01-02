@@ -1,12 +1,15 @@
 //! Layer-3 Chronolog batch program shell for contracts (Spec 04 §5 and §6.1).
 //!
-//! A contract is the program of an account. It is three functions, wrapped by `contract::program!(needs, begin, run)`:
+//! A contract is the program of an account. It is three functions, wrapped by `contract::program!`:
 //! ```text
-//! contract::program!(needs, begin, run);
+//! contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 //! fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs { … }
-//! fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> { … }
-//! fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> { … }
+//! fn begin(first: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> { … }
+//! fn run(input: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> { … }
 //! ```
+//! The macro is told the types that `first` and `input` are read as, and the module carries their description (Spec 04 §5.1), by which a window shows somebody what
+//! their signature tells it. `rows!` makes the keys of its state together with theirs.
+//!
 //! An account's id is the hash of its program, a salt and `first`, so whoever begins it chooses nothing in it and anybody may. `begin` sets it up from
 //! `first`, once: Chronolog lets nothing begin where something stands. `run` is what is wanted of it. An entry can have both.
 //! Contracts that have parts (such as `examples/fund`) use `contract::program_with_parts!`.
@@ -23,7 +26,8 @@ pub use book::imports::{
 pub use book::maps::{Fields, Map};
 pub use book::gives::{Give, Source, To, Want};
 pub use book::types::MintedBy;
-pub use book::{choice, names, record};
+pub use book::cbor::Raw;
+pub use book::{choice, described, names, record};
 pub use door;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -539,18 +543,22 @@ fn ask_below(a: &ChildAsk, out: &mut Vec<u8>) {
     ask.write(out);
 }
 
+/// What it was told, in the type that its description names.
+fn told<T: Cbor>(bytes: &[u8]) -> Result<T, No> {
+    decode(bytes).map_err(|_| MALFORMED)
+}
 /// What the account says to an entry: as it begins, where it does, and then to what is wanted of it.
-fn judged(
+fn judged<F: Cbor, I: Cbor>(
     (q, mine): (&Question, &Mine),
-    begin: impl FnOnce(&[u8], &Question, &Mine, &mut State) -> Result<Word, No>,
-    run: impl FnOnce(&[u8], &mut State) -> Result<Word, No>,
+    begin: impl FnOnce(F, &Question, &Mine, &mut State) -> Result<Word, No>,
+    run: impl FnOnce(I, &mut State) -> Result<Word, No>,
 ) -> Read<Vec<u8>> {
     let ask = said_to(q, &mine.me).ok_or(Malformed)?;
     let mut state = State::own();
-    let begun = ask.first.as_ref().map_or_else(|| Ok(yes()), |f| begin(&f.input, q, mine, &mut state));
+    let begun = ask.first.as_ref().map_or_else(|| Ok(yes()), |f| begin(told(&f.input)?, q, mine, &mut state));
     let res = begun.and_then(|said| match &ask.input {
         None => Ok(said),
-        Some(input) => Ok(joined(said, run(input, &mut state)?)),
+        Some(input) => Ok(joined(said, run(told(input)?, &mut state)?)),
     });
     Ok(encode_outcome(res, state.is_over()))
 }
@@ -598,11 +606,11 @@ fn answer(
 
 // What a contract hands over is a function of its own type each, and no pointer: a call through one is another thing in WebAssembly
 #[doc(hidden)]
-pub fn dispatch(
+pub fn dispatch<F: Cbor, I: Cbor>(
     message: &[u8],
     needs_fn: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> Needs,
-    begin_fn: impl FnOnce(&[u8], &Question, &Mine, &mut State) -> Result<Word, No>,
-    run_fn: impl FnOnce(&[u8], &Question, &Mine, &mut State) -> Result<Word, No>,
+    begin_fn: impl FnOnce(F, &Question, &Mine, &mut State) -> Result<Word, No>,
+    run_fn: impl FnOnce(I, &Question, &Mine, &mut State) -> Result<Word, No>,
 ) -> Vec<u8> {
     let bound = |told: Told| {
         let needs = needs_fn(told.first.as_deref(), told.input.as_deref());
@@ -618,13 +626,13 @@ pub fn dispatch(
 }
 
 #[doc(hidden)]
-pub fn dispatch_with_parts(
+pub fn dispatch_with_parts<F: Cbor, I: Cbor>(
     message: &[u8],
     below: &[&str],
     needs_fn: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> NeedsWithParts,
-    begin_fn: impl FnOnce(&[u8], &Question, &Mine, &mut State) -> Result<Word, No>,
-    admit_fn: impl FnOnce(&[u8], &Question, &Mine, &State) -> Result<AdmitParts, No>,
-    settle_fn: impl FnOnce(&[u8], &Question, &Mine, &[u8], &[PartAnswer], &mut State) -> Result<Word, No>,
+    begin_fn: impl FnOnce(F, &Question, &Mine, &mut State) -> Result<Word, No>,
+    admit_fn: impl FnOnce(I, &Question, &Mine, &State) -> Result<AdmitParts, No>,
+    settle_fn: impl FnOnce(I, &Question, &Mine, &[u8], &[PartAnswer], &mut State) -> Result<Word, No>,
 ) -> Vec<u8> {
     let bound = |told: Told| {
         let mut needs = needs_fn(told.first.as_deref(), told.input.as_deref());
@@ -638,7 +646,7 @@ pub fn dispatch_with_parts(
             let ask = said_to(&q, &mine.me).ok_or(Malformed)?;
             let state = State::own();
             // What only begins asks nothing below
-            return Ok(match ask.input.as_deref().map_or_else(|| Ok(AdmitParts::default()), |input| admit_fn(input, &q, &mine, &state)) {
+            return Ok(match ask.input.as_deref().map_or_else(|| Ok(AdmitParts::default()), |input| admit_fn(told(input)?, &q, &mine, &state)) {
                 Err(No(n)) => Map::of("judged").text("code", &format!("no:{n}")).text("stage", "admit").bytes("answer", &[]).encode(),
                 Ok(mut parts) => {
                     parts.each.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
@@ -666,18 +674,72 @@ pub fn dispatch_with_parts(
     .unwrap_or_else(|_| fault("message"))
 }
 
-/// Makes `(needs, begin, run)` a Chronolog batch program module.
+/// Makes `(needs, begin, run)` a Chronolog batch program module, with the description of what it is told: `first` and `input`, and where it has them `rows` (`rows!`),
+/// `brings` and the `statements` that it goes by, each by the name of its type, and `also` types that hold themselves (`Box`).
 #[macro_export]
 macro_rules! program {
-    ($needs:path, $begin:path, $run:path) => {
-        $crate::door::door!(|message: &[u8]| $crate::dispatch(message, $needs, $begin, $run));
+    { $needs:path, $begin:path, $run:path, first: $first:ty, input: $input:ty $(, rows: $rows:expr)? $(, brings: [$($brings:ty),+])? $(, statements: { $($name:expr => $of:ty),+ $(,)? })? $(, also: [$($also:ty),+])? $(,)? } => {
+        $crate::describe!($first, $input, [$($rows)?], [$($($brings),+)?], [$($($name => $of),+)?], [$($($also),+)?]);
+        $crate::door::door!(|message: &[u8]| $crate::dispatch::<$first, $input>(message, $needs, $begin, $run));
     };
 }
 
-/// Makes `(below, needs, begin, admit, settle)` a Chronolog batch program module that has parts (§2.7).
+/// Makes `(below, needs, begin, admit, settle)` a Chronolog batch program module that has parts (§2.7), described like the others.
 #[macro_export]
 macro_rules! program_with_parts {
-    ($below:expr, $needs:path, $begin:path, $admit:path, $settle:path) => {
-        $crate::door::door!(|message: &[u8]| $crate::dispatch_with_parts(message, $below, $needs, $begin, $admit, $settle));
+    { $below:expr, $needs:path, $begin:path, $admit:path, $settle:path, first: $first:ty, input: $input:ty $(, rows: $rows:expr)? $(, brings: [$($brings:ty),+])? $(, statements: { $($name:expr => $of:ty),+ $(,)? })? $(, also: [$($also:ty),+])? $(,)? } => {
+        $crate::describe!($first, $input, [$($rows)?], [$($($brings),+)?], [$($($name => $of),+)?], [$($($also),+)?]);
+        $crate::door::door!(|message: &[u8]| $crate::dispatch_with_parts::<$first, $input>(message, $below, $needs, $begin, $admit, $settle));
     };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! describe {
+    (@rows) => { &[] };
+    (@rows $rows:expr) => { $rows };
+    ($first:ty, $input:ty, [$($rows:expr)?], [$($brings:ty),*], [$($name:expr => $of:ty),*], [$($also:ty),*]) => {
+        const __SAID: $crate::described::Words = $crate::described::Words {
+            first: <$first as $crate::Cbor>::SHAPE,
+            input: <$input as $crate::Cbor>::SHAPE,
+            brings: &[$(<$brings as $crate::Cbor>::SHAPE),*],
+            statements: &[$($crate::described::Statement { name: $name, shape: <$of as $crate::Cbor>::SHAPE }),*],
+            rows: $crate::describe!(@rows $($rows)?),
+            also: &[$(<$also as $crate::Cbor>::SHAPE),*],
+        };
+        #[allow(long_running_const_eval)]
+        const __SIZE: usize = $crate::described::size(&__SAID);
+        #[allow(long_running_const_eval)]
+        #[cfg_attr(target_arch = "wasm32", link_section = "words")]
+        #[cfg_attr(not(target_arch = "wasm32"), used)]
+        static __WORDS: [u8; __SIZE] = $crate::described::write(&__SAID);
+    };
+}
+
+/// The rows of a contract's state: for each the name for its key in the source, what stands in front of it, its type, and a label for people. One that there are many of has a
+/// function for its key, of an `id`, of a number (`u64`, `u32`, `u16`) or of `rest`, which is any bytes. `_`: the source has another name for that key. A prefix may stand here
+/// more than once, with each type that there is under it:
+/// ```text
+/// contract::rows! { pub ROWS;
+///     TERMS = "terms": Terms,
+///     deal_key(id) = "deal/": Deal as "A task that somebody has run",
+/// }
+/// ```
+#[macro_export]
+macro_rules! rows {
+    ($vis:vis $all:ident; $($name:tt $(($by:ident))? = $prefix:literal: $ty:ty $(as $label:literal)?),* $(,)?) => {
+        $vis const $all: &[$crate::described::Row] = &[$($crate::described::Row {
+            prefix: $prefix, by: concat!($(stringify!($by))?), shape: <$ty as $crate::Cbor>::SHAPE, label: concat!($($label)?),
+        }),*];
+        $($crate::row_key!($vis $name $(($by))? $prefix);)*
+    };
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! row_key {
+    ($vis:vis _ $(($by:ident))? $prefix:literal) => {};
+    ($vis:vis $name:ident $prefix:literal) => { #[allow(dead_code)] $vis const $name: &[u8] = $prefix.as_bytes(); };
+    ($vis:vis $name:ident (id) $prefix:literal) => { #[allow(dead_code)] $vis fn $name(id: &$crate::Id) -> Vec<u8> { [$prefix.as_bytes(), &id[..]].concat() } };
+    ($vis:vis $name:ident (rest) $prefix:literal) => { #[allow(dead_code)] $vis fn $name(rest: &[u8]) -> Vec<u8> { [$prefix.as_bytes(), rest].concat() } };
+    ($vis:vis $name:ident ($number:ident) $prefix:literal) => { #[allow(dead_code)] $vis fn $name(n: $number) -> Vec<u8> { [$prefix.as_bytes(), &n.to_be_bytes()[..]].concat() } };
 }

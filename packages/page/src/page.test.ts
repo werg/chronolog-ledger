@@ -11,6 +11,7 @@ import type { ledgerExtension } from './worker.js'
 import { approvalPurpose, checkedRows, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import { testPasskey } from '@chronolog/peer-session/testing'
 import { mldsa65PublicKeyFromSeedSync, type LogIdentity } from '@chronolog-ledger/core'
+import { program } from '@chronolog-ledger/kit/testing'
 import { LedgerSession } from '@chronolog-ledger/runtime/page'
 import { transactionKind } from './approval.js'
 import { TRANSACTION, type TransactionAsked } from './asked.js'
@@ -225,6 +226,40 @@ describe('the ledger a page ships', () => {
     expect((await a!.ledger.balances(shop)).get(page.toHex(resourceId))).toBe(30n)
     await expect.poll(async () => { await a!.app.sync(); return Promise.all([one, two, tooMuch].map(found)) }, { timeout: 20_000 }).toEqual(['paid', 'other', 'open'])
     await expect(page.payAsked(a!.ledger, { request: () => Promise.reject(new Error('declined')) }, tooMuch, who, more)).rejects.toThrow('declined')
+  }, 60_000)
+  it('asks any contract for somebody who sees what it is told, and what stands there of that by what the log signed', async () => {
+    const jobs = program('jobs'), { all: [a], creator } = await pageOf([], true), { ref, me: device, termsProgram } = await a!.ledger.setUp({ ...programs, contracts: [jobs.bytes, under] }), seen: ShownWrite[] = []
+    const open = (lies: (of: TransactionAsked) => object = of => of) => ({ request: async (_: string, of: unknown) => {
+      const asked = await transactionKind({ accounts: [], terms: [] }).show({ origin: 'https://page.example', of: structuredClone(lies(of as TransactionAsked)), object: () => Promise.reject(new Error('nothing else is asked for')) })
+      seen.push(...asked.shown.writes)
+      return (await asked.yes(testPasskey(1))).answer
+    } })
+    const who = page.principalId(mldsa65PublicKeyFromSeedSync(await testPasskey(1).derive(approvalPurpose(creator)))), name = new Uint8Array(32).fill(7), yes = () => true
+    await a!.ledger.send({ ...page.newDesk(jobs.id, who), signers: [device.principalId] }, yes)
+    const [[at]] = await a!.ledger.contracts() as unknown as [[string, string]], desk = { at: page.fromHex(at), program: jobs.id }, points = page.asset(ref!, device.principalId, { name: 'points' })
+    await a!.ledger.send(page.defineAsset(points, device.principalId, [{ to: device.principalId, amount: 9n }]), yes)
+    await a!.ledger.send(page.orderJob(desk, { keeper: who }, { from: device.principalId, what: new TextEncoder().encode('paint the fence'), pays: { program: termsProgram!, sum: { resourceId: points.resourceId, amount: 1n }, until: page.terms.forDays(3) }, name }), yes)
+    const done = async () => a!.ledger.propose(page.jobsDone(desk, who, [name])), approve = async (lies?: (of: TransactionAsked) => object) => a!.ledger.approveIn(open(lies), (await done()).id, who)
+    // Once the log's signers signed a state with the job in it, its row is there
+    await expect.poll(async () => { await a!.app.sync(); return (await a!.ledger.asking((await done()).id, who)).rows != null }, { timeout: 20_000 }).toBe(true)
+    await expect(approve(({ programs: _, ...of }) => of)).rejects.toThrow('doesn\'t know')
+    await expect(approve(of => ({ ...of, programs: [account] }))).rejects.toThrow('doesn\'t know')
+    // A page that changes what stands there has nothing that the log's signers signed
+    let changed = 0
+    const forge = (x: unknown): unknown => {
+      if (x instanceof Uint8Array) { const at = Buffer.from(x).indexOf('fence'); if (at < 0) return x; changed++; const y = Uint8Array.from(x); y[at] = 72; return y }
+      if (typeof x === 'string') { const y = x.replace(Buffer.from('fence').toString('hex'), Buffer.from('Hence').toString('hex')); if (y !== x) changed++; return y }
+      if (Array.isArray(x)) return x.map(forge)
+      return x !== null && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, forge(v)])) : x
+    }
+    await expect(approve(of => ({ ...of, rows: forge(of.rows) }))).rejects.toThrow('can\'t be read')
+    expect(changed).toBeGreaterThan(0)
+    expect(seen).toEqual([])
+    expect(await approve()).toMatchObject({ outcome: 'accepted' })
+    const [told, job] = seen[0]!.words!
+    expect([seen[0]!.title, told!.text]).toEqual(['Let a contract act on your word?', `• kind: "done" «Say that jobs are done»\n• names: one thing «Jobs that are done»\n• names.1: ${page.toHex(name)}`])
+    expect(job!.who).toContain(`What stood in the contract under no. 1 ${page.toHex(name)} at `)
+    expect(job!.text).toContain('• what: "paint the fence" «What is to be done»')
   }, 60_000)
   it('reads and writes the same after the app was opened again', async () => {
     const mine = await devices(), owner = mine.all[0]!, { ref, me: who } = await owner.ledger.setUp(programs)

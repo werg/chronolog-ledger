@@ -1,9 +1,10 @@
-import { suppliedAsset, toHex, type Ask, type Deal } from '@chronolog-ledger/core'
-import { AccountWish } from './account.js'
+import { equalBytes, sha256, statementDigest, suppliedAsset, toHex, type Ask, type Deal, type StatementCore } from '@chronolog-ledger/core'
+import { AccountOpening, AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
-import type { Known } from './review.js'
+import type { Known, MayLeave, ToldPart } from './review.js'
 import { defaultProvedReviewGuardWasm } from './review-guard-wasm.js'
-import { TermsAsk } from './terms.js'
+import { Terms, TermsAsk } from './terms.js'
+import { written, type ToldLine } from './words.js'
 
 /**
  * The last look before somebody is asked to sign: does what stands on the screen say all that the deal does?
@@ -21,9 +22,19 @@ export interface Shown {
   /** How many things the review couldn't explain. */
   readonly concerns: number
   readonly ambiguous: boolean
+  /** What stands there, line by line, of what a contract is told, by its place among the asks. */
+  readonly told: readonly (Pick<ToldPart, 'part' | 'lines'> & { readonly ask: number })[]
+  /** And of what a contract could let go that this window can't read. */
+  readonly mayLeave: readonly (MayLeave & { readonly ask: number })[]
+  readonly statements: readonly { readonly core: StatementCore; readonly lines: readonly ToldLine[] }[]
+  /** So many bytes of other ledgers' rows it says that somebody may still add. */
+  readonly shows: number
 }
 interface Moved { readonly from: string | null; readonly to: string | null; readonly of: string; readonly amount: bigint }
 
+const attempt = <T>(f: () => T): T | null => { try { return f() } catch { return null } }
+/** Whether these are all the lines of what has that hash. */
+const isAll = (lines: readonly ToldLine[] | undefined, is: (bytes: Uint8Array) => boolean): boolean => lines !== undefined && attempt(() => is(written(lines))) === true
 /** What an ask lets go as far as it says so itself, or null if that can't be read. */
 function letsGo(deal: Deal, ask: Ask, find: Known): readonly Moved[] | null {
   if (ask.input === null) return []
@@ -66,6 +77,19 @@ function exceeds(ask: Ask, goes: readonly Moved[]): boolean {
   return [...sums].some(([of, n]) => n > (most.get(of) ?? -1n))
 }
 
+/** All that a contract could let go that nobody can read: an asset a line, with how much at most and to whom. */
+function couldGo(deal: Deal, ask: Ask): string[] {
+  const at = toHex(ask.at), out = new Set<string>()
+  for (const s of deal.from) {
+    if (s.kind === 'account' && toHex(s.owner) !== at) continue
+    const of = toHex(s.kind === 'account' ? s.resourceId : suppliedAsset(s)), caps = ask.maxGives?.filter(c => toHex(c.of) === of).map(c => c.max)
+    if (caps?.every(n => n === 0n)) continue
+    out.add(limitOf(s.kind === 'supply', of, caps ? caps[0]! : null, ask.pays.filter(p => toHex(p.of) === of).map(p => toHex(p.to))))
+  }
+  return [...out]
+}
+const limitOf = (made: boolean, of: string, most: bigint | null, to: readonly string[]): string => [made, of, most ?? 'all', ...[...to].sort()].join(' ')
+
 /**
  * Whether somebody may be asked for their signature. `self`: their key and the accounts that are theirs alone. `speaksTo`: whether their signature counts where an ask goes; the others are not
  * theirs to answer for, but what such an ask moves has to stand there all the same.
@@ -95,11 +119,19 @@ export function mayAsk(deal: Deal, self: readonly Uint8Array[], find: Known, spe
       return same(netOf(who), its.flatMap(n => [...signed(n.gets, 1n), ...signed(n.gives, -1n)]))
     })
 
-  const say = (known: boolean, laws: boolean, capped: boolean, exceedsCap: boolean) => guard.decide({
-    isKnownProgram: known, hasPinnedLaws: laws, hasMaxGives: capped, termsAmbiguous: shown.ambiguous, otherConcerns: shown.concerns,
-    hiddenOutgoingCount: hidden, exceedsCap, allLinesShown: allShown,
+  const rest = shown.shows === deal.shows && deal.statements.every(hash => shown.statements.some(s => equalBytes(statementDigest(s.core), hash) && isAll(s.lines, bytes => equalBytes(bytes, s.core.payload))))
+  const say = (readHere: boolean, toldShown: boolean, mostShown: boolean, exceedsCap: boolean) => guard.decide({
+    readHere, toldShown, mostShown, termsAmbiguous: shown.ambiguous, otherConcerns: shown.concerns, hiddenOutgoingCount: hidden, exceedsCap, allLinesShown: allShown && rest,
   }) === 'allow'
   // A deal that asks nobody is looked at too: what it gives has to stand there just the same
-  return say(true, false, false, false) && asks.every(({ ask, goes: its }) => !speaksTo(ask)
-    || say(its !== null && (find.isAccount(ask.program) || find.isTerms(ask.program)), (find.lawsOf?.(ask.program) ?? []).length > 0, ask.maxGives !== null, exceeds(ask, its ?? [])))
+  return say(true, true, false, false) && asks.every(({ ask, goes: its }, i) => {
+    if (!speaksTo(ask)) return true
+    const account = find.isAccount(ask.program), readHere = account || find.isTerms(ask.program), first = ask.first?.input ?? null
+    const lines = (part: ToldPart['part'], is: (bytes: Uint8Array) => boolean) => isAll(shown.told.find(t => t.ask === i && t.part === part)?.lines, is)
+    const toldShown = (readHere ? its !== null && (first === null || attempt(() => (account ? AccountOpening : Terms).decode(first)) !== null)
+      : (first === null || lines('first', bytes => equalBytes(bytes, first))) && (ask.input === null || lines('input', bytes => equalBytes(bytes, ask.input!))))
+      && (ask.brings === null || lines('brings', bytes => equalBytes(sha256(bytes), ask.brings!)))
+    const limits = shown.mayLeave.filter(l => l.ask === i).map(l => limitOf(l.made, toHex(l.of), l.most, l.to.map(toHex)))
+    return say(readHere, toldShown, same(couldGo(deal, ask), limits), exceeds(ask, its ?? []))
+  })
 }

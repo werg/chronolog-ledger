@@ -75,6 +75,7 @@ impl V {
     }
 }
 impl Cbor for V {
+    const SHAPE: crate::described::Shape = crate::described::Shape::Any;
     fn read(r: &mut Reader) -> Read<Self> {
         r.clone().any()?;
         Self::at(r, 0)

@@ -121,6 +121,7 @@ const HOWS: [&str; 5] = ["add", "fixed", "read", "spend", "write"];
 const MAX_NAME: usize = 512;
 const MAX_TURN: u64 = 512;
 impl Cbor for TopicUse {
+    const SHAPE: crate::described::Shape = crate::described::Shape::Any;
     fn read(r: &mut Reader) -> Read<Self> {
         let n = r.array()?;
         ensure(n == 2 || n == 3)?;

@@ -1,33 +1,35 @@
 //! What somebody is to do outside the ledger: each job stands in `job/<name>` until its keeper marks it done.
-use contract::{choice, decode, record, yes, Id, Mine, Needs, No, Question, State, Word, MALFORMED};
+use contract::{choice, record, yes, Id, Mine, Needs, No, Question, State, Word, MALFORMED};
 use std::rc::Rc;
 
 pub const NOT_YOURS: No = No(3);
 const MAX_WHAT: usize = 1024;
 
-record! { Desk { keeper: Id = "keeper", } }
-record! { Job { tx: Id = "tx", from: Id = "from", what: Rc<[u8]> = "what", } }
+record! { Desk { keeper: Id = "keeper" as "Who does the jobs", } }
+record! { Job { tx: Id = "tx" as "The entry that ordered it", from: Id = "from" as "Who ordered it", what: Rc<[u8]> = "what" as "What is to be done" (text), } }
+contract::rows! { ROWS;
+    DESK = "desk": Desk,
+    job_key(id) = "job/": Job as "A job that is still to be done",
+}
 record! {
     /// What one begins with, and so what its id stands for.
-    Opening { keeper: Id = "keeper", }
+    Opening { keeper: Id = "keeper" as "Who does the jobs", }
 }
 choice! { Wish {
-    Order = "order" { name: Id = "name", what: Rc<[u8]> = "what", asker: Id = "asker" },
-    Done = "done" { names: Vec<Id> = "names" },
+    Order = "order" as "Order a job" { name: Id = "name" as "The name of the new job", what: Rc<[u8]> = "what" as "What is to be done" (text), asker: Id = "asker" as "Who orders it" },
+    Done = "done" as "Say that jobs are done" { names: Vec<Id> = "names" as "Jobs that are done" (row "job/") },
 } }
 
-contract::program!(needs, begin, run);
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(800, first, input)
 }
-fn begin(first: &[u8], _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { keeper } = decode(first).map_err(|_| MALFORMED)?;
-    state.set(b"desk", &Desk { keeper })?;
+fn begin(Opening { keeper }: Opening, _: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
+    state.set(DESK, &Desk { keeper })?;
     Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
-    let desk = state.get::<Desk>(b"desk")?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    let desk = state.get::<Desk>(DESK)?;
     let mut said = yes();
     match (wish, desk) {
         (Wish::Order { name, what, asker: from }, Some(_)) => {
@@ -58,7 +60,4 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         _ => return Err(MALFORMED),
     }
     Ok(said)
-}
-fn job_key(name: &Id) -> Vec<u8> {
-    [b"job/", name.as_slice()].concat()
 }

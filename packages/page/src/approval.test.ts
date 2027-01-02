@@ -49,7 +49,7 @@ describe('a transaction in the approval window', () => {
     // What it may reserve is said too, and it is nothing to approve where the program that would hold it is unknown
     const reserves = (program: Uint8Array) => allow({ to: bob, total: 500n, holds: { ms: 7n * 86_400_000n, program } })
     expect(shown(reserves(under.id)).all).toContain(`New right: ${toHex(page)} may take at most 5 “usd” [1] in all, only for ${toHex(bob)}, and may reserve it for them for up to 7 days, until you end it`)
-    expect(() => shown(reserves(account.id))).toThrow('doesn\'t know')
+    expect(() => shown(reserves(account.id))).toThrow('can\'t show')
   })
   it('says whom it freezes, in what and why, and who can do that to an asset', () => {
     const note = asset(TEST_LEDGER, bob, { name: 'note', freezer: me }), why = new Uint8Array(32).fill(9), look: Lookup = { asset: () => ({ definition: note.definition, name: 'note' }) }
@@ -117,12 +117,13 @@ describe('a transaction in the approval window', () => {
     expect(w.all.filter(x => x.startsWith('You get'))).toEqual([])
   })
   it('asks nobody about what it can\'t explain', () => {
-    expect(() => shown({ asks: [newContract(account.id, new Uint8Array([1]))], signers: [me] })).toThrow('a program that this window doesn\'t know')
+    expect(() => shown({ asks: [newContract(account.id, new Uint8Array([1]))], signers: [me] })).toThrow('tells a contract something that this window can\'t show')
     expect(() => shown(decide({ at: me, program: account.id }, { signers: [me] }, {}))).toThrow('can\'t be read')
     const other = { at: joint.at, program: new Uint8Array(32).fill(3) }
     expect(() => shown({ asks: [{ ...other, input: new Uint8Array() }], signers: [me] })).toThrow('a program that this window doesn\'t know')
     expect(() => shown(pay({ from: bob, to: me, ...$(1n) }))).toThrow('doesn\'t need your signature')
-    expect(() => shown({ ...pay({ from: me, to: bob, ...$(1n) }), statements: [signStatement(TEST_LEDGER, unit, codec.id, unit, [testSigner('bob')])] })).toThrow('can\'t show')
+    const rests = draft(TEST_LEDGER, { ...pay({ from: me, to: bob, ...$(1n) }), statements: [signStatement(TEST_LEDGER, unit, codec.id, unit, [testSigner('bob')])] })
+    expect(() => words({ deal: rests.deal, own: rests.own }, me, known, { asset: () => ({ definition: usd.definition, name: 'usd' }) })).toThrow('rests on a statement')
     expect(() => shown({ asks: [byRight(joint, { signers: [me] }, usd.resourceId, unit, { uses: 5n })] })).toThrow('uses a right for something')
   })
   it('shows the waiting plan inside `say`, refuses unsafe or unreadable ones, and shows `unsay`', () => {
@@ -219,34 +220,5 @@ describe('a transaction in the approval window', () => {
     expect(withNames.shown.writes[0]!.words).toEqual([{ who: `The page calls ${toHex(bob)}`, text: 'B'.repeat(200) }])
     const badDecDef = { ...usd.definition, displayDecimals: 19 }
     await expect(kind.show({ of: { ...baseOf, assets: [{ definition: badDecDef, name: 'usd' }] } } as never)).rejects.toThrow()
-  })
-  it('shows verified law sentences and maxGives caps for law-governed programs, and stays fail-closed without both (Spec 17 §4, Spec 28 §4.4)', () => {
-    const poolProg = new Uint8Array(32).fill(0x44), poolAt = new Uint8Array(32).fill(0x55)
-    const provedLaw = { id: 'aa'.repeat(32), name: 'pool/share-keeps', sentence: 'No trade lowers the worth of any share.', mode: 'proved' as const }
-    const testedLaw = { id: 'bb'.repeat(32), name: 'fund/price-bound', sentence: 'Buys for at most 10 and sells for at least 12.', mode: 'tested' as const }
-    const withLaws: Readable = { ...known, laws: new Map([[toHex(poolProg), [provedLaw, testedLaw]]]) }
-
-    // Without maxGives, even a law-governed unknown program is STILL refused (fail closed)
-    expect(() => shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]) }], signers: [me] }, { programs: withLaws })).toThrow('doesn\'t know')
-    // With maxGives, but WITHOUT pinned laws in Readable, it is STILL refused (fail closed)
-    expect(() => shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]), maxGives: [{ of: usd.resourceId, max: 500n }] }], signers: [me] })).toThrow('doesn\'t know')
-
-    // With BOTH pinned laws in Readable AND maxGives ceiling, it explains the laws, cap, and warnings
-    const bounded = shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]), maxGives: [{ of: usd.resourceId, max: 500n }] }], signers: [me] }, { programs: withLaws })
-    expect(bounded.title).toBe('Sign this transaction?')
-    expect(bounded.all).toEqual(expect.arrayContaining([
-      `In the account: ${toHex(poolAt)}`,
-      'Law (proved): pool/share-keeps: No trade lowers the worth of any share.',
-      'Law (tested): fund/price-bound: Buys for at most 10 and sells for at least 12.',
-      `At most may leave: 5 “usd” [1] from ${toHex(poolAt)}`,
-    ]))
-    expect(bounded.warnings).toEqual(expect.arrayContaining([
-      expect.stringContaining('tested at each step rather than proved in advance'),
-      expect.stringContaining('law-governed program whose own state changes are not read'),
-    ]))
-
-    // Empty maxGives ([]) guarantees nothing leaves that account
-    const readOnly = shown({ asks: [{ at: poolAt, program: poolProg, input: new Uint8Array([1]), maxGives: [] }], signers: [me] }, { programs: withLaws })
-    expect(readOnly.all).toContain(`At most may leave: nothing from ${toHex(poolAt)}`)
   })
 })

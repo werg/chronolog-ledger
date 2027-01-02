@@ -10,14 +10,17 @@ import { sha256, toHex } from '@chronolog-ledger/core'
 import { embeddedReviewGuardWasmBytes } from './review-guard-wasm-bytes.js'
 
 /** Pinned raw SHA-256 of the zero-import linked `packages/kit/wasm/review-guard.wasm` module. */
-export const REVIEW_GUARD_WASM_SHA256 = '55fd12e9f013c3182f8caeb352c4e532e3265de955abcb40e569ef23aa1c4e6a'
+export const REVIEW_GUARD_WASM_SHA256 = '24f91746443b8064e83e5fed22a8790159e5b3baa6ed93e66f204b0bed660a83'
 
 export type ReviewGuardVerdict = 'allow' | 'refuse'
 
 export interface ReviewGuardInput {
-  readonly isKnownProgram: boolean
-  readonly hasPinnedLaws: boolean
-  readonly hasMaxGives: boolean
+  /** The window reads this program's own words, as it does an account's. */
+  readonly readHere: boolean
+  /** All that the contract is told stands on the screen. */
+  readonly toldShown: boolean
+  /** All that the contract could let go stands there: how much at most, and to whom. */
+  readonly mostShown: boolean
   readonly termsAmbiguous: boolean
   readonly otherConcerns: number
   readonly hiddenOutgoingCount: number
@@ -45,9 +48,9 @@ export class ProvedReviewGuardWasm {
   decide(input: ReviewGuardInput): ReviewGuardVerdict {
     const buf = new Uint8Array(64)
     const dv = new DataView(buf.buffer)
-    dv.setBigUint64(0 * 8, input.isKnownProgram ? 1n : 0n, true)
-    dv.setBigUint64(1 * 8, input.hasPinnedLaws ? 1n : 0n, true)
-    dv.setBigUint64(2 * 8, input.hasMaxGives ? 1n : 0n, true)
+    dv.setBigUint64(0 * 8, input.readHere ? 1n : 0n, true)
+    dv.setBigUint64(1 * 8, input.toldShown ? 1n : 0n, true)
+    dv.setBigUint64(2 * 8, input.mostShown ? 1n : 0n, true)
     dv.setBigUint64(3 * 8, input.termsAmbiguous ? 1n : 0n, true)
     dv.setBigUint64(4 * 8, BigInt(Math.max(0, input.otherConcerns)), true)
     dv.setBigUint64(5 * 8, BigInt(Math.max(0, input.hiddenOutgoingCount)), true)

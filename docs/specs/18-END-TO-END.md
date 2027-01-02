@@ -27,8 +27,10 @@ A proof about a contract doesn't help somebody whose page shows one thing and si
 | The Wasm is that Rust | compared; the build is repeated and its hash is pinned. The compiler is trusted |
 | Contracts | eleven contract bases (`rights` including account wish-dispatch, `conditions`, `pool`, `leaving`, `passage`, `dispute`, `runway`, `powers`, `compute_sla`, `auction`, `offers`) plus `book/strike` and the example `mandate` proved over their Rust source; thin CBOR/I/O shells around them are tested |
 | The window's sum is what the kernel does | **proved about the sum**, whatever programs answer: `no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, and `took_bounded_by_maxGives` (book enforces `maxGives` without trusting `account.wasm`) |
-| The window's code makes that sum | net sums (`packages/kit/src/sums.ts`) and line extraction, outgoing-pay filtering, fail-closed unknown-program checks & unambiguous terms matching (`packages/kit/src/review-core.ts`) **proved directly over TypeScript** (LemmaScript+Dafny); full `reviewIntent` also compared with Lean and the ledger over generated transactions (`review-parity`) |
+| The window's code makes that sum | net sums (`packages/kit/src/sums.ts`) and line extraction, outgoing-pay filtering, fail-closed checks that an input was read or shown (`isUnreadConcern`) & unambiguous terms matching (`packages/kit/src/review-core.ts`) **proved directly over TypeScript** (LemmaScript+Dafny); full `reviewIntent` also compared with Lean and the ledger over generated transactions (`review-parity`) |
 | The window's words say what its lines say | proved per app (`same_effect`, `no_hidden_terms`, `from_press_to_ledger_capped`) and tested by examples |
+| A contract that the window never heard of lets go only what the window says it could | **proved,** whatever the contract answers: `Review.lets_go_only_shown`, `Review.nothing_named_nothing_goes`, and `ask_gives_bounded_step` for how much. That the window works out the same is tested against such a contract that answers at random (`review-parity`) |
+| All that such a contract is told stands on the screen | **by construction:** `review-gate.ts` makes the bytes out of the lines on the screen and compares them with the signed ones, and `review-guard.wasm`, proved over its bytes, allows nothing unless that is so. The gate itself, and the text that is made of each line, are tested (§4.1) |
 | The page runs what its log's release names | **built in Tendriller:** releases bind every served file to signed `platform-manifest.json` and page derivations; `/verify/` and `tendril verify` check live hosts and local builds against the quorum-signed release log; strict CSP and non-HTML host config |
 | Page code can't use the person's key | true of the approval window's passkey (separate origin) and of Tendriller verified pages (keys isolated inside the verified worker, non-exportable) |
 | Namlu's money window | **built:** `packages/money/src/window.ts` and `window-page.ts` derive the shown summary directly from the signed `Deal` bytes via `reviewIntent` and refuse to approve on any concern (fail-closed) |
@@ -74,6 +76,28 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 
 **The list of what is proved.** Each artifact, by its hash, with its sentences, and for each what it rests on: a theorem that Chronolog's Lean checker accepted, a comparison, or trust, with the reason. The conditions that are left when all are joined are *worked out* from that list and not written by hand. This is what a person is shown who asks what a page's word is worth.
 
+### 4.1 A contract that the window has never heard of
+
+The window reads the words of `account.wasm` and `terms.wasm` and says them in its own. Any other contract that a signature reaches is shown as follows, and nobody needs to register it. The page hands over its module, and the window finds that by its hash. The screen keeps three things apart:
+
+| What | Where on the screen | Who answers for it |
+|---|---|---|
+| **What moves:** what the signers give and get, and for each such contract what it could let go: of which asset, how much at most (`maxGives`, or "anything that it holds"), and to whom | the facts | the money book, whatever the contract answers (`Review.lets_go_only_shown`) |
+| **What is proved:** a law of that program | a fact, "Law (proved)" or "Law (tested)" | whoever serves the window, who pinned it (`laws`). A page can't add one |
+| **What its maker says:** the names of fields, labels, and what a number stands for | blocks of their own, whose heading says so | nobody. The values beside them are read by the window |
+
+- **The title is always the same:** "Let a contract act on your word?". It names no payment, even where one goes with it.
+- **A line of the screen always says** that what somebody has inside the contract can change by its rules, which the window doesn't check.
+- **Labels can't pass for the window's lines.** They stand in « », which none can hold, after the value and not before it. Each line begins with its whole path, so it reads the same where line breaks are lost. Texts stand in quotes. A long one, or one that runs from right to left, gets a block of its own.
+- **An amount is first the bare number,** then what its maker says it is an amount of. They can name another asset than the one that moves, so what moves is said only in the facts.
+- **What an input is about is shown too.** "Accept order 5" names a row. The page can hand over that row under a state that the log's signers signed (`checkedRows`), and the window shows it with its time and says that it can have changed since. If the page doesn't, the window says that it hasn't seen it.
+- **The same goes for all else that the signature reaches:** what the contract alone is shown (`brings`) and each signed statement, found by their hashes; how many bytes of other ledgers' rows somebody can still add (`shows`), which the signature doesn't fix; what the contract reads elsewhere; and until when all of it holds, or that it has no end. In a plan that waits for others, whoever enters it can add statements and rows, and the window says that.
+- **With a warning:** a contract without words, or whose words don't fit or could mislead (then the bare names stand there); one without a limit on what it gives; bytes too long to show, of which only the length and the hash stand there.
+- **Refused:** a module that is missing or has another hash; an input that isn't in the ledger's one encoding, since then nobody can say what it is; more than 300 lines or 20,000 characters; a statement or `brings` that isn't handed over; a field name that runs from right to left.
+- *Lockable:* `others: false` in `transactionKind` asks about no contract but those two.
+
+*What it doesn't say:* what the contract will do with what it is told. A page can also choose an order that the person didn't mean. Its row stands there to be read.
+
 ## 5. What others have made
 
 | Take | For what | Licence, and what to know |
@@ -96,7 +120,7 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 
 | Where | Change |
 |---|---|
-| Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. Net sums (`sums.ts`) and line extraction, outgoing-pay filtering, fail-closed unknown-program checks, and unambiguous terms matching (`review-core.ts`) are proved over that very TypeScript via LemmaScript+Dafny, and the whole `reviewIntent` is also cross-checked against Lean by `review-parity` |
+| Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. Net sums (`sums.ts`) and line extraction, outgoing-pay filtering, fail-closed checks that an input was read or shown (`isUnreadConcern`), and unambiguous terms matching (`review-core.ts`) are proved over that very TypeScript via LemmaScript+Dafny, and the whole `reviewIntent` is also cross-checked against Lean by `review-parity` |
 | Ledger | **A signature says for whom it speaks.** Built: an ask names the signers it is told of (`forSigners`), and its program hears of no other, nor may it rest on an account's word |
 | Ledger | **An ask says the most that it may give.** Built (`maxGives`): `kit` and `Person.ask` populate `maxGives`, the kernel holds every program to it, and `Window.took_bounded_by_maxGives` + `Pay.from_press_to_ledger_capped` prove S1 for accounts without trusting `account.wasm` |
 | Ledger | **The account's program keeps to its wish.** Built: `crates/contracts/rights` proves authorization, group thresholds, timelocks, and wish-dispatch (`dispatch_wish`) over the Aeneas-translated Rust, and `account/src/lib.rs` delegates its dispatch directly to it |

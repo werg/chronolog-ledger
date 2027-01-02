@@ -88,6 +88,7 @@ pub struct ShownPart {
     pub zk: Option<ShownZk>,
 }
 impl Cbor for ShownPart {
+    const SHAPE: crate::described::Shape = crate::described::Shape::Any;
     fn write(&self, out: &mut Vec<u8>) {
         // Canonical map key order by (len, lex): "of" (2), ["zk" (2)], "root" (4), "rows" (4), "throughMs" (9)
         head(out, 5, if self.zk.is_some() { 5 } else { 4 });

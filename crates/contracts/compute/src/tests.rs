@@ -1,5 +1,6 @@
 //! The contract on a market of its own, with Chronolog's host words over a map. What `compute_sla` decides is tested and proved there.
 use super::*;
+use contract::decode;
 use contract::{encode, DomainId, ShownRead};
 use std::collections::BTreeMap;
 
@@ -102,7 +103,7 @@ impl World {
     fn of(cfg: &Market) -> Self {
         host::ROWS.take();
         let w = Self { at: 1_000, held: 0, notes: BTreeMap::new() };
-        begin(&encode(cfg), &w.question(), &w.mine(&[], None), &mut State::own()).expect("it begins");
+        begin(cfg.clone(), &w.question(), &w.mine(&[], None), &mut State::own()).expect("it begins");
         w
     }
     /// A market with one executor, and so many others who check.
@@ -127,7 +128,7 @@ impl World {
     }
     fn ask_of(&mut self, signers: &[Id], wish: &Wish, note_of: Option<&Id>) -> Result<Paid, u32> {
         let before = host::ROWS.with_borrow(Clone::clone);
-        let word = match run(&encode(wish), &self.question(), &self.mine(signers, note_of), &mut State::own()) {
+        let word = match run(wish.clone(), &self.question(), &self.mine(signers, note_of), &mut State::own()) {
             Ok(word) => word,
             Err(No(code)) => {
                 host::ROWS.set(before);
@@ -295,7 +296,7 @@ fn it_begins_only_with_times_and_shares_that_hold() {
         Market { max_slashes: 0, ..market() },
         Market { judge_fee: Amount::from_u128(MOST + 1), ..market() },
     ] {
-        assert_eq!(begin(&encode(&broken), &w.question(), &w.mine(&[], None), &mut State::own()), Err(MALFORMED));
+        assert_eq!(begin(broken.clone(), &w.question(), &w.mine(&[], None), &mut State::own()), Err(MALFORMED));
     }
 }
 

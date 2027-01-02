@@ -18,12 +18,6 @@ pub const MAX_MEMBERS: usize = 32;
 pub const MAX_PLAN: usize = 1_536;
 pub const MAX_LINE: usize = 8;
 
-fn right_key(id: &Id) -> Vec<u8> {
-    [b"right/", &id[..]].concat()
-}
-fn word_key(id: &Id) -> Vec<u8> {
-    [b"word/", &id[..]].concat()
-}
 
 /// Who speaks in this entry.
 struct Voices<'a> {
@@ -35,7 +29,8 @@ struct Voices<'a> {
     /// What some of them left here for this plan, and where.
     word: Option<(Vec<u8>, OpenWord)>,
 }
-record! { Approval { plan: Id = "plan", } }
+const APPROVAL: &str = "chronolog-ledger/account/approval/v1";
+record! { Approval { plan: Id = "plan" as "The plan that they agree to", } }
 
 impl<'a> Voices<'a> {
     /// Whoever asks says where the word lies. To look through all that lie there would let one member keep the others from everything.
@@ -43,7 +38,7 @@ impl<'a> Voices<'a> {
         // After its time nobody's word holds any more, whatever time the plan itself names
         let holds = |w: &OpenWord| word_holds(q.at_ms, w.until_ms, decode::<OpenBody>(&w.body).is_ok_and(|b| b.id() == q.plan));
         let word = word.map(|id| word_key(&id)).and_then(|key| Some((state.get::<OpenWord>(&key).ok()??, key))).filter(|(w, _)| holds(w)).map(|(w, key)| (key, w));
-        Self { q, mine, approval: statement_type("chronolog-ledger/account/approval/v1"), relied: RefCell::new(Vec::new()), word }
+        Self { q, mine, approval: statement_type(APPROVAL), relied: RefCell::new(Vec::new()), word }
     }
     fn direct(&self, who: &Id) -> bool {
         let q = self.q;
@@ -235,22 +230,27 @@ impl Account<'_> {
     }
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    RULES = "rules": Rules as "Who decides",
+    CHANGE = "change": Pending as "Rules that are to come",
+    right_key(id) = "right/": Right as "A right that somebody has",
+    word_key(id) = "word/": OpenWord as "A plan that waits for its members",
+    _(rest) = "note/": contract::Raw as "Something that the account keeps",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS, statements: { APPROVAL => Approval } }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     Needs::of(700, first, input)
 }
-fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { notes, rules, rights } = decode(first).map_err(|_| MALFORMED)?;
+fn begin(Opening { notes, rules, rights }: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut a = Account { q, said: Voices::new(q, mine, state, None), state, out: yes() };
-    a.state.set(b"rules", &checked(rules)?)?;
+    a.state.set(RULES, &checked(rules)?)?;
     for r in rights {
         a.give(&r.id, r.terms, None)?;
     }
     a.keep(notes)?;
     Ok(a.out)
 }
-pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+pub fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let said = Voices::new(q, mine, state, if let Wish::Act { word, .. } = &wish { *word } else { None });
     let mut a = Account { q, said, state, out: yes() };
     match wish {
@@ -305,7 +305,7 @@ fn own_or_helpers(a: &mut Account, rules: &Rules, kind: WishKind) -> Result<(), 
 }
 
 fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
-    let rules = a.state.get::<Rules>(b"rules")?.ok_or(MALFORMED)?;
+    let rules = a.state.get::<Rules>(RULES)?.ok_or(MALFORMED)?;
     // Only the account's own members decide for it in the rest of the deal; recovery helpers can only propose/stop changes (and co-sign immediate changes).
     // Evaluate `own` lazily per wish so wishes that don't require `own` (Finish, Say, Unsay, helper Propose/Stop) are never poisoned by an earlier-asked contract member.
     match wish {
@@ -381,7 +381,7 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             a.apply_decision(dispatch_wish(WishKind::Join, own_ok, own_ok, false, false, rules.wait_ms, false, false, false))?;
             let mut rules = rules;
             rules.own.members.extend(members);
-            a.state.set(b"rules", &checked(rules)?)
+            a.state.set(RULES, &checked(rules)?)
         }
         Wish::Change { ends, rules: next } => {
             let own_ok = a.said.group(&rules.own);
@@ -390,31 +390,31 @@ fn decide(a: &mut Account, wish: Wish) -> Result<(), No> {
             for id in ends {
                 a.end(&id)?;
             }
-            a.state.set(b"rules", &checked(next)?)?;
-            a.state.drop(b"change");
+            a.state.set(RULES, &checked(next)?)?;
+            a.state.drop(CHANGE);
             Ok(())
         }
         Wish::Propose { rules: next } => {
             own_or_helpers(a, &rules, WishKind::Propose)?;
             let ready_at_ms = a.q.at_ms.checked_add(rules.wait_ms).ok_or(MALFORMED)?;
-            a.state.set(b"change", &Pending { rules: checked(next)?, ready_at_ms })
+            a.state.set(CHANGE, &Pending { rules: checked(next)?, ready_at_ms })
         }
         Wish::Stop {} => {
             own_or_helpers(a, &rules, WishKind::Stop)?;
-            a.state.drop(b"change");
+            a.state.drop(CHANGE);
             Ok(())
         }
         Wish::Finish {} => {
             let own_direct = a.said.group_direct(&rules.own);
-            let pending = a.state.get::<Pending>(b"change")?;
+            let pending = a.state.get::<Pending>(CHANGE)?;
             let next = pending.filter(|p| p.ready_at_ms <= a.q.at_ms);
             let ready = next.is_some();
             if !ready {
                 return Err(NOT_YET);
             }
             a.apply_decision(dispatch_wish(WishKind::Finish, own_direct, false, false, false, rules.wait_ms, ready, false, false))?;
-            a.state.set(b"rules", &next.unwrap().rules)?;
-            a.state.drop(b"change");
+            a.state.set(RULES, &next.unwrap().rules)?;
+            a.state.drop(CHANGE);
             Ok(())
         }
         _ => Err(MALFORMED),

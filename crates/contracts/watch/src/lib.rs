@@ -1,57 +1,57 @@
 //! Lets anybody check what another ledger's money book did, step by step, via Chronolog's `verdict` word (Spec 07 §3).
 mod judge;
 
-use bridge::{row_of, shown, Shown, CAN_BE_FROZEN, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
+use bridge::{shown, Shown, CAN_BE_FROZEN, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
 use contract::{can_freeze, choice, decode, record, yes, Amount, To, Id, Look, Mine, Needs, No, Question, Word, WordExt, ShownFrom, State, MALFORMED};
 use dispute::{answer as answered, ask, passed, shares, stands, End, Post as Course, Times};
 pub use judge::{carried_hash, is_step, step_input_hash, step_keys_hash, steps_root, Above, Before, BookOf, Claim, Evidence, ShownStep, StepInput, StepLeaf, TopicRoot};
 use std::rc::Rc;
 
 record! { Terms {
-    fee: Amount = "fee",
-    bond: Amount = "bond",
-    book: Id = "book",
-    gate: Option<Id> = "gate",
-    ask_ms: u64 = "askMs",
-    asset: Id = "asset",
-    source: Rc<str> = "source",
-    answer_ms: u64 = "answerMs",
-    include_ms: u64 = "includeMs",
+    fee: Amount = "fee" as "The fee for a question" (sum "asset"),
+    bond: Amount = "bond" as "The bond for a claim" (sum "asset"),
+    book: Id = "book" as "The money book that is watched",
+    gate: Option<Id> = "gate" as "Who lets questions through",
+    ask_ms: u64 = "askMs" as "How long one can ask" (span),
+    asset: Id = "asset" as "Bonds and fees are paid in" (asset),
+    source: Rc<str> = "source" as "Where its states come from",
+    answer_ms: u64 = "answerMs" as "How long an answer may take" (span),
+    include_ms: u64 = "includeMs" as "How long a transaction may be left out" (span),
     home_source: Option<Rc<str>> = "homeSource",
 } }
-record! { Tip { post: Id = "post", root: Id = "root", through_ms: u64 = "throughMs", } }
-record! { Watch { tip: Tip = "tip", terms: Terms = "terms", } }
+record! { Tip { post: Id = "post" as "The claim that it comes from", root: Id = "root" as "The state", through_ms: u64 = "throughMs" as "Has everything up to" (time), } }
+record! { Watch { tip: Tip = "tip" as "The latest state that stands", terms: Terms = "terms", } }
 record! { Post {
-    by: Id = "by",
-    tx: Id = "tx",
-    at_ms: u64 = "atMs",
+    by: Id = "by" as "Who claims it",
+    tx: Id = "tx" as "The entry that claimed it",
+    at_ms: u64 = "atMs" (time),
     base: Id = "base",
-    open: u64 = "open",
+    open: u64 = "open" as "Questions that wait for an answer",
     claim: Claim = "claim",
-    shown: bool = "shown",
-    made_ms: u64 = "madeMs",
+    shown: bool = "shown" as "Its steps have been shown",
+    made_ms: u64 = "madeMs" (time),
 } }
 choice! { Asks {
-    Data = "data" {},
-    Step = "step" { index: u64 = "index" },
-    Omitted = "omitted" { input: Id = "input" },
+    Data = "data" as "To see all steps" {},
+    Step = "step" as "To see one step" { index: u64 = "index" as "The step" },
+    Omitted = "omitted" as "Why this was left out" { input: Id = "input" as "The transaction" (row "want/") },
 } }
-record! { Asked { by: Id = "by", asks: Asks = "asks", at_ms: u64 = "atMs", name: Id = "name", post: Id = "post", } }
+record! { Asked { by: Id = "by" as "Who asks", asks: Asks = "asks", at_ms: u64 = "atMs" (time), name: Id = "name", post: Id = "post", } }
 
 record! {
     /// What one begins with, and so what its id stands for.
-    Opening { start: Tip = "start", terms: Terms = "terms", }
+    Opening { start: Tip = "start" as "The state it starts from", terms: Terms = "terms", }
 }
 choice! { Wish {
-    Post = "post" { name: Id = "name", after: Option<Id> = "after", claim: Claim = "claim", poster: Id = "poster" },
-    Ask = "ask" { name: Id = "name", asker: Id = "asker", wants: Asks = "wants", question: Id = "question" },
-    Answer = "answer" { name: Id = "name", signers: Vec<Id> = "signers", question: Id = "question" },
-    Strike = "strike" { name: Id = "name", question: Id = "question" },
-    Over = "over" { name: Id = "name", question: Id = "question" },
-    Stand = "stand" { name: Id = "name" },
-    Withdraw = "withdraw" { name: Id = "name" },
+    Post = "post" as "Claim a later state of the watched ledger, with a bond" { name: Id = "name" as "The name of the claim", after: Option<Id> = "after" as "The claim it follows" (row "post/"), claim: Claim = "claim", poster: Id = "poster" as "Who gets the bond back" },
+    Ask = "ask" as "Question a claim, for a fee" { name: Id = "name" as "The claim" (row "post/"), asker: Id = "asker" as "Who asks", wants: Asks = "wants" as "What they ask", question: Id = "question" as "The name of the question" },
+    Answer = "answer" as "Answer a question" { name: Id = "name" as "The claim" (row "post/"), signers: Vec<Id> = "signers" as "Whose signatures are checked", question: Id = "question" as "The question" (row "ask/") },
+    Strike = "strike" as "Strike a claim whose question was not answered" { name: Id = "name" as "The claim" (row "post/"), question: Id = "question" as "The question" (row "ask/") },
+    Over = "over" as "Give back a fee for a claim that is gone" { name: Id = "name" as "The claim", question: Id = "question" as "The question" (row "ask/") },
+    Stand = "stand" as "Let a claim stand that nobody can question any more" { name: Id = "name" as "The claim" (row "post/") },
+    Withdraw = "withdraw" as "Take a claim back" { name: Id = "name" as "The claim" (row "post/") },
     /// `programs`: how many it names, since each is looked for (`judge::is_carried`). With fewer it comes to no end.
-    Request = "request" { input: Id = "input", signers: Vec<Id> = "signers", programs: u32 = "programs" },
+    Request = "request" as "Ask that a transaction be carried out over there" { input: Id = "input" as "The name of the transaction", signers: Vec<Id> = "signers" as "Who signed it", programs: u32 = "programs" as "How many programs it names" },
 } }
 
 const BAD_POST: No = No(9);
@@ -88,7 +88,14 @@ impl Terms {
     }
 }
 
-contract::program!(needs, begin, run);
+contract::rows! { ROWS;
+    WATCH = "watch": Watch,
+    _ = "stands": Shown as "The state that stands",
+    post_key(id) = "post/": Post as "A claim",
+    ask_key(id) = "ask/": Asked as "A question",
+    want_key(id) = "want/": u64 as "A transaction that was asked for",
+}
+contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS, brings: [Evidence, judge::Carried] }
 /// What a verdict costs: `judgeFuel` of Chronolog's `BATCH_LIMITS`.
 const VERDICT: u64 = 200_000;
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
@@ -100,8 +107,7 @@ fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
     }
 }
 
-fn begin(first: &[u8], q: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
-    let Opening { terms, start } = decode(first).map_err(|_| MALFORMED)?;
+fn begin(Opening { terms, start }: Opening, q: &Question, _: &Mine, state: &mut State) -> Result<Word, No> {
     let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0 && terms.include_ms > 0;
     if !sound || start.through_ms > q.at_ms {
         return Err(MALFORMED);
@@ -110,14 +116,13 @@ fn begin(first: &[u8], q: &Question, _: &Mine, state: &mut State) -> Result<Word
         return Err(CAN_BE_FROZEN);
     }
     state.set(STANDS, &Shown { root: start.root, through_ms: start.through_ms })?;
-    state.set(b"watch", &Watch { tip: start, terms })?;
+    state.set(WATCH, &Watch { tip: start, terms })?;
     Ok(yes())
 }
-fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
-    let wish: Wish = decode(input).map_err(|_| MALFORMED)?;
+fn run(wish: Wish, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut said = yes();
     if let Wish::Request { input, signers, .. } = wish {
-        let wk = row_of(b"want/", &input);
+        let wk = want_key(&input);
         if state.has(&wk) {
             return Err(MALFORMED);
         }
@@ -126,15 +131,15 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
         state.set(&wk, &q.at_ms)?;
         return Ok(said);
     }
-    let mut w = state.get::<Watch>(b"watch")?.ok_or(MALFORMED)?;
+    let mut w = state.get::<Watch>(WATCH)?.ok_or(MALFORMED)?;
     match wish {
         Wish::Post { name, after, claim: c, poster } => {
-            let pk = row_of(b"post/", &name);
+            let pk = post_key(&name);
             if state.has(&pk) { return Err(MALFORMED); }
             let from = match after {
                 None => w.tip.clone(),
                 Some(after_name) => {
-                    let p = state.get::<Post>(&row_of(b"post/", &after_name))?.ok_or(NOT_OPEN)?;
+                    let p = state.get::<Post>(&post_key(&after_name))?.ok_or(NOT_OPEN)?;
                     Tip { post: p.tx, root: p.claim.to, through_ms: p.claim.through_ms }
                 }
             };
@@ -148,15 +153,15 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(&pk, &Post { tx: q.tx, by: poster, at_ms: q.at_ms, base: from.post, open: 0, claim: c, shown: false, made_ms: q.at_ms })?;
         }
         Wish::Ask { name, asker, wants, question: number } => {
-            let pk = row_of(b"post/", &name);
+            let pk = post_key(&name);
             let p = state.get::<Post>(&pk)?.ok_or(NOT_OPEN)?;
-            let ak = row_of(b"ask/", &number);
+            let ak = ask_key(&number);
             if state.has(&ak) { return Err(MALFORMED); }
             if w.terms.gate.is_some_and(|gate| !q.speaks(&gate, mine, &mut said)) { return Err(NOT_YOURS); }
             let sensible = match &wants {
                 Asks::Data {} => !p.shown,
                 Asks::Step { index } => *index < p.claim.count,
-                Asks::Omitted { input } => state.get::<u64>(&row_of(b"want/", input))?.is_some_and(|at| passed(at, w.terms.include_ms, p.made_ms)),
+                Asks::Omitted { input } => state.get::<u64>(&want_key(input))?.is_some_and(|at| passed(at, w.terms.include_ms, p.made_ms)),
             };
             if !sensible { return Err(MALFORMED); }
             let course = ask(p.course(), &w.terms.times(), q.at_ms).ok_or(TOO_LATE)?;
@@ -165,9 +170,9 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(&pk, &p.goes_on(course))?;
         }
         Wish::Answer { name, question: number, .. } => {
-            let pk = row_of(b"post/", &name);
+            let pk = post_key(&name);
             let p = state.get::<Post>(&pk)?.ok_or(NOT_OPEN)?;
-            let ak = row_of(b"ask/", &number);
+            let ak = ask_key(&number);
             let a = state.get::<Asked>(&ak)?.ok_or(NOT_OPEN)?;
             if a.post != p.tx { return Err(NOT_OPEN); }
             let mut shows_all = false;
@@ -197,9 +202,9 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.set(&pk, &p.goes_on(course))?;
         }
         Wish::Strike { name, question: number } => {
-            let pk = row_of(b"post/", &name);
+            let pk = post_key(&name);
             let p = state.get::<Post>(&pk)?.ok_or(NOT_OPEN)?;
-            let ak = row_of(b"ask/", &number);
+            let ak = ask_key(&number);
             let a = state.get::<Asked>(&ak)?.ok_or(NOT_OPEN)?;
             if a.post != p.tx { return Err(NOT_OPEN); }
             if !passed(a.at_ms, w.terms.answer_ms, q.at_ms) { return Err(TOO_EARLY); }
@@ -208,15 +213,15 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             state.drop(&pk);
         }
         Wish::Over { name, question: number } => {
-            let ak = row_of(b"ask/", &number);
+            let ak = ask_key(&number);
             let a = state.get::<Asked>(&ak)?.ok_or(NOT_OPEN)?;
             if a.name != name { return Err(OTHER_ROW); }
-            if state.get::<Post>(&row_of(b"post/", &name))?.is_some_and(|p| p.tx == a.post) { return Err(TOO_EARLY); }
+            if state.get::<Post>(&post_key(&name))?.is_some_and(|p| p.tx == a.post) { return Err(TOO_EARLY); }
             w.terms.pay(q, &mine.me, &mut said, End::Over, &a.by, &a.by)?;
             state.drop(&ak);
         }
         Wish::Stand { name } => {
-            let pk = row_of(b"post/", &name);
+            let pk = post_key(&name);
             let p = state.get::<Post>(&pk)?.ok_or(NOT_OPEN)?;
             if !stands(&p.course(), &w.terms.times(), q.at_ms) { return Err(TOO_EARLY); }
             if p.base != w.tip.post { return Err(NOT_KNOWN); }
@@ -224,10 +229,10 @@ fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Wor
             w.tip = Tip { post: p.tx, root: p.claim.to, through_ms: p.claim.through_ms };
             state.set(STANDS, &Shown { root: w.tip.root, through_ms: w.tip.through_ms })?;
             state.drop(&pk);
-            state.set(b"watch", &w)?;
+            state.set(WATCH, &w)?;
         }
         Wish::Withdraw { name } => {
-            let pk = row_of(b"post/", &name);
+            let pk = post_key(&name);
             let p = state.get::<Post>(&pk)?.ok_or(NOT_OPEN)?;
             if !q.speaks(&p.by, mine, &mut said) { return Err(NOT_YOURS); }
             if p.open > 0 { return Err(TOO_EARLY); }

@@ -13,6 +13,7 @@ pub mod accounts;
 pub mod ask;
 pub mod cbor;
 pub mod deal;
+pub mod described;
 pub mod genesis;
 pub mod gives;
 pub mod ids;

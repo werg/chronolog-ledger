@@ -17,5 +17,12 @@ export interface TransactionAsked {
   readonly assets: readonly AssetNamed[]
   /** What the page calls somebody, by their id (hex). The window shows it as the page's words. */
   readonly names?: Readonly<Record<string, string>>
+  /** The modules of contracts that are asked. The window finds each by its hash, and reads what it is told by the words in it. */
+  readonly programs?: readonly Uint8Array[]
+  /** What the deal has only the hash of: what a contract alone is shown, and the signed statements that it rests on. */
+  readonly brings?: readonly Uint8Array[]
+  readonly statements?: readonly Uint8Array[]
+  /** Rows of those contracts' state, as `LogApplicationSession.show` gives them: what something that one is told is about. Without them the window says that it hasn't seen it. */
+  readonly rows?: unknown
 }
 

@@ -5,7 +5,7 @@
  */
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { assetId, Deal, EMPTY_OWN, EMPTY_OWN_BYTES, equalBytes, fromHex, Own, principalId, toHex, topic, verifyMLDSA65Sync, utf8 } from '@chronolog-ledger/core'
-import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawnFrom, drawUp, formatAmount, GOVERNANCE_KEY, GovernanceState, goesIn, idOf, isReady, newOnce, openPlan, openPlans, pay, personOf, PoolBook, PoolTicket, Right, rightKey, RULES_KEY, toSign, votesOf, type LedgerTerms, type OpenPlan, type Signable, type SignedEntry, type Contract } from '@chronolog-ledger/kit'
+import { AccountRules, AccountWish, acting, AGENT_KEY, AgentState, BOOK_KEY, drawnFrom, drawUp, formatAmount, GOVERNANCE_KEY, GovernanceState, goesIn, idOf, isReady, newOnce, openPlan, openPlans, pay, personOf, PoolBook, PoolTicket, Right, rightKey, RULES_KEY, ticketKey, toSign, votesOf, type LedgerTerms, type OpenPlan, type Signable, type SignedEntry, type Contract } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LedgerSession, NoticeWatch, type Foretold, type RulesStand, type ShortNotice } from '@chronolog-ledger/runtime/page'
 import { followEntry, type MakeWorld } from '@chronolog/ui/device'
 import type { Standing } from '@chronolog/ui/sent'
@@ -219,7 +219,7 @@ const ledgerTransport = (
         let signature: Uint8Array | null = null
         try {
           if (signs) {
-            const { signature: signed } = await ask(TRANSACTION, await askingFor(ledger, what, principalId(purse), { names: await namesFor(app) })) as Approved
+            const { signature: signed } = await ask(TRANSACTION, await askingFor(ledger, (domain, rows) => app.show(domain, rows), what, principalId(purse), { names: await namesFor(app) })) as Approved
             if (!(signed instanceof Uint8Array && verifyMLDSA65Sync(purse, toSign(what), signed))) return 'What came back is no signature of your passkey for this. Nothing was sent'
             signature = signed
           }
@@ -368,7 +368,7 @@ export const ofPool = (about: (app: LogApplicationSession) => Promise<PoolAbout 
       const fin = (i: number) => nat(final.kind === 'final' ? final.answers[i]! : 0n)
       const meName = of.people.find(p => equalBytes(p.key, me))?.name ?? 'You'
       // What I have coming: whatever is through, or else what is through next
-      const out = toHex(utf8('out')), today = BigInt(Math.floor(app.session.nowMs() / DAY_MS))
+      const out = toHex(ticketKey(new Uint8Array())), today = BigInt(Math.floor(app.session.nowMs() / DAY_MS))
       const mine = book.limit ? [...await ledger.stateOf(of.poolId)].filter(([key]) => key.startsWith(out)).map(([key, row]) => ({ ticket: key.slice(out.length), waits: PoolTicket.decode(row) }))
         .filter(x => equalBytes(x.waits.payee, account)).map(x => ({ ...x, ready: isReady(book, x.waits, today) })).sort((a, b) => Number(b.ready) - Number(a.ready) || Number(a.waits.day - b.waits.day)) : []
       const first = mine[0]

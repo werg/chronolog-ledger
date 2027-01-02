@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { equalBytes, type Deal } from '@chronolog-ledger/core'
+import { encodeLedgerCbor, equalBytes, toCbor, type Deal } from '@chronolog-ledger/core'
 import { acting, asset, defineAsset, drawUp, mayAsk, newAccount, group, pay, reviewIntent, rules, sheet, terms, type IntentPlan, type Known, type Shown } from '@chronolog-ledger/kit'
 import { program, TEST_LEDGER, testSigner } from '@chronolog-ledger/kit/testing'
 
@@ -8,12 +8,12 @@ const [me, bob, eve] = ['me', 'bob', 'eve'].map(n => testSigner(n).principalId) 
 const find: Known = { isAccount: p => equalBytes(p, account.id), isTerms: p => equalBytes(p, under.id) }
 const usd = asset(TEST_LEDGER, bob, { name: 'usd' }), gold = asset(TEST_LEDGER, bob, { name: 'gold' }), joint = { at: new Uint8Array(32).fill(5), program: account.id }
 const draft = (plan: IntentPlan) => drawUp(TEST_LEDGER, { once: { id: new Uint8Array(32) }, ...plan }, () => ({ fuel: 1000, uses: [], signers: [] }))
-const all = () => true
+const all = () => true, readable: Known = { ...find, wordsOf: () => null }
 /** As an honest window writes it. */
-function honest(what: ReturnType<typeof draft>): Shown {
+function honest(what: ReturnType<typeof draft>, find = readable): Shown {
   const asked = what.deal.asks.map(a => a.at), r = reviewIntent(what, [me, ...asked], find)
   const nets = [[me], ...asked.map(a => [a])].map(of => { const { gives, receives } = sheet(r.lines, of); return { of, gives, gets: receives } })
-  return { goes: r.pays, destroys: r.destroys, nets, concerns: r.concerns.length, ambiguous: false }
+  return { goes: r.pays, destroys: r.destroys, nets, concerns: r.concerns.length, ambiguous: false, told: r.asks.flatMap((a, ask) => (a.told ?? []).map(t => ({ ask, ...t }))), mayLeave: r.asks.flatMap((a, ask) => a.mayLeave.map(l => ({ ask, ...l }))), statements: [], shows: what.deal.shows }
 }
 const deals: Record<string, IntentPlan> = {
   'a payment': pay({ from: me, to: bob, resourceId: usd.resourceId, amount: 7n }),
@@ -47,12 +47,34 @@ describe('the last look at what a window shows', () => {
     const capped = (maxGives: Deal['asks'][number]['maxGives']) => mayAsk({ ...deal, asks: deal.asks.map(a => ({ ...a, maxGives })) }, [me], find, all, said)
     expect([capped([{ of: usd.resourceId, max: 7n }]), capped([{ of: usd.resourceId, max: 6n }]), capped([{ of: gold.resourceId, max: 99n }]), capped([])]).toEqual([true, false, false, false])
   })
-  it('refuses a program that it can\'t read, unless laws are known of it and a cap holds it', () => {
-    const { deal, ...rest } = draft({ asks: [{ at: joint.at, program: new Uint8Array(32).fill(3), input: new Uint8Array([1]), maxGives: [] }], signers: [me] }), said = { ...honest({ deal, ...rest }), concerns: 0 }
-    const lawful: Known = { ...find, lawsOf: () => [{ id: 'aa'.repeat(32), name: 'x', sentence: 'x', mode: 'proved' }] }, uncapped = { ...deal, asks: deal.asks.map(a => ({ ...a, maxGives: null })) }
-    expect([mayAsk(deal, [me], find, all, said), mayAsk(deal, [me], lawful, all, said), mayAsk(uncapped, [me], lawful, all, said)]).toEqual([false, true, false])
+  it('lets a contract be asked that it can\'t read once all that it is told and all that it could let go stand there', () => {
+    const at = joint.at, input = encodeLedgerCbor(toCbor({ kind: 'accept', order: 5n, who: me })), first = encodeLedgerCbor(toCbor([1n, 2n]))
+    const ask = { at, program: new Uint8Array(32).fill(3), input, first: { salt: eve, input: first }, pays: [{ of: usd.resourceId, to: eve }], maxGives: [{ of: usd.resourceId, max: 7n }] }
+    const drawn = draft({ asks: [ask], signers: [me] }), deal: Deal = { ...drawn.deal, from: [{ kind: 'account', owner: at, resourceId: usd.resourceId }, { kind: 'account', owner: bob, resourceId: gold.resourceId }], shows: 9 }, what = { ...drawn, deal }, said = honest(what)
+    expect([said.told.map(t => t.part), said.mayLeave]).toEqual([['first', 'input'], [{ ask: 0, of: usd.resourceId, made: false, to: [eve], most: 7n }]])
+    const may = (x: Partial<Shown>, of = deal) => mayAsk(of, [me], find, all, { ...said, ...x })
+    expect(may({})).toBe(true)
+    // Any line that is gone, changed or said twice, and any part that isn't there
+    for (const [i, t] of said.told.entries()) {
+      expect(may({ told: said.told.filter(x => x !== t) })).toBe(false)
+      for (const [j, l] of t.lines.entries()) for (const lines of [t.lines.filter(x => x !== l), t.lines.flatMap(x => x === l ? [l, l] : [x]), ...l.leaf.kind === 'uint' ? [t.lines.map((x, n) => n === j ? { ...l, leaf: { kind: 'uint' as const, n: 6n } } : x)] : []]) {
+        expect(may({ told: said.told.map((x, n) => n === i ? { ...x, lines } : x) }), `${t.part} ${j}`).toBe(false)
+      }
+    }
+    // And what it could let go: more than is said, of something else, to somebody else, or all that it has
+    const [limit] = said.mayLeave, [only] = deal.asks
+    for (const mayLeave of [[], [{ ...limit!, most: 6n }], [{ ...limit!, most: null }], [{ ...limit!, to: [] }], [{ ...limit!, to: [bob] }], [{ ...limit!, of: gold.resourceId }], [limit!, { ...limit!, of: gold.resourceId }], [{ ...limit!, made: true }]]) expect(may({ mayLeave })).toBe(false)
+    for (const more of [{ maxGives: null }, { pays: [...only!.pays, { of: usd.resourceId, to: bob }] }]) expect(may({}, { ...deal, asks: [{ ...only!, ...more }] })).toBe(false)
+    expect(may({}, { ...deal, from: [...deal.from, { kind: 'account', owner: at, resourceId: gold.resourceId }], asks: [{ ...only!, maxGives: null }] })).toBe(false)
+    // No limit at all is no reason not to ask, where that stands there
+    const open = { ...deal, asks: [{ ...only!, maxGives: null }] }
+    expect(may({ mayLeave: [{ ...limit!, most: null }] }, open)).toBe(true)
+    // What it alone is shown, what it rests on and what may be added
+    expect([may({}, { ...deal, asks: [{ ...only!, brings: bob }] }), may({}, { ...deal, statements: [bob] }), may({ shows: 0 })]).toEqual([false, false, false])
     // Nobody answers for an ask to which they don't speak
-    expect(mayAsk(deal, [me], find, () => false, said)).toBe(true)
+    expect(mayAsk(deal, [me], find, () => false, { ...said, told: [], mayLeave: [] })).toBe(true)
+    // Laws known of it are no way around that
+    expect(mayAsk(deal, [me], { ...find, lawsOf: () => [{ id: 'aa'.repeat(32), name: 'x', sentence: 'x', mode: 'proved' }] }, all, { ...said, told: [] })).toBe(false)
   })
   it('refuses a known program whose words can\'t be read', () => {
     const { deal, ...rest } = draft({ asks: [newAccount(account.id, rules(group(1, me)))], signers: [me] }), said = honest({ deal, ...rest })

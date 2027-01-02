@@ -68,18 +68,19 @@ function hasLine(list: seq<LineRef>, line: LineRef, n: int): bool
     (sameLine(list[(n - 1)], line) || hasLine(list, line, (n - 1)))
 }
 
-function isUnknownProgramConcern(boundedByLaw: bool, hasFirst: bool, hasOpening: bool, hasTerms: bool, hasInput: bool, hasWish: bool, hasTakes: bool, atMe: bool, speaksToMe: bool): bool
+function isUnreadConcern(speaksToMe: bool, shown: bool, hasFirst: bool, hasOpening: bool, hasTerms: bool, hasInput: bool, hasWish: bool, hasTakes: bool, hasBrings: bool): bool
 {
-  if ((!(atMe) || !(speaksToMe)) || boundedByLaw) then
+  if (!(speaksToMe) || shown) then
     false
   else
-    (((hasFirst && !(hasOpening)) && !(hasTerms)) || ((hasInput && !(hasWish)) && !(hasTakes)))
+    ((((hasFirst && !(hasOpening)) && !(hasTerms)) || ((hasInput && !(hasWish)) && !(hasTakes))) || hasBrings)
 }
 
-lemma isUnknownProgramConcern_ensures(boundedByLaw: bool, hasFirst: bool, hasOpening: bool, hasTerms: bool, hasInput: bool, hasWish: bool, hasTakes: bool, atMe: bool, speaksToMe: bool)
-  ensures (atMe ==> speaksToMe ==> !(boundedByLaw) ==> hasFirst ==> !(hasOpening) ==> !(hasTerms) ==> (isUnknownProgramConcern(boundedByLaw, hasFirst, hasOpening, hasTerms, hasInput, hasWish, hasTakes, atMe, speaksToMe) == true))
-  ensures (atMe ==> speaksToMe ==> !(boundedByLaw) ==> hasInput ==> !(hasWish) ==> !(hasTakes) ==> (isUnknownProgramConcern(boundedByLaw, hasFirst, hasOpening, hasTerms, hasInput, hasWish, hasTakes, atMe, speaksToMe) == true))
-  ensures (((!(atMe) || !(speaksToMe)) || boundedByLaw) ==> (isUnknownProgramConcern(boundedByLaw, hasFirst, hasOpening, hasTerms, hasInput, hasWish, hasTakes, atMe, speaksToMe) == false))
+lemma isUnreadConcern_ensures(speaksToMe: bool, shown: bool, hasFirst: bool, hasOpening: bool, hasTerms: bool, hasInput: bool, hasWish: bool, hasTakes: bool, hasBrings: bool)
+  ensures (speaksToMe ==> !(shown) ==> hasFirst ==> !(hasOpening) ==> !(hasTerms) ==> (isUnreadConcern(speaksToMe, shown, hasFirst, hasOpening, hasTerms, hasInput, hasWish, hasTakes, hasBrings) == true))
+  ensures (speaksToMe ==> !(shown) ==> hasInput ==> !(hasWish) ==> !(hasTakes) ==> (isUnreadConcern(speaksToMe, shown, hasFirst, hasOpening, hasTerms, hasInput, hasWish, hasTakes, hasBrings) == true))
+  ensures (speaksToMe ==> !(shown) ==> hasBrings ==> (isUnreadConcern(speaksToMe, shown, hasFirst, hasOpening, hasTerms, hasInput, hasWish, hasTakes, hasBrings) == true))
+  ensures ((!(speaksToMe) || shown) ==> (isUnreadConcern(speaksToMe, shown, hasFirst, hasOpening, hasTerms, hasInput, hasWish, hasTakes, hasBrings) == false))
 {
 }
 

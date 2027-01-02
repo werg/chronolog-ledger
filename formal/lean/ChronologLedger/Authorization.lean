@@ -148,7 +148,7 @@ theorem gives_by_leave {g : Give} (hg : g ∈ a.settled.gives) {k : AccountKey} 
     exact own ▸ leave
 
 omit h in
-private theorem mint_ok {l : Ledgered} {speaks : PrincipalId → Bool} {y : SupplyOf} {p : PrincipalId} (ok : mayMint l speaks y p = .ok ()) :
+theorem mint_ok {l : Ledgered} {speaks : PrincipalId → Bool} {y : SupplyOf} {p : PrincipalId} (ok : mayMint l speaks y p = .ok ()) :
     ∃ d, l.definitions y.resourceId = some d ∧ (d.mintedBy = .issuer ∨ y.resourceId ∈ l.brought.map (·.resourceId)) ∧ speaks d.issuerPrincipalId = true := by
   unfold mayMint at ok
   split at ok
@@ -188,6 +188,7 @@ def Source.sized : Source → Prop
 structure Sized (d : Deal) : Prop where
   sources : ∀ x ∈ d.sources, x.sized
   asks : ∀ q ∈ d.asks, q.at_.size = 32
+  pays : ∀ q ∈ d.asks, ∀ p ∈ q.pays, p.of_.size = 32
 
 structure SizedOwn (o : Own) : Prop where
   freezes : ∀ f ∈ o.freezes, f.of_.resourceId.size = 32
@@ -234,7 +235,7 @@ theorem read_sized {v : CborVal} {d : Deal} (h : Read.deal v = .ok d) : Sized d 
     have same : d.sources = sources ∧ d.asks = asks := by
       repeat (obtain ⟨_, _, h⟩ := h)
       exact ⟨rfl, rfl⟩
-    refine ⟨fun x m => ?_, fun q m => ?_⟩
+    refine ⟨fun x m => ?_, fun q m => ?_, fun q m p mp => ?_⟩
     · obtain ⟨w, hw⟩ := listed_read hs _ (same.1 ▸ m)
       simp only [Read.source, bind_ok] at hw
       obtain ⟨_, _, hw⟩ := hw
@@ -270,6 +271,24 @@ theorem read_sized {v : CborVal} {d : Deal} (h : Read.deal v = .ok d) : Sized d 
           repeat (obtain ⟨_, _, hw⟩ := hw)
           rfl
         exact this ▸ digest_size ht
+      · cases hw
+    · obtain ⟨w, hw⟩ := listed_read hq q (same.2 ▸ m)
+      simp only [Read.ask, bind_ok] at hw
+      obtain ⟨_, _, hw⟩ := hw
+      split at hw
+      · simp only [bind_ok] at hw
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, pays, hp, hw⟩ := hw
+        have : q.pays = pays := by
+          repeat (obtain ⟨_, _, hw⟩ := hw)
+          rfl
+        obtain ⟨u, hu⟩ := listed_read hp p (this ▸ mp)
+        simp only [Read.pays, bind_ok] at hu
+        obtain ⟨_, _, hu⟩ := hu
+        split at hu
+        · simp only [bind_ok] at hu
+          obtain ⟨r, hr, _, _, hu⟩ := hu
+          cases hu; exact digest_size hr
+        · cases hu
       · cases hw
   · cases h
 
