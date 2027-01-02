@@ -461,3 +461,137 @@ pub fn state_row_at(place: &str, path: &[PathStep]) -> Option<(Id, Rc<[u8]>)> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cbor::decode;
+    use alloc::vec;
+
+    fn sample_zk(least: Amount, taken: Option<Vec<PathStep>>) -> ShownZk {
+        ShownZk {
+            verifier: "plonky3/v1".into(),
+            shape: "lasting".into(),
+            anchor_path: vec![PathStep::Text { value: "seats".into() }],
+            depth: 12,
+            list_root: [0x11; 32],
+            mark: [0x22; 32],
+            scope: [0x33; 32],
+            cohorts_mask: 1u64 << 3,
+            valid_at_minute: 29_000_000,
+            secret_before_minute: 28_900_000,
+            member_since_max_minute: 28_800_000,
+            least,
+            msg_kind: 0,
+            to: 0,
+            purpose: [0x44; 32].as_slice().into(),
+            taken,
+        }
+    }
+
+    fn chronolog_zk_map(z: &ShownZk, include_u_b: bool, extra_field: bool) -> Map {
+        let mut m = Map::new()
+            .text("verifier", &z.verifier)
+            .text("shape", &z.shape)
+            .put("anchorPath", |out| write_path(&z.anchor_path, out))
+            .number("depth", z.depth)
+            .bytes("listRoot", &z.list_root)
+            .bytes("mark", &z.mark)
+            .bytes("scope", &z.scope)
+            .number("cohortsMask", z.cohorts_mask)
+            .number("validAtMinute", z.valid_at_minute)
+            .put("least", |out| write_cbor_amount(&z.least, out))
+            .number("msgKind", z.msg_kind)
+            .number("to", z.to)
+            .bytes("purpose", &z.purpose)
+            .put("taken", |out| match &z.taken {
+                None => out.push(0xf6),
+                Some(path) => write_path(path, out),
+            });
+        if include_u_b {
+            m = m
+                .number("secretBeforeMinute", z.secret_before_minute)
+                .number("memberSinceMaxMinute", z.member_since_max_minute);
+        }
+        if extra_field {
+            m = m.number("unexpectedExtraField", 1);
+        }
+        m
+    }
+
+    fn wrap_fact_shown(zk_map: Map) -> Vec<u8> {
+        let part = Map::new()
+            .put("of", |out| {
+                head(out, 4, 2);
+                write_text(out, "self");
+                write_text(out, "authority");
+            })
+            .bytes("root", &[0xaa; 32])
+            .put("by", |out| {
+                Map::new()
+                    .number("throughMs", 1_700_000_000_000)
+                    .number("authorityMs", 1_700_000_000_000)
+                    .put("step", |out| Map::new().number("number", 7).bytes("hash", &[0xbb; 32]).write(out))
+                    .number("weight", 3)
+                    .write(out);
+            })
+            .list("rows", &[] as &[ShownEntryRow], |_, _| {})
+            .put("zk", |out| zk_map.write(out));
+        Map::new()
+            .put("shown", |out| {
+                head(out, 4, 1);
+                part.write(out);
+            })
+            .encode()
+    }
+
+    #[test]
+    fn reads_and_roundtrips_all_16_zk_fields_from_chronolog() {
+        let big_least = Amount::from_u128((1u128 << 80) + 42);
+        for (least, taken) in [
+            (Amount::ZERO, None),
+            (Amount::of(250_000), Some(vec![PathStep::Text { value: "taker".into() }, PathStep::Index { value: 1 }])),
+            (big_least, None),
+        ] {
+            let zk = sample_zk(least, taken);
+            let raw = wrap_fact_shown(chronolog_zk_map(&zk, true, false));
+            let mut fields = Fields::open(&raw).expect("valid canonical CBOR");
+            let parts = read_shown_parts(&mut fields).expect("all 16 Chronolog zk fields must be read");
+            fields.end().expect("no trailing fields");
+            assert_eq!(parts.len(), 1);
+            let p = &parts[0];
+            assert_eq!(p.of, ShownFrom::SelfDomain { domain_id: DomainId::new("authority").unwrap() });
+            assert_eq!(p.root, [0xaa; 32]);
+            assert_eq!(p.through_ms, Some(1_700_000_000_000));
+            assert_eq!(p.zk.as_ref(), Some(&zk));
+            assert_eq!(p.zk.as_ref().unwrap().secret_before_minute, 28_900_000);
+            assert_eq!(p.zk.as_ref().unwrap().member_since_max_minute, 28_800_000);
+
+            // Round-trip through write_shown_parts -> read_shown_parts
+            let written = Map::new().put("shown", |out| write_shown_parts(&parts, out)).encode();
+            let mut fields2 = Fields::open(&written).unwrap();
+            let parts2 = read_shown_parts(&mut fields2).unwrap();
+            fields2.end().unwrap();
+            assert_eq!(parts2, parts);
+
+            // Round-trip through ledger CBOR Cbor impl
+            let cbor = encode(p);
+            let decoded: ShownPart = decode(&cbor).unwrap();
+            assert_eq!(decoded, *p);
+        }
+    }
+
+    #[test]
+    fn refuses_zk_with_only_14_fields_or_extra_fields() {
+        let zk = sample_zk(Amount::ZERO, None);
+        // 14 fields (missing secretBeforeMinute and memberSinceMaxMinute) -> refused
+        let raw_14 = wrap_fact_shown(chronolog_zk_map(&zk, false, false));
+        let mut f14 = Fields::open(&raw_14).unwrap();
+        assert!(read_shown_parts(&mut f14).is_err());
+
+        // 17 fields (unknown extra field) -> refused by Fields::whole
+        let raw_17 = wrap_fact_shown(chronolog_zk_map(&zk, true, true));
+        let mut f17 = Fields::open(&raw_17).unwrap();
+        assert!(read_shown_parts(&mut f17).is_err());
+    }
+}

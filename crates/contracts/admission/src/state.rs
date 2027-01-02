@@ -1,0 +1,1046 @@
+//! Canonical state schema, keys, error codes, and tree/set/epoch helpers for `admission`.
+use admission_rules::{
+    epoch_of, is_counted, is_seasoned, is_tenured, matured_buckets, snapshot, BondState,
+    FillingDelta, PlaceState, VoucherVerdict, LAYERS, MAX_BRANCHES, MAX_DEPTH,
+};
+use contract::{
+    choice, decode, encode, names, prefixed, record, Amount, Id, No, PathStep, Question,
+    ShownFrom, State, MALFORMED,
+};
+use std::rc::Rc;
+
+// ---- Fixed protocol constants (§1.2, §4.1, §4.2, §6.4) ----
+
+/// Minimum number of founders required in a fresh opening (§1.2).
+pub const MIN_FOUNDERS: usize = 7;
+/// Maximum open named challenges per counted place (§4.1).
+pub const MAX_OPEN_CHALLENGES: u32 = 3;
+/// Number of Z2 unnamed challenge slots per counted seat per epoch (`0..3`; §5.4).
+pub const MAX_ZK_SLOTS: u16 = 3;
+/// Maximum rows imported in one `import` call (matches `book::ask::MAX_OF_ASK`).
+pub const MAX_IMPORT_BATCH: usize = 16;
+/// Maximum path steps in a configured `Judge.prefix` or `ZkConfig.anchor_path`.
+pub const MAX_PATH_STEPS: usize = 16;
+/// Challenge expiration window: 26 weeks in milliseconds (§4.2, §6.4).
+pub const EXPIRE_MS: u64 = 26 * 7 * 86_400_000;
+/// Minimum notice for `succeed`: 14 days in milliseconds (§6.4).
+pub const SUCCEED_NOTICE_MS: u64 = 14 * 86_400_000;
+/// Chronolog `zk-seat` sentinel meaning an optional age bound was not asked (`0xffff_ffff`).
+pub const ZK_NOT_ASKED: u64 = 0xffff_ffff;
+
+// ---- Refusal codes (`no:<n>`) ----
+
+pub const NOT_ALLOWED: No = No(3);
+pub const CAN_BE_FROZEN: No = No(4);
+pub const ENDED: No = No(5);
+pub const IMPORTING: No = No(6);
+pub const NO_PLACE: No = No(7);
+pub const WHO_TAKEN: No = No(8);
+pub const KEY_TAKEN: No = No(9);
+pub const CANNOT_VOUCH: No = No(10);
+pub const TOO_DEEP: No = No(11);
+pub const PRICE_EXCEEDED: No = No(12);
+pub const EPOCH_NOT_MOVED: No = No(13);
+pub const NOTHING_TO_DO: No = No(14);
+pub const CANNOT_LEAVE: No = No(15);
+pub const NOT_ORPHAN: No = No(16);
+pub const ALREADY_CONFIRMED: No = No(17);
+pub const CANNOT_CHALLENGE: No = No(18);
+pub const NOT_COUNTED: No = No(19);
+pub const TOO_MANY_CHALLENGES: No = No(20);
+pub const DEPOSIT_TOO_LOW: No = No(21);
+pub const ZK_DISABLED: No = No(22);
+pub const BAD_ZK: No = No(23);
+pub const OLD_ZK_ROOT: No = No(24);
+pub const MARK_USED: No = No(25);
+pub const BAD_JUDGE: No = No(26);
+pub const NOT_FINAL: No = No(27);
+pub const STALE_ROOT: No = No(28);
+pub const NOT_FOUND: No = No(29);
+pub const ALREADY_TAKEN: No = No(30);
+pub const NO_CASE: No = No(31);
+pub const CASE_MISMATCH: No = No(32);
+pub const CANNOT_ANSWER: No = No(33);
+pub const ALREADY_PAID: No = No(34);
+pub const PAY_OVER_CAP: No = No(35);
+pub const POOL_SHORT: No = No(36);
+pub const TOO_EARLY: No = No(37);
+pub const BAD_VERDICT: No = No(38);
+pub const KEY_MISMATCH: No = No(39);
+pub const CANNOT_REKEY: No = No(40);
+pub const NOTICE_TOO_SHORT: No = No(41);
+pub const NOT_READY: No = No(42);
+pub const BASE_STEP_TOO_LARGE: No = No(43);
+pub const WRONG_SUM: No = No(44);
+pub const OVERFLOW: No = No(45);
+
+// ---- Singleton row keys ----
+
+pub const CONFIG_KEY: &[u8] = b"config";
+pub const TREE_KEY: &[u8] = b"tree";
+pub const MONEY_KEY: &[u8] = b"money";
+pub const ENDED_KEY: &[u8] = b"ended";
+pub const IMPORTING_KEY: &[u8] = b"importing";
+
+// ---- Wire & state schema ----
+
+names! {
+    PlaceStatus {
+        Live = "live",
+        Dormant = "dormant",
+        Lapsed = "lapsed",
+        Left = "left",
+        Struck = "struck",
+    }
+}
+impl PlaceStatus {
+    pub fn to_rules(self) -> PlaceState {
+        match self {
+            Self::Live => PlaceState::Live,
+            Self::Dormant => PlaceState::Dormant,
+            Self::Lapsed => PlaceState::Lapsed,
+            Self::Left => PlaceState::Left,
+            Self::Struck => PlaceState::Struck,
+        }
+    }
+    pub fn from_rules(s: PlaceState) -> Self {
+        match s {
+            PlaceState::Live => Self::Live,
+            PlaceState::Dormant => Self::Dormant,
+            PlaceState::Lapsed => Self::Lapsed,
+            PlaceState::Left => Self::Left,
+            PlaceState::Struck => Self::Struck,
+        }
+    }
+}
+
+names! {
+    BondStatus {
+        Held = "held",
+        Back = "back",
+        Slashed = "slashed",
+    }
+}
+impl BondStatus {
+    pub fn to_rules(self) -> BondState {
+        match self {
+            Self::Held => BondState::Held,
+            Self::Back => BondState::Back,
+            Self::Slashed => BondState::Slashed,
+        }
+    }
+    pub fn from_rules(s: BondState) -> Self {
+        match s {
+            BondState::Held => Self::Held,
+            BondState::Back => Self::Back,
+            BondState::Slashed => Self::Slashed,
+        }
+    }
+}
+
+names! {
+    VerdictOutcome {
+        Struck = "struck",
+        Stays = "stays",
+        Silent = "silent",
+        Answered = "answered",
+    }
+}
+
+names! {
+    VoucherTag {
+        Fair = "fair",
+        Careless = "careless",
+        Complicit = "complicit",
+        None = "none",
+    }
+}
+impl VoucherTag {
+    pub fn to_rules(self) -> VoucherVerdict {
+        match self {
+            Self::Fair => VoucherVerdict::Fair,
+            Self::Careless => VoucherVerdict::Careless,
+            Self::Complicit => VoucherVerdict::Complicit,
+            Self::None => VoucherVerdict::None,
+        }
+    }
+}
+
+names! {
+    PayRole {
+        Inspector = "inspector",
+        Juror = "juror",
+        Random = "random",
+    }
+}
+
+choice! {
+    /// Where admission fees above `poolMost` go (§3.1, §3.2).
+    Sink {
+        Account = "account" { owner: Id = "owner" },
+        Destroy = "destroy" {},
+    }
+}
+
+choice! {
+    /// Claim asserted by a challenge or inspection (§4.1).
+    Ground {
+        Nobody = "nobody" {},
+        Double = "double" { other: u32 = "other" },
+        Taken = "taken" {},
+        Name = "name" {},
+    }
+}
+
+choice! {
+    /// Who authorizes a challenge: a named counted place or a Z2 seat proof (§4.1, §5.4).
+    Challenger {
+        Named = "named" { place: u32 = "place" },
+        Zk = "zk" { slot: u16 = "slot" },
+    }
+}
+
+record! {
+    /// One founder named in the opening or added by a governance config decision (§1.2, §6.4).
+    FounderOpening {
+        key: Id = "key",
+        who: Id = "who",
+        card: Id = "card",
+    }
+}
+
+record! {
+    /// Maximum pool payout per role per case (`pay` ask; §4.3, §6.4).
+    PayCaps {
+        juror: Amount = "juror",
+        random: Amount = "random",
+        inspector: Amount = "inspector",
+    }
+}
+
+record! {
+    /// Authenticated governance source (`ShownFrom` + state-tree path prefix) for verdicts,
+    /// inspections, payouts, and config/succession decisions (§4.5, §6.4).
+    Judge {
+        of: ShownFrom = "of",
+        prefix: Vec<PathStep> = "prefix",
+    }
+}
+
+record! {
+    /// Configuration for zero-knowledge Z2 unnamed challenges over the log's `seats` (§5.4, §6.4).
+    ZkConfig {
+        of: ShownFrom = "of",
+        verifier: Rc<str> = "verifier",
+        anchor_path: Vec<PathStep> = "anchorPath",
+        max_root_age_ms: u64 = "maxRootAgeMs",
+        counted_cohort_mask: u64 = "countedCohortMask",
+    }
+}
+
+record! {
+    /// Immutable opening parameters hashed into the contract account id (§6.4).
+    Opening {
+        zk: Option<ZkConfig> = "zk",
+        pay: PayCaps = "pay",
+        base: Amount = "base",
+        sink: Sink = "sink",
+        asset: Id = "asset",
+        judge: Judge = "judge",
+        epoch_ms: u64 = "epochMs",
+        founders: Vec<FounderOpening> = "founders",
+        pool_most: Amount = "poolMost",
+        predecessor: Option<Id> = "predecessor",
+        config_notice_ms: u64 = "configNoticeMs",
+    }
+}
+
+record! {
+    /// Live contract configuration stored under `b"config"`.
+    Config {
+        zk: Option<ZkConfig> = "zk",
+        pay: PayCaps = "pay",
+        base: Amount = "base",
+        sink: Sink = "sink",
+        asset: Id = "asset",
+        judge: Judge = "judge",
+        begun_ms: u64 = "begunMs",
+        epoch_ms: u64 = "epochMs",
+        pool_most: Amount = "poolMost",
+        base_epoch: u32 = "baseEpoch",
+        base_epoch_start: Amount = "baseEpochStart",
+        config_notice_ms: u64 = "configNoticeMs",
+    }
+}
+
+record! {
+    /// Global tree snapshot and counters stored under `b"tree"` (§6.4).
+    TreeState {
+        x: u64 = "x",
+        rows: u32 = "rows",
+        epoch: u32 = "epoch",
+        means: Vec<u64> = "means",
+        places: u32 = "places",
+        branches: u32 = "branches",
+        max_depth: u16 = "maxDepth",
+        next_branches: u32 = "nextBranches",
+        judge_through_ms: u64 = "judgeThroughMs",
+    }
+}
+
+record! {
+    /// Segregated accounting buckets stored under `b"money"` (Law 1: `balance >= bonds + deposits + pool`).
+    MoneyState {
+        pool: Amount = "pool",
+        bonds: Amount = "bonds",
+        deposits: Amount = "deposits",
+    }
+}
+
+impl MoneyState {
+    pub fn total(&self) -> Option<u128> {
+        self.bonds.low().checked_add(self.deposits.low())?.checked_add(self.pool.low())
+    }
+}
+
+record! {
+    /// Written under `b"ended"` when `succeed` pays out and closes this contract instance.
+    EndedState {
+        at_ms: u64 = "atMs",
+        next: Id = "next",
+        total: Amount = "total",
+    }
+}
+
+record! {
+    /// Present under `b"importing"` while a successor contract copies rows from its predecessor.
+    ImportState {
+        from: Id = "from",
+        imported_rows: u32 = "importedRows",
+    }
+}
+
+record! {
+    /// Value of `sets/{admitted,counted,tenured}/<key>` read by Chronolog's set source (§6.3).
+    SetEntry {
+        place: u32 = "place",
+        since_minute: u32 = "sinceMinute",
+    }
+}
+
+record! {
+    /// Row stored at `place/<u32 be>` (§1.4, §3.3, §3.3.1, §4.1).
+    Place {
+        fee: Amount = "fee",
+        key: Id = "key",
+        who: Id = "who",
+        bond: Amount = "bond",
+        card: Id = "card",
+        case: Option<Id> = "case",
+        open: u32 = "open",
+        size: u32 = "size",
+        depth: u16 = "depth",
+        epoch: u32 = "epoch",
+        guard: Option<u32> = "guard",
+        state: PlaceStatus = "state",
+        branch: u16 = "branch",
+        orphan: bool = "orphan",
+        voucher: Option<u32> = "voucher",
+        bond_epoch: u32 = "bondEpoch",
+        bond_state: BondStatus = "bondState",
+        complicit: bool = "complicit",
+        confirmed: bool = "confirmed",
+        barred_until: u32 = "barredUntil",
+        silent_since: Option<u32> = "silentSince",
+        cleared_until: u32 = "clearedUntil",
+        admitted_minute: u32 = "admittedMinute",
+        open_challenges: u32 = "openChallenges",
+        opening_founder: bool = "openingFounder",
+        penalized_until: u32 = "penalizedUntil",
+    }
+}
+
+record! {
+    /// Open challenge or inspection case stored at `case/<id>`.
+    CaseRecord {
+        text: Option<Id> = "text",
+        payer: Option<Id> = "payer",
+        place: u32 = "place",
+        ground: Ground = "ground",
+        deposit: Amount = "deposit",
+        opened_ms: u64 = "openedMs",
+        reported: bool = "reported",
+        challenger: Option<u32> = "challenger",
+    }
+}
+
+record! {
+    /// Row shown from `judge` at `[...prefix, "cases", caseId]` (§4.5, §6.4).
+    ShownVerdict {
+        card: Option<Id> = "card",
+        place: u32 = "place",
+        round: u16 = "round",
+        ground: Ground = "ground",
+        new_key: Option<Id> = "newKey",
+        new_who: Option<Id> = "newWho",
+        final_ms: u64 = "finalMs",
+        outcome: VerdictOutcome = "outcome",
+        voucher: VoucherTag = "voucher",
+        frivolous: bool = "frivolous",
+    }
+}
+
+record! {
+    /// Row shown from `judge` at `[...prefix, "inspect", caseId]` (§6.4).
+    ShownInspect {
+        place: u32 = "place",
+        ground: Ground = "ground",
+        issued_ms: u64 = "issuedMs",
+    }
+}
+
+record! {
+    /// Row shown from `judge` at `[...prefix, "pay", caseId, to]` (§6.4).
+    ShownPay {
+        to: Id = "to",
+        case: Id = "case",
+        role: PayRole = "role",
+        amount: Amount = "amount",
+    }
+}
+
+record! {
+    /// Row shown from `judge` at `[...prefix, "config", decisionId]` (§6.4).
+    ShownConfigDecision {
+        zk: Option<ZkConfig> = "zk",
+        pay: Option<PayCaps> = "pay",
+        base: Option<Amount> = "base",
+        sink: Option<Sink> = "sink",
+        judge: Option<Judge> = "judge",
+        clear_zk: bool = "clearZk",
+        pool_most: Option<Amount> = "poolMost",
+        decided_ms: u64 = "decidedMs",
+        ready_at_ms: u64 = "readyAtMs",
+        add_founder: Option<FounderOpening> = "addFounder",
+        config_notice_ms: Option<u64> = "configNoticeMs",
+    }
+}
+
+record! {
+    /// Row shown from `judge` at `[...prefix, "succeed", decisionId]` (§6.4).
+    ShownSucceedDecision {
+        next: Id = "next",
+        total: Option<Amount> = "total",
+        decided_ms: u64 = "decidedMs",
+        ready_at_ms: u64 = "readyAtMs",
+    }
+}
+
+choice! {
+    /// Asks accepted by the `admission` contract (§6.4, §3.5).
+    Wish {
+        Admit = "admit" {
+            max_fee: Amount = "maxFee",
+            key: Id = "newKey",
+            who: Id = "newWho",
+            voucher: u32 = "voucher",
+            card: Id = "cardHash"
+        },
+        Turn = "turn" {},
+        Settle = "settle" { place: u32 = "place" },
+        Leave = "leave" { place: u32 = "place" },
+        Mark = "mark" { place: u32 = "place" },
+        Adopt = "adopt" { guard: u32 = "guard", place: u32 = "place" },
+        Challenge = "challenge" {
+            text: Id = "text",
+            payer: Id = "payer",
+            place: u32 = "place",
+            ground: Ground = "ground",
+            by: Challenger = "sender",
+            max_deposit: Amount = "maxDeposit"
+        },
+        Verdict = "verdict" { case: Id = "caseId" },
+        Inspect = "inspect" { case: Id = "caseId" },
+        Pay = "pay" { payee: Id = "payee", case: Id = "caseId" },
+        Expire = "expire" { case: Id = "caseId" },
+        Rekey = "rekey" {
+            place: u32 = "place",
+            case: Id = "caseId",
+            key: Id = "newKey",
+            who: Id = "newWho"
+        },
+        Config = "config" { decision: Id = "decision" },
+        Succeed = "succeed" {
+            next: Id = "next",
+            total: Amount = "total",
+            decision: Id = "decision"
+        },
+        Import = "import" { keys: Vec<Rc<[u8]>> = "rowKeys" },
+        FinishImport = "finishImport" {},
+        Fund = "fund" { amount: Amount = "amount" },
+        PruneMark = "pruneMark" { mark: Id = "mark" },
+    }
+}
+
+// ---- Key builders (every key <= 46 bytes <= MAX_KEY_BYTES 64) ----
+
+pub fn place_key(place: u32) -> Vec<u8> {
+    let mut k = Vec::with_capacity(10);
+    k.extend_from_slice(b"place/");
+    k.extend_from_slice(&place.to_be_bytes());
+    k
+}
+
+pub fn who_key(who: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(36);
+    k.extend_from_slice(b"who/");
+    k.extend_from_slice(who);
+    k
+}
+
+pub fn key_key(key: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(36);
+    k.extend_from_slice(b"key/");
+    k.extend_from_slice(key);
+    k
+}
+
+pub fn kid_key(voucher: u32, place: u32) -> Vec<u8> {
+    let mut k = Vec::with_capacity(12);
+    k.extend_from_slice(b"kid/");
+    k.extend_from_slice(&voucher.to_be_bytes());
+    k.extend_from_slice(&place.to_be_bytes());
+    k
+}
+
+pub fn layer_key(depth: u16) -> Vec<u8> {
+    let mut k = Vec::with_capacity(7);
+    k.extend_from_slice(b"layer/");
+    k.push(depth as u8);
+    k
+}
+
+pub fn fresh_key(slot: u32, depth: u16) -> Vec<u8> {
+    let mut k = Vec::with_capacity(9);
+    k.extend_from_slice(b"fresh/");
+    k.push((slot % 4) as u8);
+    k.push(b'/');
+    k.push(depth as u8);
+    k
+}
+
+pub fn case_key(case: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(37);
+    k.extend_from_slice(b"case/");
+    k.extend_from_slice(case);
+    k
+}
+
+pub fn taken_key(case: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(38);
+    k.extend_from_slice(b"taken/");
+    k.extend_from_slice(case);
+    k
+}
+
+pub fn rekeyed_key(case: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(40);
+    k.extend_from_slice(b"rekeyed/");
+    k.extend_from_slice(case);
+    k
+}
+
+pub fn decided_key(decision: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(40);
+    k.extend_from_slice(b"decided/");
+    k.extend_from_slice(decision);
+    k
+}
+
+pub fn mark_key(mark: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(37);
+    k.extend_from_slice(b"mark/");
+    k.extend_from_slice(mark);
+    k
+}
+
+pub fn paid_digest(case: &Id, to: &Id) -> Id {
+    let mut pre = [0u8; 64];
+    pre[..32].copy_from_slice(case);
+    pre[32..].copy_from_slice(to);
+    prefixed("chronolog-ledger/admission/paid/v1", &pre)
+}
+
+pub fn paid_key(case: &Id, to: &Id) -> Vec<u8> {
+    let digest = paid_digest(case, to);
+    let mut k = Vec::with_capacity(37);
+    k.extend_from_slice(b"paid/");
+    k.extend_from_slice(&digest);
+    k
+}
+
+pub fn set_admitted_key(key: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(46);
+    k.extend_from_slice(b"sets/admitted/");
+    k.extend_from_slice(key);
+    k
+}
+
+pub fn set_counted_key(key: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(45);
+    k.extend_from_slice(b"sets/counted/");
+    k.extend_from_slice(key);
+    k
+}
+
+pub fn set_tenured_key(key: &Id) -> Vec<u8> {
+    let mut k = Vec::with_capacity(45);
+    k.extend_from_slice(b"sets/tenured/");
+    k.extend_from_slice(key);
+    k
+}
+
+// ---- Deterministic digests (§5.4 Z2, §6.4) ----
+
+/// Deterministic case id derived from `(tx_id, place)`.
+pub fn challenge_case_id(tx: &Id, place: u32) -> Id {
+    let mut pre = [0u8; 36];
+    pre[..32].copy_from_slice(tx);
+    pre[32..].copy_from_slice(&place.to_be_bytes());
+    prefixed("chronolog-ledger/admission/case/v1", &pre)
+}
+
+/// Expected ZK `scope` for unnamed Z2 challenge slot `slot` (`0..3`) in `epoch` (§5.4).
+pub fn challenge_scope(contract_id: &Id, epoch: u32, slot: u16) -> Id {
+    let mut pre = [0u8; 37];
+    pre[..32].copy_from_slice(contract_id);
+    pre[32..36].copy_from_slice(&epoch.to_be_bytes());
+    pre[36] = slot as u8;
+    prefixed("chronolog-ledger/admission/challenge-scope/v1", &pre)
+}
+
+/// Expected ZK `purpose` binding an unnamed Z2 challenge to `(place, ground, text, payer)` (§5.4).
+pub fn challenge_purpose(place: u32, ground: &Ground, text: &Id, payer: &Id) -> Id {
+    let g_bytes = encode(ground);
+    let mut pre = Vec::with_capacity(4 + 32 + 32 + g_bytes.len());
+    pre.extend_from_slice(&place.to_be_bytes());
+    pre.extend_from_slice(text);
+    pre.extend_from_slice(payer);
+    pre.extend_from_slice(&g_bytes);
+    prefixed("chronolog-ledger/admission/challenge-purpose/v1", &pre)
+}
+
+pub fn minute_of(at_ms: u64) -> u32 {
+    u32::try_from(at_ms / 60_000).unwrap_or(u32::MAX)
+}
+
+// ---- Validation helpers ----
+
+pub fn validate_judge(j: &Judge) -> Result<(), No> {
+    if matches!(j.of, ShownFrom::None {}) || j.prefix.is_empty() || j.prefix.len() > MAX_PATH_STEPS {
+        return Err(MALFORMED);
+    }
+    Ok(())
+}
+
+pub fn validate_zk_config(z: &ZkConfig) -> Result<(), No> {
+    if matches!(z.of, ShownFrom::None {})
+        || z.verifier.is_empty()
+        || z.anchor_path.is_empty()
+        || z.anchor_path.len() > MAX_PATH_STEPS
+        || z.counted_cohort_mask.count_ones() != 1
+        || z.max_root_age_ms == 0
+    {
+        return Err(MALFORMED);
+    }
+    Ok(())
+}
+
+pub fn validate_pay_caps(p: &PayCaps) -> Result<(), No> {
+    if !p.inspector.is_u128() || !p.juror.is_u128() || !p.random.is_u128() {
+        return Err(MALFORMED);
+    }
+    Ok(())
+}
+
+pub fn validate_sink(s: &Sink, me: &Id) -> Result<(), No> {
+    if matches!(s, Sink::Account { owner } if owner == me) {
+        return Err(MALFORMED);
+    }
+    Ok(())
+}
+
+// ---- State accessors and invariants ----
+
+/// Write a non-meta state row, maintaining `tree.rows` for exact succession verification.
+pub fn set_row<T: contract::Cbor>(
+    state: &mut State,
+    tree: &mut TreeState,
+    key: &[u8],
+    val: &T,
+) -> Result<(), No> {
+    if !state.has(key) {
+        tree.rows = tree.rows.checked_add(1).ok_or(OVERFLOW)?;
+    }
+    state.set(key, val)
+}
+
+/// Write raw bytes to a non-meta state row, maintaining `tree.rows`.
+pub fn set_row_bytes(
+    state: &mut State,
+    tree: &mut TreeState,
+    key: &[u8],
+    val: &[u8],
+) -> Result<(), No> {
+    if !state.has(key) {
+        tree.rows = tree.rows.checked_add(1).ok_or(OVERFLOW)?;
+    }
+    state.set_bytes(key, val)
+}
+
+/// Drop a non-meta state row if present, maintaining `tree.rows`.
+pub fn drop_row(state: &mut State, tree: &mut TreeState, key: &[u8]) -> Result<(), No> {
+    if state.has(key) {
+        tree.rows = tree.rows.checked_sub(1).ok_or(MALFORMED)?;
+        state.drop(key);
+    }
+    Ok(())
+}
+
+pub fn load_place(state: &State, id: u32) -> Result<Place, No> {
+    state.get::<Place>(&place_key(id))?.ok_or(NO_PLACE)
+}
+
+pub fn save_place(state: &mut State, tree: &mut TreeState, id: u32, p: &Place) -> Result<(), No> {
+    set_row(state, tree, &place_key(id), p)
+}
+
+pub fn load_layer(state: &State, key: &[u8], branches: usize) -> Result<Vec<u32>, No> {
+    let mut row = state.get::<Vec<u32>>(key)?.unwrap_or_default();
+    if row.len() < branches {
+        row.resize(branches, 0);
+    }
+    Ok(row)
+}
+
+pub fn save_layer(
+    state: &mut State,
+    tree: &mut TreeState,
+    key: &[u8],
+    row: &[u32],
+) -> Result<(), No> {
+    if row.iter().all(|&v| v == 0) {
+        drop_row(state, tree, key)
+    } else {
+        set_row(state, tree, key, &row.to_vec())
+    }
+}
+
+/// Whether `p` is effectively an orphan right now: either already marked (`p.orphan`), or not
+/// confirmed and backed by a struck or complicit voucher/guard (§3.3).
+pub fn is_effectively_orphan(state: &State, p: &Place) -> Result<bool, No> {
+    if p.voucher.is_none() {
+        return Ok(false);
+    }
+    if p.orphan {
+        return Ok(true);
+    }
+    if p.confirmed {
+        return Ok(false);
+    }
+    let Some(poster_id) = p.guard.or(p.voucher) else {
+        return Ok(false);
+    };
+    let poster = load_place(state, poster_id)?;
+    Ok(admission_rules::child_bond_to_pool(poster.state.to_rules(), poster.complicit))
+}
+
+/// Synchronize `sets/counted/<key>` and `sets/tenured/<key>` for `place_id`.
+/// Returns `true` if any set row was added or removed.
+pub fn sync_sets(
+    state: &mut State,
+    tree: &mut TreeState,
+    place_id: u32,
+    p: &Place,
+    at_ms: u64,
+) -> Result<bool, No> {
+    let current_epoch = tree.epoch;
+    let eff_orphan = is_effectively_orphan(state, p)?;
+    let st = p.state.to_rules();
+    let is_founder = p.voucher.is_none();
+    let want_counted = is_counted(st, p.epoch, current_epoch, is_founder, eff_orphan, p.penalized_until);
+    let want_tenured = is_tenured(
+        st,
+        p.epoch,
+        current_epoch,
+        p.opening_founder,
+        p.bond_state.to_rules(),
+        eff_orphan,
+        p.penalized_until,
+    );
+    let mut changed = false;
+    let entry = SetEntry { place: place_id, since_minute: minute_of(at_ms) };
+
+    let ck = set_counted_key(&p.key);
+    let has_c = state.has(&ck);
+    if want_counted && !has_c {
+        set_row(state, tree, &ck, &entry)?;
+        changed = true;
+    } else if !want_counted && has_c {
+        // Only drop if owned by this place (guards against re-used key of a Left place)
+        if state.get::<SetEntry>(&ck)?.is_some_and(|e| e.place == place_id) {
+            drop_row(state, tree, &ck)?;
+            changed = true;
+        }
+    }
+
+    let tk = set_tenured_key(&p.key);
+    let has_t = state.has(&tk);
+    if want_tenured && !has_t {
+        set_row(state, tree, &tk, &entry)?;
+        changed = true;
+    } else if !want_tenured && has_t {
+        if state.get::<SetEntry>(&tk)?.is_some_and(|e| e.place == place_id) {
+            drop_row(state, tree, &tk)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Drop `sets/counted/<key>` and `sets/tenured/<key>` if owned by `place_id`.
+pub fn drop_counted_and_tenured(
+    state: &mut State,
+    tree: &mut TreeState,
+    place_id: u32,
+    key: &Id,
+) -> Result<(), No> {
+    let ck = set_counted_key(key);
+    if state.get::<SetEntry>(&ck)?.is_some_and(|e| e.place == place_id) {
+        drop_row(state, tree, &ck)?;
+    }
+    let tk = set_tenured_key(key);
+    if state.get::<SetEntry>(&tk)?.is_some_and(|e| e.place == place_id) {
+        drop_row(state, tree, &tk)?;
+    }
+    Ok(())
+}
+
+/// Drop `sets/admitted/<key>`, `sets/counted/<key>`, `sets/tenured/<key>` if owned by `place_id`.
+pub fn drop_all_sets(
+    state: &mut State,
+    tree: &mut TreeState,
+    place_id: u32,
+    key: &Id,
+) -> Result<(), No> {
+    let ak = set_admitted_key(key);
+    if state.get::<SetEntry>(&ak)?.is_some_and(|e| e.place == place_id) {
+        drop_row(state, tree, &ak)?;
+    }
+    drop_counted_and_tenured(state, tree, place_id, key)
+}
+
+/// Adjust `size` on `target` and every ancestor, and adjust `layer` or `fresh` bucket count
+/// for `target`'s `(depth, branch)` cell according to `delta` (Law 2).
+pub fn adjust_filling(
+    state: &mut State,
+    tree: &mut TreeState,
+    target: &mut Place,
+    delta: FillingDelta,
+) -> Result<(), No> {
+    let inc = match delta {
+        FillingDelta::Same => return Ok(()),
+        FillingDelta::Enter => true,
+        FillingDelta::Leave => false,
+    };
+    if inc {
+        target.size = target.size.checked_add(1).ok_or(OVERFLOW)?;
+    } else {
+        target.size = target.size.checked_sub(1).ok_or(MALFORMED)?;
+    }
+    let mut cur = target.voucher;
+    let mut steps: usize = 0;
+    while let Some(anc_id) = cur {
+        if steps >= MAX_DEPTH {
+            return Err(MALFORMED);
+        }
+        let mut anc = load_place(state, anc_id)?;
+        if inc {
+            anc.size = anc.size.checked_add(1).ok_or(OVERFLOW)?;
+        } else {
+            anc.size = anc.size.checked_sub(1).ok_or(MALFORMED)?;
+        }
+        save_place(state, tree, anc_id, &anc)?;
+        cur = anc.voucher;
+        steps += 1;
+    }
+
+    let branches = tree.next_branches as usize;
+    let branch_idx = usize::from(target.branch);
+    if branch_idx >= branches {
+        return Err(MALFORMED);
+    }
+    let seasoned = is_seasoned(target.epoch, tree.epoch, target.voucher.is_none());
+    let lkey = if seasoned {
+        layer_key(target.depth)
+    } else {
+        fresh_key(target.epoch % 4, target.depth)
+    };
+    let mut row = load_layer(state, &lkey, branches)?;
+    if inc {
+        row[branch_idx] = row[branch_idx].checked_add(1).ok_or(OVERFLOW)?;
+    } else {
+        row[branch_idx] = row[branch_idx].checked_sub(1).ok_or(MALFORMED)?;
+    }
+    save_layer(state, tree, &lkey, &row)
+}
+
+/// Execute an epoch turn from `tree.epoch` to `new_epoch > tree.epoch` (O(1) per layer, at most
+/// 32 layers and 4 fresh buckets regardless of elapsed time; §6.4).
+pub fn run_turn(
+    state: &mut State,
+    cfg: &mut Config,
+    tree: &mut TreeState,
+    new_epoch: u32,
+) -> Result<(), No> {
+    let matured = matured_buckets(tree.epoch, new_epoch);
+    let mature_slots = [matured.b0, matured.b1, matured.b2, matured.b3];
+    // New governance-added founders join `R` at the epoch turn (§1.2)
+    tree.branches = tree.next_branches;
+    let r = tree.branches as usize;
+    if r == 0 || r > MAX_BRANCHES {
+        return Err(MALFORMED);
+    }
+    let max_d = usize::from(tree.max_depth).min(MAX_DEPTH);
+
+    let mut flat = vec![0u32; (max_d + 1) * r];
+    // Layer 1 (founders): always seasoned
+    let l1 = load_layer(state, &layer_key(1), r)?;
+    let mut founders_live: u32 = 0;
+    for b in 0..r {
+        flat[r + b] = l1[b];
+        founders_live = founders_live.saturating_add(l1[b]);
+    }
+    // Layers 2..=max_d: mature eligible fresh buckets into layer/<d>
+    for d in 2..=max_d {
+        let d_u16 = d as u16;
+        let lk = layer_key(d_u16);
+        let mut layer = load_layer(state, &lk, r)?;
+        let mut layer_changed = false;
+        for (slot_idx, &is_due) in mature_slots.iter().enumerate() {
+            if !is_due {
+                continue;
+            }
+            let fk = fresh_key(slot_idx as u32, d_u16);
+            if let Some(fresh) = state.get::<Vec<u32>>(&fk)? {
+                for b in 0..r.min(fresh.len()) {
+                    if fresh[b] > 0 {
+                        layer[b] = layer[b].saturating_add(fresh[b]);
+                        layer_changed = true;
+                    }
+                }
+                drop_row(state, tree, &fk)?;
+            }
+        }
+        if layer_changed {
+            save_layer(state, tree, &lk, &layer)?;
+        }
+        for b in 0..r {
+            flat[d * r + b] = layer[b];
+        }
+    }
+
+    let snap = snapshot(&flat, r, founders_live);
+    tree.epoch = new_epoch;
+    tree.x = snap.x;
+    tree.means = snap.means.to_vec();
+    cfg.base_epoch = new_epoch;
+    cfg.base_epoch_start = cfg.base;
+    state.set(TREE_KEY, tree)?;
+    state.set(CONFIG_KEY, cfg)?;
+    Ok(())
+}
+
+/// Advance the epoch if `at_ms` has moved past `tree.epoch`; returns `true` iff a turn ran.
+pub fn maybe_turn(
+    state: &mut State,
+    cfg: &mut Config,
+    tree: &mut TreeState,
+    at_ms: u64,
+) -> Result<bool, No> {
+    let now = epoch_of(cfg.begun_ms, cfg.epoch_ms, at_ms, tree.epoch);
+    if now > tree.epoch {
+        run_turn(state, cfg, tree, now)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Read an authenticated row from `judge` at `[...judge.prefix, ...suffix]` under a final,
+/// non-regressing root (`through_ms >= tree.judge_through_ms`).
+pub fn read_judge_row<T: contract::Cbor>(
+    q: &Question,
+    judge: &Judge,
+    tree: &TreeState,
+    suffix: &[PathStep],
+) -> Result<(T, u64), No> {
+    let mut expected = Vec::with_capacity(judge.prefix.len() + suffix.len());
+    expected.extend_from_slice(&judge.prefix);
+    expected.extend_from_slice(suffix);
+
+    let mut saw_source = false;
+    let mut saw_unfinal = false;
+    let mut saw_stale = false;
+    for part in &q.shown {
+        if part.zk.is_some() || part.of != judge.of {
+            continue;
+        }
+        saw_source = true;
+        let Some(through_ms) = part.through_ms else {
+            saw_unfinal = true;
+            continue;
+        };
+        if through_ms < tree.judge_through_ms {
+            saw_stale = true;
+            continue;
+        }
+        for row in &part.rows {
+            if row.path == expected {
+                let bytes = row.value.as_deref().ok_or(NOT_FOUND)?;
+                let val: T = decode(bytes).map_err(|_| MALFORMED)?;
+                return Ok((val, through_ms));
+            }
+        }
+    }
+    if !saw_source {
+        Err(BAD_JUDGE)
+    } else if saw_unfinal {
+        Err(NOT_FINAL)
+    } else if saw_stale {
+        Err(STALE_ROOT)
+    } else {
+        Err(NOT_FOUND)
+    }
+}
+
+/// Build the initial `TreeState` for `branches` live opening founders (`epoch = 0`).
+pub fn initial_tree(branches: usize) -> TreeState {
+    let mut flat = vec![0u32; 2 * branches];
+    for b in 0..branches {
+        flat[branches + b] = 1;
+    }
+    let snap = snapshot(&flat, branches, branches as u32);
+    debug_assert_eq!(snap.means.len(), LAYERS);
+    TreeState {
+        x: snap.x,
+        rows: 0,
+        epoch: 0,
+        means: snap.means.to_vec(),
+        places: branches as u32,
+        branches: branches as u32,
+        max_depth: 1,
+        next_branches: branches as u32,
+        judge_through_ms: 0,
+    }
+}

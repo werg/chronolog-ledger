@@ -214,6 +214,12 @@ const TLC_MODELS: readonly TlcModel[] = [
   { spec: 'ComputeMarket', config: 'ComputeMarket-early', expect: ['NobodyCopies'] },
   { spec: 'ComputeMarket', config: 'ComputeMarket-unopened', expect: ['CaughtLosesBond'] },
   { spec: 'ComputeMarket', config: 'ComputeMarket-unseen', expect: ['DeliveredOrNotPaid'] },
+  // Identity tree admission contract: laws 1, 2, 3 and 7 with one mutant each (Spec 31)
+  { spec: 'AdmissionTree', config: 'AdmissionTree', expect: 'ok' },
+  { spec: 'AdmissionTree', config: 'AdmissionTree-law1', expect: ['Law1_Solvent'] },
+  { spec: 'AdmissionTree', config: 'AdmissionTree-law2', expect: ['Law2_CountsExact'] },
+  { spec: 'AdmissionTree', config: 'AdmissionTree-law3', expect: ['Law3_UniqueIdentity'] },
+  { spec: 'AdmissionTree', config: 'AdmissionTree-law7', expect: ['Law7_VerdictRequired'] },
 ]
 
 /** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */

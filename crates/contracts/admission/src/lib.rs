@@ -1,0 +1,43 @@
+//! Identity tree admission contract (Spec 31, Design T).
+//!
+//! Keeps the public tree of places, difficulty-adjusted admission fees and refundable bonds,
+//! membership sets (`sets/admitted`, `sets/counted`, `sets/tenured`), challenges (named and
+//! zero-knowledge Z2), governance-shown inspections/verdicts/payouts/config/succession,
+//! and key recovery. All curve arithmetic, epoch/bucket turns, share conservation, and
+//! place-state transitions delegate to the Lean-proved `admission_rules` crate.
+#![forbid(unsafe_code)]
+
+pub mod asks;
+pub mod state;
+
+pub use state::*;
+
+use contract::{decode, Mine, Needs, No, Question, State, Word};
+
+/// Base fuel units (`10_000` instructions each) for ordinary contract calls.
+const BASE_FUEL: u64 = 1_500;
+/// Extra fuel for `begin` (up to 64 founders), `admit`, `turn` (up to 32 layers), and `import`.
+const HEAVY_FUEL: u64 = 3_500;
+
+#[cfg(target_arch = "wasm32")]
+contract::program!(needs, begin, run);
+
+pub fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
+    let base = if first.is_some() {
+        HEAVY_FUEL
+    } else {
+        match input.map_or(Err(contract::Malformed), decode::<Wish>) {
+            Ok(Wish::Admit { .. } | Wish::Turn {} | Wish::Import { .. }) => HEAVY_FUEL,
+            _ => BASE_FUEL,
+        }
+    };
+    Needs::of(base, first, input)
+}
+
+pub fn begin(first: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    asks::begin(first, q, mine, state)
+}
+
+pub fn run(input: &[u8], q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
+    asks::run(input, q, mine, state)
+}

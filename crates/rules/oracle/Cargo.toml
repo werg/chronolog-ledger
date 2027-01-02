@@ -11,4 +11,6 @@ rules = { path = ".." }
 wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch", "deterministic"] }
 
 [dev-dependencies]
+admission = { path = "../../contracts/admission" }
+admission_rules = { path = "../../contracts/admission_rules" }
 contract = { path = "../../contract" }

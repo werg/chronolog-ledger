@@ -58,6 +58,7 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 26** | Confidential rows, anti-MEV batch auctions & solver competition schemas: `HiddenRowCommitment`, `ConfidentialTransferEnvelope`, `AuctionRound`, `BidSlot`, `SolverJob`, `SolverWish`, `SolverAuctionWish`. |
 | **Spec 27** | Draft, not built: private value messages between logs. Sealed offers are the contracts of Spec 26: `MlKem768EnvelopeMetadata`, `PrivateCrossLogMessage`, `PrivateCrossLogClaim`. |
 | **Spec 28** | Until they are built, and then the spec that each belongs to: the share of a person, the rows of `hidden`. |
+| **Spec 31** | Identity tree admission contract schemas (`crates/contracts/admission`): `Opening`, `Config`, `TreeState`, `MoneyState`, `EndedState`, `ImportState`, `SetEntry`, `Place`, `CaseRecord`, `ShownVerdict`, `ShownInspect`, `ShownPay`, `ShownConfigDecision`, `ShownSucceedDecision`, `Wish`, and its refusal codes and hash preimages. |
 
 ### 2.2 Hash preimage registry
 

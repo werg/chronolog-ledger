@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "admission"
+version = "0.1.0"
+dependencies = [
+ "admission_rules",
+ "contract",
+]
+
+[[package]]
 name = "admission_rules"
 version = "0.1.0"
 
@@ -322,6 +330,8 @@ dependencies = [
 name = "rules-oracle"
 version = "0.1.0"
 dependencies = [
+ "admission",
+ "admission_rules",
  "book",
  "chronolog-tree",
  "contract",
