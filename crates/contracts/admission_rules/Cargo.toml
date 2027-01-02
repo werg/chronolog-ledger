@@ -1,0 +1,5 @@
+[package]
+name = "admission_rules"
+version = "0.1.0"
+edition = "2021"
+description = "The base of the identity tree: price curve, epoch snapshot, seasoning buckets, slashing and deposit shares, and place state transitions"

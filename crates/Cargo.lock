@@ -11,6 +11,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "admission_rules"
+version = "0.1.0"
+
+[[package]]
 name = "agent"
 version = "0.1.0"
 dependencies = [

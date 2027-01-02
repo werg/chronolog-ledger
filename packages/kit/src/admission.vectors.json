@@ -1,0 +1,425 @@
+{
+  "note": "Shared vectors for crates/contracts/admission_rules and packages/kit/src/admission-price.ts (Design T §2.6, §3.3, §3.3.1, §4.1-4.2). Large integers are decimal strings.",
+  "lg": [
+    { "n": "0", "expected": 0 },
+    { "n": "1", "expected": 0 },
+    { "n": "2", "expected": 65536 },
+    { "n": "3", "expected": 98304 },
+    { "n": "4", "expected": 131072 },
+    { "n": "5", "expected": 147456 },
+    { "n": "6", "expected": 163840 },
+    { "n": "7", "expected": 180224 },
+    { "n": "8", "expected": 196608 },
+    { "n": "12", "expected": 229376 },
+    { "n": "100", "expected": 430080 },
+    { "n": "1000", "expected": 652288 },
+    { "n": "65535", "expected": 1048574 },
+    { "n": "65536", "expected": 1048576 },
+    { "n": "4294967295", "expected": 2097151 },
+    { "n": "4294967296", "expected": 2097152 },
+    { "n": "18446744073709551615", "expected": 4194303 }
+  ],
+  "price": [
+    { "base": "1000000", "e": 0, "expected": "1000000" },
+    { "base": "1000000", "e": 1, "expected": "1000015" },
+    { "base": "1000000", "e": 16384, "expected": "1406250" },
+    { "base": "1000000", "e": 32768, "expected": "1875000" },
+    { "base": "1000000", "e": 65536, "expected": "4000000" },
+    { "base": "1000000", "e": 98304, "expected": "11000000" },
+    { "base": "1000000", "e": 131072, "expected": "32000000" },
+    { "base": "1000000", "e": 163840, "expected": "120000000" },
+    { "base": "1000000", "e": 196608, "expected": "512000000" },
+    { "base": "1000000", "e": 262144, "expected": "16384000000" },
+    { "base": "1000000", "e": 327680, "expected": "1048576000000" },
+    { "base": "1000000", "e": 496053, "expected": "1099452907520000000" },
+    { "base": "1000000", "e": 496054, "expected": null },
+    { "base": "18446744073709551615", "e": 496053, "expected": "20281326406117295715107261644800" },
+    { "base": "18446744073709551615", "e": 496054, "expected": null },
+    { "base": "18446744073709551616", "e": 0, "expected": null },
+    { "base": "0", "e": 0, "expected": null }
+  ],
+  "snapshot": [
+    {
+      "branches": 12,
+      "founders_live": 12,
+      "layers": [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        [3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1],
+        [4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0]
+      ],
+      "x": 172032,
+      "means": [0, 8, 8, 8, 8]
+    },
+    {
+      "branches": 12,
+      "founders_live": 12,
+      "layers": [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      ],
+      "x": 71492,
+      "means": [0, 22, 127, 63, 31, 15, 8, 8, 8]
+    },
+    {
+      "branches": 12,
+      "founders_live": 0,
+      "layers": [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+      ],
+      "x": 65536,
+      "means": [0, 8, 8]
+    },
+    {
+      "branches": 12,
+      "founders_live": 12,
+      "layers": [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      ],
+      "x": 78640,
+      "means": [0, 43, 127, 63, 31, 15, 8, 8, 8]
+    },
+    {
+      "branches": 7,
+      "founders_live": 7,
+      "layers": [
+        [0, 0, 0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 1],
+        [2, 2, 2, 2, 2, 2, 2],
+        [4, 4, 4, 4, 4, 4, 4]
+      ],
+      "x": 196608,
+      "means": [0, 8, 8, 8]
+    },
+    {
+      "branches": 64,
+      "founders_live": 64,
+      "layers": [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+      ],
+      "x": 131072,
+      "means": [0, 8, 8]
+    }
+  ],
+  "excess": [
+    {
+      "d": 4,
+      "x": 65536,
+      "means": [0, 8, 8, 8],
+      "ancestors": [[3, 1], [2, 2], [1, 3]],
+      "open": 0,
+      "deep": 131072,
+      "thin": 0,
+      "fat": 0,
+      "wide": 0,
+      "expected": 131072
+    },
+    {
+      "d": 9,
+      "x": 589824,
+      "means": [0, 511, 255, 127, 63, 31, 15, 8, 8],
+      "ancestors": [[8, 1], [7, 2], [6, 3], [5, 4], [4, 5], [3, 132], [2, 260], [1, 516]],
+      "open": 0,
+      "deep": 0,
+      "thin": 49152,
+      "fat": 0,
+      "wide": 0,
+      "expected": 49152
+    },
+    {
+      "d": 5,
+      "x": 262144,
+      "means": [0, 85, 21, 8, 8],
+      "ancestors": [[4, 4], [3, 20], [2, 84], [1, 340]],
+      "open": 3,
+      "deep": 0,
+      "thin": 0,
+      "fat": 1024,
+      "wide": 0,
+      "expected": 1024
+    },
+    {
+      "d": 2,
+      "x": 65536,
+      "means": [0, 8],
+      "ancestors": [[1, 16]],
+      "open": 15,
+      "deep": 0,
+      "thin": 0,
+      "fat": 0,
+      "wide": 65536,
+      "expected": 65536
+    },
+    {
+      "d": 2,
+      "x": 65536,
+      "means": [0, 8],
+      "ancestors": [[1, 12]],
+      "open": 11,
+      "deep": 0,
+      "thin": 0,
+      "fat": 0,
+      "wide": 32768,
+      "expected": 32768
+    }
+  ],
+  "epoch_of": [
+    { "begun_ms": "1000", "epoch_ms": "100", "at_ms": "1000", "stored": 0, "expected": 0 },
+    { "begun_ms": "1000", "epoch_ms": "100", "at_ms": "1099", "stored": 0, "expected": 0 },
+    { "begun_ms": "1000", "epoch_ms": "100", "at_ms": "1100", "stored": 0, "expected": 1 },
+    { "begun_ms": "1000", "epoch_ms": "100", "at_ms": "1500", "stored": 0, "expected": 5 },
+    { "begun_ms": "1000", "epoch_ms": "100", "at_ms": "1200", "stored": 5, "expected": 5 },
+    { "begun_ms": "1000", "epoch_ms": "100", "at_ms": "500", "stored": 3, "expected": 3 },
+    { "begun_ms": "1000", "epoch_ms": "0", "at_ms": "9999", "stored": 2, "expected": 2 }
+  ],
+  "turn": [
+    {
+      "before": { "epoch": 1, "seasoned": 10, "b0": 5, "b1": 7, "b2": 0, "b3": 0 },
+      "to_epoch": 0,
+      "after": { "epoch": 1, "seasoned": 10, "b0": 5, "b1": 7, "b2": 0, "b3": 0 }
+    },
+    {
+      "before": { "epoch": 1, "seasoned": 10, "b0": 5, "b1": 7, "b2": 0, "b3": 0 },
+      "to_epoch": 1,
+      "after": { "epoch": 1, "seasoned": 10, "b0": 5, "b1": 7, "b2": 0, "b3": 0 }
+    },
+    {
+      "before": { "epoch": 1, "seasoned": 10, "b0": 5, "b1": 7, "b2": 0, "b3": 0 },
+      "to_epoch": 2,
+      "after": { "epoch": 2, "seasoned": 15, "b0": 0, "b1": 7, "b2": 0, "b3": 0 }
+    },
+    {
+      "before": { "epoch": 1, "seasoned": 10, "b0": 5, "b1": 7, "b2": 0, "b3": 0 },
+      "to_epoch": 3,
+      "after": { "epoch": 3, "seasoned": 22, "b0": 0, "b1": 0, "b2": 0, "b3": 0 }
+    },
+    {
+      "before": { "epoch": 2, "seasoned": 100, "b0": 11, "b1": 13, "b2": 17, "b3": 19 },
+      "to_epoch": 3,
+      "after": { "epoch": 3, "seasoned": 113, "b0": 11, "b1": 0, "b2": 17, "b3": 19 }
+    },
+    {
+      "before": { "epoch": 2, "seasoned": 100, "b0": 11, "b1": 13, "b2": 17, "b3": 19 },
+      "to_epoch": 5,
+      "after": { "epoch": 5, "seasoned": 149, "b0": 11, "b1": 0, "b2": 0, "b3": 0 }
+    },
+    {
+      "before": { "epoch": 2, "seasoned": 100, "b0": 11, "b1": 13, "b2": 17, "b3": 19 },
+      "to_epoch": 6,
+      "after": { "epoch": 6, "seasoned": 160, "b0": 0, "b1": 0, "b2": 0, "b3": 0 }
+    },
+    {
+      "before": { "epoch": 2, "seasoned": 100, "b0": 11, "b1": 13, "b2": 17, "b3": 19 },
+      "to_epoch": 1002,
+      "after": { "epoch": 1002, "seasoned": 160, "b0": 0, "b1": 0, "b2": 0, "b3": 0 }
+    }
+  ],
+  "slash": [
+    { "bond": "0", "reported": true, "reporter": "0", "pool": "0" },
+    { "bond": "1", "reported": true, "reporter": "0", "pool": "1" },
+    { "bond": "2", "reported": true, "reporter": "1", "pool": "1" },
+    { "bond": "999", "reported": true, "reporter": "499", "pool": "500" },
+    { "bond": "1000", "reported": true, "reporter": "500", "pool": "500" },
+    { "bond": "1000", "reported": false, "reporter": "0", "pool": "1000" },
+    {
+      "bond": "340282366920938463463374607431768211455",
+      "reported": true,
+      "reporter": "170141183460469231731687303715884105727",
+      "pool": "170141183460469231731687303715884105728"
+    },
+    {
+      "bond": "340282366920938463463374607431768211455",
+      "reported": false,
+      "reporter": "0",
+      "pool": "340282366920938463463374607431768211455"
+    }
+  ],
+  "slash_held": [
+    { "bond": "1001", "bond_state": "held", "reported": true, "reporter": "500", "pool": "501" },
+    { "bond": "1001", "bond_state": "held", "reported": false, "reporter": "0", "pool": "1001" },
+    { "bond": "1001", "bond_state": "back", "reported": true, "reporter": "0", "pool": "0" },
+    { "bond": "1001", "bond_state": "slashed", "reported": true, "reporter": "0", "pool": "0" }
+  ],
+  "slash_other_bond": [
+    { "bond": "1001", "bond_state": "held", "reporter": "0", "pool": "1001" },
+    { "bond": "1001", "bond_state": "back", "reporter": "0", "pool": "0" },
+    { "bond": "1001", "bond_state": "slashed", "reporter": "0", "pool": "0" },
+    {
+      "bond": "340282366920938463463374607431768211455",
+      "bond_state": "held",
+      "reporter": "0",
+      "pool": "340282366920938463463374607431768211455"
+    }
+  ],
+  "complicit_parent_slash": [
+    { "bond": "0", "slashed": "0", "remaining": "0" },
+    { "bond": "1", "slashed": "0", "remaining": "1" },
+    { "bond": "2", "slashed": "1", "remaining": "1" },
+    { "bond": "999", "slashed": "499", "remaining": "500" },
+    {
+      "bond": "340282366920938463463374607431768211455",
+      "slashed": "170141183460469231731687303715884105727",
+      "remaining": "170141183460469231731687303715884105728"
+    }
+  ],
+  "deposit": [
+    { "outcome": "upheld", "amount": "2000000", "challenger": "2000000", "challenged": "0", "pool": "0" },
+    { "outcome": "reasonable", "amount": "2000000", "challenger": "2000000", "challenged": "0", "pool": "0" },
+    { "outcome": "expired", "amount": "2000000", "challenger": "2000000", "challenged": "0", "pool": "0" },
+    { "outcome": "frivolous", "amount": "2000000", "challenger": "0", "challenged": "1000000", "pool": "1000000" },
+    { "outcome": "frivolous", "amount": "1", "challenger": "0", "challenged": "0", "pool": "1" },
+    {
+      "outcome": "frivolous",
+      "amount": "340282366920938463463374607431768211455",
+      "challenger": "0",
+      "challenged": "170141183460469231731687303715884105727",
+      "pool": "170141183460469231731687303715884105728"
+    }
+  ],
+  "transitions": [
+    {
+      "state": "live",
+      "has_case": false,
+      "event": "leave",
+      "expected": { "next_state": "left", "filling_delta": "leave", "bond_action": "keep", "silence_action": "keep" }
+    },
+    {
+      "state": "live",
+      "has_case": true,
+      "event": "leave",
+      "expected": null
+    },
+    {
+      "state": "dormant",
+      "has_case": false,
+      "event": "leave",
+      "expected": null
+    },
+    {
+      "state": "lapsed",
+      "has_case": false,
+      "event": "leave",
+      "expected": { "next_state": "left", "filling_delta": "same", "bond_action": "keep", "silence_action": "keep" }
+    },
+    {
+      "state": "live",
+      "has_case": true,
+      "event": "struck",
+      "expected": { "next_state": "struck", "filling_delta": "leave", "bond_action": "slash", "silence_action": "clear" }
+    },
+    {
+      "state": "live",
+      "has_case": true,
+      "event": "silent",
+      "expected": { "next_state": "dormant", "filling_delta": "same", "bond_action": "keep", "silence_action": "start_if_unset" }
+    },
+    {
+      "state": "dormant",
+      "has_case": false,
+      "event": "lapse",
+      "expected": { "next_state": "lapsed", "filling_delta": "leave", "bond_action": "forfeit_to_pool", "silence_action": "clear" }
+    },
+    {
+      "state": "live",
+      "has_case": false,
+      "event": "lapse",
+      "expected": null
+    },
+    {
+      "state": "lapsed",
+      "has_case": false,
+      "event": "answered",
+      "expected": { "next_state": "live", "filling_delta": "enter", "bond_action": "keep", "silence_action": "clear" }
+    },
+    {
+      "state": "dormant",
+      "has_case": false,
+      "event": "answered",
+      "expected": { "next_state": "live", "filling_delta": "same", "bond_action": "keep", "silence_action": "clear" }
+    },
+    {
+      "state": "left",
+      "has_case": false,
+      "event": "answered",
+      "expected": null
+    },
+    {
+      "state": "left",
+      "has_case": true,
+      "event": "stays",
+      "expected": { "next_state": "left", "filling_delta": "same", "bond_action": "keep", "silence_action": "clear" }
+    },
+    {
+      "state": "left",
+      "has_case": true,
+      "event": "silent",
+      "expected": { "next_state": "left", "filling_delta": "same", "bond_action": "keep", "silence_action": "start_if_unset" }
+    },
+    {
+      "state": "left",
+      "has_case": false,
+      "event": "lapse",
+      "expected": { "next_state": "left", "filling_delta": "same", "bond_action": "forfeit_to_pool", "silence_action": "clear" }
+    },
+    {
+      "state": "left",
+      "has_case": true,
+      "event": "struck",
+      "expected": { "next_state": "struck", "filling_delta": "same", "bond_action": "slash", "silence_action": "clear" }
+    },
+    {
+      "state": "struck",
+      "has_case": false,
+      "event": "answered",
+      "expected": null
+    },
+    {
+      "state": "struck",
+      "has_case": false,
+      "event": "struck",
+      "expected": null
+    }
+  ],
+  "bond_releasable": [
+    { "bond_state": "held", "bond_epoch": 10, "current_epoch": 22, "has_case": false, "silent_since": null, "expected": false },
+    { "bond_state": "held", "bond_epoch": 10, "current_epoch": 23, "has_case": false, "silent_since": null, "expected": true },
+    { "bond_state": "held", "bond_epoch": 10, "current_epoch": 23, "has_case": true, "silent_since": null, "expected": false },
+    { "bond_state": "held", "bond_epoch": 0, "current_epoch": 100, "has_case": false, "silent_since": 20, "expected": false },
+    { "bond_state": "held", "bond_epoch": 15, "current_epoch": 27, "has_case": false, "silent_since": null, "expected": false },
+    { "bond_state": "held", "bond_epoch": 15, "current_epoch": 28, "has_case": false, "silent_since": null, "expected": true },
+    { "bond_state": "back", "bond_epoch": 0, "current_epoch": 100, "has_case": false, "silent_since": null, "expected": false },
+    { "bond_state": "slashed", "bond_epoch": 0, "current_epoch": 100, "has_case": false, "silent_since": null, "expected": false }
+  ],
+  "tenured": [
+    { "state": "live", "admitted_epoch": 0, "current_epoch": 0, "is_opening_founder": true, "bond_state": "back", "orphan": false, "penalized_until": 0, "expected": true },
+    { "state": "live", "admitted_epoch": 5, "current_epoch": 5, "is_opening_founder": false, "bond_state": "back", "orphan": false, "penalized_until": 0, "expected": false },
+    { "state": "live", "admitted_epoch": 5, "current_epoch": 17, "is_opening_founder": false, "bond_state": "back", "orphan": false, "penalized_until": 0, "expected": false },
+    { "state": "live", "admitted_epoch": 5, "current_epoch": 18, "is_opening_founder": false, "bond_state": "back", "orphan": false, "penalized_until": 0, "expected": true },
+    { "state": "live", "admitted_epoch": 0, "current_epoch": 12, "is_opening_founder": false, "bond_state": "slashed", "orphan": false, "penalized_until": 0, "expected": false },
+    { "state": "live", "admitted_epoch": 0, "current_epoch": 13, "is_opening_founder": false, "bond_state": "slashed", "orphan": false, "penalized_until": 0, "expected": true },
+    { "state": "live", "admitted_epoch": 0, "current_epoch": 100, "is_opening_founder": false, "bond_state": "held", "orphan": false, "penalized_until": 0, "expected": false },
+    { "state": "live", "admitted_epoch": 0, "current_epoch": 19, "is_opening_founder": false, "bond_state": "back", "orphan": false, "penalized_until": 20, "expected": false },
+    { "state": "live", "admitted_epoch": 0, "current_epoch": 20, "is_opening_founder": false, "bond_state": "back", "orphan": true, "penalized_until": 0, "expected": false },
+    { "state": "dormant", "admitted_epoch": 0, "current_epoch": 20, "is_opening_founder": true, "bond_state": "back", "orphan": false, "penalized_until": 0, "expected": false }
+  ]
+}
