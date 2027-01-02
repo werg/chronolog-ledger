@@ -29,7 +29,7 @@ describe('a contract that the window has never heard of', () => {
     const name = id(7), w = shown(jobs, { asks: [{ at, program: jobs.id, input: cbor({ kind: 'order', name, what: utf8('paint the fence'), asker: me }) }], signers: [me] })
     expect([w.title, w.yes, w.warnings]).toEqual(['Let a contract act on your word?', 'Let it act', []])
     expect(w.all).toEqual([
-      `In the contract: ${toHex(at)}, which runs the program ${toHex(jobs.id)}`, 'May leave the contract: nothing',
+      `In the contract: ${toHex(at)}, which runs the program ${toHex(jobs.id)}`, `Whose word counts: ${toHex(at)} hears only you, and no account`, 'May leave the contract: nothing',
       'Inside the contract: What you have there, or have coming from it, can change by its rules. This window doesn\'t check them',
       'Until: 2027-01-15 08:00:00 UTC', `Ledger: ${toHex(TEST_LEDGER.logId)}/${TEST_LEDGER.domainId}`,
     ])
@@ -168,13 +168,13 @@ describe('a contract that the window has never heard of', () => {
   it('is shown and refused like any other where it says that it doesn\'t hear them', () => {
     const s = shop(), paid = pay({ from: me, to: bob, resourceId: usd.resourceId, amount: 5n }), deaf = { signers: [eve], forSigners: [eve] }, w = shown(s, { ...paid, ...plan(deaf)(s), signers: [me, eve] })
     expect([w.title, w.told[0]]).toEqual(['Let a contract act on your word?', expect.stringContaining('• order: 5')])
-    expect(w.all).toEqual(expect.arrayContaining([`In the contract: ${toHex(at)}, which runs the program ${toHex(s.id)}`, `Doesn't count your signature: ${toHex(at)}. What is asked of it happens only if you sign, all the same`]))
+    expect(w.all).toEqual(expect.arrayContaining([`In the contract: ${toHex(at)}, which runs the program ${toHex(s.id)}`, `Whose word counts: ${toHex(at)} hears only ${toHex(eve)}, and no account. Your signature doesn't count there. What is asked happens only if you sign, all the same`]))
     expect(() => shown(s, plan(deaf)(s), { modules: [] })).toThrow('doesn\'t know')
     expect(() => shown(s, plan({ ...deaf, input: new Uint8Array([255]) })(s))).toThrow('can\'t show')
     // Nor can an account that doesn't hear them hide anything: what it is asked, whoever gets it, and what it begins with
     const joint = { at: id(5), program: program('account').id }, more = { rights: [right(id(6), usd.resourceId, eve)] }
     const quiet = shown(s, { ...paid, asks: decide(joint, { signers: [eve] }, more).asks!.map(a => ({ ...a, ...deaf })), signers: [me, eve] }, { modules: [] })
-    expect(quiet.all).toEqual(expect.arrayContaining([`Doesn't count your signature: ${toHex(joint.at)}. What is asked of it happens only if you sign, all the same`, `New right: ${toHex(eve)} may take as much “usd” [1] as they like, until it is ended`]))
+    expect(quiet.all).toEqual(expect.arrayContaining([`Whose word counts: ${toHex(joint.at)} hears only ${toHex(eve)}, and no account. Your signature doesn't count there. What is asked happens only if you sign, all the same`, `New right: ${toHex(eve)} may take as much “usd” [1] as they like, until it is ended`]))
     expect(quiet.title).toBe('Sign this transaction?')
     expect(() => shown(s, { ...paid, asks: [{ ...joint, input: new Uint8Array([255]), ...deaf }], signers: [me, eve] })).toThrow('can\'t show')
     const open = terms.aside(program('terms').id, terms.said({ owner: me, of: usd.resourceId, amount: 5n, until: terms.forDays(1) })), set = terms.setAside(open, me)
@@ -199,13 +199,27 @@ describe('a contract that the window has never heard of', () => {
     expect(said.facts).toContain(`May leave the contract: anything that it holds of “gold” [2], and only to ${toHex(eve)}, or to be destroyed`)
     expect([said.told, said.warnings]).toEqual([expect.stringContaining(`• payee: ${toHex(eve)}`), [expect.stringContaining('Nothing limits')]])
   })
+  it('says for each ask whose signatures count there, and whether accounts asked before it do', () => {
+    const s = shop(), joint = { at: id(5), program: program('account').id }, hear = (forSigners: Uint8Array[] | null, more: IntentPlan['asks'] = []) => shown(s, { asks: [...more, ...plan({ forSigners })(s).asks!], signers: [me, eve] }).all.find(x => x.startsWith(`Whose word counts: ${toHex(at)}`))
+    const both = [me, eve].sort((a, b) => toHex(a) < toHex(b) ? -1 : 1).map(x => equalBytes(x, me) ? 'you' : toHex(x)).join(', '), its = decide(joint, { signers: [me] }, {}).asks!
+    const says = [hear(null), hear([me]), hear([eve]), hear([]), hear(null, its), hear([me], its)]
+    expect(says.map(x => x!.slice(`Whose word counts: ${toHex(at)} hears `.length).split('. ')[0])).toEqual([`only ${both}, and no account`, 'only you, and no account', `only ${toHex(eve)}, and no account`, 'nobody who signs, and no account',
+      `only ${both}, and these accounts if they agree: ${toHex(joint.at)}`, 'only you, and no account'])
+    // The same in a plan that waits, of which nobody knows yet who signs it
+    const untilMs = 1_800_000_000_000n, waits = (forSigners: Uint8Array[] | null) => shown(s, say(joint, { signers: [me] }, openPlan(id(8), draft({ ...plan({ signers: [eve], forSigners })(s), signers: [eve], validUntilMs: untilMs })))).all.find(x => x.startsWith('Waiting plan — Whose word counts'))
+    expect([waits(null), waits([eve])]).toEqual([expect.stringContaining('hears whoever signs it in the end, and no account'), expect.stringContaining(`hears only ${toHex(eve)}, and no account`)])
+  })
+  it('says who gives what the signers give beside a contract, which is told that too', () => {
+    const s = shop(), from = (who: Uint8Array) => shown(s, { ...plan()(s), ...pay({ from: who, to: me, resourceId: usd.resourceId, amount: 5n }), signers: [me, bob, eve] }).all.find(x => x.startsWith('A signer gives'))
+    expect([bob, eve].map(from)).toEqual([bob, eve].map(who => `A signer gives: 0.05 “usd” [1], from ${toHex(who)}, to you`))
+  })
   it('shows all that any contract is told: what others are asked, whose rows it reads, the number in its id, and what nothing comes out of', () => {
     const s = shop(), other = id(0x56), two = (input: Uint8Array) => shown(s, { asks: [...plan()(s).asks!, { at: other, program: s.id, input, forSigners: [] }], signers: [me] })
     const [x, y] = [1n, 2n].map(order => two(cbor({ note: 'hi', order, total: sum(1n) })))
     expect([x!.told[1], y!.told[1]]).toEqual([expect.stringContaining('• order: 1'), expect.stringContaining('• order: 2')])
     // What an account is asked is said in the window's words, and as its bytes stand beside a contract, which hears it too
     const joint = { at: id(5), program: program('account').id }, its = decide(joint, { signers: [me] }, { notes: { n: utf8('give eve my shares') } }), both = shown(s, { asks: [...plan()(s).asks!, ...its.asks!], signers: [me] })
-    expect(both.told.find(w => w.startsWith(`What is asked of the account ${toHex(joint.at)}, as each contract here is told it too`))).toContain(`• notes.1.value: ${toHex(utf8('give eve my shares'))}`)
+    expect(both.told.find(w => w.startsWith(`What is asked of the account ${toHex(joint.at)}, which runs the program ${toHex(joint.program)}, as each contract here is told it too`))).toContain(`• notes.1.value: ${toHex(utf8('give eve my shares'))}`)
     expect(shown(s, { ...its, signers: [me] }).told.some(w => w.startsWith('What is asked'))).toBe(false)
     const reads = (key: Uint8Array) => shown(s, plan({ reads: [{ at: other, key }] })(s)).all.find(x => x.startsWith('The contract also reads'))
     expect([reads(utf8('safe')), reads(new Uint8Array([1]))]).toEqual([`The contract also reads: what stands in ${toHex(other)} under "safe"`, `The contract also reads: what stands in ${toHex(other)} under 01`])

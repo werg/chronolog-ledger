@@ -61,7 +61,7 @@ serveApprovals({
 
 Headers: [APPROVALS.md](https://github.com/werg/chronolog/blob/main/docs/APPROVALS.md#the-window). Passkeys belong to its hostname: choose that for good.
 
-Tendriller serves one at `/passkey/approve`. **It knows only the programs of ledger 0.16.0 today** and refuses accounts of any later ledger.
+Tendriller serves one at `/passkey/approve`, built from ledger 0.18.0. **A window knows only the programs it was built with** and refuses accounts of a later ledger that changed them.
 
 ### What the person sees
 
@@ -86,7 +86,7 @@ It offers no button for:
 - terms that leave open what is paid to whom;
 - a signed statement, or bytes that a contract alone is shown, which weren't handed over; an asset without its definition; or unreadable bytes.
 
-An ask can say whose signatures count for it (`forSigners`). The kit's `trade` names nobody, since a pool goes by what comes in. Such a contract rests on nobody's word, but it can still give what it gets to whomever the ask names. So the window shows it, and refuses it, like any other, and adds that the signature doesn't count there. Hand over its module too, which `approveIn` does.
+An ask can say whose signatures count for it (`forSigners`). The kit's `trade` names nobody, since a pool goes by what comes in. Such a contract rests on nobody's word, but it can still give what it gets to whomever the ask names. So the window shows it, and refuses it, like any other, and says for each ask whose word counts there. Hand over its module too, which `approveIn` does.
 
 ### What it protects against
 

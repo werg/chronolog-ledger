@@ -14,6 +14,7 @@ function honest(what: ReturnType<typeof draft>, find = readable): Shown {
   const asked = what.deal.asks.map(a => a.at), r = reviewIntent(what, [me, ...asked], find)
   const nets = [[me], ...asked.map(a => [a])].map(of => { const { gives, receives } = sheet(r.lines, of); return { of, gives, gets: receives } })
   return { goes: r.pays, destroys: r.destroys, nets, concerns: r.concerns.length, ambiguous: false, told: r.asks.flatMap((a, ask) => (a.told ?? []).map(t => ({ ask, ...t }))), mayLeave: r.asks.flatMap((a, ask) => a.mayLeave.map(l => ({ ask, ...l }))), statements: [], shows: what.deal.shows,
+    heard: what.deal.asks.map((a, ask) => ({ ask, signers: a.forSigners ?? what.deal.signers, accounts: a.forSigners ? [] : what.deal.asks.slice(0, ask).map(x => x.at) })),
     wants: r.wants, reads: what.deal.asks.flatMap((a, ask) => a.reads.map(k => ({ ask, ...k }))), salts: what.deal.asks.flatMap((a, ask) => a.first ? [{ ask, salt: a.first.salt }] : []) }
 }
 const deals: Record<string, IntentPlan> = {
@@ -77,8 +78,10 @@ describe('the last look at what a window shows', () => {
     // What else it is told: the number in its id, and of whose state it is shown a row
     expect([{ salts: [] }, { salts: [{ ask: 0, salt: bob }] }, { reads: [] }, { reads: [{ ask: 0, at: bob, key: new Uint8Array([2]) }] }, { reads: [{ ask: 0, at: eve, key: new Uint8Array([1]) }] }].map(x => may(x))).toEqual([false, false, false, false, false])
     // That their signature doesn't count there makes nothing of it less
-    const unheard = { ...deal, asks: [{ ...only!, forSigners: [] }] }, look = (x: Partial<Shown>) => mayAsk(unheard, [me], find, () => false, { ...said, ...x })
+    const unheard = { ...deal, asks: [{ ...only!, forSigners: [] }] }, look = (x: Partial<Shown>) => mayAsk(unheard, [me], find, () => false, { ...said, heard: [{ ask: 0, signers: [], accounts: [] }], ...x })
     expect([look({}), look({ told: [] }), look({ mayLeave: [] })]).toEqual([true, false, false])
+    // Nor may the screen say that somebody's word counts which doesn't, or the other way round
+    expect([[], [{ ask: 0, signers: [eve], accounts: [] }], [{ ask: 0, signers: [], accounts: [bob] }], [{ ask: 0, signers: [me], accounts: [] }]].map(heard => look({ heard }))).toEqual([false, false, false, false])
     // Laws known of it are no way around that
     expect(mayAsk(deal, [me], { ...find, lawsOf: () => [{ id: 'aa'.repeat(32), name: 'x', sentence: 'x', mode: 'proved' }] }, all, { ...said, told: [] })).toBe(false)
   })

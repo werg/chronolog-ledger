@@ -62,7 +62,7 @@ export const MAX_LINES = 300
 const KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/u
 // Letters and the marks that belong to them, single spaces, and , . ' - / ? ! &: no digit, no quote, no bracket, no sign of a currency, nothing that isn't seen,
 // and no script that runs from right to left, which would turn what stands beside it about. What is true of it nobody checks: it can say "five hundred", or that somebody did check it
-const LABEL = /^(?:[\p{L}][\p{M}]{0,2}|[,.'\-/?!&]| (?=[^ ]))*$/u, HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Lm}\p{C}\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+const LABEL = /^(?:[\p{L}][\p{M}]{0,2}|[,.'\-/?!&]| (?=[^ ]))*$/u, HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Me}\p{Lm}\p{C}\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
 // One label, one writing, out of those whose letters people write with. So no letter of one passes for that of another, and none is a letter just by name: clicks, tones, a middle dot
 const LATIN = 'A-Za-z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u0148\\u014a-\\u017e\\u01a0\\u01a1\\u01af\\u01b0\\u0218-\\u021b\\u1e00-\\u1eff'
 const WRITINGS = [

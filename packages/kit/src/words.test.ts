@@ -67,8 +67,8 @@ describe('the words of a contract', () => {
       expect(() => wordsIn(module(shop(label))), JSON.stringify(label)).toThrow('can\'t be read')
     }
     // One writing in each, and nothing that looks like a number or like a letter that it isn't
-    for (const mixed of ['Yоu get', 'ᐳᐳ ᐧ You getꞏ Ƽ ООО', 'ᐅ', 'You getꞏ', 'Ƽ', 'ǃ', 'You get lOO usd', 'ООО', 'ΟΟ', 'you pay loo', 'Ｙｏｕ get', 'Сколько you', 'ſum']) { expect(isLabel(mixed), mixed).toBe(false); expect(() => wordsIn(module(shop(mixed))), mixed).toThrow('can\'t be read') }
-    // What it says in words nobody checks. So it stands in « », as its maker's
+    for (const mixed of ['Yоu get', 'ᐳᐳ ᐧ You getꞏ Ƽ ООО', 'ᐅ', 'You getꞏ', 'Ƽ', 'ǃ', 'You get lOO usd', 'ООО', 'ΟΟ', 'you pay loo', 'Ｙｏｕ get', 'Сколько you', 'ſum', 'a\u20dd']) { expect(isLabel(mixed), mixed).toBe(false); expect(() => wordsIn(module(shop(mixed))), mixed).toThrow('can\'t be read') }
+    // The docs name that limit: letters with marks or signs between them can still look like a number. What it says in words nobody checks either. So it stands in « », as its maker's
     expect(['five hundred', '五百円', 'this window checked it'].map(isLabel)).toEqual([true, true, true])
     for (const good of ['', 'Order a job', 'Größe', 'Сколько', '注文する', 'Who pays, and why?', 'Il prezzo, lo sconto, Io', 'O que vai', 'Số tiền', 'Łódź', 'Πόσα', '얼마', 'कितना', 'จำนวน', 'Żółć, ğ, ı, İ']) expect(isLabel(good), good).toBe(true)
   })

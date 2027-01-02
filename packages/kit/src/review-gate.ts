@@ -28,6 +28,8 @@ export interface Shown {
   readonly mayLeave: readonly (MayLeave & { readonly ask: number })[]
   /** What else a contract is told: of what state it is shown a row, the number that an id was made with, and what is wanted for whom. */
   readonly reads: readonly { readonly ask: number; readonly at: Uint8Array; readonly key: Uint8Array }[]
+  /** Whose word counts where an ask goes: these signatures, and these accounts, where they agree. Only an ask that names no signers may rest on the accounts asked before it. */
+  readonly heard: readonly { readonly ask: number; readonly signers: readonly Uint8Array[]; readonly accounts: readonly Uint8Array[] }[]
   readonly salts: readonly { readonly ask: number; readonly salt: Uint8Array }[]
   readonly wants: readonly (Sum & { readonly to: Uint8Array })[]
   readonly statements: readonly { readonly core: StatementCore; readonly lines: readonly ToldLine[] }[]
@@ -140,7 +142,9 @@ export function mayAsk(deal: Deal, self: readonly Uint8Array[], find: Known, spe
       // The number in the id of their own account is none that anybody chose
       && (!ask.first || me.has(toHex(ask.at)) || shown.salts.some(s => s.ask === i && equalBytes(s.salt, ask.first!.salt)))
       && ask.reads.every(r => shown.reads.some(s => s.ask === i && equalBytes(s.at, r.at) && equalBytes(s.key, r.key)))
+    const heard = shown.heard.filter(h => h.ask === i), before = ask.forSigners === null ? deal.asks.slice(0, i).map(a => toHex(a.at)) : []
+    const heardShown = heard.length === 1 && same((ask.forSigners ?? deal.signers).map(toHex), heard[0]!.signers.map(toHex)) && same(before, heard[0]!.accounts.map(toHex))
     const limits = shown.mayLeave.filter(l => l.ask === i).map(l => limitOf(l.made, toHex(l.of), l.most, l.to.map(toHex)))
-    return say(readHere, toldShown, same(couldGo(deal, ask), limits), exceeds(ask, its ?? []))
+    return say(readHere, toldShown && heardShown, same(couldGo(deal, ask), limits), exceeds(ask, its ?? []))
   })
 }

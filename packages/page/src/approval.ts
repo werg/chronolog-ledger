@@ -123,7 +123,8 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
   // Asks whose `forSigners` explicitly excludes `who` never see `who` in `Question.signers` (`signature_scope_isolated`),
   // except inside a waiting plan (`depth > 0`) where `who`'s recorded word speaks regardless of `forSigners`, or on `who`'s own account.
   const accounts = deal.asks.filter(hears).map(a => a.at)
-  const review = reviewIntent({ deal, own, ...brings && { brings }, ...stated && { statements: stated } }, [...me, ...accounts], find)
+  // In a waiting plan their recorded word can count whatever an ask says, so its rights are looked at as if it did
+  const review = reviewIntent({ deal: depth > 0 ? { ...deal, asks: deal.asks.map(a => ({ ...a, forSigners: null })) } : deal, own, ...brings && { brings }, ...stated && { statements: stated } }, [...me, ...accounts], find)
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
   if (review.statements.some(s => s.core === null || s.readings === null)) throw new NotShown('It rests on a statement that this window can\'t show.')
@@ -203,8 +204,7 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
         try {
           const { own: innerOwn, plan: innerPlan } = OpenBody.decode(w.plan)
           const plan = DealPlan.decode(innerPlan)
-          // Inside a waiting plan, `who`'s recorded word can speak regardless of `forSigners`, so inspect every ask in full
-          inner = { ...brings && { brings }, deal: { ...plan, asks: plan.asks.map(a => ({ ...a, forSigners: null })), signers: [who], statements: [], shows: 0 }, own: Own.decode(innerOwn) }
+          inner = { ...brings && { brings }, deal: { ...plan, signers: [who], statements: [], shows: 0 }, own: Own.decode(innerOwn) }
         } catch { throw unreadable() }
         const shown = describeAt(inner, who, programs, look, depth + 1)
         fact('Agrees to a waiting plan', `${toHex(w.word)}, until ${timeText(w.untilMs)}`)
@@ -260,7 +260,7 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
       return { seen, lines: seen?.value && its ? toldRow(its, prefix, seen.value) : null }
     }
     const with_ = around(at, prefix => { const row = its?.rows.find(r => r.prefix === prefix); return row ? rowAt(prefix, rowKeyOf(row, null)).lines : null })
-    draw(isOther(program) ? `${WHOSE[part]} ${toHex(at)}` : `${BESIDE[part]} ${toHex(at)}, as each contract here is told it too`, lines, named, with_)
+    draw(isOther(program) ? `${WHOSE[part]} ${toHex(at)}` : `${BESIDE[part]} ${toHex(at)}, which runs the program ${toHex(program)}, as each contract here is told it too`, lines, named, with_)
     stands.told.push({ ask, part, lines })
     // Where a contract begins, nothing stands yet
     if (!its || begins) return
@@ -284,8 +284,12 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
   }
   /** What a program is told beside what it is asked. */
   const besides = (i: number) => {
-    const { at, first, reads } = deal.asks[i]!
-    if (!hears(deal.asks[i]!)) fact('Doesn\'t count your signature', `${toHex(at)}. What is asked of it happens only if you sign, all the same`)
+    const { at, first, reads, forSigners } = deal.asks[i]!
+    // Only an ask that names no signers may rest on accounts (`hear`)
+    const signers = forSigners ?? deal.signers, before = forSigners === null ? deal.asks.slice(0, i).map(a => a.at) : []
+    const those = forSigners === null && depth > 0 ? 'whoever signs it in the end' : signers.length === 0 ? 'nobody who signs' : `only ${signers.map(person).join(', ')}`
+    fact('Whose word counts', `${toHex(at)} hears ${those}${before.length === 0 ? ', and no account' : `, and these accounts if they agree: ${before.map(toHex).join(', ')}`}${hears(deal.asks[i]!) ? '' : '. Your signature doesn\'t count there. What is asked happens only if you sign, all the same'}`)
+    stands.heard.push({ ask: i, signers, accounts: before })
     if (first && !isMe(at)) { fact('Made with the number', `${toHex(first.salt)}, for ${toHex(at)}`); stands.salts.push({ ask: i, salt: first.salt }) }
     for (const r of reads) { fact(`${isOther(deal.asks[i]!.program) ? 'The contract' : 'The account'} also reads`, `what stands in ${person(r.at)} under ${keyText(r.key)}`); stands.reads.push({ ask: i, ...r }) }
   }
@@ -315,7 +319,7 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
   const stands = {
     nets: [] as { of: readonly Uint8Array[]; gives: Sum[]; gets: Sum[] }[], goes: [] as (typeof pays)[number][], destroys: [] as Sum[],
     told: [] as Shown['told'][number][], mayLeave: [] as Shown['mayLeave'][number][], statements: [] as Shown['statements'][number][], shows: 0,
-    reads: [] as Shown['reads'][number][], salts: [] as Shown['salts'][number][], wants: [] as Shown['wants'][number][],
+    reads: [] as Shown['reads'][number][], heard: [] as Shown['heard'][number][], salts: [] as Shown['salts'][number][], wants: [] as Shown['wants'][number][],
   }
   /** Each sum is noted as it is said. */
   const says = (of: readonly Uint8Array[], { gives, receives }: ReturnType<typeof sheet>, out: (s: Sum) => void, into: (s: Sum) => void) => {
@@ -337,7 +341,7 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     says([at], sheet(lines, [at]), s => { fact('Leaves an account', `${toHex(at)}: ${sum(s)}`) }, s => { fact('Comes into an account', `${toHex(at)}: ${sum(s)}`) })
   }
   for (const w of wants) { fact(isMe(w.to) ? 'You get at least' : 'Somebody gets at least', `${isMe(w.to) ? '' : `${toHex(w.to)}: `}${sum(w)}`); stands.wants.push(w) }
-  for (const g of deal.gives) if (g.owed) { const s = deal.from[g.from]; if (s) fact('Counts as no price', `the ${some(g.amount, s.kind === 'account' ? s.resourceId : suppliedAsset(s))} ${g.to.kind === 'account' ? `to ${person(g.to.owner)}` : 'destroyed'}: it is said to be theirs already`) }
+  for (const g of deal.gives) if (g.owed) { const s = deal.from[g.from]; if (s) fact('Counts as no price', `the ${some(g.amount, s.kind === 'account' ? s.resourceId : suppliedAsset(s))} ${s.kind === 'account' ? `from ${person(s.owner)}` : 'made here'} ${g.to.kind === 'account' ? `to ${person(g.to.owner)}` : 'to be destroyed'}: it is said to be theirs already`) }
   for (const p of pays) { fact('Goes to', `${person(p.to)}: ${sum(p)}${isMe(p.from) ? '' : p.from === null ? ', which is made here' : `, from ${person(p.from)}`}`); stands.goes.push(p) }
   for (const { at, terms: t } of asks) {
     if (!t) continue
@@ -384,6 +388,14 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
   }
   // Each contract is told of all that the deal names as a place to give from, also where nothing does
   if (contracts) {
+    // They are told each give of the signers, also one that stands above only in a sum
+    for (const g of deal.gives) {
+      const s = deal.from[g.from]
+      if (!s) continue
+      const of = s.kind === 'account' ? s.resourceId : suppliedAsset(s), from = s.kind === 'account' ? s.owner : null, to = g.to.kind === 'account' ? g.to.owner : null
+      if (to && pays.some(p => equalBytes(p.to, to) && equalBytes(p.resourceId, of) && p.amount === g.amount && (from ? p.from !== null && equalBytes(p.from, from) : p.from === null))) continue
+      fact('A signer gives', `${some(g.amount, of)}, ${from ? `from ${person(from)}` : 'made here'}, ${to ? `to ${person(to)}` : 'to be destroyed'}`)
+    }
     const used = new Set([...deal.gives, ...asks.flatMap(a => a.wish && 'gives' in a.wish ? a.wish.gives : [])].map(g => g.from))
     for (const [i, s] of deal.from.entries()) {
       const made = s.kind === 'supply', of = made ? suppliedAsset(s) : s.resourceId, is = (at: Uint8Array | null) => !made && at !== null && equalBytes(at, s.owner)
