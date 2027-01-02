@@ -4,7 +4,7 @@
  * quotes, and every line begins with a dot and its whole path. So it reads the same where a page draws all of it as one run of text.
  */
 import { NotShown } from '@chronolog/peer-session/approval-window'
-import { sha256, toHex } from '@chronolog-ledger/core'
+import { fromHex, sha256, toHex } from '@chronolog-ledger/core'
 import { found, isKey, placeInList, type Leaf, type ToldLine } from '@chronolog-ledger/kit'
 
 /** What a window knows that the lines don't say. */
@@ -65,6 +65,8 @@ function valueText(lines: readonly ToldLine[], i: number, name: string, around: 
       return `${leaf.bytes.length === 0 ? 'no bytes' : toHex(leaf.bytes)}${who === null ? '' : ` (${who})`}${asset === null ? '' : ` = ${asset.label}`}`
     }
     case 'uint': case 'amount': {
+      // No sum of the ledger is as big as that (`is_u128`): it is an id, or something else that its maker calls a sum
+      if (leaf.n >> 128n > 0n) { const id = fromHex(leaf.n.toString(16).padStart(64, '0')), who = around.who(id); return `${toHex(id)}${who === null ? '' : ` (${who})`}` }
       const means = (): string | null => {
         switch (unit?.kind) {
           case 'time': return around.time(leaf.n)

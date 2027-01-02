@@ -24,10 +24,10 @@ export type Concern =
   /** An account of this person is asked by a program that this review can't read, so it may let go whatever lies there. Nobody is told what. */
   | { readonly kind: 'unknown-program'; readonly ask: number }
   /**
-   * This person's signature speaks to somebody else's contract, and what it tells that stands nowhere. Nothing leaves their account by it. Whoever can show somebody all of it
-   * (`AskedPart.told`) gives `Known.wordsOf`, and then this isn't one. An ask that isn't meant to hear them says so with `forSigners`.
+   * Somebody else's contract is asked here, and what it is told stands nowhere. It could give what lies there, and what this person pays in, to whomever the ask names. So it is no
+   * matter whether their signature counts for it (`forSigners`). Whoever can show somebody all of it (`AskedPart.told`) gives `Known.wordsOf`, and then this isn't one.
    */
-  | { readonly kind: 'speaks-to-unknown'; readonly ask: number }
+  | { readonly kind: 'unknown-contract'; readonly ask: number }
   /** This person sets something aside that anybody can have for nothing. */
   | { readonly kind: 'for-anybody'; readonly ask: number }
   /** Somebody gets to take from an account of this person without a limit on how much. */
@@ -51,8 +51,13 @@ export interface ToldPart { readonly part: 'first' | 'input' | 'brings'; readonl
  * that it issues (`made`), only to those whom the ask names, or destroyed, and no more than the ask allows. `most` null: all that it has of it, whatever that is then.
  */
 export interface MayLeave { readonly of: Uint8Array; readonly most: bigint | null; readonly made: boolean; readonly to: readonly Uint8Array[] }
-/** What somebody signed before that this rests on. `core` and `lines` null: nobody gave it here, or it can't be read. `kind`: the name of its type, where a contract that is asked says it. */
-export interface StatedPart { readonly digest: string; readonly core: StatementCore | null; readonly kind: string | null; readonly lines: readonly ToldLine[] | null; readonly named: boolean }
+/** A statement by the words of the contracts `by`, which all run one program. `by` empty: none of them names its type, and it stands there as its bytes do. */
+export interface Reading { readonly by: readonly Uint8Array[]; readonly lines: readonly ToldLine[]; readonly named: boolean }
+/**
+ * What somebody signed before that this rests on. `core` null: nobody gave it here. `kind`: the name of its type, where a contract that is asked says it. `readings`: as each contract that names
+ * the type reads it, since none may say for another what it means. Null: it can't be read.
+ */
+export interface StatedPart { readonly digest: string; readonly core: StatementCore | null; readonly kind: string | null; readonly readings: readonly Reading[] | null }
 /** What a deal has only the hash of. */
 export interface Beside { readonly brings?: readonly Uint8Array[]; readonly statements?: readonly SignedStatement[] }
 /** A contract that is asked. */
@@ -77,7 +82,10 @@ export interface AskedPart {
   readonly speaksToMe: boolean
   /** Verified laws known for this ask's program (`Known.lawsOf`, Spec 17 §4 & Spec 28 §13.9). */
   readonly laws: readonly LawDescription[]
-  /** Of a contract that this review knows nothing of, all that it is told. Null: some of that can't be read, or nobody here shows it (`Known.wordsOf`). */
+  /**
+   * All that a contract is told of which this review knows nothing. Each contract is told what all others in the deal are asked, so beside one of those, what accounts are asked is here too, as its
+   * bytes stand. Null: some of that can't be read, or nobody here shows it (`Known.wordsOf`).
+   */
   readonly told: readonly ToldPart[] | null
   /** The words of its module, where it has some. */
   readonly words: ContractWords | null
@@ -94,7 +102,7 @@ export interface IntentReview {
   readonly gives: readonly Sum[]
   /** What comes to them. */
   readonly receives: readonly Sum[]
-  /** What they get at least from others. */
+  /** What somebody has to get at least from others, whoever that is. */
   readonly wants: readonly WantedPart[]
   /** What goes from one to another, one entry a give, but for what comes to this person from others. From one account of theirs to another is here too. */
   readonly pays: readonly (Sum & { readonly from: Uint8Array | null; readonly to: Uint8Array })[]
@@ -157,6 +165,7 @@ export function reviewIntent({ deal, own, brings = [], statements = [] }: Signab
   const concerns: Concern[] = [], self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p))
   const sources = deal.from.map((s): { from: Origin; resourceId: Uint8Array } =>
     s.kind === 'supply' ? { from: { kind: 'made' }, resourceId: suppliedAsset(s) } : { from: { kind: 'account', owner: s.owner }, resourceId: s.resourceId })
+  const isKnown = (program: Uint8Array) => find.isAccount(program) || find.isTerms(program), beside = !!find.wordsOf && deal.asks.some(a => !isKnown(a.program))
   const asks = deal.asks.map((a, i): AskedPart => {
     const speaksToMe = a.forSigners === null ? deal.signers.some(s => me(s)) : a.forSigners.some(s => me(s))
     const reads = <T>(of: boolean, codec: { decode(bytes: Uint8Array): T }, bytes: Uint8Array | null | undefined): T | null => {
@@ -175,12 +184,12 @@ export function reviewIntent({ deal, own, brings = [], statements = [] }: Signab
         if (is) out.push({ part, ...is })
         return !!is
       }
-      return (account || aside || (a.first === null || add('first', a.first.input, words ? [words.first] : [])) && (a.input === null || add('input', a.input, words ? [words.input] : [])))
+      return ((account || aside) && !beside || (a.first === null || add('first', a.first.input, words ? [words.first] : [])) && (a.input === null || add('input', a.input, words ? [words.input] : [])))
         && (a.brings === null || add('brings', byHash(brings, a.brings, sha256), words?.brings ?? [])) ? out : null
     }
     const its = parts(), isMine = me(a.at)
     // What those two programs can't read they would refuse, so lines of it are no answer there
-    if (isUnreadConcern(speaksToMe, !account && !aside && its !== null, a.first !== null, opening !== null, terms !== null, a.input !== null, wish !== null, takes !== null, a.brings !== null && its === null)) concerns.push({ kind: isMine ? 'unknown-program' : 'speaks-to-unknown', ask: i })
+    if (isUnreadConcern(!account && !aside && its !== null, a.first !== null, opening !== null, terms !== null, a.input !== null, wish !== null, takes !== null, its === null && (beside || a.brings !== null))) concerns.push({ kind: isMine ? 'unknown-program' : 'unknown-contract', ask: i })
     const given = wish && 'rights' in wish ? wish.rights : wish?.kind === 'pass' ? [wish.right] : []
     const rights = !isMine || !speaksToMe ? [] : [...opening?.rights ?? [], ...given]
     for (const { id, terms: t } of rights) {
@@ -209,12 +218,20 @@ export function reviewIntent({ deal, own, brings = [], statements = [] }: Signab
     }
     return { at: a.at, program: a.program, begins: a.first !== null, opening, wish, terms, takes, maxGives: a.maxGives, forSigners: a.forSigners, speaksToMe, laws, told: its, words, mayLeave: account || aside ? [] : mayLeave(deal, a) }
   })
+  /** What each program that is asked calls the types of statements, by the hash that a type is. */
+  const typesOf = new Map<string, { readonly by: Uint8Array[]; readonly words: ContractWords; readonly names: ReadonlyMap<string, readonly [string, Shape]> }>()
+  if (deal.statements.length > 0) for (const { at, program, words } of asks) {
+    if (!words) continue
+    const key = toHex(program), known = typesOf.get(key)
+    if (known) known.by.push(at)
+    else typesOf.set(key, { by: [at], words, names: new Map([...words.statements].map(([kind, shape]) => [toHex(statementType(kind)), [kind, shape]])) })
+  }
   const stated = (hash: Uint8Array): StatedPart => {
     const core = byHash(statements, hash, s => statementDigest(s.core))?.core ?? null, digest = toHex(hash)
-    if (!core) return { digest, core, kind: null, lines: null, named: false }
-    // The name of its type comes out of some contract's words, and is the right one: the type is its hash
-    for (const { words } of asks) for (const [kind, shape] of words?.statements ?? []) if (equalBytes(statementType(kind), core.typeId)) return { digest, core, kind, ...toldOrRaw(words, shape, core.payload) ?? { lines: null, named: false } }
-    return { digest, core, kind: null, ...toldOrRaw(null, null, core.payload) ?? { lines: null, named: false } }
+    if (!core) return { digest, core, kind: null, readings: null }
+    const type = toHex(core.typeId), those = [...typesOf.values()].filter(t => t.names.has(type))
+    const readings = those.length === 0 ? [{ by: [], is: toldOrRaw(null, null, core.payload) }] : those.map(({ by, words, names }) => ({ by, is: toldOrRaw(words, names.get(type)![1], core.payload) }))
+    return { digest, core, kind: those[0]?.names.get(type)![0] ?? null, readings: readings.some(r => !r.is) ? null : readings.map(({ by, is }) => ({ by, ...is! })) }
   }
   const sourceRefs: SourceRef[] = sources.map(s => ({
     made: s.from.kind === 'made',
@@ -245,7 +262,7 @@ export function reviewIntent({ deal, own, brings = [], statements = [] }: Signab
   const lines = lineRefs.map(toLine)
   const selfHex = self.map(toHex)
   const sum = ({ resourceId, amount }: Sum): Sum => ({ resourceId, amount })
-  const wants = [...deal.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' ? a.wish.wants.filter(w => me(w.to)) : [])]
+  const wants = [...deal.wants, ...asks.flatMap(a => a.wish?.kind === 'act' ? a.wish.wants : [])]
     .map(w => ({ to: w.to, resourceId: w.of, amount: w.amount }))
   return {
     lines, ...sheet(lines, self), wants,

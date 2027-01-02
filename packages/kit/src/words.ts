@@ -3,7 +3,7 @@
  * so that somebody sees what their signature tells a contract that their window has never heard of.
  *
  * A program's id is the hash of its module, so whoever hands the bytes over can't change its words. They are its maker's all the same, who can mean harm: a name or a label is shown
- * as theirs, and none can pass for a number or for a window's own words (`isLabel`, `isKey`). **The lines are enough to write the input again** (`written`), so nothing of it can be
+ * as theirs, and none can break out of where a window puts it (`isLabel`, `isKey`). **The lines are enough to write the input again** (`written`), so nothing of it can be
  * missing from them, whatever the words say.
  */
 import { contentRef, decodeLedgerCbor, encodeLedgerCbor, equalBytes, toHex, utf8, type CborVal } from '@chronolog-ledger/core'
@@ -56,16 +56,24 @@ export interface ToldLine {
   readonly unit: Unit | null
 }
 
-const SECTION = 'words', MAX_WORDS = 64 * 1024, MAX_TYPES = 128, MAX_LABEL = 80
+const SECTION = 'words', MAX_WORDS = 64 * 1024, MAX_TYPES = 128, MAX_NAMED = 64, MAX_LABEL = 80
 /** The most lines that somebody is shown of one thing. Nobody reads more. */
 export const MAX_LINES = 300
 const KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/u
 // Letters and the marks that belong to them, single spaces, and , . ' - / ? ! &: no digit, no quote, no bracket, no sign of a currency, nothing that isn't seen,
-// and no script that runs from right to left, which would turn what stands beside it about
+// and no script that runs from right to left, which would turn what stands beside it about. What is true of it nobody checks: it can say "five hundred", or that somebody did check it
 const LABEL = /^(?:[\p{L}][\p{M}]{0,2}|[,.'\-/?!&]| (?=[^ ]))*$/u, HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Lm}\p{C}\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+// One label, one writing, out of those whose letters people write with. So no letter of one passes for that of another, and none is a letter just by name: clicks, tones, a middle dot
+const LATIN = 'A-Za-z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u0148\\u014a-\\u017e\\u01a0\\u01a1\\u01af\\u01b0\\u0218-\\u021b\\u1e00-\\u1eff'
+const WRITINGS = [
+  LATIN, '\\u0400-\\u045f\\u0490-\\u04bf\\u04c1-\\u04ce\\u04d0-\\u04ff', '\\u0386\\u0388-\\u03ce', '\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}', '\\p{scx=Han}\\p{scx=Hangul}',
+  ...['Armenian', 'Georgian', 'Ethiopic', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala', 'Thai', 'Lao', 'Khmer', 'Myanmar', 'Tibetan'].map(s => `\\p{scx=${s}}`),
+].map(letters => new RegExp(`^[${letters}\\p{M},.'\\-/?!& ]*$`, 'u'))
+/** A word of nothing but letters that look like 1 and 0, with a big O or two small ones in it, as in "You get lOO usd". The Italian "Il" and "lo" are none. */
+const LIKE_A_NUMBER = /(?<!\p{L})(?=\p{L}*(?:[O\u039f\u041e]|[o\u03bf\u043e]\p{L}*[o\u03bf\u043e]))[OolI\u039f\u03bf\u0399\u041e\u043e\u0406]{2,}(?!\p{L})/u
 export const isKey = (text: string): boolean => KEY.test(text)
 export const isLabel = (text: string): boolean =>
-  text.length <= MAX_LABEL && text === text.normalize('NFC') && !text.startsWith(' ') && LABEL.test(text) && !HIDDEN.test(text)
+  text.length <= MAX_LABEL && text === text.normalize('NFC') && !text.startsWith(' ') && LABEL.test(text) && !HIDDEN.test(text) && !LIKE_A_NUMBER.test(text) && WRITINGS.some(w => w.test(text))
 
 const malformed = (why: string): Error => new Error(`The contract's words can't be read: ${why}`)
 
@@ -138,10 +146,10 @@ export function wordsIn(module: Uint8Array): ContractWords | null {
     const [what, of, ...rest] = lines[i]!.split('\t')
     if (rest.length === 0 && (what === 'first' || what === 'input') && !head.has(what)) head.set(what, shape(of))
     else if (rest.length === 0 && what === 'brings') brings.push(shape(of))
-    else if (rest.length === 1 && what === 'statement' && /^[\x21-\x7e]{1,100}$/u.test(rest[0]!) && !statements.has(rest[0]!)) statements.set(rest[0]!, shape(of))
+    else if (rest.length === 1 && what === 'statement' && /^[\x21-\x7e]{1,100}$/u.test(rest[0]!) && !statements.has(rest[0]!) && statements.size < MAX_NAMED) statements.set(rest[0]!, shape(of))
     else if (rest.length === 3 && what === 'row') {
       const by = (['', 'id', 'u64', 'u32', 'u16', 'rest'] as const).find(b => b === rest[1])
-      if (by === undefined || !/^[\x21-\x7e]{1,60}$/u.test(rest[0]!)) throw malformed('a row')
+      if (by === undefined || !/^[\x21-\x7e]{1,60}$/u.test(rest[0]!) || rows.length === MAX_NAMED) throw malformed('a row')
       rows.push({ prefix: rest[0]!, by, shape: shape(of), label: label(rest[2]) })
     } else break
   }
@@ -319,13 +327,19 @@ export function rowKeyOf(row: RowWords, by: Leaf | null): Uint8Array | null {
   })()
   return rest && Uint8Array.from([...front, ...rest])
 }
-/** The rows of the contract's state that something it is told is about: what it names, and where the asset of a sum stands. */
+/** The row that a line is about: the one that its value names, or that holds the asset of its sum. Null: it says of none. `key` null: nobody can say which it is by the words alone. */
+export function rowOf(words: ContractWords, { leaf, unit }: ToldLine): { readonly prefix: string; readonly row: RowWords | null; readonly key: Uint8Array | null } | null {
+  const prefix = leaf.kind === 'nothing' ? null : unit?.kind === 'row' ? unit.prefix : unit?.kind === 'sum' || unit?.kind === 'item' ? unit.row : null
+  if (prefix === null) return null
+  const row = words.rows.find(r => r.prefix === prefix) ?? null
+  return { prefix, row, key: row && rowKeyOf(row, unit?.kind === 'row' ? leaf : null) }
+}
+/** All rows of the contract's state that something it is told is about. */
 export function rowsNamed(words: ContractWords, lines: readonly ToldLine[]): readonly { readonly row: RowWords; readonly key: Uint8Array }[] {
   const out = new Map<string, { row: RowWords; key: Uint8Array }>()
-  for (const { leaf, unit } of lines) {
-    const prefix = unit?.kind === 'row' ? unit.prefix : unit?.kind === 'sum' || unit?.kind === 'item' ? unit.row : null
-    const row = prefix === null ? undefined : words.rows.find(r => r.prefix === prefix), key = row && rowKeyOf(row, leaf)
-    if (row && key && leaf.kind !== 'nothing') out.set(toHex(key), { row, key })
+  for (const line of lines) {
+    const { row, key } = rowOf(words, line) ?? {}
+    if (row && key) out.set(toHex(key), { row, key })
   }
   return [...out.values()]
 }

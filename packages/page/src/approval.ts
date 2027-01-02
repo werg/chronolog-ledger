@@ -10,9 +10,9 @@
  */
 import { approvalPurpose, checkedRows, NotShown, type ApprovalKind, type ShownWrite } from '@chronolog/peer-session/approval-window'
 import {
-  assetId, contentRef, Deal, DealPlan, equalBytes, mldsa65PublicKeyFromSeedSync, onceUntil, Own, principalId, sha256, SignedStatement, stateKey, toHex, treeRowPath, unitAsset, utf8,
+  accountId, assetId, contentRef, Deal, DealPlan, equalBytes, mldsa65PublicKeyFromSeedSync, onceUntil, Own, principalId, sha256, SignedStatement, stateKey, suppliedAsset, toHex, treeRowPath, unitAsset, utf8,
 } from '@chronolog-ledger/core'
-import { formatAmount, keySigner, mayAsk, OpenBody, ownerOf, placeInList, reviewIntent, rowKeyOf, sheet, terms as under, toldRow, toSign, personOf, wordsOf as wordsIn, type AccountRules, type AskedPart, type Beside, type ContractWords, type AccountOpening, AccountWish, type Concern, type Group, type LawDescription, type RightTerms, type Shown, type Signable, type Sum, type ToldLine } from '@chronolog-ledger/kit'
+import { formatAmount, keySigner, mayAsk, OpenBody, ownerOf, placeInList, reviewIntent, rowKeyOf, rowOf, sheet, terms as under, toldRow, toSign, personOf, wordsOf as wordsIn, type AccountRules, type AskedPart, type Beside, type ContractWords, type AccountOpening, AccountWish, type Concern, type Group, type LawDescription, type RightTerms, type Shown, type Signable, type Sum, type ToldLine } from '@chronolog-ledger/kit'
 import { TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import { isCut, linesText, type Around } from './told.js'
 import type { Approved } from './worker.js'
@@ -52,7 +52,7 @@ const UNKNOWN = 'It asks a program that this window doesn\'t know.', UNREAD = 'I
 const MOST_SAID = 20_000, MOST_ROWS = 12
 const WHY_NOT: Record<Concern['kind'], string> = {
   'unknown-program': UNREAD,
-  'speaks-to-unknown': UNREAD,
+  'unknown-contract': UNREAD,
   'for-anybody': 'It would let anybody have something of yours for nothing.',
   'unlimited-right': 'It would let somebody take from an account of yours without any limit.',
   'ambiguous-terms': 'It leaves open which asset or recipient this account pays.',
@@ -71,8 +71,8 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     return a
   }
   // Two assets can have one name, so each gets a number that its own lines below have too
-  const label = (id: Uint8Array): string => { const a = asset(id), n = [...seen.keys()].indexOf(toHex(id)) + 1; return `${isItsName(a) ? `“${a.name!.slice(0, MAX_NAME)}”` : 'of asset'} [${n}]` }
-  const some = (amount: bigint, of: Uint8Array): string => { const { definition: d, unit } = asset(of); return unit ? `one unit of ${label(of)}` : `${formatAmount(amount, d.displayDecimals)} ${label(of)}` }
+  const label = (id: Uint8Array): string => { const a = asset(id), n = [...seen.keys()].indexOf(toHex(id)) + 1; return `${isItsName(a) ? `“${a.name!.slice(0, MAX_NAME)}”` : 'asset'} [${n}]` }
+  const some = (amount: bigint, of: Uint8Array): string => { const { definition: d, unit } = asset(of); return unit ? `one unit of ${label(of)}` : `${formatAmount(amount, d.displayDecimals)} ${isItsName(asset(of)) ? '' : 'of '}${label(of)}` }
   /** An asset that only a contract's words name: the page needn't have given it. */
   const assetIf = (id: Uint8Array) => { try { return { label: label(id), some: (amount: bigint) => some(amount, id) } } catch { return null } }
   const facts: [string, string][] = [], warnings: string[] = [], words: { who: string; text: string }[] = [], fact = (name: string, value: string) => { facts.push([name, value]) }
@@ -103,10 +103,16 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     const { at: _at, program: _program, first: _first, input: _input, brings: _brings, fuel: _fuel, reads: _reads, pays: _pays, maxGives: _maxGives, forSigners: _forSigners, ...more } = ask
     more satisfies Record<string, never>
   }
-  /** Whether this signature speaks to an ask. */
+  /**
+   * Whether this signature counts where an ask goes: whose money and rights somebody answers for. **It is no matter for what is shown.** No ask would happen without this signature, and a
+   * contract that doesn't hear it can still give what is paid in to somebody else.
+   */
   const hears = (a: { readonly at: Uint8Array; readonly forSigners: readonly Uint8Array[] | null }) => depth > 0 || isMe(a.at) || a.forSigners === null || a.forSigners.some(s => equalBytes(s, who))
   const isOther = (program: Uint8Array) => !isAccount(program) && !isTerms(program), others = new Map<string, ContractWords | null>(), broken = new Set<string>()
-  for (const { program } of deal.asks.filter(a => hears(a) && isOther(a.program))) {
+  for (const { at, program, first } of deal.asks) {
+    // The ledger asks for that too. So the id of their own account says how it began
+    if (first && !equalBytes(accountId({ program, ...first }), at)) throw unreadable()
+    if (!isOther(program)) continue
     const key = toHex(program), module = programs.others === false ? null : look.module?.(key) ?? null
     if (!module) throw new NotShown(UNKNOWN)
     if (!equalBytes(contentRef(module), program)) throw unreadable()
@@ -120,9 +126,7 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
   const review = reviewIntent({ deal, own, ...brings && { brings }, ...stated && { statements: stated } }, [...me, ...accounts], find)
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
-  // `who` may be heard where no signature of theirs stands by itself: in a waiting plan, and on their own account
-  if (review.asks.some((a, i) => hears(a) && (isOther(a.program) ? a.told === null : deal.asks[i]!.input !== null && a.wish === null && a.takes === null || a.begins && a.opening === null && a.terms === null))) throw new NotShown(UNREAD)
-  if (review.statements.some(s => s.core === null || s.lines === null)) throw new NotShown('It rests on a statement that this window can\'t show.')
+  if (review.statements.some(s => s.core === null || s.readings === null)) throw new NotShown('It rests on a statement that this window can\'t show.')
   // Somebody's key is no contract (`no_more_leaves` asks for that)
   if (review.asks.some(a => equalBytes(a.at, who))) throw unreadable()
 
@@ -167,8 +171,8 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     more satisfies Record<string, never>
     const limits = [...once === null ? [] : [`${some(once, of)} at a time`], ...period === null ? [] : [`${some(period.amount, of)} ${every(period.ms)}`], ...total === null ? [] : [`${some(total, of)} in all`]]
     return [`${holder === null ? 'anybody' : person(holder)} may ${mints ? 'make' : 'take'} ${limits.length > 0 ? `at most ${limits.join(' and ')}` : `as much ${label(of)} as they like`}`, ...to === null ? [] : [`only for ${person(to)}`], ...buys ? ['also to pay for things'] : [],
-      ...holds === null ? [] : [`and may reserve it for ${to === null ? 'somebody' : 'them'} for up to ${span(holds.ms)}`],
-      ...fromMs > 0n ? [`from ${timeText(fromMs)}`] : [], untilMs === null ? 'until you end it' : `until ${timeText(untilMs)}`, ...passDepth > 0 ? [`and pass it on ${passDepth} times`] : []].join(', ')
+      ...holds === null ? [] : !isTerms(holds.program) ? (() => { throw new NotShown(UNREAD) })() : [`and may reserve it for ${to === null ? 'somebody' : 'them'} for up to ${span(holds.ms)}`],
+      ...fromMs > 0n ? [`from ${timeText(fromMs)}`] : [], untilMs === null ? 'until it is ended' : `until ${timeText(untilMs)}`, ...passDepth > 0 ? [`and pass it on ${passDepth} times`] : []].join(', ')
   }
   const granted = (rights: AccountOpening['rights']) => { for (const r of rights) fact('New right', right(r.terms)) }
   const noted = (notes: AccountOpening['notes']) => { for (const n of notes) words.push({ who: `Kept in the account as ${textOf(n.key)}`, text: n.value === null ? '(taken away)' : textOf(n.value) }) }
@@ -177,7 +181,7 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     more satisfies Record<string, never>
     ruled(rules); granted(rights); noted(notes)
   }
-  const wished = (w: AccountWish) => {
+  const wished = (w: AccountWish, mine: boolean) => {
     if ('rules' in w && w.kind !== 'propose') ruled(w.rules)
     if ('rights' in w) granted(w.rights)
     if ('revokes' in w) for (const r of w.revokes) fact('Ends the right', toHex(r))
@@ -209,7 +213,7 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
         for (const warn of shown.warnings ?? []) warnings.push(`Waiting plan: ${warn}`)
         break
       }
-      case 'unsay': fact('Withdraws your word from a waiting plan', toHex(w.word)); break
+      case 'unsay': fact(`Withdraws ${mine ? 'your' : 'somebody\'s'} word from a waiting plan`, toHex(w.word)); break
       case 'change': break
       default: {
         const exhaustive: never = w
@@ -237,8 +241,10 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     apart: (what, text) => { apart++; aside(`Text ${apart}, which stands at ${what}`, text); return `text ${apart}, which stands apart here` },
   })
   const WHOSE = { first: 'What the contract begins with', input: 'What you tell the contract', brings: 'What the contract alone is shown' }
-  const MAKER = 'This window read the values. The names, what stands in « » and what a number is said to stand for are the words of whoever made the contract'
-  const NO_WORDS = 'The names are those in its bytes. Whoever made the contract gave no words for them that this window could show'
+  /** What accounts are asked is said in this window's own words already. Each contract is told the bytes. */
+  const BESIDE = { first: 'What begins the account', input: 'What is asked of the account', brings: 'What the account alone is shown' }
+  const MAKER = 'This window read the values. The names, what stands in « » and what a number is said to stand for are the words of whoever made the contract, which nobody checked'
+  const NO_WORDS = 'The names are those in its bytes'
   const draw = (whose: string, lines: readonly ToldLine[], named: boolean, with_: Around) => {
     // Its own place first: what stands apart from a line comes after it
     const at = words.length, text = linesText(lines, with_)
@@ -247,33 +253,48 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     if (isCut(lines)) warnings.push(`${whose}: something in it is too long to show, and only its length and its hash stand there.`)
   }
   /** One thing that a contract is told. */
-  const said = ({ at, words: its, begins }: AskedPart, ask: number, { part, lines, named }: NonNullable<AskedPart['told']>[number]) => {
-    /** A row of its state by what the log's signers signed. */
-    const rowAt = (prefix: string, by: ToldLine['leaf'] | null) => {
-      const row = its?.rows.find(r => r.prefix === prefix), key = row ? rowKeyOf(row, by) : null, seen = key && !begins ? look.row?.(at, key) ?? null : null
-      return key && { seen, lines: seen?.value && its ? toldRow(its, prefix, seen.value) : null }
+  const said = ({ at, program, words: its, begins }: AskedPart, ask: number, { part, lines, named }: NonNullable<AskedPart['told']>[number]) => {
+    /** What stood in a row of its state by what the log's signers signed. */
+    const rowAt = (prefix: string, key: Uint8Array | null) => {
+      const seen = key && !begins ? look.row?.(at, key) ?? null : null
+      return { seen, lines: seen?.value && its ? toldRow(its, prefix, seen.value) : null }
     }
-    const with_ = around(at, prefix => rowAt(prefix, null)?.lines ?? null)
-    draw(`${WHOSE[part]} ${toHex(at)}`, lines, named, with_)
+    const with_ = around(at, prefix => { const row = its?.rows.find(r => r.prefix === prefix); return row ? rowAt(prefix, rowKeyOf(row, null)).lines : null })
+    draw(isOther(program) ? `${WHOSE[part]} ${toHex(at)}` : `${BESIDE[part]} ${toHex(at)}, as each contract here is told it too`, lines, named, with_)
     stands.told.push({ ask, part, lines })
-    let rows = 0
-    for (const [i, { leaf, unit, key }] of lines.entries()) {
-      if (unit?.kind !== 'row' || leaf.kind === 'nothing' || begins) continue
-      const row = rowAt(unit.prefix, leaf), name = key ?? `no. ${(placeInList(lines, i) ?? 0) + 1}`, id = leaf.kind === 'bytes' ? toHex(leaf.bytes) : leaf.kind === 'uint' ? String(leaf.n) : ''
+    // Where a contract begins, nothing stands yet
+    if (!its || begins) return
+    const rows = new Set<string>()
+    for (const [i, line] of lines.entries()) {
+      const row = rowOf(its, line)
       if (!row) continue
-      if (++rows > MOST_ROWS) { warnings.push(`It names more of what stands in the contract ${toHex(at)} than is shown here.`); break }
-      if (!row.seen) { warnings.push(`This window hasn't seen what stands in the contract ${toHex(at)} under ${name} ${id}.`); continue }
-      const when = `What stood in the contract under ${name} ${id} at ${timeText(row.seen.throughMs)}. It can have changed since`
-      if (row.lines) draw(when, row.lines, true, with_)
-      else if (row.seen.value === null) aside(when, '• nothing')
-      else warnings.push(`What stands in the contract ${toHex(at)} under ${name} ${id} can't be read by its words.`)
+      const { leaf, unit, key } = line, name = key ?? `no. ${(placeInList(lines, i) ?? 0) + 1}`, id = leaf.kind === 'bytes' ? toHex(leaf.bytes) : leaf.kind === 'uint' ? String(leaf.n) : ''
+      // By the value that names it, or else by what the contract calls it, where its words say that the asset of a sum stands there
+      const under = unit?.kind === 'row' ? `${name} ${id}` : JSON.stringify(row.prefix), once = row.key ? toHex(row.key) : under
+      if (rows.has(once)) continue
+      if (rows.size === MOST_ROWS) { warnings.push(`It names more of what stands in the contract ${toHex(at)} than is shown here.`); break }
+      rows.add(once)
+      const { seen, lines: stood } = rowAt(row.prefix, row.key)
+      if (!seen) { warnings.push(`This window hasn't seen what stands in the contract ${toHex(at)} under ${under}${row.key ? '' : ', and can\'t tell which row that is'}.`); continue }
+      const when = `What stood in the contract under ${under} at ${timeText(seen.throughMs)}. It can have changed since`
+      if (stood) draw(when, stood, true, with_)
+      else if (seen.value === null) aside(when, '• nothing')
+      else warnings.push(`What stands in the contract ${toHex(at)} under ${under} can't be read by its words.`)
     }
+  }
+  /** What a program is told beside what it is asked. */
+  const besides = (i: number) => {
+    const { at, first, reads } = deal.asks[i]!
+    if (!hears(deal.asks[i]!)) fact('Doesn\'t count your signature', `${toHex(at)}. What is asked of it happens only if you sign, all the same`)
+    if (first && !isMe(at)) { fact('Made with the number', `${toHex(first.salt)}, for ${toHex(at)}`); stands.salts.push({ ask: i, salt: first.salt }) }
+    for (const r of reads) { fact(`${isOther(deal.asks[i]!.program) ? 'The contract' : 'The account'} also reads`, `what stands in ${person(r.at)} under ${keyText(r.key)}`); stands.reads.push({ ask: i, ...r }) }
   }
   /** A contract that this window doesn't know: what it could let go, which the book sees to, and then what its maker says. */
   const other = (a: AskedPart, i: number) => {
-    const { at, program, begins, laws, told = [], mayLeave } = a, ask = deal.asks[i]!
+    const { at, program, begins, laws, told = [], mayLeave } = a
     fact(begins ? 'Begins the contract' : 'In the contract', `${toHex(at)}, which runs the program ${toHex(program)}`)
     lawful(at, laws)
+    besides(i)
     if (!mayLeave.some(l => !l.made)) fact('May leave the contract', 'nothing')
     for (const l of mayLeave) {
       const to = `, and only ${l.to.length === 0 ? '' : `to ${either(l.to)}, or `}to be destroyed`, issuer = asset(l.of).definition.issuerPrincipalId
@@ -282,19 +303,19 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
       stands.mayLeave.push({ ask: i, ...l })
     }
     fact('Inside the contract', 'What you have there, or have coming from it, can change by its rules. This window doesn\'t check them')
-    if (ask.reads.length > 0) fact('The contract also reads', `what stands in ${[...new Set(ask.reads.map(r => person(r.at)))].join(', ')}`)
     for (const t of told ?? []) said(a, i, t)
-    if (mayLeave.some(l => !l.made && l.most === null)) warnings.push(`Nothing limits how much the contract ${toHex(at)} gives away of what it holds.`)
+    if (mayLeave.some(l => !l.made && l.most === null && !(l.to.length > 0 && l.to.every(isMe)))) warnings.push(`Nothing limits how much the contract ${toHex(at)} gives away of what it holds.`)
     if (broken.has(toHex(program))) warnings.push(`The words in the contract ${toHex(at)} can't be shown: they are broken, or could pass for something else. Be careful with it.`)
     else if (others.get(toHex(program)) === null) warnings.push(`The contract ${toHex(at)} doesn't say what anything that it is told means. Only go on if you know.`)
     else if ((told ?? []).some(t => !t.named)) warnings.push(`The contract ${toHex(at)} is told something that doesn't fit its own words.`)
   }
 
-  const { lines, wants, pays, makes, destroys, asks } = review, mine = sheet(lines, me), speaksToOther = asks.some(a => hears(a) && isOther(a.program))
+  const { lines, wants, pays, makes, destroys, asks } = review, mine = sheet(lines, me), contracts = asks.some(a => isOther(a.program))
   /** What was put on the screen of all that moves, as it is put there: `mayAsk` holds the deal against it. */
   const stands = {
     nets: [] as { of: readonly Uint8Array[]; gives: Sum[]; gets: Sum[] }[], goes: [] as (typeof pays)[number][], destroys: [] as Sum[],
     told: [] as Shown['told'][number][], mayLeave: [] as Shown['mayLeave'][number][], statements: [] as Shown['statements'][number][], shows: 0,
+    reads: [] as Shown['reads'][number][], salts: [] as Shown['salts'][number][], wants: [] as Shown['wants'][number][],
   }
   /** Each sum is noted as it is said. */
   const says = (of: readonly Uint8Array[], { gives, receives }: ReturnType<typeof sheet>, out: (s: Sum) => void, into: (s: Sum) => void) => {
@@ -315,7 +336,8 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     if (isMe(at)) continue
     says([at], sheet(lines, [at]), s => { fact('Leaves an account', `${toHex(at)}: ${sum(s)}`) }, s => { fact('Comes into an account', `${toHex(at)}: ${sum(s)}`) })
   }
-  for (const w of wants) fact(isMe(w.to) ? 'You get at least' : 'An account gets at least', `${isMe(w.to) ? '' : `${toHex(w.to)}: `}${sum(w)}`)
+  for (const w of wants) { fact(isMe(w.to) ? 'You get at least' : 'Somebody gets at least', `${isMe(w.to) ? '' : `${toHex(w.to)}: `}${sum(w)}`); stands.wants.push(w) }
+  for (const g of deal.gives) if (g.owed) { const s = deal.from[g.from]; if (s) fact('Counts as no price', `the ${some(g.amount, s.kind === 'account' ? s.resourceId : suppliedAsset(s))} ${g.to.kind === 'account' ? `to ${person(g.to.owner)}` : 'destroyed'}: it is said to be theirs already`) }
   for (const p of pays) { fact('Goes to', `${person(p.to)}: ${sum(p)}${isMe(p.from) ? '' : p.from === null ? ', which is made here' : `, from ${person(p.from)}`}`); stands.goes.push(p) }
   for (const { at, terms: t } of asks) {
     if (!t) continue
@@ -339,7 +361,6 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
   }
   for (const [i, ask] of asks.entries()) {
     const { at, program, begins, opening, wish, takes, laws } = ask
-    if (!hears(ask)) { fact('Other account (not signed by you)', toHex(at)); continue }
     if (takes) {
       if (takes.kind === 'back') {
         const { kind: _k, taker: _t, amount: _a, ...more } = takes
@@ -358,20 +379,34 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
       if (opening) opened(opening)
     }
     lawful(at, laws)
-    if (wish) wished(wish)
+    besides(i)
+    if (wish) wished(wish, hears(ask))
   }
-  for (const { digest, core, kind, lines: its, named } of review.statements) {
-    fact('Rests on a statement', `${digest}, signed by ${core!.signers.map(person).join(', ')}${kind === null ? '' : `. The contract calls its kind ${JSON.stringify(kind)}`}`)
-    draw(`What the statement ${digest} says`, its!, named, around(null, () => null))
-    stands.statements.push({ core: core!, lines: its! })
+  // Each contract is told of all that the deal names as a place to give from, also where nothing does
+  if (contracts) {
+    const used = new Set([...deal.gives, ...asks.flatMap(a => a.wish && 'gives' in a.wish ? a.wish.gives : [])].map(g => g.from))
+    for (const [i, s] of deal.from.entries()) {
+      const made = s.kind === 'supply', of = made ? suppliedAsset(s) : s.resourceId, is = (at: Uint8Array | null) => !made && at !== null && equalBytes(at, s.owner)
+      if (used.has(i) || lines.some(l => is(ownerOf(l)) && equalBytes(l.resourceId, of)) || stands.mayLeave.some(l => l.made === made && equalBytes(l.of, of) && (made || is(asks[l.ask]!.at)))) continue
+      fact('Also names', `${made ? 'the making' : `what ${person(s.owner)} ${isMe(s.owner) ? 'have' : 'has'}`} of ${assetIf(of)?.label ?? toHex(of)}. None of it is said to move`)
+    }
+  }
+  for (const { digest, core, kind, readings } of review.statements) {
+    fact('Rests on a statement', `${digest}, signed by ${core!.signers.map(person).join(', ')}${kind === null ? `. No contract here names its kind, ${toHex(core!.typeId)}` : `. Its kind is ${JSON.stringify(kind)}`}`)
+    // None may say for another what it means: each goes by its own words
+    for (const { by, lines: its, named } of readings!) {
+      draw(`What the statement ${digest} says${by.length === 0 ? '' : ` by the words of the contract ${by.map(toHex).join(' and ')}`}`, its, named, around(null, () => null))
+      if (by.length > 0 && !named) warnings.push(`The statement ${digest} doesn't fit the words of the contract ${by.map(toHex).join(' and ')}.`)
+      stands.statements.push({ core: core!, lines: its })
+    }
   }
   if (deal.shows > 0) { fact('Rows of other ledgers', `Whoever enters this can add up to ${deal.shows} bytes of them, and its contracts go by those. Your signature doesn't say which`); stands.shows = deal.shows }
-  if (depth > 0 && speaksToOther) fact('Whoever enters it', 'can add statements and rows of other ledgers, and its contracts go by those')
+  if (depth > 0 && contracts) fact('Whoever enters it', 'can add statements and rows of other ledgers, and its contracts go by those')
   const cosigners = deal.signers.filter(s => !equalBytes(s, who))
   if (cosigners.length > 0) fact('Signs too', cosigners.map(toHex).join(', '))
   if (deal.validFromMs !== null) fact('Not before', timeText(deal.validFromMs))
   if (deal.validUntilMs !== null) fact('Until', timeText(deal.validUntilMs))
-  else if (speaksToOther) {
+  else if (contracts) {
     const until = onceUntil(deal.once.id)
     if (until !== null) fact('Until', timeText(BigInt(until) * 60_000n))
     else warnings.push('It names no time until which it holds. Whoever has it can enter it much later, when the contract stands differently.')
@@ -389,12 +424,15 @@ function describeAt({ deal, own, brings, statements: stated }: Signable & Beside
     : asks.length === 1 && asks[0]!.speaksToMe && only.from !== null && equalBytes(only.from, asks[0]!.at) && (!asks[0]!.begins || isMe(asks[0]!.at)) && justPays(asks[0]!.wish))
   const yes = plain ? `Pay ${sum(only)}` : lines.length + review.freezes.length + deal.definitions.length > 0 || review.book ? 'Sign this transaction' : 'Change the account'
   // Whatever else it does, a contract that only its maker vouches for comes first
-  if (speaksToOther) return { title: 'Let a contract act on your word?', yes: 'Let it act', facts, words, warnings }
+  if (contracts) return { title: 'Let a contract act on your word?', yes: 'Let it act', facts, words, warnings }
   return { title: `${yes}?`, yes, facts, words, warnings }
 }
 function textOf(bytes: Uint8Array): string {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return toHex(bytes) }
 }
+
+/** The key of a row: a plain word in quotes, or its bytes. */
+const keyText = (key: Uint8Array): string => { const text = textOf(key); return /^[\x21-\x7e]+$/u.test(text) && !/^(?:[0-9a-f]{2})+$/u.test(text) ? JSON.stringify(text) : toHex(key) }
 
 /** A place in the log's state tree, to compare. */
 const pathText = (path: readonly unknown[]): string => JSON.stringify(path.map(x => x instanceof Uint8Array ? { bytes: toHex(x) } : typeof x === 'bigint' ? { n: String(x) } : x))

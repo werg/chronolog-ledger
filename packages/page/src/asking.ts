@@ -1,6 +1,6 @@
 /** What the approval window has to see of a transaction before somebody signs it there (`transactionKind`). */
-import { assetId, Deal, DealPlan, equalBytes, Own, SignedStatement, stateKey, toHex, treeRowPath, unitAsset, type Ask } from '@chronolog-ledger/core'
-import { AccountWish, OpenBody, rowsNamed, told, wordsIn, type Beside, type Signable } from '@chronolog-ledger/kit'
+import { assetId, Deal, DealPlan, equalBytes, Own, sha256, SignedStatement, stateKey, toHex, treeRowPath, unitAsset, type Ask } from '@chronolog-ledger/core'
+import { AccountWish, OpenBody, rowsNamed, told, wordsIn, type ToldLine, type Beside, type Signable } from '@chronolog-ledger/kit'
 import type { LedgerSession } from '@chronolog-ledger/runtime/page'
 import type { AssetNamed, TransactionAsked } from './asked.js'
 
@@ -29,14 +29,16 @@ export async function askingFor(ledger: LedgerSession, shows: ShowsRows, { deal,
   // The contracts that no window can know, and what of their state they are told about
   const others = asksOf(deal, ledger.accountProgram).filter(a => ![ledger.accountProgram, ledger.termsProgram].some(p => p && equalBytes(p, a.program)))
   const programs = new Map<string, Uint8Array>(), paths = new Map<string, ReturnType<typeof treeRowPath>>(), besides: Uint8Array[] = []
-  for (const { at, program, first, input } of others) {
+  for (const { at, program, first, input, brings: hash } of others) {
     const key = toHex(program), module = programs.get(key) ?? await ledger.module(program)
     // The window says that it doesn't know this one
     if (!module) continue
     programs.set(key, module)
     try {
-      const words = wordsIn(module), lines = words && input && told(words, words.input, input)
-      if (!words || !lines || first) continue
+      const words = wordsIn(module)
+      if (!words || first) continue
+      const alone = hash && brings.find(b => equalBytes(sha256(b), hash)), lines: ToldLine[] = [...input && told(words, words.input, input) || []]
+      for (const shape of alone ? words.brings : []) { const its = told(words, shape, alone!); if (its) { lines.push(...its); break } }
       for (const { key: row } of rowsNamed(words, lines)) {
         paths.set(`${toHex(at)}/${toHex(row)}`, treeRowPath(deal.domainId, stateKey(at, row)))
         const value = await ledger.state(at, row)

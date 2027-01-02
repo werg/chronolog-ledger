@@ -35,7 +35,7 @@ export const sayKey = (owner: Uint8Array): Uint8Array => concatBytes(utf8('say/'
 /** A tenth a day. A tenth of the shares stops the trading for three days, once in thirty. */
 export const USUAL_LIMIT: PoolLimit = { days: 10, oneIn: 10, holdMs: 30n * 86_400_000n, stopMs: 3n * 86_400_000n, stopper: null }
 
-/** A pool goes by what comes in and not by who signs, so nobody's signature speaks to it. An approval window needs no word about it then. */
+/** A pool goes by what comes in and not by who signs, so nobody's signature counts there. An approval window shows what it is asked and what could leave it all the same. */
 const noWord = { forSigners: [] } as const
 const asked = (at: Contract, wish: Of<typeof MarketWish>, more: Partial<Asking> = {}): Asking => ({ ...at, input: MarketWish.encode(wish), ...more })
 /** What the pool pays out of each of its assets, all of it to one account. */

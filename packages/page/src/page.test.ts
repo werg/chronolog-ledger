@@ -187,7 +187,7 @@ describe('the ledger a page ships', () => {
     // An allowance is one more thing that only the window signs. Up to it the page pays by itself
     const allow = page.decide(joint, person, { rights: [page.right(new Uint8Array(32).fill(1), points.resourceId, device.principalId, { total: 20n })] })
     await a!.ledger.approveIn(open(), (await a!.ledger.propose(allow)).id, who, { names })
-    expect(seen.at(-1)!.facts.find(([name]) => name === 'New right')![1]).toBe(`${page.toHex(device.principalId)} may take at most 2 “points” [1] in all, until you end it`)
+    expect(seen.at(-1)!.facts.find(([name]) => name === 'New right')![1]).toBe(`${page.toHex(device.principalId)} may take at most 2 “points” [1] in all, until it is ended`)
     const draw = (amount: bigint) => page.pay({ from: page.byRight(joint, { signers: [device.principalId] }, points.resourceId, new Uint8Array(32).fill(1)), to: mallory, ...asset, amount })
     expect([(await a!.ledger.send(draw(20n), yes))!.outcome, (await a!.ledger.send(draw(1n), yes))!.outcome, await has(mallory)]).toEqual(['accepted', 'no:5', 520n])
 

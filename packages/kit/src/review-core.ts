@@ -138,12 +138,12 @@ export function filterOutgoingPays(lines: readonly LineRef[], self: readonly str
 }
 
 /**
- * Fail-closed check for an ask in `reviewIntent` that this person's signature speaks to: does what it tells the contract stand on the screen? Either a known `account` or `terms` program's
+ * Fail-closed check for an ask in `reviewIntent`: does what it tells the contract stand on the screen? Whether the signature counts there is no matter: the contract is asked because
+ * somebody signed the deal, and can let go what lies in it. Either a known `account` or `terms` program's
  * own words say it (`hasOpening` and the others), or `shown` does: every line of its bytes, as `words.ts` reads them.
- * Proved: an ask with a part that neither says is a concern, always, and one that doesn't hear this person, or is said whole, never is.
+ * Proved: an ask with a part that neither says is a concern, always, and one that is said whole never is.
  */
 export function isUnreadConcern(
-  speaksToMe: boolean,
   shown: boolean,
   hasFirst: boolean,
   hasOpening: boolean,
@@ -154,11 +154,11 @@ export function isUnreadConcern(
   hasBrings: boolean,
 ): boolean {
   //@ verify
-  //@ ensures speaksToMe && !shown && hasFirst && !hasOpening && !hasTerms ==> \result === true
-  //@ ensures speaksToMe && !shown && hasInput && !hasWish && !hasTakes ==> \result === true
-  //@ ensures speaksToMe && !shown && hasBrings ==> \result === true
-  //@ ensures (!speaksToMe || shown) ==> \result === false
-  if (!speaksToMe || shown) return false
+  //@ ensures !shown && hasFirst && !hasOpening && !hasTerms ==> \result === true
+  //@ ensures !shown && hasInput && !hasWish && !hasTakes ==> \result === true
+  //@ ensures !shown && hasBrings ==> \result === true
+  //@ ensures shown ==> \result === false
+  if (shown) return false
   return (hasFirst && !hasOpening && !hasTerms) || (hasInput && !hasWish && !hasTakes) || hasBrings
 }
 

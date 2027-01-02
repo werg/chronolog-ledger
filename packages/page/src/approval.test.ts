@@ -40,15 +40,15 @@ describe('a transaction in the approval window', () => {
   })
   it('says what an allowance lets a page take, and asks about none without a limit', () => {
     const allow = (more: object) => decide(joint, { signers: [me] }, { rights: [right(unit, usd.resourceId, page, more)] })
-    expect(shown(allow({ period: { ms: 86_400_000n, amount: 500n }, once: 100n })).all).toContain(`New right: ${toHex(page)} may take at most 1 “usd” [1] at a time and 5 “usd” [1] every day, until you end it`)
+    expect(shown(allow({ period: { ms: 86_400_000n, amount: 500n }, once: 100n })).all).toContain(`New right: ${toHex(page)} may take at most 1 “usd” [1] at a time and 5 “usd” [1] every day, until it is ended`)
     expect(() => shown(allow({}))).toThrow('without any limit')
     // The same for what an account begins with, which they sign for as much
     const begins = (more: object) => ({ asks: [newAccount(account.id, rules(group(1, me)), { rights: [right(unit, usd.resourceId, page, more)] })], signers: [me] })
-    expect(shown(begins({ total: 500n })).all).toContain(`New right: ${toHex(page)} may take at most 5 “usd” [1] in all, until you end it`)
+    expect(shown(begins({ total: 500n })).all).toContain(`New right: ${toHex(page)} may take at most 5 “usd” [1] in all, until it is ended`)
     expect(() => shown(begins({}))).toThrow('without any limit')
     // What it may reserve is said too, and it is nothing to approve where the program that would hold it is unknown
     const reserves = (program: Uint8Array) => allow({ to: bob, total: 500n, holds: { ms: 7n * 86_400_000n, program } })
-    expect(shown(reserves(under.id)).all).toContain(`New right: ${toHex(page)} may take at most 5 “usd” [1] in all, only for ${toHex(bob)}, and may reserve it for them for up to 7 days, until you end it`)
+    expect(shown(reserves(under.id)).all).toContain(`New right: ${toHex(page)} may take at most 5 “usd” [1] in all, only for ${toHex(bob)}, and may reserve it for them for up to 7 days, until it is ended`)
     expect(() => shown(reserves(account.id))).toThrow('can\'t show')
   })
   it('says whom it freezes, in what and why, and who can do that to an asset', () => {
@@ -151,15 +151,12 @@ describe('a transaction in the approval window', () => {
     const coin = asset(TEST_LEDGER, mallory.principalId, { name: 'usd', decimals: 2 }), sum = { resourceId: coin.resourceId, amount: 500n }
     const l = new TestLedger([alice, mallory], { assets: [coin], accounts: [{ owner: me, resourceId: coin.resourceId, amount: 1000n }] })
     const [theirs] = l.apply({ asks: [newAccount(account.id, rules(group(1, me, mallory.principalId)))], signers: [mallory.principalId] }), trap = { at: theirs!, program: account.id }
-    // Mallory's ask is scoped to `forSigners: [mallory]` (excluding `me`), so `me`'s signature never speaks to it:
-    // even if Mallory's ask has an unknown program, `approval.ts` can safely explain `me`'s payment without trusting Mallory's contract!
-    const strangerProg = new Uint8Array(32).fill(9)
+    // An ask that hears only Mallory happens because of this signature all the same, so a program that the window doesn't know is no more let through for it
     const plan: IntentPlan = {
       ...pay({ from: me, to: bob, ...sum }),
-      asks: [{ at: theirs!, program: strangerProg, input: new Uint8Array([1, 2]), signers: [mallory.principalId], forSigners: [mallory.principalId] }],
+      asks: [{ at: theirs!, program: new Uint8Array(32).fill(9), input: new Uint8Array([1, 2]), signers: [mallory.principalId], forSigners: [mallory.principalId] }],
     }
-    const w = words(draft(TEST_LEDGER, plan), me, known, { asset: () => ({ definition: coin.definition, name: 'usd' }) })
-    expect(w.facts.map(([k, v]) => `${k}: ${v}`)).toContain(`Other account (not signed by you): ${toHex(theirs!)}`)
+    expect(() => words(draft(TEST_LEDGER, plan), me, known, { asset: () => ({ definition: coin.definition, name: 'usd' }) })).toThrow('doesn\'t know')
     // And on the ledger kernel itself, an ask with `forSigners: []` hides `me` from `account.wasm`, so `account.wasm` refuses!
     const scopedRefusal = l.run(l.sign({
       ...pay({ from: me, to: mallory.principalId, ...sum }),

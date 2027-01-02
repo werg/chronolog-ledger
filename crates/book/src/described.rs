@@ -327,7 +327,7 @@ const fn same(a: &str, b: &str) -> bool {
     }
     true
 }
-/// What a window asks of a label (`packages/kit/src/words.ts`), as far as it is ASCII: no digit, no quote and no bracket, so that it can't pass for a number or for the window's own words.
+/// What a window asks of a label (`packages/kit/src/words.ts`), as far as it is ASCII: no digit, no quote and no bracket, so that it stays in its place. The window asks for one writing too.
 const fn label_is_good(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0;

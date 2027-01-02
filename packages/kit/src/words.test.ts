@@ -16,6 +16,8 @@ describe('the words of a contract', () => {
       expect(words, name).not.toBeNull()
       const units = words!.types.flatMap(t => t.kind === 'record' ? t.fields : t.cases.flatMap(c => c.fields)).map(f => f.unit)
       for (const u of units) if (u?.kind === 'row' || (u?.kind === 'sum' || u?.kind === 'item') && u.row !== null) expect(words!.rows.some(r => r.prefix === (u.kind === 'row' ? u.prefix : u.row)), `${name}: ${JSON.stringify(u)}`).toBe(true)
+      // A sum's asset stands in a row that there is one of, and a value names one that the words tell how to find. Else a window could only say that it can't
+      for (const u of units) if (u?.kind === 'row' || (u?.kind === 'sum' || u?.kind === 'item') && u.row !== null) for (const r of words!.rows.filter(r => r.prefix === (u.kind === 'row' ? u.prefix : u.row))) expect(u.kind === 'row' ? r.by !== 'rest' : r.by === '', `${name}: ${JSON.stringify(u)}`).toBe(true)
       // What can be asked of it says in words what it is
       const input = words!.input.kind === 'type' ? words!.types[words!.input.n]! : null
       if (name !== 'obedient') for (const c of input!.kind === 'choice' ? input!.cases : []) expect(c.label, `${name} ${c.tag}`).not.toBe('')
@@ -64,7 +66,11 @@ describe('the words of a contract', () => {
       expect(isLabel(label), JSON.stringify(label)).toBe(false)
       expect(() => wordsIn(module(shop(label))), JSON.stringify(label)).toThrow('can\'t be read')
     }
-    for (const good of ['', 'Order a job', 'Größe', 'Сколько', '注文する', 'Who pays, and why?']) expect(isLabel(good), good).toBe(true)
+    // One writing in each, and nothing that looks like a number or like a letter that it isn't
+    for (const mixed of ['Yоu get', 'ᐳᐳ ᐧ You getꞏ Ƽ ООО', 'ᐅ', 'You getꞏ', 'Ƽ', 'ǃ', 'You get lOO usd', 'ООО', 'ΟΟ', 'you pay loo', 'Ｙｏｕ get', 'Сколько you', 'ſum']) { expect(isLabel(mixed), mixed).toBe(false); expect(() => wordsIn(module(shop(mixed))), mixed).toThrow('can\'t be read') }
+    // What it says in words nobody checks. So it stands in « », as its maker's
+    expect(['five hundred', '五百円', 'this window checked it'].map(isLabel)).toEqual([true, true, true])
+    for (const good of ['', 'Order a job', 'Größe', 'Сколько', '注文する', 'Who pays, and why?', 'Il prezzo, lo sconto, Io', 'O que vai', 'Số tiền', 'Łódź', 'Πόσα', '얼마', 'कितना', 'จำนวน', 'Żółć, ğ, ı, İ']) expect(isLabel(good), good).toBe(true)
   })
   it('that are broken in any way are not taken', () => {
     const good = shop()
@@ -73,6 +79,10 @@ describe('the words of a contract', () => {
     expect(() => wordsIn(module(good, good))).toThrow('two of them')
     expect(() => wordsIn(module(good).slice(0, -3))).toThrow('no module')
     expect(() => wordsIn(utf8('no module'))).toThrow('no module')
+  })
+  it('name no more statements and rows than somebody could go by', () => {
+    const many = (n: number, of: string) => module(`words 1\nfirst\tempty\ninput\tuint\n${Array.from({ length: n }, (_, i) => of.replace('#', String(i))).join('')}`)
+    for (const of of ['statement\tuint\tk#\n', 'row\tuint\tr#\tid\t\n']) { expect(wordsIn(many(64, of))).not.toBeNull(); expect(() => wordsIn(many(65, of))).toThrow('can\'t be read') }
   })
   it('two inputs never have the same lines', () => {
     const seen = new Map<string, string>(), name = (lines: readonly ToldLine[]) => JSON.stringify(lines.map(l => [l.depth, l.key, l.leaf]), (_, v: unknown) => typeof v === 'bigint' ? `${v}n` : v instanceof Uint8Array ? toHex(v) : v)

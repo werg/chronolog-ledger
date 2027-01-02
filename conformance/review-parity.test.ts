@@ -52,7 +52,8 @@ function world(seed: number) {
     seen.push({ entry, review })
     // The last look of a window, which works it all out by itself, has nothing against what this review says, and does once the first thing that leaves somebody is gone from it
     const at = entry.deal.asks.map(a => a.at), near = reviewIntent(entry, [alice, ...at], find), shown = {
-      goes: near.pays, destroys: near.destroys, concerns: 0, ambiguous: false, told: [], mayLeave: [], statements: [], shows: 0,
+      goes: near.pays, destroys: near.destroys, concerns: 0, ambiguous: false, told: [], mayLeave: [], statements: [], shows: 0, reads: [], wants: near.wants,
+      salts: near.asks.flatMap((a, ask) => a.begins ? [{ ask, salt: entry.deal.asks[ask]!.first!.salt }] : []),
       nets: [[alice], ...at.map(a => [a])].map(of => { const { gives, receives } = sheet(near.lines, of); return { of, gives, gets: receives } }),
     }
     expect(mayAsk(entry.deal, [alice], find, () => true, shown), `${seed}/${i}`).toBe(true)

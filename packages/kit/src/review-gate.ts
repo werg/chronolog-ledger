@@ -22,10 +22,14 @@ export interface Shown {
   /** How many things the review couldn't explain. */
   readonly concerns: number
   readonly ambiguous: boolean
-  /** What stands there, line by line, of what a contract is told, by its place among the asks. */
+  /** What stands there, line by line, of what each ask tells, by its place among them. Every contract is told all of it, so what accounts are asked is here too where there is one. */
   readonly told: readonly (Pick<ToldPart, 'part' | 'lines'> & { readonly ask: number })[]
   /** And of what a contract could let go that this window can't read. */
   readonly mayLeave: readonly (MayLeave & { readonly ask: number })[]
+  /** What else a contract is told: of what state it is shown a row, the number that an id was made with, and what is wanted for whom. */
+  readonly reads: readonly { readonly ask: number; readonly at: Uint8Array; readonly key: Uint8Array }[]
+  readonly salts: readonly { readonly ask: number; readonly salt: Uint8Array }[]
+  readonly wants: readonly (Sum & { readonly to: Uint8Array })[]
   readonly statements: readonly { readonly core: StatementCore; readonly lines: readonly ToldLine[] }[]
   /** So many bytes of other ledgers' rows it says that somebody may still add. */
   readonly shows: number
@@ -91,8 +95,8 @@ function couldGo(deal: Deal, ask: Ask): string[] {
 const limitOf = (made: boolean, of: string, most: bigint | null, to: readonly string[]): string => [made, of, most ?? 'all', ...[...to].sort()].join(' ')
 
 /**
- * Whether somebody may be asked for their signature. `self`: their key and the accounts that are theirs alone. `speaksTo`: whether their signature counts where an ask goes; the others are not
- * theirs to answer for, but what such an ask moves has to stand there all the same.
+ * Whether somebody may be asked for their signature. `self`: their key and the accounts that are theirs alone. `speaksTo`: whether their signature counts where an ask goes, and so whose money
+ * they answer for. All that is told and all that could leave has to stand there for every ask alike: none of them would happen without this signature.
  */
 export function mayAsk(deal: Deal, self: readonly Uint8Array[], find: Known, speaksTo: (ask: Ask) => boolean, shown: Shown): boolean {
   const guard = defaultProvedReviewGuardWasm(), me = new Set(self.map(toHex)), asked = new Set(deal.asks.map(a => toHex(a.at)).filter(at => !me.has(at)))
@@ -119,18 +123,23 @@ export function mayAsk(deal: Deal, self: readonly Uint8Array[], find: Known, spe
       return same(netOf(who), its.flatMap(n => [...signed(n.gets, 1n), ...signed(n.gives, -1n)]))
     })
 
-  const rest = shown.shows === deal.shows && deal.statements.every(hash => shown.statements.some(s => equalBytes(statementDigest(s.core), hash) && isAll(s.lines, bytes => equalBytes(bytes, s.core.payload))))
+  const wishes = deal.asks.flatMap(a => find.isAccount(a.program) && a.input ? [attempt(() => AccountWish.decode(a.input!))] : [])
+  const wanted = [...deal.wants, ...wishes.flatMap(w => w?.kind === 'act' ? w.wants : [])].map(w => `${toHex(w.to)}:${toHex(w.of)}:${w.amount}`)
+  const rest = same(wanted, shown.wants.map(w => `${toHex(w.to)}:${toHex(w.resourceId)}:${w.amount}`)) && shown.shows === deal.shows && deal.statements.every(hash => shown.statements.some(s => equalBytes(statementDigest(s.core), hash) && isAll(s.lines, bytes => equalBytes(bytes, s.core.payload))))
   const say = (readHere: boolean, toldShown: boolean, mostShown: boolean, exceedsCap: boolean) => guard.decide({
     readHere, toldShown, mostShown, termsAmbiguous: shown.ambiguous, otherConcerns: shown.concerns, hiddenOutgoingCount: hidden, exceedsCap, allLinesShown: allShown && rest,
   }) === 'allow'
+  const beside = deal.asks.some(a => !find.isAccount(a.program) && !find.isTerms(a.program))
   // A deal that asks nobody is looked at too: what it gives has to stand there just the same
   return say(true, true, false, false) && asks.every(({ ask, goes: its }, i) => {
-    if (!speaksTo(ask)) return true
     const account = find.isAccount(ask.program), readHere = account || find.isTerms(ask.program), first = ask.first?.input ?? null
     const lines = (part: ToldPart['part'], is: (bytes: Uint8Array) => boolean) => isAll(shown.told.find(t => t.ask === i && t.part === part)?.lines, is)
-    const toldShown = (readHere ? its !== null && (first === null || attempt(() => (account ? AccountOpening : Terms).decode(first)) !== null)
-      : (first === null || lines('first', bytes => equalBytes(bytes, first))) && (ask.input === null || lines('input', bytes => equalBytes(bytes, ask.input!))))
+    const toldShown = (!readHere || its !== null && (first === null || attempt(() => (account ? AccountOpening : Terms).decode(first)) !== null))
+      && (!beside || (first === null || lines('first', bytes => equalBytes(bytes, first))) && (ask.input === null || lines('input', bytes => equalBytes(bytes, ask.input!))))
       && (ask.brings === null || lines('brings', bytes => equalBytes(sha256(bytes), ask.brings!)))
+      // The number in the id of their own account is none that anybody chose
+      && (!ask.first || me.has(toHex(ask.at)) || shown.salts.some(s => s.ask === i && equalBytes(s.salt, ask.first!.salt)))
+      && ask.reads.every(r => shown.reads.some(s => s.ask === i && equalBytes(s.at, r.at) && equalBytes(s.key, r.key)))
     const limits = shown.mayLeave.filter(l => l.ask === i).map(l => limitOf(l.made, toHex(l.of), l.most, l.to.map(toHex)))
     return say(readHere, toldShown, same(couldGo(deal, ask), limits), exceeds(ask, its ?? []))
   })

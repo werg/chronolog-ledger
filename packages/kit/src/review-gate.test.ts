@@ -13,7 +13,8 @@ const all = () => true, readable: Known = { ...find, wordsOf: () => null }
 function honest(what: ReturnType<typeof draft>, find = readable): Shown {
   const asked = what.deal.asks.map(a => a.at), r = reviewIntent(what, [me, ...asked], find)
   const nets = [[me], ...asked.map(a => [a])].map(of => { const { gives, receives } = sheet(r.lines, of); return { of, gives, gets: receives } })
-  return { goes: r.pays, destroys: r.destroys, nets, concerns: r.concerns.length, ambiguous: false, told: r.asks.flatMap((a, ask) => (a.told ?? []).map(t => ({ ask, ...t }))), mayLeave: r.asks.flatMap((a, ask) => a.mayLeave.map(l => ({ ask, ...l }))), statements: [], shows: what.deal.shows }
+  return { goes: r.pays, destroys: r.destroys, nets, concerns: r.concerns.length, ambiguous: false, told: r.asks.flatMap((a, ask) => (a.told ?? []).map(t => ({ ask, ...t }))), mayLeave: r.asks.flatMap((a, ask) => a.mayLeave.map(l => ({ ask, ...l }))), statements: [], shows: what.deal.shows,
+    wants: r.wants, reads: what.deal.asks.flatMap((a, ask) => a.reads.map(k => ({ ask, ...k }))), salts: what.deal.asks.flatMap((a, ask) => a.first ? [{ ask, salt: a.first.salt }] : []) }
 }
 const deals: Record<string, IntentPlan> = {
   'a payment': pay({ from: me, to: bob, resourceId: usd.resourceId, amount: 7n }),
@@ -39,6 +40,8 @@ describe('the last look at what a window shows', () => {
     }
     for (const [i, s] of said.destroys.entries()) { no({ destroys: said.destroys.filter((_x, j) => i !== j) }); tried++; no({ destroys: [...said.destroys, s] }) }
     for (const [i, n] of said.nets.entries()) for (const side of ['gives', 'gets'] as const) if (n[side].length > 0) { no({ nets: said.nets.map((x, j) => i === j ? { ...x, [side]: [] } : x) }); tried++ }
+    for (const w of said.wants) for (const wants of [said.wants.filter(x => x !== w), said.wants.map(x => x === w ? { ...w, to: eve } : x)]) { no({ wants }); tried++ }
+    if (said.salts.length > 0) no({ salts: [] })
     no({ concerns: 1 }); no({ ambiguous: true })
     expect(tried).toBeGreaterThan(0)
   })
@@ -49,7 +52,7 @@ describe('the last look at what a window shows', () => {
   })
   it('lets a contract be asked that it can\'t read once all that it is told and all that it could let go stand there', () => {
     const at = joint.at, input = encodeLedgerCbor(toCbor({ kind: 'accept', order: 5n, who: me })), first = encodeLedgerCbor(toCbor([1n, 2n]))
-    const ask = { at, program: new Uint8Array(32).fill(3), input, first: { salt: eve, input: first }, pays: [{ of: usd.resourceId, to: eve }], maxGives: [{ of: usd.resourceId, max: 7n }] }
+    const ask = { at, program: new Uint8Array(32).fill(3), input, first: { salt: eve, input: first }, pays: [{ of: usd.resourceId, to: eve }], maxGives: [{ of: usd.resourceId, max: 7n }], reads: [{ at: bob, key: new Uint8Array([1]) }] }
     const drawn = draft({ asks: [ask], signers: [me] }), deal: Deal = { ...drawn.deal, from: [{ kind: 'account', owner: at, resourceId: usd.resourceId }, { kind: 'account', owner: bob, resourceId: gold.resourceId }], shows: 9 }, what = { ...drawn, deal }, said = honest(what)
     expect([said.told.map(t => t.part), said.mayLeave]).toEqual([['first', 'input'], [{ ask: 0, of: usd.resourceId, made: false, to: [eve], most: 7n }]])
     const may = (x: Partial<Shown>, of = deal) => mayAsk(of, [me], find, all, { ...said, ...x })
@@ -71,10 +74,18 @@ describe('the last look at what a window shows', () => {
     expect(may({ mayLeave: [{ ...limit!, most: null }] }, open)).toBe(true)
     // What it alone is shown, what it rests on and what may be added
     expect([may({}, { ...deal, asks: [{ ...only!, brings: bob }] }), may({}, { ...deal, statements: [bob] }), may({ shows: 0 })]).toEqual([false, false, false])
-    // Nobody answers for an ask to which they don't speak
-    expect(mayAsk(deal, [me], find, () => false, { ...said, told: [], mayLeave: [] })).toBe(true)
+    // What else it is told: the number in its id, and of whose state it is shown a row
+    expect([{ salts: [] }, { salts: [{ ask: 0, salt: bob }] }, { reads: [] }, { reads: [{ ask: 0, at: bob, key: new Uint8Array([2]) }] }, { reads: [{ ask: 0, at: eve, key: new Uint8Array([1]) }] }].map(x => may(x))).toEqual([false, false, false, false, false])
+    // That their signature doesn't count there makes nothing of it less
+    const unheard = { ...deal, asks: [{ ...only!, forSigners: [] }] }, look = (x: Partial<Shown>) => mayAsk(unheard, [me], find, () => false, { ...said, ...x })
+    expect([look({}), look({ told: [] }), look({ mayLeave: [] })]).toEqual([true, false, false])
     // Laws known of it are no way around that
     expect(mayAsk(deal, [me], { ...find, lawsOf: () => [{ id: 'aa'.repeat(32), name: 'x', sentence: 'x', mode: 'proved' }] }, all, { ...said, told: [] })).toBe(false)
+  })
+  it('wants what accounts are asked as it stands, where a contract is told it too', () => {
+    const what = draft({ asks: [acting(joint, { signers: [me] }, { notes: { n: new Uint8Array([1]) } }), { at: eve, program: new Uint8Array(32).fill(3), input: encodeLedgerCbor(toCbor(1n)) }], signers: [me] }), said = honest(what)
+    expect(said.told.map(t => t.part)).toEqual(['input', 'input'])
+    expect([said.told, said.told.slice(0, 1), said.told.slice(1)].map(told => mayAsk(what.deal, [me], find, all, { ...said, told }))).toEqual([true, false, false])
   })
   it('refuses a known program whose words can\'t be read', () => {
     const { deal, ...rest } = draft({ asks: [newAccount(account.id, rules(group(1, me)))], signers: [me] }), said = honest({ deal, ...rest })
