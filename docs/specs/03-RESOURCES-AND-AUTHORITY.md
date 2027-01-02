@@ -300,7 +300,7 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 | Each byte that it is told, and each byte of `shows` | 0.1 |
 | Each source that is given from | 420 |
 | Each give of the signers' | 300 |
-| Each row of another contract's state that an ask reads | 160 |
+| Each row of another contract's state that an ask reads | 600 |
 | Each want, each statement and each ask | 130 |
 | Each asset that is defined | 260 |
 | Each account that an ask may pay | 300 |

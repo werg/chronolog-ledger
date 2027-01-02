@@ -254,16 +254,23 @@ contract::rows! { ROWS;
 }
 contract::program! { needs, begin, run, first: Opening, input: Wish, rows: ROWS, statements: { APPROVAL => Approval } }
 fn needs(first: Option<&[u8]>, input: Option<&[u8]>) -> Needs {
-    let base = match input.map(decode::<Wish>) {
-        Some(Ok(Wish::Change { ends, .. })) => 3_500 + 150 * ends.len() as u64,
+    // Default base covers empty-input probes (`workOf` for the Lean apps) as well as worst-case
+    // single-operation wishes: an 18 KiB `OpenWord` read/rewrite (`Unsay`, `Act { word: Some(_) }`
+    // with 1 end/note), an 8-deep right chain (`Take`/`Pass`/`End`), and any number of `rights`
+    // (each `NewRight` is >= 165 B in `input`, already self-funding its `has`+`set` cost).
+    const BASE: u64 = 1_400;
+    let open = first
+        .and_then(|b| decode::<Opening>(b).ok())
+        .map_or(0, |o| 140 * o.notes.len().saturating_sub(1) as u64);
+    let wish = match input.map(decode::<Wish>) {
+        Some(Ok(Wish::Change { ends, .. })) => 3_500 + 140 * ends.len() as u64,
         Some(Ok(Wish::Finish {})) => 3_500,
-        Some(Ok(Wish::Act { word, ends, rights, notes, .. })) => {
-            700 + if word.is_some() { 500 } else { 0 } + 150 * (ends.len() + rights.len() + notes.len()) as u64
+        Some(Ok(Wish::Act { ends, notes, .. })) => {
+            BASE + 140 * (ends.len() + notes.len()).saturating_sub(1) as u64
         }
-        Some(Ok(Wish::Unsay { .. })) => 1_200,
-        _ => 700,
+        _ => BASE,
     };
-    Needs::of(base, first, input)
+    Needs::of(open + wish, first, input)
 }
 fn begin(Opening { notes, rules, rights }: Opening, q: &Question, mine: &Mine, state: &mut State) -> Result<Word, No> {
     let mut a = Account { q, said: Voices::new(q, mine, state, None), state, out: yes() };

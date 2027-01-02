@@ -11,7 +11,7 @@ import { DELIVERY, DEVICE, summarize, type Guarantee, type Part, type Relied, ty
 interface Proved { readonly id: string; readonly name: string; readonly basis: 'rust' | 'model'; readonly gives: readonly Guarantee[] }
 /** The programs that the proofs of this repository are about, by the ids that a ledger knows them by. */
 export const PROVED_PROGRAMS = {
-  book: { id: '0d58dc40721a01aaf61693f5d17758f6d92da3e7ac2ef79ed488de70cdc7faf9', name: 'The money book', basis: 'model', gives: [
+  book: { id: 'a8e0107b5eeb587aaa6cf11ff4336875d0bdaab1f43df097169dc950fd178e77', name: 'The money book', basis: 'model', gives: [
     { id: 'book:no-more-leaves', says: 'no more leaves a key than what its window showed, each once', theorem: 'Window.never_more_than_shown' },
     { id: 'book:cap', says: 'no account gives more than the cap of what it was asked', theorem: 'Window.took_bounded_by_maxGives' },
     { id: 'book:lets-go', says: 'whatever a contract answers, only what the transaction names as its own, or an asset that it issues, leaves it, and only to those named for it', theorem: 'Review.lets_go_only_shown' }] },

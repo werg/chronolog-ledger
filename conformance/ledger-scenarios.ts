@@ -433,7 +433,7 @@ export function counted(): Scenario[] {
   const w = world(), out: Scenario[] = [], over = 'bounds:exceeded@1'
   /** In instructions, of which a unit of fuel is 10,000. */
   const UNIT = 10_000n, BYTE = 1_000n, fuel = (n: bigint) => (n + UNIT - 1n) / UNIT
-  const PRICES = { from: 420n, gives: 300n, parts: 130n, reads: 160n, definitions: 260n, pays: 300n, signers: 230n } as const
+  const PRICES = { from: 420n, gives: 300n, parts: 130n, reads: 600n, definitions: 260n, pays: 300n, signers: 230n } as const
   /** `of`: how many there are of each. A contract counts what the deal names for it, and being told of the deal. */
   const at = (name: string, plan: Plan, of: Partial<Record<keyof typeof PRICES, bigint>>, { shown = 0n, own = 0n, ...o }: Counts = {}) => {
     const probe = new Scenario(name, w.genesis)
