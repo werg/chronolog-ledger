@@ -15,15 +15,15 @@ export const PROVED_PROGRAMS = {
     { id: 'book:no-more-leaves', says: 'no more leaves a key than what its window showed, each once', theorem: 'Window.never_more_than_shown' },
     { id: 'book:cap', says: 'no account gives more than the cap of what it was asked', theorem: 'Window.took_bounded_by_maxGives' },
     { id: 'book:lets-go', says: 'whatever a contract answers, only what the transaction names as its own, or an asset that it issues, leaves it, and only to those named for it', theorem: 'Review.lets_go_only_shown' }] },
-  account: { id: 'df208017dd1238afd22a6dcabe1f822a86cd5270d0488b6486173270c705b796', name: 'Accounts', basis: 'rust', gives: [
+  account: { id: '6de29b10dcdce751203a0c38d8df9a0ad6e673e8ed35ba7fa31bd22d5d6f444c', name: 'Accounts', basis: 'rust', gives: [
     { id: 'account:by-leave', says: 'an account gives only by the word of those who decide about it, or within a right', theorem: 'RightsProof.only_act_or_take_emits_gives' },
     { id: 'account:limits', says: 'nobody takes more by a right than it allows in a period', theorem: 'RightsProof.never_more_in_a_period' }] },
-  terms: { id: '5ba2ccc534c3c22c8a5045cc0fa9f7d100375b9c898ca9d3415a09a34f2b0822', name: 'What is set aside', basis: 'rust', gives: [
+  terms: { id: 'f09c5ef14aa683a2e36b964313498fbf5caab16acf6d303e52e65d489cb24e83', name: 'What is set aside', basis: 'rust', gives: [
     { id: 'terms:as-said', says: 'what is set aside leaves only as its terms say', theorem: 'ConditionsProof.yes_says' }] },
-  pool: { id: '322234aa0a2506610167c7b65d43f3772db37631b45ec92bfbcf112f604315e8', name: 'The pool', basis: 'rust', gives: [
+  pool: { id: 'e7b1142bf12334c52ba207f09c952b6fba8b1e4be6c276944208b41357e72d22', name: 'The pool', basis: 'rust', gives: [
     { id: 'pool:fair', says: 'no trade makes a share worth less', theorem: 'PoolProof.trade_says' },
     { id: 'pool:leave', says: 'whoever leaves gets the exact part of everything', theorem: 'PoolProof.leave_says' }] },
-  agent: { id: 'd6b0397374998ee66662d1b46164affca046bc50fd6ce558ca8ab18efcb54cab', name: 'The agent\u2019s purse', basis: 'rust', gives: [
+  agent: { id: '1cb94f820e365e61c1ce1dc61bff000a81374b13449ab01ff9293f647ed628b2', name: 'The agent\u2019s purse', basis: 'rust', gives: [
     { id: 'agent:limits', says: 'all payments of a period together keep to its limits', theorem: 'RunwayProof.never_more_in_an_epoch' },
     { id: 'agent:stops', says: 'while it is stopped, nothing is ordered or paid out of it', theorem: 'PowersProof.a_stop_stops' }] },
 } as const satisfies Record<string, Proved>
