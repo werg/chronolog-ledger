@@ -511,5 +511,9 @@ applies Review.ask_gives_bounded_step by fun (h : Goes drawsIn (at_ 2) cappedDra
 applies Window.ask_gives_bounded_run by fun (p : Plays (at_ 2) [(drawsIn, cappedDraws)])
   (x : cappedHeard ∈ cappedDid.heard) (c : cappedHeard.contract.ask.maxGives = some cappedCaps) =>
   Window.ask_gives_bounded_run p.run.book ⟨drawsIn, cappedDraws.toBookTx cappedDid.prepared.ownDigest, cappedDid⟩ (List.mem_cons_self ..) cappedHeard x cappedCaps c (assetOf coin.resourceId)
+def hearsAlice : Contract := ⟨whoIs "bob", scopedAsk, [], none⟩
+def silent : Word := ⟨[], [], [], .no, []⟩
+applies named_signers_alone by fun (ok : hearContract (Accepted.allowed cappedDid (at_ 2) pays.deal) ((hearsAlice, silent), 0) = .ok ⟨hearsAlice, silent⟩) =>
+  named_signers_alone ok (show hearsAlice.ask.forSigners ≠ none from Option.some_ne_none _)
 
 end Checks

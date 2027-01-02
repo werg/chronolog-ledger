@@ -288,6 +288,8 @@ def hearContract (a : Allowed) (x : (Contract × Word) × Nat) : Result Heard :=
   hearGives a t [] y.gives
   -- What must be left is of an account that the deal gives from
   require (∀ k ∈ y.keeps, Source.account (t.id, k.of_) ∈ a.sources) "ask:beyond"
+  -- An ask that names the signers it hears, even none, hears no account either
+  require (t.ask.forSigners = none ∨ y.relies = []) "word:not_agreed"
   -- Whom it rests on was asked before it, and agrees
   require (∀ who ∈ y.relies, agreedBefore (a.agreed.take x.2) t.id who = true) "word:not_agreed"
   .ok ⟨t, y⟩
@@ -299,7 +301,7 @@ theorem relies_on_earlier {a : Allowed} {t : Contract} {y : Word} {i : Nat} {h :
     ∀ who ∈ y.relies, ∃ j < i, ∃ g, a.agreed[j]? = some (who, g) ∧ g.covers t.id = true := by
   intro who at_
   simp only [hearContract, bind_ok, require_ok] at ok
-  obtain ⟨_, _, _, _, _, _, _, rely, _⟩ := ok
+  obtain ⟨_, _, _, _, _, _, _, _, _, rely, _⟩ := ok
   have e := rely who at_
   simp only [agreedBefore, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at e
   obtain ⟨x, hx, rfl, c⟩ := e
@@ -308,5 +310,12 @@ theorem relies_on_earlier {a : Allowed} {t : Contract} {y : Word} {i : Nat} {h :
   refine ⟨j, by omega, x.2, ?_, c⟩
   rw [List.getElem_take] at ej
   rw [List.getElem?_eq_getElem (by omega), ej]
+
+/-- **A signature that is not for an ask is not for it by way of an account either:** where an ask names the signers it hears, its answer rests on nobody. -/
+theorem named_signers_alone {a : Allowed} {t : Contract} {y : Word} {i : Nat} {h : Heard} (ok : hearContract a ((t, y), i) = .ok h)
+    (named : t.ask.forSigners ≠ none) : y.relies = [] := by
+  simp only [hearContract, bind_ok, require_ok] at ok
+  obtain ⟨_, _, _, _, _, _, _, scope, _⟩ := ok
+  exact scope.resolve_left named
 
 end ChronologLedger

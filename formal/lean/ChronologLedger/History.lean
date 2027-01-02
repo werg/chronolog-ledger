@@ -247,7 +247,7 @@ structure Hears (a : Allowed) (t : Contract) (answer : Word) (i : Nat) (h : Hear
 theorem hearContract_ok {a : Allowed} {x : (Contract × Word) × Nat} {h : Heard} (ok : hearContract a x = .ok h) : Hears a x.1.1 x.1.2 x.2 h := by
   have rests := relies_on_earlier (show hearContract a ((x.1.1, x.1.2), x.2) = .ok h from ok)
   simp only [hearContract, bind_ok, require_ok] at ok
-  obtain ⟨_, formed, _, gives, _, _, _, _, heq⟩ := ok
+  obtain ⟨_, formed, _, gives, _, _, _, _, _, _, heq⟩ := ok
   cases heq
   exact ⟨rfl, rfl, formed, gives, rests⟩
 

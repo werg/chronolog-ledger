@@ -97,7 +97,7 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 | Where | Change |
 |---|---|
 | Ledger | **One review.** Built: window, wallet and page call the kit's `reviewIntent`. Net sums (`sums.ts`) and line extraction, outgoing-pay filtering, fail-closed unknown-program checks, and unambiguous terms matching (`review-core.ts`) are proved over that very TypeScript via LemmaScript+Dafny, and the whole `reviewIntent` is also cross-checked against Lean by `review-parity` |
-| Ledger | **A signature says for whom it speaks.** Built: an ask names the signers it is told of (`forSigners`), and its program hears of no other |
+| Ledger | **A signature says for whom it speaks.** Built: an ask names the signers it is told of (`forSigners`), and its program hears of no other, nor may it rest on an account's word |
 | Ledger | **An ask says the most that it may give.** Built (`maxGives`): `kit` and `Person.ask` populate `maxGives`, the kernel holds every program to it, and `Window.took_bounded_by_maxGives` + `Pay.from_press_to_ledger_capped` prove S1 for accounts without trusting `account.wasm` |
 | Ledger | **The account's program keeps to its wish.** Built: `crates/contracts/rights` proves authorization, group thresholds, timelocks, and wish-dispatch (`dispatch_wish`) over the Aeneas-translated Rust, and `account/src/lib.rs` delegates its dispatch directly to it |
 | Tendriller | **Built:** signed `platform-manifest.json` + page derivations, `/verify/`, `tendril verify`, strict CSP, and verified-worker key isolation |

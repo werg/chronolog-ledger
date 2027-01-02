@@ -257,6 +257,9 @@ pub fn hear(deal: &Deal, words: Vec<Word>, held: &[Held], uses: &Uses, definitio
                 }
             })
         };
+        // An ask that names the signers it hears, even none, hears no account either. Otherwise a deal could have a contract act on the word of
+        // somebody whose signature it says is not for that contract
+        require(ask.for_signers.is_none() || said.relies.is_empty(), "word:not_agreed")?;
         require(said.relies.iter().all(agreed), "word:not_agreed")?;
         heard.agrees.push((me, said.agrees));
     }

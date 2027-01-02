@@ -32,7 +32,7 @@ interface Ask {
   pays: { of: Bytes32; to: Bytes32 }[]               // accounts that its answer may pay, each in one asset, also its own. At most 16
   fuel: U32                    // the most work it may take, all of which counts
   maxGives: { of: Bytes32; max: U256 }[] | null      // no more than this may leave it here, and of nothing else (Spec 18 §6)
-  forSigners: Bytes32[] | null // whose signatures this ask is for. null: all signers'
+  forSigners: Bytes32[] | null // whose signatures this ask hears. null: all signers'. Named, even as none: no account's word either
 }
 ```
 
@@ -86,7 +86,7 @@ interface Word {
 - **`keeps`** is how a program sees to it that its money is there: it counts what it has let in, never what lies in its account, which it isn't told. It needs no place in the question's `from` of its own. Money that somebody simply paid to it is counted the same way: an ask says how much, the program adds it and keeps that much, and the book refuses it if less is there (`fund` of `agent`, `more` of a claim in `vesting`).
 - **A want can be for anybody,** since all it can do is refuse.
 - **`agrees`** says how far the word goes beyond its own account. `deal`: it decides about everything of its account, so the mark of what the entry carries out may lie with it, assets may be defined in its name, and it freezes ([03](03-RESOURCES-AND-AUTHORITY.md) §2.1, §1.2). `to`: it has looked at what those accounts are asked here, and it is what it wants.
-- **`relies`** says: I say this if these agree. Each stands earlier in `asks` and agrees to the deal, or to this account (`word:not_agreed`), so no two rest on each other (`no_circle`). `Question::speaks` is how a program asks whether somebody speaks: a signer, or one asked before.
+- **`relies`** says: I say this if these agree. Each stands earlier in `asks` and agrees to the deal, or to this account (`word:not_agreed`), so no two rest on each other (`no_circle`). `Question::speaks` is how a program asks whether somebody speaks: a signer, or one asked before. An ask that names its `forSigners`, even as none, rests on nobody (`word:not_agreed`): the signature that an account agreed with is not for it.
 - **A give from a contract's account comes from its answer and from nowhere else.** Nobody can sign for it.
 - *An asset whose issuer is a contract* is made by that contract's give from the supply. So assets need no program of their own.
 - **A no has a number:** `no:1001`. The numbers are the program's, and `at` in the outcome says whose it was.

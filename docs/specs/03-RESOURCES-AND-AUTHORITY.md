@@ -263,6 +263,7 @@ Book, going up
   What the contracts said
     each answered, and keeps to what its ask named                    ask:no_answer | ask:beyond | ask:exceeded_cap | supply:*
     whom a word relies on was asked before it, and agrees             word:not_agreed
+    a word relies on nobody where the ask names its signers           word:not_agreed
     an account with which `once` lies agrees to the deal              once:not_by_its_account
     and so does an account in whose name an asset is defined          resource:issuer_unsigned
   The deal: what the signers said and the programs answered (§2.3)
